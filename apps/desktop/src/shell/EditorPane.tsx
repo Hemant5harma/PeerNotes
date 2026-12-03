@@ -1,0 +1,221 @@
+// Desktop editor column: title input, mode toggle, note menu and
+// the note editor, or the empty state when no note is open.
+
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import React from 'react'
+import { ArrowLeft, BookOpen, MoreHorizontal, PanelRight, Pencil, Check } from 'lucide-react'
+import { run } from '../commands'
+import { commandIcon } from '../command-icons'
+import { NoteEditor, type NoteEditorHandle } from '../components/NoteEditor'
+import { EmptyState } from './EmptyState'
+import { FormatToolbar } from './FormatToolbar'
+import type { EditorContext } from '@peernotes/editor'
+import type { EditorMode } from './types'
+import type { Note } from '../types'
+
+// Registry icons so the glyphs match the palette, menus and tooltips.
+const PinIcon = commandIcon('pin')
+const MoveIcon = commandIcon('folder-input')
+const HistoryIcon = commandIcon('archive-restore')
+const ExportIcon = commandIcon('file-text')
+const DeleteIcon = commandIcon('trash-2')
+const CodeIcon = commandIcon('code')
+
+export interface EditorPaneProps {
+  note: Note | null
+  title: string
+  titleInputRef: React.RefObject<HTMLInputElement | null>
+  onTitleChange: (e: React.ChangeEvent<HTMLInputElement>) => void
+  onTitleBlur: () => void
+  onTitleKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void
+  editorRef: React.RefObject<NoteEditorHandle | null>
+  mode: EditorMode
+  onMode: (mode: EditorMode) => void
+  onToggleMode: () => void
+  writable: boolean
+  pinned: boolean
+  errorMsg: string | null
+  /** Narrow viewport: show a Back button that returns to the list. */
+  showBack: boolean
+  onBack: () => void
+  hasSpace: boolean
+  hasFolder: boolean
+  onBodyUpdate: (updateB64: string, noteId: string, spaceId?: string) => void
+  onOpenWikilink: (target: string) => void
+  onOpenLink: (href: string) => void
+  getNoteTitles?: () => Promise<string[]> | string[]
+  spaceId?: string | null
+  infoActive?: boolean
+  onToggleInfo: () => void
+  onContext?: (ctx: EditorContext) => void
+  onRunCommand?: (command: string, arg?: string) => void
+  onInsertImage?: (file: File) => void
+  showToolbar: boolean
+  context?: EditorContext | null
+  displayName?: string
+  personId?: string
+}
+
+export function EditorPane({
+  note,
+  title,
+  titleInputRef,
+  onTitleChange,
+  onTitleBlur,
+  onTitleKeyDown,
+  editorRef,
+  mode,
+  onMode,
+  onToggleMode,
+  writable,
+  pinned,
+  errorMsg,
+  showBack,
+  onBack,
+  hasSpace,
+  hasFolder,
+  onBodyUpdate,
+  onOpenWikilink,
+  onOpenLink,
+  getNoteTitles,
+  spaceId,
+  infoActive,
+  onToggleInfo,
+  onContext,
+  onRunCommand,
+  onInsertImage,
+  showToolbar,
+  context,
+  displayName,
+  personId
+}: EditorPaneProps) {
+  return (
+    <div className="editor-column" role="region" aria-label="Editor" tabIndex={-1}>
+      {errorMsg ? <div className="editor-banner error">{errorMsg}</div> : null}
+      {!writable && note ? <div className="editor-banner warning">This space is read-only on this device.</div> : null}
+
+      {note ? (
+        <>
+          <div className="editor-header">
+            {showBack ? (
+              <button
+                className="button-ghost toolbar-button editor-back"
+                onClick={onBack}
+                aria-label="Back to note list"
+              >
+                <ArrowLeft size={16} />
+              </button>
+            ) : null}
+            <input
+              ref={titleInputRef}
+              className="editor-title-input"
+              placeholder="Title"
+              value={title}
+              onChange={onTitleChange}
+              onBlur={onTitleBlur}
+              onKeyDown={onTitleKeyDown}
+              disabled={!writable}
+            />
+            <button
+              className="button-ghost toolbar-button editor-mode-toggle"
+              aria-label={mode === 'reading' ? 'Edit' : 'Read'}
+              title={mode === 'reading' ? 'Edit' : 'Read'}
+              onClick={onToggleMode}
+            >
+              {mode === 'reading' ? <Pencil size={16} /> : <BookOpen size={16} />}
+            </button>
+            <button
+              className={`button-ghost toolbar-button ${infoActive ? 'active' : ''}`}
+              aria-label="Note info"
+              aria-pressed={infoActive}
+              title="About this note"
+              onClick={onToggleInfo}
+            >
+              <PanelRight size={16} />
+            </button>
+            <DropdownMenu.Root>
+              <DropdownMenu.Trigger asChild>
+                <button className="button-ghost toolbar-button" aria-label="Note actions">
+                  <MoreHorizontal size={16} />
+                </button>
+              </DropdownMenu.Trigger>
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content className="menu-content" align="end" sideOffset={6}>
+                  {mode !== 'reading' ? (
+                    <>
+                      <DropdownMenu.CheckboxItem
+                        className="menu-item"
+                        checked={mode === 'source'}
+                        disabled={!writable}
+                        onCheckedChange={() => onMode(mode === 'source' ? 'live' : 'source')}
+                      >
+                        <DropdownMenu.ItemIndicator className="menu-item-indicator">
+                          <Check size={14} />
+                        </DropdownMenu.ItemIndicator>
+                        <CodeIcon size={14} /> Source mode
+                      </DropdownMenu.CheckboxItem>
+                      <DropdownMenu.Separator className="menu-separator" />
+                    </>
+                  ) : null}
+                  <DropdownMenu.Item className="menu-item" onSelect={() => run('note.pin')} disabled={!writable}>
+                    <PinIcon size={14} /> {pinned ? 'Unpin' : 'Pin'}
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item className="menu-item" onSelect={() => run('note.move')} disabled={!writable}>
+                    <MoveIcon size={14} /> Move to…
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item className="menu-item" onSelect={() => run('note.history')}>
+                    <HistoryIcon size={14} /> History
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item className="menu-item" onSelect={() => run('note.export')}>
+                    <ExportIcon size={14} /> Export as Markdown
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Separator className="menu-separator" />
+                  <DropdownMenu.Item
+                    className="menu-item menu-item-danger"
+                    onSelect={() => run('note.delete')}
+                    disabled={!writable}
+                  >
+                    <DeleteIcon size={14} /> Delete
+                  </DropdownMenu.Item>
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
+          </div>
+          {showToolbar && writable && mode !== 'reading' && onRunCommand && onInsertImage ? (
+            <FormatToolbar context={context ?? null} onCommand={onRunCommand} onInsertImage={onInsertImage} />
+          ) : null}
+          <div className="editor-body">
+            <NoteEditor
+              key={note.noteId}
+              noteId={note.noteId}
+              ref={editorRef}
+              initialText={note.body}
+              initialState={note.ydoc}
+              onChange={onBodyUpdate}
+              mode={mode}
+              disabled={!writable}
+              onOpenWikilink={onOpenWikilink}
+              onOpenLink={onOpenLink}
+              getNoteTitles={getNoteTitles}
+              spaceId={spaceId ?? undefined}
+              onContext={onContext}
+              displayName={displayName}
+              personId={personId}
+            />
+          </div>
+        </>
+      ) : !hasSpace ? (
+        <EmptyState message="Select a space to see notes." />
+      ) : writable ? (
+        <EmptyState
+          message="Pick a note, or start a new one."
+          action={{ label: 'New note (Ctrl+N)', onClick: () => run('note.new') }}
+        />
+      ) : hasFolder ? (
+        <EmptyState message="Select a note to read." />
+      ) : (
+        <EmptyState message="Select a folder to see notes." />
+      )}
+    </div>
+  )
+}

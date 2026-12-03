@@ -1,0 +1,65 @@
+{
+  "name": "@peernotes/core",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "author": "The PeerNotes Authors",
+  "homepage": "https://github.com/Hemant5harma/PeerNotes#readme",
+  "bugs": {
+    "url": "https://github.com/Hemant5harma/PeerNotes/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Hemant5harma/PeerNotes.git",
+    "directory": "packages/core"
+  },
+  "main": "index.js",
+  "imports": {
+    "#fs": {
+      "bare": "bare-fs",
+      "default": "./lib/shim/fs.js"
+    },
+    "#path": {
+      "bare": "bare-path",
+      "default": "./lib/shim/path.js"
+    },
+    "#backup": {
+      "bare": "./lib/shim/backup-unavailable.js",
+      "default": "./lib/backup/index.js"
+    }
+  },
+  "scripts": {
+    "test": "node test/run-each.js",
+    "test:single-process": "brittle-node test/all.js",
+    "bench:latency": "node bench/multi-peer-latency.js"
+  },
+  "dependencies": {
+    "@scure/bip39": "1.6.0",
+    "autobase": "7.28.2",
+    "b4a": "1.9.0",
+    "bare-events": "2.9.2",
+    "bare-fs": "4.8.4",
+    "bare-path": "3.1.2",
+    "blind-pairing": "2.3.1",
+    "compact-encoding": "3.5.2",
+    "corestore": "7.16.1",
+    "fflate": "0.8.3",
+    "flexsearch": "0.8.212",
+    "hyperbee": "2.27.3",
+    "hyperblobs": "2.13.0",
+    "hypercore-crypto": "3.7.0",
+    "hyperswarm": "4.17.2",
+    "isomorphic-git": "1.44.8",
+    "lib0": "0.2.119",
+    "protomux": "3.13.0",
+    "protomux-wakeup": "2.9.2",
+    "sodium-native": "5.2.0",
+    "yjs": "13.6.33",
+    "z32": "1.1.0"
+  },
+  "devDependencies": {
+    "brittle": "4.5.0",
+    "hyperdht": "6.34.1",
+    "test-tmp": "1.4.0"
+  }
+}

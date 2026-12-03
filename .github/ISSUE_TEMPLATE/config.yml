@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or help
+    url: https://github.com/Hemant5harma/PeerNotes/discussions
+    about: Ask questions and get help in GitHub Discussions.
+  - name: Report a security vulnerability
+    url: https://github.com/Hemant5harma/PeerNotes/security/advisories/new
+    about: Report vulnerabilities privately. Please do not open a public issue.

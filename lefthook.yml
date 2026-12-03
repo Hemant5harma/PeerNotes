@@ -1,0 +1,12 @@
+# Git hooks (https://lefthook.dev). They are installed by `npm install`
+# (lefthook's own postinstall runs `lefthook install`; it is skipped when CI is set).
+#
+# Skip once:      LEFTHOOK=0 git commit ...   (or: git commit --no-verify)
+# Skip a command: LEFTHOOK_EXCLUDE=eslint git commit ...
+pre-commit:
+  jobs:
+    - name: prettier
+      run: npx prettier --check --ignore-unknown {staged_files}
+    - name: eslint
+      glob: '*.{js,cjs,mjs,ts,tsx}'
+      run: npx eslint --no-warn-ignored {staged_files}

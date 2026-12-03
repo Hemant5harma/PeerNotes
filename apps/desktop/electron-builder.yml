@@ -1,0 +1,124 @@
+appId: app.peernotes.desktop
+productName: PeerNotes
+copyright: PeerNotes
+directories:
+  output: release
+  buildResources: build
+asar: false
+npmRebuild: false
+# The signed feed selects the versioned release URL at runtime.
+# Keep latest*.yml names even for beta builds; each release has its own folder.
+publish:
+  provider: generic
+  url: https://github.com/Hemant5harma/PeerNotes/releases/latest/download
+  channel: latest
+files:
+  - main/**
+  - dist/**
+  - package.json
+# Licence files shipped with the app (open-source distribution requirement):
+# electron-builder merges this list with the per-platform extraResources below
+# and copies these into the packaged app's resources root.
+extraResources:
+  - from: ../../LICENSE
+    to: LICENSE
+  - from: ../../NOTICE
+    to: NOTICE
+  - from: ../../THIRD_PARTY_LICENSES.md
+    to: THIRD_PARTY_LICENSES.md
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch: [x64]
+  # Bundled Hunspell dictionaries: Chromium's hybrid checker would otherwise
+  # fetch a .bdic from Google for languages Windows does not support itself.
+  extraResources:
+    - from: resources/dictionaries
+      to: dictionaries
+      filter:
+        - '*.bdic'
+nsis:
+  artifactName: PeerNotes-${version}-${arch}.exe
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: PeerNotes
+  deleteAppDataOnUninstall: false
+# ---------------------------------------------------------------------------
+# Linux. Build on a Linux host only (native machine,
+# WSL2 Ubuntu 24.04, or Docker electronuserland/builder) — never cross-build
+# from Windows. Build command from apps/desktop:
+#   npx electron-builder --linux AppImage deb pacman --x64
+# The `pacman` target needs bsdtar/fpm in the build environment.
+# ---------------------------------------------------------------------------
+linux:
+  icon: build/icon.png
+  target:
+    - target: AppImage
+      arch: [x64]
+    - target: deb
+      arch: [x64]
+    - target: pacman
+      arch: [x64]
+    # Optional: uncomment when an rpm build is wanted.
+    # - target: rpm
+    #   arch: [x64]
+  # Spelling dictionaries for the Linux spell checker: the
+  # app never downloads them at runtime. Fetched by `npm run fetch-dictionaries`
+  # (scripts/fetch-dictionaries.mjs) into resources/dictionaries, which is gitignored.
+  extraResources:
+    - from: resources/dictionaries
+      to: dictionaries
+      filter:
+        - '*.bdic'
+    - from: build/icon.png
+      to: icon.png
+  category: Office
+  executableName: peernotes
+  # .deb requires a maintainer with an email.
+  maintainer: PeerNotes Maintainers <peernotes@hemant5harma.in>
+  # The launcher should run Exec="peernotes --ozone-platform-hint=auto %U". electron-builder
+  # forbids setting Exec inside desktop.entry (it throws), so Exec is computed
+  # from executableName + executableArgs with the %U field code appended:
+  #   deb / pacman / rpm → Exec=/opt/PeerNotes/peernotes --ozone-platform-hint=auto %U
+  executableArgs:
+    - --ozone-platform-hint=auto
+  # Produces `MimeType=x-scheme-handler/peernotes;` in the generated .desktop.
+  mimeTypes:
+    - x-scheme-handler/peernotes
+  desktop:
+    entry:
+      # StartupWMClass=PeerNotes. The default already derives from
+      # productName; pinned explicitly so the Wayland app_id / window
+      # association stays stable.
+      StartupWMClass: PeerNotes
+# electron-builder's default AppImage Exec is "AppRun --no-sandbox %U" (the SUID
+# sandbox cannot work inside the FUSE squashfs mount). Once executableArgs are
+# set they replace that default, so --no-sandbox is kept here (top-level appImage
+# key, not linux.appImage): Exec=AppRun --no-sandbox --ozone-platform-hint=auto %U
+appImage:
+  artifactName: PeerNotes-${version}-x86_64.AppImage
+  executableArgs:
+    - --no-sandbox
+    - --ozone-platform-hint=auto
+deb:
+  artifactName: peernotes_${version}_amd64.deb
+pacman:
+  artifactName: peernotes-${version}-x86_64.pacman
+# build/icon-1024.png is the .icns source (scripts/gen-brand-assets.mjs).
+mac:
+  artifactName: PeerNotes-${version}-mac-${arch}.zip
+  icon: build/icon.icns
+  target:
+    - target: zip
+      arch: [arm64, x64]
+  identity: null
+  category: public.app-category.productivity
+  extraResources:
+    - from: resources/dictionaries
+      to: dictionaries
+      filter:
+        - '*.bdic'

@@ -1,0 +1,3775 @@
+const K = require('./keys')
+const { orderBetween } = require('./order')
+const EventEmitter = require('bare-events')
+const b4a = require('b4a')
+const path = require('#path')
+const Corestore = require('corestore')
+const Hypercore = require('hypercore')
+const Hyperswarm = require('hyperswarm')
+const BlindPairing = require('blind-pairing')
+const Protomux = require('protomux')
+const ProtomuxWakeup = require('protomux-wakeup')
+const c = require('compact-encoding')
+const z32 = require('z32')
+const crypto = require('hypercore-crypto')
+const Y = require('yjs')
+const { inflateCapped } = require('./inflate')
+const C = require('./constants')
+const { validateEvent } = require('./schema')
+const { validateParams } = require('./params')
+const DocCache = require('./doc-cache')
+const Journal = require('./journal')
+const Live = require('./live')
+const Space = require('./space')
+const SyncScheduler = require('./scheduler')
+const Presence = require('./presence')
+const Versions = require('./versions')
+const { RELEASE_PUBLIC_KEYS } = require('./release-keys')
+const { verifyManifest, pickArtifact, verifyFile } = require('./updates')
+const { Registry } = require('./registry')
+const { createLogger } = require('./log')
+const reader = require('./reader')
+const { storageStats } = require('./storage')
+const { exportSpace, exportNote, importMarkdownFolder, buildRecoveryKit } = require('./import-export')
+const { newId, hex } = require('./ids')
+const { cleanLabel } = require('./schema')
+const { excerptOf } = require('./excerpt')
+const { PeerNotesError } = require('./errors')
+const { LEVELS: MCP_LEVELS, deviceMcpKey, normalizeDeviceMcp, isPlainObject } = require('./device-mcp')
+const link = require('./link')
+const pake = require('./pake')
+const fsx = require('./fsx')
+const { withinBlobCap } = require('./download-policy')
+const AccountManager = require('./account-manager')
+const A = require('./account')
+const { loadIdentity, saveIdentity } = require('./identity-store')
+const {
+  INVITE_PREFIX,
+  INVITE_TTL_MS,
+  JOIN_PAIR_TIMEOUT_MS,
+  JOIN_WRITABLE_TIMEOUT_MS,
+  LINK_TTL_MS,
+  CODE_LINK_MAX_HELLOS,
+  CODE_LINK_MAX_PEER_FAILURES,
+  CODE_FIND_TIMEOUT_MS,
+  CODE_FIND_REFRESH_MS,
+  CODE_APPROVAL_TIMEOUT_MS,
+  CODE_PROTOCOL,
+  MAX_NOTE_UPDATE_INFLATED
+} = require('./constants')
+
+// Auto snapshot: first text change once the newest snapshot of a note is this old.
+const SNAPSHOT_GAP_MS = 10 * 60 * 1000
+const DAILY_FOLDER_NAME = 'Daily'
+
+const LINK_FLUSH_TIMEOUT_MS = 10000
+const SPACE_CHANGED_DEBOUNCE_MS = 150
+const REMOVAL_POLL_MS = 3000
+
+// Attachment seeding: an always-on server downloads every
+// non-deleted attachment from every device so other devices can fetch it while
+// the author is offline.
+const SEED_CONCURRENCY = 2 // downloads per space at a time
+const SEED_DEBOUNCE_MS = 300 // coalesce bursts of space updates
+const SEED_TIMEOUT_MS = 15000 // per-blob download wait (matches attachmentGet)
+const SEED_BACKOFF_BASE = 1000
+const SEED_BACKOFF_MAX = 30000
+
+const WELCOME_NOTE_NAME = 'Welcome to PeerNotes'
+const WELCOME_NOTE_TEXT = [
+  '# Welcome to PeerNotes',
+  '',
+  'Your notes live in folders. This note is in the **Notes** folder.',
+  '',
+  '- **New note:** press Ctrl+N (or use the + button).',
+  '- **New folder:** use the folder button in the sidebar.',
+  '- **Command palette:** press Ctrl+K to search and run any command.',
+  '- **Link another device:** open Devices and follow the steps to pair your phone or another PC.',
+  '',
+  'Everything is stored on this device and syncs directly between your devices, peer to peer. There is no account and no cloud server.',
+  ''
+].join('\n')
+
+// The spaces manager: one person identity, a Personal space, and any number of
+// shared spaces. Each space = Space (Autobase + Hyperbee view). The Registry
+// file lists the spaces on this device; the secrets folder holds the identity.
+
+class SpacesCore extends EventEmitter {
+  constructor({
+    storageDir,
+    bootstrap = undefined,
+    platform = 'unknown',
+    codeFindTimeoutMs,
+    codeFindRefreshMs,
+    codeApprovalTimeoutMs,
+    joinWritableTimeoutMs,
+    joinPairTimeoutMs,
+    linkTtlMs,
+    linkMaxHellos,
+    backupOptions = {},
+    secretsCodec = null,
+    now = null,
+    removalPollMs = REMOVAL_POLL_MS,
+    seedAttachments = 'none',
+    maxBlobBytes = null,
+    appVersion = require('../package.json').version,
+    versionChannel = true,
+    releaseKeys = RELEASE_PUBLIC_KEYS,
+    liveSync = true,
+    commitTiming = {},
+    logoutDeliveryMs = 30000
+  }) {
+    super()
+    this.liveSync = liveSync
+    // account.logout waits this long for another device of the account to receive the removal.
+    this.logoutDeliveryMs = logoutDeliveryMs
+    // Internal timing override for fast batching tests; production uses constants.js.
+    this.commitTiming = {
+      idleMs: C.COMMIT_IDLE_MS,
+      maxPendingMs: C.COMMIT_MAX_PENDING_MS,
+      maxPendingBytes: C.COMMIT_MAX_PENDING_BYTES,
+      ...commitTiming
+    }
+    this.cache = new DocCache({
+      load: async (spaceId, noteId) => {
+        const doc = await reader.loadNoteDoc(this._getSpace(spaceId).view, noteId)
+        if (!doc) return null
+        try {
+          return b4a.from(Y.encodeStateAsUpdate(doc))
+        } finally {
+          doc.destroy()
+        }
+      }
+    })
+    this.now = typeof now === 'function' ? now : Date.now // injectable clock (tests)
+    this._lastSnap = new Map() // spaceId+noteId -> ts of the newest snapshot this device knows of
+    this._excerptJobs = new Map() // spaceId+noteId -> background excerpt refresh state
+    this._textQueues = new Map() // spaceId+noteId -> tail of the serialized updateText chain
+    this._dailyQueue = Promise.resolve()
+    this.secretsCodec = secretsCodec // optional OS-keystore codec for secrets/identity.json (desktop)
+    this.backupOptions = backupOptions
+    this._backup = null
+    this.storageDir = storageDir
+    this.bootstrap = bootstrap
+    this.platform = platform || 'unknown'
+    this.seedAttachments = seedAttachments === 'all' ? 'all' : 'none'
+    this.maxBlobBytes = typeof maxBlobBytes === 'number' && maxBlobBytes > 0 ? maxBlobBytes : null // server: do not download blobs above this size
+    this.codeFindTimeoutMs = codeFindTimeoutMs || CODE_FIND_TIMEOUT_MS
+    this.codeFindRefreshMs = codeFindRefreshMs || CODE_FIND_REFRESH_MS
+    this.codeApprovalTimeoutMs = codeApprovalTimeoutMs || CODE_APPROVAL_TIMEOUT_MS
+    this.joinPairTimeoutMs = joinPairTimeoutMs || JOIN_PAIR_TIMEOUT_MS
+    this.joinWritableTimeoutMs = joinWritableTimeoutMs || JOIN_WRITABLE_TIMEOUT_MS
+    this.linkTtlMs = linkTtlMs || LINK_TTL_MS
+    this.linkMaxHellos = linkMaxHellos || CODE_LINK_MAX_HELLOS
+    this.logger = createLogger()
+    this.log = this.logger.log
+    this.registry = new Registry(storageDir, this.log)
+    this.spaces = new Map() // spaceId -> Space
+    this._seeders = new Map() // spaceId -> seeding state (only when seedAttachments === 'all')
+    this.removalPollMs = removalPollMs
+    this._removing = new Map() // spaceId -> Space left or deleted but not purged yet (hidden from the UI)
+    this._removalTimer = null
+    this._removalBusy = false
+    this.conns = new Set()
+    this.wakeup = null // shared Autobase wakeup protocol, one per open (see _onConnection)
+    this.links = new Map() // linkId -> link
+    this.store = null
+    this.swarm = null
+    this.pairing = null
+    this.scheduler = null
+    this._join = null
+    this.identity = null // { publicKey, secretKey } ed25519
+    this.account = new AccountManager(this)
+    this.versions = new Versions(this, { appVersion, enabled: versionChannel })
+    this.releaseKeys = releaseKeys.slice()
+    this.opened = false
+    this.opening = false
+    this.suspended = false
+    this._pendingSuspend = false
+    this._closed = false
+  }
+
+  async open() {
+    if (this.opened || this.opening) return
+    this.opening = true
+    this._closed = false
+    try {
+      this.registry.ensureDirs()
+      this.registry.loadRegistry()
+      this._loadIdentity()
+      this.account.load()
+      this.versions.load()
+
+      this.store = new Corestore(path.join(this.storageDir, 'corestore'))
+      this.wakeup = new ProtomuxWakeup()
+      await this.store.ready()
+
+      const swarmOpts = { keyPair: await this.store.createKeyPair('hyperswarm') }
+      if (this.bootstrap !== undefined) swarmOpts.bootstrap = this.bootstrap
+      this.swarm = new Hyperswarm(swarmOpts)
+      this.swarm.on('connection', (conn) => this._onConnection(conn))
+      this.pairing = new BlindPairing(this.swarm, { poll: 5000 })
+      this.scheduler = new SyncScheduler({ core: this, log: this.log })
+
+      for (const entry of this.registry.entries()) {
+        try {
+          const space = await this._openSpace(entry)
+          if (entry.pendingRemoval) await this._hold(space, entry.pendingRemoval)
+        } catch (err) {
+          this.log('warn', 'open-space-failed', { localId: entry.localId.slice(0, 8), message: err.message })
+        }
+      }
+
+      this.opened = true
+      await this.account.start()
+      if (this._pendingSuspend) this.suspend().catch(() => {})
+      // Git backup: resume scheduling on desktop when this device is the backup device
+      if (this.platform === 'windows' || this.platform === 'linux') {
+        try {
+          this.backup.autostart().catch(() => {})
+        } catch {}
+      }
+    } catch (err) {
+      this.log('error', 'spaces-open-failed', { message: err.message })
+      try {
+        await this._teardown()
+      } catch {}
+      throw err
+    } finally {
+      this.opening = false
+    }
+  }
+
+  async close() {
+    await this._teardown()
+  }
+
+  async _teardown() {
+    await this._flushPending(true)
+    this.opened = false
+    this._closed = true
+    this._pendingSuspend = false
+    this.suspended = false
+    if (this._changeTimers) {
+      for (const timer of this._changeTimers.values()) clearTimeout(timer)
+      this._changeTimers.clear()
+    }
+    if (this._seeders) {
+      for (const st of this._seeders.values()) this._stopSeeder(st)
+      this._seeders.clear()
+    }
+    await this._cancelJoin('close')
+    if (this._removalTimer) {
+      clearInterval(this._removalTimer)
+      this._removalTimer = null
+    }
+    await Promise.allSettled([...this._removing.values()].map((space) => space._finishingRemoval))
+    this.account.stop()
+    await this.versions.stop()
+    if (this._backup) {
+      const backup = this._backup
+      this._backup = null
+      try {
+        await backup.stop()
+      } catch {}
+    }
+    if (this.scheduler) {
+      this.scheduler.destroy()
+      this.scheduler = null
+    }
+    for (const link of this.links.values()) {
+      if (!link.done) {
+        try {
+          this._endLink(link.linkId, 'cancelled')
+        } catch (err) {
+          this.log('warn', 'link-end-error', { message: err.message })
+        }
+      }
+    }
+    // Close spaces before pairing/swarm: Space.close() waits for tracked
+    // background tasks (e.g. a pending _maybeAddPairingMemberInner) which may
+    // still call pairing.addMember. Destroying the swarm first would make that
+    // throw "Swarm destroyed" and crash the process.
+    const spaces = [...this.spaces.values(), ...this._removing.values()]
+    this.spaces.clear()
+    this._removing.clear()
+    for (const space of spaces) {
+      this._stopPresence(space)
+      await this._stopLive(space)
+      try {
+        await space.close()
+      } catch {}
+    }
+    if (this.pairing) {
+      for (const space of spaces) {
+        if (space.member) {
+          try {
+            await space.member.close()
+          } catch {}
+        }
+      }
+      try {
+        await this.pairing.close()
+      } catch {}
+    }
+    if (this.swarm) {
+      try {
+        await this.swarm.destroy()
+      } catch {}
+    }
+    if (this.wakeup) {
+      try {
+        this.wakeup.destroy()
+      } catch (err) {
+        this.log('warn', 'wakeup-destroy-error', { message: err.message })
+      }
+      this.wakeup = null
+    }
+    if (this.store) {
+      try {
+        await this.store.close()
+      } catch {}
+    }
+    this.store = null
+    this.swarm = null
+    this.pairing = null
+    this.cache.clear()
+  }
+
+  // Suspend / resume (app backgrounded, desktop 'Pause sync', power events).
+  // Idempotent; safe before open() finishes (applied once open completes) and
+  // after close() (no-op). Order mirrors the v1 engine.
+  async suspend() {
+    if (this._closed) return
+    if (!this.opened) {
+      if (this.opening) this._pendingSuspend = true
+      return
+    }
+    this._pendingSuspend = false
+    if (this.suspended) return
+    await this._flushPending(true)
+    this.suspended = true
+    for (const link of this.links.values()) {
+      if (!link.done) {
+        try {
+          this._endLink(link.linkId, 'cancelled')
+        } catch (err) {
+          this.log('warn', 'link-end-error', { message: err.message })
+        }
+      }
+    }
+    if (this.pairing)
+      await this.pairing.suspend().catch((err) => this.log('warn', 'pairing-suspend-error', { message: err.message }))
+    if (this.swarm)
+      await this.swarm.suspend().catch((err) => this.log('warn', 'swarm-suspend-error', { message: err.message }))
+    if (this.store)
+      await this.store.suspend().catch((err) => this.log('warn', 'store-suspend-error', { message: err.message }))
+  }
+
+  async resume() {
+    this._pendingSuspend = false
+    if (this._closed || !this.suspended) return
+    try {
+      if (this.store) await this.store.resume()
+    } catch (err) {
+      this.log('warn', 'store-resume-error', { message: err.message })
+    }
+    try {
+      if (this.swarm) await this.swarm.resume()
+    } catch (err) {
+      this.log('warn', 'swarm-resume-error', { message: err.message })
+    }
+    try {
+      if (this.pairing) await this.pairing.resume()
+    } catch (err) {
+      this.log('warn', 'pairing-resume-error', { message: err.message })
+    }
+    this.suspended = false
+    if (this.scheduler) this.scheduler.trigger('resume')
+    this.account.refresh()
+    for (const space of this.spaces.values()) {
+      if (space.base)
+        space.base.update().catch((err) => this.log('warn', 'base-update-error', { message: err.message }))
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    if (this._closed || this.suspended) return
+    for (const space of this.spaces.values()) {
+      if (space.discovery) {
+        space.discovery
+          .refresh({ client: true, server: true })
+          .catch((err) => this.log('warn', 'resume-refresh-error', { message: err.message }))
+      }
+    }
+  }
+
+  _onConnection(conn) {
+    conn.on('error', () => {})
+    if (this.account.isBlocked(conn)) {
+      // A removed device asked to erase itself gets one signed notice and nothing else.
+      const target = this.account.eraseTargetFor(conn)
+      if (target) this.account.sendEraseNotice(conn, target)
+      else {
+        try {
+          conn.destroy()
+        } catch {}
+      }
+      return
+    }
+    try {
+      this.store.replicate(conn)
+    } catch {}
+    // Autobase's wakeup protocol tells peers which writers have new blocks. Without it a
+    // device only finds writers named in the indexed state, so it misses writes that are
+    // not indexed yet (for example while the other indexers are offline).
+    try {
+      if (this.wakeup) this.wakeup.addStream(conn)
+    } catch (err) {
+      this.log('warn', 'attach-wakeup-error', { message: err.message })
+    }
+    this.conns.add(conn)
+    conn.once('close', () => {
+      this.conns.delete(conn)
+    })
+    try {
+      this.account.attach(conn)
+    } catch (err) {
+      this.log('warn', 'attach-account-channel-error', { message: err.message })
+    }
+    try {
+      this.account.attachErase(conn)
+    } catch (err) {
+      this.log('warn', 'attach-erase-channel-error', { message: err.message })
+    }
+    try {
+      this.versions.attach(conn)
+    } catch (err) {
+      this.log('warn', 'attach-version-channel-error', { message: err.message })
+    }
+    for (const space of this.spaces.values()) {
+      this._attachPresence(space, conn)
+      if (space.live) space.live.attach(conn)
+    }
+    try {
+      this._attachCodeChannels(conn)
+    } catch (err) {
+      this.log('warn', 'attach-code-channels-error', { message: err.message })
+    }
+  }
+
+  // Person identity: Ed25519 key pair, generated on first run and persisted in
+  // a secret file (mode 0600).
+  _loadIdentity() {
+    const file = path.join(this.storageDir, 'secrets', 'identity.json')
+    // Throws KEYSTORE_UNAVAILABLE rather than ever replacing an identity we cannot read.
+    const kp = loadIdentity(file, this.secretsCodec, this.log)
+    if (kp) {
+      this.identity = kp
+    } else {
+      this.identity = crypto.keyPair()
+      saveIdentity(file, this.identity, this.secretsCodec)
+    }
+  }
+
+  _deviceMeta() {
+    const meta = {}
+    if (/^[a-z0-9-]{1,20}$/.test(this.platform)) meta.platform = this.platform
+    if (this.swarm) meta.net = hex(this.swarm.keyPair.publicKey)
+    return meta
+  }
+
+  get personId() {
+    return this.identity ? hex(this.identity.publicKey) : ''
+  }
+
+  _defaultDeviceLabel() {
+    if (this.account && this.account.deviceLabel) return this.account.deviceLabel
+    if (this.platform === 'server') return 'Always-on server'
+    if (this.platform === 'windows') return 'Windows PC'
+    if (this.platform === 'android') return 'Android phone'
+    return 'Unknown device'
+  }
+
+  async _openSpace(entry) {
+    const ns = this.store.namespace('sp-' + entry.localId)
+    const blobsNs = this.store.namespace('sp-' + entry.localId + '-blobs')
+    const secret = this.registry.loadSecret(entry.localId)
+    const space = new Space({
+      store: ns,
+      blobsStore: blobsNs,
+      key: entry.key,
+      encryptionKey: secret && secret.encryptionKey ? secret.encryptionKey : null,
+      localId: entry.localId,
+      log: this.log,
+      now: this.now,
+      wakeup: this.wakeup
+    })
+    await space.open()
+    space._registryEntry = entry
+    // A pending leave must retain its delivery requirement across restart.
+    // Journal startup yields after registration; automatic membership cleanup
+    // must not replace that marker with an immediate local-only purge.
+    if (entry.pendingRemoval) space._retiring = true
+    space.on('update', () => {
+      this._maybeAddPairingMember(space)
+    })
+    this._joinDiscovery(space)
+    this._registerSpace(space)
+    await space.syncReady
+    this._maybeAddPairingMember(space)
+    return space
+  }
+
+  _registerSpace(space) {
+    if (this._closed) {
+      // A late open (e.g. a join finishing while close() runs) must not outlive the store.
+      space.close().catch(() => {})
+      return
+    }
+    this.spaces.set(space.id, space)
+    this.versions.refresh()
+    // Keep delivery evidence after a removed peer closes and purges its copy.
+    space._deliveredLengths = new Map()
+    space.base.local.on('peer-remove', (peer) => {
+      const net = hex(peer.stream.remotePublicKey)
+      space._deliveredLengths.set(net, Math.max(space._deliveredLengths.get(net) || 0, peer.remoteLength))
+    })
+    this._startPresence(space)
+    if (this.liveSync) this._startLive(space)
+    if (this.opened) this.emit('event', 'spaces.changed', {})
+    // space.changed: the view changed (local or remote write); debounced per space.
+    space.on('update', () => {
+      this._invalidateBacklinks(space)
+      this._scheduleSpaceChanged(space)
+      this.account.scheduleReconcile()
+      this.versions.refresh()
+      this._checkRemovedSpace(space)
+    })
+    this._checkRemovedSpace(space)
+    this.account.scheduleReconcile()
+    // note.remoteUpdate: a Yjs delta for a note written by another device.
+    space.on('remote-note-update', ({ noteId, update, z }) => {
+      if (!this.opened) return
+      let b64 = update
+      if (z) {
+        try {
+          b64 = b4a.toString(inflateCapped(b4a.from(update, 'base64'), MAX_NOTE_UPDATE_INFLATED), 'base64')
+        } catch (err) {
+          // corrupt or over-cap: drop the event; never log note content
+          this.log('warn', 'remote-note-update-dropped', { code: err && err.code ? err.code : 'CORRUPT' })
+          return
+        }
+      }
+      if (this.liveSync && this.cache.has(space.id, noteId)) {
+        space.track(this._receiveEdit(space, noteId, b4a.from(b64, 'base64'))).catch(() => {})
+      } else this.emit('event', 'note.remoteUpdate', { spaceId: space.id, noteId, update: b64 })
+    })
+    if (this.seedAttachments === 'all') this._startSeeder(space)
+  }
+
+  devicesVersions() {
+    return this.versions.list()
+  }
+
+  async updatesVerifyFile({ path: file, manifest, sig, platform }) {
+    const verified = verifyManifest(manifest, sig, this.releaseKeys)
+    const artifact = pickArtifact(verified, platform)
+    if (artifact === null) throw new PeerNotesError('UPDATE_UNVERIFIED', 'The update could not be verified')
+    await verifyFile(file, artifact)
+    return { ok: true, version: verified.version }
+  }
+
+  // Live-cursor presence: an ephemeral encrypted channel per space, forwarded to
+  // clients as the 'presence.update' event. Never persisted.
+  _startPresence(space) {
+    if (space.presence || !space.encryptionKeyHex) return
+    try {
+      space.presence = new Presence({
+        discoveryKey: space.discoveryKey,
+        encryptionKey: b4a.from(space.encryptionKeyHex, 'hex'),
+        log: this.log
+      })
+    } catch (err) {
+      this.log('warn', 'presence-start-error', { message: err.message })
+      return
+    }
+    space.presence.on('update', ({ noteId, update }) => {
+      if (!this.opened || this.spaces.get(space.id) !== space) return
+      this.emit('event', 'presence.update', { spaceId: space.id, noteId, update })
+    })
+    for (const conn of this.conns) this._attachPresence(space, conn)
+  }
+
+  _attachPresence(space, conn) {
+    if (!space.presence) return
+    try {
+      space.presence.attach(conn)
+    } catch (err) {
+      this.log('warn', 'attach-presence-error', { message: err.message })
+    }
+  }
+
+  _stopPresence(space) {
+    if (!space.presence) return
+    try {
+      space.presence.destroy()
+    } catch {}
+    space.presence = null
+  }
+
+  _startLive(space) {
+    space.openNotes = new Map()
+    space.pendingNotes = new Map()
+    space._beforeClose = async () => {
+      if (!space.live) return
+      await this._flushSpacePending(space, true)
+      await this._stopLive(space)
+    }
+    const manifests = new Map()
+    space.live = new Live({
+      discoveryKey: space.discoveryKey,
+      encryptionKey: b4a.from(space.encryptionKeyHex, 'hex'),
+      signer: { writerKey: space.base.local.key, ...space.base.local.keyPair },
+      authorize: async (writer, publicKey) => {
+        const signerHex = hex(publicKey)
+        if (!manifests.has(writer)) {
+          const template = space.base.local.manifest
+          const manifest = { ...template, signers: [{ ...template.signers[0], publicKey }] }
+          if (hex(Hypercore.key(manifest)) !== writer) return false
+          manifests.set(writer, signerHex)
+        }
+        if (manifests.get(writer) !== signerHex) return false
+        // Membership is deliberately never cached: demotions apply immediately.
+        const device = await reader.getDevice(space.view, writer)
+        if (!device || device.status !== 'active') return false
+        const person = await reader.getPerson(space.view, device.person)
+        return !!person && person.status === 'active' && (person.role === 'admin' || person.role === 'editor')
+      },
+      log: this.log
+    })
+    space.live.on('edit', ({ noteId, update }) => {
+      if (!space.openNotes.has(noteId) || space.closing || this._closed) return
+      space.track(this._receiveEdit(space, noteId, update)).catch(() => {})
+    })
+    for (const conn of this.conns) space.live.attach(conn)
+    space.on('membership-change', () => {
+      if (space._membershipTimer || space.closing || this._closed) return
+      space._membershipTimer = setTimeout(() => {
+        space._membershipTimer = null
+        this.cache.dropSpace(space.id)
+        for (const [noteId, count] of space.openNotes) {
+          for (let i = 0; i < count; i++) this.cache.pin(space.id, noteId)
+        }
+        const reapplies = []
+        for (const noteId of space.pendingNotes.keys()) {
+          this.cache.pin(space.id, noteId)
+          reapplies.push(
+            this._queueNote(space.id, noteId, async () => {
+              const pending = space.pendingNotes.get(noteId)
+              if (!pending) return
+              for (const edit of pending.edits) await this.cache.apply(space.id, noteId, edit.buf, 'replay')
+            })
+          )
+        }
+        space
+          .track(
+            Promise.all(reapplies).then(() => {
+              if (space.closing || this._closed || !space.live) return
+              this._invalidateBacklinks(space)
+              this.emit('event', 'note.reload', { spaceId: space.id })
+            })
+          )
+          .catch((err) => this.log('warn', 'note-cache-replay-failed', { code: err.code || 'INTERNAL' }))
+      }, 50)
+    })
+    space.journal = new Journal({ dir: path.join(this.storageDir, 'journal'), name: space.localId, log: this.log })
+    space.syncReady = (async () => {
+      let records
+      try {
+        records = await space.journal.open()
+      } catch {
+        space.journalFailed = true
+        this.log('warn', 'journal-unavailable', {})
+        return
+      }
+      for (const record of records) {
+        const buf = b4a.from(record.update, 'base64')
+        try {
+          Y.decodeUpdate(buf)
+        } catch {
+          this.log('warn', 'journal-record-skipped', { reason: 'invalid-update' })
+          continue
+        }
+        const pending = this._pendingNote(space, record.noteId)
+        pending.edits.push({ seq: record.seq, buf, bytes: buf.length, ready: Promise.resolve() })
+        pending.bytes += buf.length
+      }
+      try {
+        await this._replayPending(space)
+      } catch {
+        // Keep the ready gate usable after a transient durable-write failure.
+        // The commit retry timer retains the records; new writes retry replay
+        // first rather than overtaking those records.
+        space._replayBlocked = true
+      }
+    })()
+    space.on('update', () => {
+      if (space._replayBlocked && !space.closing && !this._closed) {
+        space.track(space.syncReady.then(() => this._replayPending(space))).catch(() => {})
+      }
+    })
+  }
+
+  async _receiveEdit(space, noteId, buf) {
+    try {
+      const update = await this.cache.apply(space.id, noteId, buf, 'remote')
+      if (update && !space.closing && !this._closed)
+        this.emit('event', 'note.remoteUpdate', { spaceId: space.id, noteId, update: b4a.toString(update, 'base64') })
+    } catch {
+      this.log('warn', 'remote-note-update-dropped', {})
+    }
+  }
+
+  async _replayPending(space) {
+    if (space._replaying) return space._replaying
+    const run = (async () => {
+      if (!space.pendingNotes.size) {
+        space._replayBlocked = false
+        return
+      }
+      try {
+        await this._requireLiveEditor(space)
+      } catch {
+        space._replayBlocked = true
+        this.log('warn', 'journal-replay-read-only', {})
+        return
+      }
+      space._replayBlocked = false
+      for (const noteId of space.pendingNotes.keys()) {
+        await this._queueNote(space.id, noteId, async () => {
+          for (const edit of space.pendingNotes.get(noteId).edits)
+            await this.cache.apply(space.id, noteId, edit.buf, 'replay')
+          await this._commitNote(space, noteId)
+        })
+      }
+    })()
+    space._replaying = run
+    try {
+      await run
+    } catch (err) {
+      space._replayBlocked = true
+      throw err
+    } finally {
+      space._replaying = null
+    }
+  }
+
+  _queueNote(spaceId, noteId, operation) {
+    const key = spaceId + noteId
+    const run = (this._textQueues.get(key) || Promise.resolve()).then(operation)
+    const tail = run.catch(() => {})
+    this._textQueues.set(key, tail)
+    tail.then(() => {
+      if (this._textQueues.get(key) === tail) this._textQueues.delete(key)
+    })
+    return run
+  }
+
+  async _readyForWrites(space) {
+    await space.syncReady
+    if (space._replayBlocked) {
+      await this._requireLiveEditor(space)
+      await this._replayPending(space)
+    }
+  }
+
+  _pendingNote(space, noteId) {
+    let pending = space.pendingNotes.get(noteId)
+    if (!pending) {
+      pending = { edits: [], bytes: 0, first: Date.now(), last: Date.now(), timer: null, backoff: 0 }
+      space.pendingNotes.set(noteId, pending)
+      this.cache.pin(space.id, noteId)
+    }
+    return pending
+  }
+
+  _scheduleCommit(space, noteId, pending) {
+    clearTimeout(pending.timer)
+    if (space.closing || this._closed) return
+    const now = Date.now()
+    const delay =
+      pending.backoff ||
+      (pending.bytes >= this.commitTiming.maxPendingBytes
+        ? 0
+        : Math.max(
+            0,
+            Math.min(pending.last + this.commitTiming.idleMs, pending.first + this.commitTiming.maxPendingMs) - now
+          ))
+    pending.timer = setTimeout(() => {
+      pending.timer = null
+      this.commitNote(space, noteId).catch(() => {})
+    }, delay)
+  }
+
+  async commitNote(space, noteId) {
+    if (!space.pendingNotes) return
+    await space.syncReady
+    return this._queueNote(space.id, noteId, () => this._commitNote(space, noteId))
+  }
+
+  async _commitNote(space, noteId) {
+    const pending = space.pendingNotes && space.pendingNotes.get(noteId)
+    if (!pending || !pending.edits.length) return
+    clearTimeout(pending.timer)
+    pending.timer = null
+    const edits = pending.edits.splice(0)
+    pending.bytes = 0
+    try {
+      await Promise.all(edits.map((edit) => edit.ready))
+      await this._requireLiveEditor(space)
+      const merged = b4a.from(Y.mergeUpdates(edits.map((edit) => edit.buf)))
+      const preText = await reader.getNoteText(space.view, noteId)
+      await this._snapshotBefore(space, noteId, { text: preText })
+      await space.write('note.update', { noteId, update: b4a.toString(merged, 'base64') })
+    } catch (err) {
+      pending.edits.unshift(...edits)
+      pending.bytes += edits.reduce((n, edit) => n + edit.bytes, 0)
+      pending.backoff = Math.min(30000, pending.backoff ? pending.backoff * 2 : 1000)
+      this.log('warn', 'note-commit-failed', { code: err.code || 'INTERNAL' })
+      this._scheduleCommit(space, noteId, pending)
+      throw err
+    }
+    // A journal failure is permanent. The durable append already succeeded, so
+    // do not requeue it if cleanup fails; all later edits bypass the journal.
+    if (!space.journalFailed) {
+      try {
+        await space.journal.drop(edits.map((edit) => edit.seq).filter(Boolean))
+      } catch {
+        space.journalFailed = true
+        this.log('warn', 'journal-unavailable', {})
+      }
+    }
+    try {
+      for (const edit of edits) await this.cache.apply(space.id, noteId, edit.buf, 'local')
+      await this._setExcerpt(space, noteId, await this.cache.text(space.id, noteId))
+    } catch {
+      this.log('warn', 'excerpt-failed', {})
+    }
+    space.pendingNotes.delete(noteId)
+    if (!space.pendingNotes.size) space._replayBlocked = false
+    this.cache.unpin(space.id, noteId)
+    this._invalidateBacklinks(space)
+  }
+
+  async _flushPending(bestEffort = false) {
+    if (!this.liveSync) return
+    await Promise.all([...this._textQueues.values()])
+    for (const space of this.spaces.values()) await this._flushSpacePending(space, bestEffort)
+  }
+
+  async _flushSpacePending(space, bestEffort = false) {
+    if (!space.pendingNotes) return
+    await space.syncReady
+    const prefix = space.id
+    await Promise.all([...this._textQueues].filter(([key]) => key.startsWith(prefix)).map(([, tail]) => tail))
+    for (const noteId of space.pendingNotes.keys()) {
+      try {
+        await this.commitNote(space, noteId)
+      } catch (err) {
+        if (!bestEffort) throw err
+        this.log('warn', 'note-commit-deferred', { code: err.code || 'INTERNAL' })
+      }
+    }
+  }
+
+  async _stopLive(space) {
+    if (!space.live) return
+    clearTimeout(space._membershipTimer)
+    for (const pending of space.pendingNotes.values()) clearTimeout(pending.timer)
+    space.live.destroy()
+    await space.syncReady
+    try {
+      await space.journal.close()
+    } catch {
+      this.log('warn', 'journal-close-failed', {})
+    }
+    this.cache.dropSpace(space.id)
+    space.live = null
+  }
+
+  async _requireLiveEditor(space) {
+    if (space.interrupted) throw new PeerNotesError('UPDATE_REQUIRED', 'Update required')
+    const device = await space._myDevice()
+    if (device && device.status === 'removed') throw new PeerNotesError('REMOVED', 'Removed from space')
+    const person = device && (await reader.getPerson(space.view, device.person))
+    if (person && person.status === 'removed') throw new PeerNotesError('REMOVED', 'Removed from space')
+    if (!space.writable || !device || !person || !['admin', 'editor'].includes(person.role))
+      throw new PeerNotesError('NOT_WRITABLE', 'This space is read-only for you')
+  }
+
+  _validateNoteParams(params) {
+    validateParams('notes.get', params)
+  }
+
+  async notesOpen(params) {
+    this._validateNoteParams(params)
+    const { spaceId, noteId } = params
+    const space = this._getSpace(spaceId)
+    if (!this.liveSync || !space.live) return {}
+    await space.syncReady
+    if (!space.live) return {}
+    const count = space.openNotes.get(noteId) || 0
+    if (!count && space.openNotes.size >= 64) throw new PeerNotesError('INVALID_INPUT', 'Too many open notes')
+    this.cache.pin(spaceId, noteId)
+    space.openNotes.set(noteId, count + 1)
+    space.live.setOpenNotes([...space.openNotes.keys()])
+    return {}
+  }
+
+  async notesClose(params) {
+    this._validateNoteParams(params)
+    const { spaceId, noteId } = params
+    const space = this._getSpace(spaceId)
+    if (!this.liveSync || !space.live) return {}
+    try {
+      await this.commitNote(space, noteId)
+    } catch (err) {
+      this.log('warn', 'note-commit-deferred', { code: err.code || 'INTERNAL' })
+    }
+    if (!space.live) return {}
+    const count = space.openNotes.get(noteId) || 0
+    if (count > 1) space.openNotes.set(noteId, count - 1)
+    else space.openNotes.delete(noteId)
+    this.cache.unpin(spaceId, noteId)
+    space.live.setOpenNotes([...space.openNotes.keys()])
+    return {}
+  }
+
+  async notesDiff(params) {
+    this._validateNoteParams(params)
+    const { spaceId, noteId, stateVector } = params
+    const space = this._getSpace(spaceId)
+    if (typeof stateVector !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(stateVector) || stateVector.length > 200000)
+      throw new PeerNotesError('INVALID_INPUT', 'stateVector is invalid')
+    await space.syncReady
+    if (!this.liveSync) this.cache.drop(spaceId, noteId)
+    return { update: b4a.toString(await this.cache.diff(spaceId, noteId, b4a.from(stateVector, 'base64')), 'base64') }
+  }
+
+  async presencePublish({ spaceId, noteId, update }) {
+    if (typeof update !== 'string' || b4a.byteLength(update, 'base64') > Presence.MAX_UPDATE_BYTES) {
+      throw new PeerNotesError('INVALID_INPUT', 'update is invalid')
+    }
+    const space = this._getSpace(spaceId)
+    if (space.presence) space.presence.publish(noteId, update)
+    return {}
+  }
+
+  _scheduleSpaceChanged(space) {
+    if (this._closed || !this.opened || this.spaces.get(space.id) !== space) return
+    if (!this._changeTimers) this._changeTimers = new Map()
+    if (this._changeTimers.has(space.id)) return
+    const timer = setTimeout(() => {
+      this._changeTimers.delete(space.id)
+      if (this._closed || !this.opened) return
+      this.emit('event', 'space.changed', { spaceId: space.id })
+    }, SPACE_CHANGED_DEBOUNCE_MS)
+    this._changeTimers.set(space.id, timer)
+  }
+
+  // ---- Attachment seeding (server devices) ----
+
+  _startSeeder(space) {
+    const st = {
+      have: new Set(),
+      locations: new Map(),
+      total: 0,
+      timer: null,
+      stopped: false,
+      running: false,
+      failures: 0
+    }
+    this._seeders.set(space.id, st)
+    space.on('update', () => this._scheduleSeed(space))
+    this._scheduleSeed(space)
+  }
+
+  _scheduleSeed(space) {
+    const st = this._seeders.get(space.id)
+    if (!st || st.stopped || this._closed) return
+    if (st.timer) return // a pass or retry is already scheduled
+    st.timer = setTimeout(() => {
+      st.timer = null
+      this._seedPass(space, st)
+    }, SEED_DEBOUNCE_MS)
+  }
+
+  _stopSeeder(st) {
+    st.stopped = true
+    if (st.timer) {
+      clearTimeout(st.timer)
+      st.timer = null
+    }
+  }
+
+  _seedPass(space, st) {
+    if (st.stopped || this._closed || space.closing) return
+    if (st.running) return
+    st.running = true
+    const p = (async () => {
+      let remaining = []
+      try {
+        const atts = (await reader.listAttachments(space.view)).filter((a) => !a.deleted)
+        for (const att of atts) {
+          const location = att.blobsKey + ':' + att.blob
+          if (st.locations.get(att.hash) !== location) st.have.delete(att.hash)
+          st.locations.set(att.hash, location)
+        }
+        st.total = atts.length
+        const pending = atts.filter((a) => !st.have.has(a.hash) && withinBlobCap(a.size, this.maxBlobBytes))
+        await this._seedDrain(space, st, pending)
+        remaining = (await reader.listAttachments(space.view)).filter(
+          (a) => !a.deleted && !st.have.has(a.hash) && withinBlobCap(a.size, this.maxBlobBytes)
+        )
+        st.total = Math.max(st.total, (await reader.listAttachments(space.view)).filter((a) => !a.deleted).length)
+      } catch (err) {
+        this.log('warn', 'seed-attachments-error', { message: err.message })
+      }
+      if (st.stopped || this._closed || space.closing) return
+      if (remaining.length > 0) {
+        const delay = Math.min(SEED_BACKOFF_BASE * Math.pow(2, st.failures), SEED_BACKOFF_MAX)
+        st.failures++
+        st.timer = setTimeout(() => {
+          st.timer = null
+          this._seedPass(space, st)
+        }, delay)
+      } else {
+        st.failures = 0
+      }
+    })()
+    space.track(p)
+    p.finally(() => {
+      st.running = false
+    }).catch(() => {})
+  }
+
+  async _seedDrain(space, st, pending) {
+    const queue = [...pending]
+    const concurrency = Math.max(1, Math.min(SEED_CONCURRENCY, queue.length))
+    const workers = []
+    for (let i = 0; i < concurrency; i++) workers.push(this._seedWorker(space, st, queue))
+    await Promise.all(workers)
+  }
+
+  async _seedWorker(space, st, queue) {
+    while (!st.stopped && !this._closed && !space.closing) {
+      const att = queue.shift()
+      if (!att) return
+      if (att.deleted || st.have.has(att.hash)) continue
+      try {
+        // A blob in this device's own core is already fully local.
+        if (!att.blobsKey || att.blobsKey === space.blobsKey) {
+          st.have.add(att.hash)
+          continue
+        }
+        const bytes = await space.attachmentBytes(att, { timeout: SEED_TIMEOUT_MS })
+        if (bytes) st.have.add(att.hash)
+      } catch {
+        // leave unseeded; the backoff pass retries
+      }
+    }
+  }
+
+  _getSpace(spaceId) {
+    const space = this.spaces.get(spaceId)
+    if (!space) throw new PeerNotesError('NOT_FOUND', 'Space not found')
+    return space
+  }
+
+  _invalidateBacklinks(space) {
+    reader.invalidateBacklinksCache(space.id)
+  }
+
+  // Join the space's discovery key so replication has its own connection
+  // (independent of the transient blind-pairing connection). Mirrors v1.
+  _joinDiscovery(space) {
+    if (!space.discovery && this.swarm) {
+      space.discovery = this.swarm.join(space.discoveryKey, { client: true, server: true })
+    }
+  }
+
+  // ---- Sharing: blind-pairing invites + join ----
+
+  _createInviteRecord(space, role, ttlMs, { account = false } = {}) {
+    const now = Date.now()
+    const { id, invite, publicKey } = BlindPairing.createInvite(space.base.key)
+    const rec = {
+      inviteId: hex(id),
+      publicKey: hex(publicKey),
+      role,
+      createdAt: now,
+      expires: now + ttlMs,
+      usedBy: null,
+      revoked: false,
+      ...(account ? { account: true } : {})
+    }
+    const list = this.registry.loadInvites(space.localId)
+    list.push(rec)
+    this.registry.saveInvites(space.localId, list)
+    return { inviteId: rec.inviteId, inviteBytes: invite, rec }
+  }
+
+  async _assertShareable(space) {
+    const meta = await reader.getMeta(space.view)
+    if (meta && meta.kind === 'personal')
+      throw new PeerNotesError('PERSONAL_SPACE', 'Your Personal space cannot be shared')
+  }
+
+  async createInvite({ spaceId, role }) {
+    const space = this._getSpace(spaceId)
+    await this._assertShareable(space)
+    const r = role || 'editor'
+    if (r !== 'admin' && r !== 'editor' && r !== 'viewer') throw new PeerNotesError('INVALID_INPUT', 'role is invalid')
+    const myRole = await space.myRole()
+    if (myRole !== 'admin') throw new PeerNotesError('NOT_ADMIN', 'Not an admin')
+    if (!space.writable) throw new PeerNotesError('NOT_WRITABLE', 'Not writable')
+    this._maybeAddPairingMember(space)
+    const { inviteId, inviteBytes } = this._createInviteRecord(space, r, INVITE_TTL_MS)
+    return { inviteId, invite: INVITE_PREFIX + z32.encode(inviteBytes), role: r, expires: Date.now() + INVITE_TTL_MS }
+  }
+
+  async invitesList({ spaceId }) {
+    const space = this._getSpace(spaceId)
+    const now = Date.now()
+    return this.registry
+      .loadInvites(space.localId)
+      .map((rec) => ({
+        inviteId: rec.inviteId,
+        role: rec.role,
+        createdAt: rec.createdAt,
+        expires: rec.expires,
+        status: rec.revoked ? 'revoked' : rec.usedBy ? 'used' : rec.expires < now ? 'expired' : 'active'
+      }))
+      .sort((a, b) => b.createdAt - a.createdAt)
+  }
+
+  async invitesRevoke({ spaceId, inviteId }) {
+    const space = this._getSpace(spaceId)
+    if ((await space.myRole()) !== 'admin') throw new PeerNotesError('NOT_ADMIN', 'Not an admin')
+    const list = this.registry.loadInvites(space.localId)
+    const rec = list.find((i) => i.inviteId === inviteId)
+    if (rec && !rec.revoked) {
+      rec.revoked = true
+      this.registry.saveInvites(space.localId, list)
+    }
+    for (const link of this.links.values()) {
+      if (link.spaceId === spaceId && link.inviteId === inviteId) this._endLink(link.linkId, 'revoked')
+    }
+    return {}
+  }
+
+  // Background view reads are tracked on the space so Space.close() can wait for
+  // them: a view snapshot opened while the Autobase is closing throws a
+  // TypeError inside hypercore that surfaces as an uncaught exception.
+  _maybeAddPairingMember(space) {
+    if (space.closing || this._closed) return Promise.resolve()
+    return space.track(this._maybeAddPairingMemberInner(space))
+  }
+
+  async _maybeAddPairingMemberInner(space) {
+    if (space._addingMember || !space.view || !this.pairing) return
+    space._addingMember = true
+    try {
+      const device = await reader.getDevice(space.view, space.myWriter)
+      const person = device && (await reader.getPerson(space.view, device.person))
+      if (space.closing || this._closed || !this.pairing) return
+      const admin =
+        device && device.status === 'active' && person && person.status === 'active' && person.role === 'admin'
+      if (!admin && space.member) {
+        const member = space.member
+        space.member = null
+        await member.close()
+      } else if (admin && !space.member) {
+        space.member = this.pairing.addMember({
+          discoveryKey: space.discoveryKey,
+          onadd: (req) => this._onPairRequest(space, req)
+        })
+      }
+    } catch (err) {
+      this.log('warn', 'add-member-error', { message: err.message })
+    } finally {
+      space._addingMember = false
+    }
+  }
+
+  _onPairRequest(space, request) {
+    if (space.closing || this._closed) return Promise.resolve()
+    return space.track(this._onPairRequestInner(space, request))
+  }
+
+  async _onPairRequestInner(space, request) {
+    let claimed = false
+    let inviteId = null
+    let writerKey = null
+    let personId = null
+    let addedPerson = false
+    let addedDevice = false
+    try {
+      const me = await reader.getDevice(space.view, space.myWriter)
+      if (!me || me.status !== 'active' || (await space.myRole()) !== 'admin') return
+      inviteId = hex(request.inviteId)
+      const list = this.registry.loadInvites(space.localId)
+      const rec = list.find((i) => i.inviteId === inviteId)
+      if (!rec || rec.revoked || rec.expires < Date.now()) return
+      const userData = request.open(b4a.from(rec.publicKey, 'hex'))
+      if (rec.account === true) {
+        // v1: signed by the account identity (the joiner got the seed);
+        // v2: signed by the device key this device certified on approval
+        const inviteIdBuf = b4a.from(rec.inviteId, 'hex')
+        const okV1 =
+          !!userData &&
+          userData.byteLength === 128 &&
+          !rec.certified &&
+          hex(userData.subarray(0, 32)) === this.personId &&
+          A.verifyPairProof(this.identity.publicKey, userData.subarray(64), inviteIdBuf, userData.subarray(32, 64))
+        const okV2 =
+          !!userData &&
+          userData.byteLength === 160 &&
+          !!rec.certified &&
+          hex(userData.subarray(0, 32)) === this.personId &&
+          hex(userData.subarray(32, 64)) === rec.certified.writer &&
+          hex(userData.subarray(64, 96)) === rec.certified.deviceKey &&
+          A.verifyPairProofV2(userData.subarray(64, 96), userData.subarray(96), inviteIdBuf, userData.subarray(32, 64))
+        if (!okV1 && !okV2) {
+          this.log('warn', 'pair-request-account-proof-failed', { spaceId: space.id })
+          return
+        }
+      } else if (!userData || userData.byteLength !== 64) return
+      personId = hex(userData.subarray(0, 32))
+      writerKey = hex(userData.subarray(32, 64))
+      // Claim synchronously before any further view reads.
+      if (rec.usedBy && rec.usedBy !== writerKey) return
+      const usedBefore = rec.usedBy
+      if (!usedBefore) {
+        claimed = true
+        rec.usedBy = writerKey
+        this.registry.saveInvites(space.localId, list)
+      }
+      const meta = await reader.getMeta(space.view)
+      if (rec.account !== true && meta && meta.kind === 'personal') throw new Error('Personal space is not shareable')
+      const person = await reader.getPerson(space.view, personId)
+      const device = await reader.getDevice(space.view, writerKey)
+      if (device && (device.status !== 'active' || device.person !== personId))
+        throw new Error('Writer cannot be reactivated or reassigned')
+      // Removed writers cannot reuse a previously consumed invite, even after re-invitation.
+      if (
+        usedBefore &&
+        (!device || device.status !== 'active' || device.person !== personId || !person || person.status !== 'active')
+      )
+        throw new Error('Removed or incomplete invite consumer')
+      const pendingRetry = rec.pendingPerson === personId && rec.pendingWriter === writerKey && !device
+      if (
+        !pendingRetry &&
+        shouldRejectExistingPerson({
+          rec: { ...rec, usedBy: usedBefore },
+          writerKey,
+          personId,
+          selfPersonId: this.personId,
+          personActive: !!(person && person.status === 'active'),
+          existingDevicePerson: device && device.status === 'active' ? device.person : null
+        })
+      )
+        throw new Error('Person already active')
+      if (!person || person.status !== 'active') {
+        await space.write('member.add', { person: personId, role: rec.role, displayName: '' })
+        addedPerson = true
+      }
+      if (!device) {
+        await space.write('device.add', { person: personId, target: writerKey, label: '' })
+        addedDevice = true
+      }
+      // Approval can race revocation or demotion while the writes are queued.
+      if (!(await this._membership(space)).active || (await space.myRole()) !== 'admin')
+        throw new Error('Not an active admin')
+      const current = this.registry.loadInvites(space.localId).find((i) => i.inviteId === inviteId)
+      if (!current || current.revoked || current.expires < Date.now()) throw new Error('Invite no longer authorized')
+      request.confirm({ key: space.base.key, encryptionKey: space.base.encryptionKey })
+      const latest = this.registry.loadInvites(space.localId)
+      const completed = latest.find((i) => i.inviteId === inviteId)
+      delete completed.pendingPerson
+      delete completed.pendingWriter
+      this.registry.saveInvites(space.localId, latest)
+    } catch (err) {
+      if (claimed) {
+        const list = this.registry.loadInvites(space.localId)
+        const rec = list.find((i) => i.inviteId === inviteId)
+        if (rec && rec.usedBy === writerKey) {
+          rec.usedBy = null
+          if (addedPerson && !addedDevice) {
+            rec.pendingPerson = personId
+            rec.pendingWriter = writerKey
+          }
+          this.registry.saveInvites(space.localId, list)
+        }
+        // Compensate any completed writes; removed records remain as log history.
+        try {
+          if (addedDevice) await space.write('device.remove', { target: writerKey })
+          if (addedPerson) await space.write('member.remove', { person: personId })
+        } catch (rollbackErr) {
+          this.log('warn', 'pair-rollback-error', { message: rollbackErr.message })
+        }
+      }
+      this.log('warn', 'pair-request-error', { message: err.message })
+    }
+  }
+
+  // Single-flight: concurrent calls with the same key share one join and its result;
+  // a call with a different key while one is running is rejected as BUSY (the
+  // `_join` state is only set after async setup, so it cannot guard that window).
+  _singleFlightJoin(key, fn) {
+    if (!this._joinFlights) this._joinFlights = new Map()
+    const existing = this._joinFlights.get(key)
+    if (existing) return existing
+    if (this._joinFlights.size > 0 || this._join)
+      return Promise.reject(new PeerNotesError('BUSY', 'Another join in progress'))
+    const p = fn().finally(() => {
+      if (this._joinFlights.get(key) === p) this._joinFlights.delete(key)
+    })
+    this._joinFlights.set(key, p)
+    return p
+  }
+
+  joinSpace({ invite }) {
+    const key = 'invite:' + String(invite || '').replace(/\s+/g, '')
+    return this._singleFlightJoin(key, () => this._joinSpace({ invite }))
+  }
+
+  // accountProof: false | true (seed proof) | { deviceKeyPair } (device-key proof).
+  // localId: a pre-created writer namespace (account links name their writer in the hello).
+  async _joinSpace({ invite, accountProof = false, localId: presetLocalId = null }) {
+    if (this._join) throw new PeerNotesError('BUSY', 'Another join in progress')
+
+    let encoded = String(invite || '').replace(/\s+/g, '')
+    if (encoded === '') throw new PeerNotesError('INVALID_INVITE', 'Invite is required')
+    if (encoded.startsWith(INVITE_PREFIX)) encoded = encoded.slice(INVITE_PREFIX.length)
+    let inviteBytes
+    try {
+      inviteBytes = z32.decode(encoded)
+    } catch {
+      throw new PeerNotesError('INVALID_INVITE', 'Invalid invite format')
+    }
+    if (!inviteBytes || inviteBytes.byteLength === 0) throw new PeerNotesError('INVALID_INVITE', 'Invalid invite')
+
+    let inviteId
+    if (accountProof) {
+      // decodeInvite().id derives the same id as createInvite(), stored as rec.inviteId.
+      try {
+        inviteId = BlindPairing.decodeInvite(inviteBytes).id
+      } catch {
+        throw new PeerNotesError('INVALID_INVITE', 'Invalid account invite')
+      }
+    }
+
+    const localId = presetLocalId || newId()
+    const ns = this.store.namespace('sp-' + localId)
+    const blobsNs = this.store.namespace('sp-' + localId + '-blobs')
+    const core = require('autobase').getLocalCore(ns)
+    await core.ready()
+    const writerKey = core.key
+    await core.close()
+
+    const deviceProof = accountProof && typeof accountProof === 'object' ? accountProof.deviceKeyPair : null
+    const userData = b4a.concat(
+      deviceProof
+        ? [
+            this.identity.publicKey,
+            writerKey,
+            deviceProof.publicKey,
+            A.signPairProofV2(deviceProof, inviteId, writerKey)
+          ]
+        : accountProof
+          ? [this.identity.publicKey, writerKey, A.signPairProof(this.identity, inviteId, writerKey)]
+          : [this.identity.publicKey, writerKey]
+    )
+
+    return new Promise((resolve, reject) => {
+      const state = {
+        candidate: null,
+        timer: null,
+        writableTimer: null,
+        paired: false,
+        done: false,
+        finalizing: false,
+        space: null,
+        opening: null,
+        onUpdate: null
+      }
+      this._join = state
+
+      const cleanup = () => {
+        if (state.timer) {
+          clearTimeout(state.timer)
+          state.timer = null
+        }
+        if (state.writableTimer) {
+          clearTimeout(state.writableTimer)
+          state.writableTimer = null
+        }
+        if (state.space && state.onUpdate) state.space.off('update', state.onUpdate)
+        if (state.candidate) {
+          state.candidate.close().catch(() => {})
+          state.candidate = null
+        }
+        if (this._join === state) this._join = null
+      }
+
+      const onError = async (err) => {
+        if (state.done) return
+        state.done = true
+        cleanup()
+        try {
+          if (state.opening) {
+            try {
+              await state.opening
+            } catch (openErr) {
+              this.log('warn', 'join-open-error', { message: openErr.message })
+            }
+          }
+          if (state.space) {
+            this.spaces.delete(state.space.id)
+            this._dropSpaceRefs(state.space)
+            await this._closeSpace(state.space)
+          }
+          this.registry.removeNotebook(localId)
+          this.registry.removeSecret(localId)
+        } catch (cleanupErr) {
+          this.log('warn', 'join-cleanup-error', { message: cleanupErr.message })
+        } finally {
+          reject(err)
+        }
+      }
+
+      state.timer = setTimeout(
+        () => onError(new PeerNotesError('JOIN_TIMEOUT', 'Join timeout')),
+        this.joinPairTimeoutMs
+      )
+
+      const finalize = async (space) => {
+        if (state.done || state.finalizing) return
+        state.finalizing = true
+        if (state.writableTimer) {
+          clearTimeout(state.writableTimer)
+          state.writableTimer = null
+        }
+        try {
+          if (space.closing) throw new Error('space closing')
+          const device = await reader.getDevice(space.view, space.myWriter)
+          if (device)
+            await space.write('device.label', {
+              target: space.myWriter,
+              label: this._defaultDeviceLabel(),
+              ...this._deviceMeta()
+            })
+        } catch (err) {
+          this.log('warn', 'join-label-error', { message: err.message })
+        }
+        if (state.candidate) {
+          try {
+            state.candidate.close().catch(() => {})
+          } catch {}
+        }
+        if (state.done) return
+        state.done = true
+        cleanup()
+        resolve({ spaceId: space.id })
+      }
+
+      const onPaired = async (result) => {
+        if (state.paired || state.done) return
+        state.paired = true
+        if (state.timer) {
+          clearTimeout(state.timer)
+          state.timer = null
+        }
+
+        const keyHex = hex(result.key)
+        const stale = this.spaces.get(keyHex)
+        if (stale) {
+          // A copy whose membership is 'removed' is stale: drop it and join fresh
+          // (new localId namespace, so a new writer key). No member.remove is written.
+          if (!(await this._isRemovedMember(stale))) {
+            onError(new PeerNotesError('ALREADY_JOINED', 'Already joined'))
+            return
+          }
+          await this._hold(stale, { kind: 'leave', since: Date.now(), tell: false })
+          if (state.done) return
+        }
+        if (this._removing.has(keyHex)) {
+          onError(new PeerNotesError('BUSY', 'This space is still being removed from this device'))
+          return
+        }
+        this.account.allowSpace(keyHex)
+
+        this.registry.saveSecret(localId, { encryptionKey: hex(result.encryptionKey) })
+        const entry = { localId, key: keyHex, name: 'Joining…', addedAt: Date.now() }
+        this.registry.addEntry(entry)
+
+        let space
+        try {
+          space = new Space({
+            store: ns,
+            blobsStore: blobsNs,
+            key: keyHex,
+            encryptionKey: hex(result.encryptionKey),
+            localId,
+            log: this.log,
+            now: this.now,
+            writerKey: hex(writerKey),
+            wakeup: this.wakeup
+          })
+          state.space = space
+          space._registryEntry = entry
+          state.opening = space.open()
+          await state.opening
+          if (state.done) return // onError owns cleanup, including an in-flight open
+          space.on('update', () => {
+            this._maybeAddPairingMember(space)
+          })
+          this._joinDiscovery(space)
+          this._registerSpace(space)
+          await space.syncReady
+        } catch (err) {
+          onError(new PeerNotesError('INTERNAL', err.message))
+          return
+        }
+
+        if (space.closing || this._closed) {
+          onError(new PeerNotesError('INTERNAL', 'Closing'))
+          return
+        }
+        const device = await reader.getDevice(space.view, space.myWriter)
+        if (space.writable && device) {
+          await finalize(space)
+        } else {
+          const onUpdate = () => {
+            if (!space.writable || state.done) return
+            if (space.closing) return
+            space
+              .track(reader.getDevice(space.view, space.myWriter))
+              .then((d) => {
+                if (d) finalize(space).catch(onError)
+              })
+              .catch(() => {})
+          }
+          state.onUpdate = onUpdate
+          space.on('update', onUpdate)
+          state.writableTimer = setTimeout(() => {
+            space.off('update', onUpdate)
+            onError(new PeerNotesError('JOIN_TIMEOUT', 'Writable timeout'))
+          }, this.joinWritableTimeoutMs)
+        }
+      }
+
+      state.candidate = this.pairing.addCandidate({
+        invite: inviteBytes,
+        userData,
+        onadd: (result) => onPaired(result).catch(onError)
+      })
+
+      state.cancel = (reason) => {
+        return onError(new PeerNotesError(reason, 'Join cancelled'))
+      }
+    })
+  }
+
+  async joinCancel() {
+    if (!this._join) return {}
+    const flights = this._joinFlights ? [...this._joinFlights.values()] : []
+    if (this._join.cancel) await this._join.cancel('JOIN_CANCELLED')
+    else await this._cancelJoin('JOIN_CANCELLED')
+    // Account joins restore the original identity after the pairing cleanup.
+    // Do not return until that rollback has also made a retry safe.
+    await Promise.allSettled(flights)
+    return {}
+  }
+
+  async _cancelJoin(reason) {
+    const state = this._join
+    if (!state) return
+    if (state.type === 'code') {
+      if (state.cancel) state.cancel(reason === 'close' ? 'JOIN_CANCELLED' : reason)
+      return
+    }
+    if (reason === 'close') {
+      if (state.timer) {
+        clearTimeout(state.timer)
+        state.timer = null
+      }
+      if (state.writableTimer) {
+        clearTimeout(state.writableTimer)
+        state.writableTimer = null
+      }
+      if (state.candidate) {
+        state.candidate.close().catch(() => {})
+        state.candidate = null
+      }
+      this._join = null
+      return
+    }
+    if (state.cancel) state.cancel(reason)
+  }
+
+  // ---- Device linking: approved 8-digit code ----
+  // A link is a short-lived code topic bound to a one-time blind-pairing
+  // invite. The code flow sends a hello over the topic, waits for admin approval,
+  // then delivers the internal invite text inside the encrypted channel.
+
+  _attachCodeChannels(conn) {
+    for (const link of this.links.values()) {
+      if (!link.done) this._attachLinkChannel(conn, link)
+    }
+    if (this._join && this._join.type === 'code' && !this._join.done) {
+      this._attachJoinerChannel(conn, this._join)
+    }
+  }
+
+  _attachLinkChannel(conn, link) {
+    if (link.done || link.approved || link.blockedPeers.has(hex(conn.remotePublicKey))) return
+    const mux = Protomux.from(conn)
+    const topic = link.topic
+    if (!link.muxes.has(mux)) {
+      link.muxes.add(mux)
+      conn.once('close', () => {
+        if (link.muxes) link.muxes.delete(mux)
+      })
+      // answer channels the remote opens later (e.g. a retry over the same connection)
+      mux.pair({ protocol: CODE_PROTOCOL, id: topic }, () => {
+        try {
+          this._openLinkChannel(mux, link)
+        } catch (err) {
+          this.log('warn', 'link-pair-error', { message: err.message })
+        }
+      })
+    }
+    this._openLinkChannel(mux, link)
+  }
+
+  _openLinkChannel(mux, link) {
+    if (link.done || link.approved || link.blockedPeers.has(hex(mux.stream.remotePublicKey))) return
+    const topic = link.topic
+    const channel = mux.createChannel({
+      protocol: CODE_PROTOCOL,
+      id: topic,
+      onopen: () => {
+        this._onLinkChannelOpen(link, channel, mux.stream)
+      },
+      onclose: () => {
+        if (link.channels) link.channels.delete(channel)
+        if (channel._helloTimer) {
+          clearTimeout(channel._helloTimer)
+          channel._helloTimer = null
+        }
+      }
+    })
+    if (channel === null) return
+    channel._peerKey = hex(mux.stream.remotePublicKey)
+    channel._conn = mux.stream
+    channel.userData = channel.addMessage({
+      encoding: c.json,
+      onmessage: (m) => {
+        this._onLinkMessage(link, channel, m)
+      }
+    })
+    channel.open()
+    link.channels.add(channel)
+  }
+
+  _onLinkChannelOpen(link, channel, conn) {
+    if (link.done || !channel || channel.closed) return
+    // the 30s timer covers the whole pre-hello phase: key exchange, then the hello
+    if (channel._helloTimer) clearTimeout(channel._helloTimer)
+    channel._helloTimer = setTimeout(() => {
+      if (channel && !channel.closed) {
+        try {
+          channel.close()
+        } catch (err) {
+          this.log('warn', 'link-channel-close-error', { message: err.message })
+        }
+      }
+    }, 30000)
+    if (!this._beginPake(conn, channel, link.code)) this._failChannel(channel)
+  }
+
+  // ---- code-channel key exchange (CPace, see pake.js) ----
+  // Every code channel, inviter and joiner side, first proves knowledge of the full
+  // code, bound to the encrypted connection (conn.handshakeHash). Channel states:
+  //   pake-sent -> pake-recv -> confirmed          (both sides)
+  //   joiner after confirmed: hello-sent -> waiting
+  //   any failure: failed (the channel is closed)
+  // Nothing but the exchange is accepted before `confirmed`.
+
+  // Sends our share. Fails closed (returns false) when the connection has no handshake hash.
+  _beginPake(conn, channel, code) {
+    try {
+      const sid = conn && conn.handshakeHash
+      if (!sid || !sid.byteLength) return false
+      const p = pake.start(code, sid, !!conn.isInitiator)
+      channel._cp = { state: 'pake-sent', p, fin: null }
+      channel.userData.send({ v: 2, t: 'pake', y: pake.encodeShare(p.share) })
+      return true
+    } catch (err) {
+      this.log('warn', 'pake-start-error', { message: err.message })
+      return false
+    }
+  }
+
+  // Feeds one message to the exchange: 'pending' | 'confirmed' | 'failed'.
+  _pakeStep(channel, m) {
+    const cp = channel._cp
+    if (!cp || !m || typeof m !== 'object' || m.v !== 2) return 'failed'
+    try {
+      if (cp.state === 'pake-sent' && m.t === 'pake') {
+        const share = pake.decodeShare(m.y)
+        if (!share) return 'failed'
+        cp.fin = cp.p.finish(share)
+        cp.p = null
+        cp.state = 'pake-recv'
+        channel.userData.send({ v: 2, t: 'confirm', tag: pake.encodeShare(cp.fin.tag) })
+        return 'pending'
+      }
+      if (cp.state === 'pake-recv' && m.t === 'confirm') {
+        const tag = pake.decodeShare(m.tag) // same wire format as a share: 32 bytes, lowercase hex
+        if (!tag || !cp.fin.verify(tag)) return 'failed'
+        cp.fin = null
+        cp.state = 'confirmed'
+        return 'confirmed'
+      }
+    } catch (err) {
+      this.log('warn', 'pake-step-error', { message: err.message })
+    }
+    return 'failed'
+  }
+
+  _isConfirmed(channel) {
+    const st = channel && channel._cp && channel._cp.state
+    return st === 'confirmed' || st === 'hello-sent' || st === 'waiting'
+  }
+
+  _failChannel(channel) {
+    if (channel._cp) channel._cp.state = 'failed'
+    else channel._cp = { state: 'failed' }
+    if (!channel.closed) {
+      try {
+        channel.close()
+      } catch (err) {
+        this.log('warn', 'code-channel-close-error', { message: err.message })
+      }
+    }
+  }
+
+  _isValidHello(m) {
+    return (
+      m &&
+      typeof m === 'object' &&
+      m.v === 2 &&
+      m.t === 'hello' &&
+      (m.deviceLabel === undefined || typeof m.deviceLabel === 'string') &&
+      (m.displayName === undefined || typeof m.displayName === 'string') &&
+      (m.account === undefined || typeof m.account === 'boolean') &&
+      (m.deviceKey === undefined || (typeof m.deviceKey === 'string' && /^[0-9a-f]{64}$/.test(m.deviceKey))) &&
+      (m.writer === undefined || (typeof m.writer === 'string' && /^[0-9a-f]{64}$/.test(m.writer)))
+    )
+  }
+
+  _recordLinkFailure(link, channel) {
+    this._failChannel(channel)
+    if (link.done || link.blockedPeers.has(channel._peerKey)) return
+    link.failedPakes++
+    const count = (link.peerFailures.get(channel._peerKey) || 0) + 1
+    link.peerFailures.set(channel._peerKey, count)
+    if (count >= CODE_LINK_MAX_PEER_FAILURES) {
+      link.blockedPeers.add(channel._peerKey)
+      if (channel._conn) channel._conn.destroy()
+    }
+    if (link.failedPakes >= this.linkMaxHellos) this._endLink(link.linkId, 'too-many-attempts')
+  }
+
+  _onLinkMessage(link, channel, m) {
+    const cp = channel._cp
+    if (!cp || cp.state === 'failed') return
+
+    if (cp.state !== 'confirmed') {
+      // a failed exchange (bad share, wrong tag, anything but the exchange) counts
+      // against the link's attempt budget and closes the channel
+      if (this._pakeStep(channel, m) !== 'failed') return
+      this._recordLinkFailure(link, channel)
+      return
+    }
+
+    if (!this._isValidHello(m)) {
+      this._recordLinkFailure(link, channel)
+      return
+    }
+    if (channel._helloReceived) return
+    channel._helloReceived = true
+
+    if (channel._helloTimer) {
+      clearTimeout(channel._helloTimer)
+      channel._helloTimer = null
+    }
+
+    if (link.done || link.approved) {
+      this._sendDenied(channel)
+      try {
+        channel.close()
+      } catch (err) {
+        this.log('warn', 'link-channel-close-error', { message: err.message })
+      }
+      return
+    }
+
+    if (!!link.account !== (m.account === true)) {
+      this._sendDenied(channel, 'wrong-type')
+      return
+    }
+
+    const labels = link.cleanHelloLabels({ displayName: m.displayName, deviceLabel: m.deviceLabel })
+    const requestId = newId()
+    link.pending.set(requestId, {
+      channel,
+      ...labels,
+      account: m.account === true,
+      deviceKey: m.deviceKey,
+      writer: m.writer
+    })
+
+    try {
+      channel.userData.send({ v: 2, t: 'wait' })
+    } catch (err) {
+      this.log('warn', 'link-wait-send-error', { message: err.message })
+    }
+
+    this.emit('event', 'link.request', {
+      linkId: link.linkId,
+      requestId,
+      spaceId: link.spaceId,
+      spaceName: link.spaceName,
+      role: link.role,
+      deviceLabel: labels.deviceLabel,
+      displayName: labels.displayName,
+      account: !!link.account
+    })
+  }
+
+  _sendDenied(channel, reason) {
+    if (!channel || channel.closed || !channel.userData || !this._isConfirmed(channel)) return
+    try {
+      channel.userData.send(reason ? { v: 2, t: 'deny', reason } : { v: 2, t: 'denied' })
+    } catch (err) {
+      this.log('warn', 'link-denied-send-error', { message: err.message })
+    }
+  }
+
+  // Account links: a certificate for the joiner's device key and writer. The
+  // account seed never leaves this device.
+  async _accountLinkPayload(space, link, pending) {
+    if (!pending.deviceKey || !pending.writer) {
+      throw new PeerNotesError('NOT_ACCOUNT_LINK', 'The new device did not send a device key')
+    }
+    const chain = this.account.issueLinkChain(pending.deviceKey, pending.writer)
+    const list = this.registry.loadInvites(space.localId)
+    const rec = list.find((i) => i.inviteId === link.inviteId)
+    if (!rec) throw new PeerNotesError('NOT_FOUND', 'Invite is no longer active')
+    rec.certified = { deviceKey: pending.deviceKey, writer: pending.writer }
+    this.registry.saveInvites(space.localId, list)
+    const topic = this.account.topicKey
+    return { person: this.personId, topicKey: topic ? hex(topic) : null, chain }
+  }
+
+  _sendInvite(channel, inviteText, spaceName, account) {
+    // never send an invite (or an account certificate) to a peer that did not prove the code
+    if (!channel || channel.closed || !channel.userData || !this._isConfirmed(channel)) return
+    try {
+      // the certificate travels only here: inside the encrypted pairing
+      // connection, after the user approved the request on this device
+      channel.userData.send({ v: 2, t: 'invite', invite: inviteText, spaceName, ...(account ? { account } : {}) })
+    } catch (err) {
+      this.log('warn', 'link-invite-send-error', { message: err.message })
+    }
+  }
+
+  async _revokeInviteRecord(link) {
+    try {
+      const space = this.spaces.get(link.spaceId)
+      if (!space) return
+      const list = this.registry.loadInvites(space.localId)
+      const rec = list.find((i) => i.inviteId === link.inviteId)
+      if (rec && !rec.revoked && !rec.usedBy) {
+        rec.revoked = true
+        this.registry.saveInvites(space.localId, list)
+      }
+    } catch (err) {
+      this.log('warn', 'link-revoke-error', { message: err.message })
+    }
+  }
+
+  _endLink(linkId, reason) {
+    const link = this.links.get(linkId)
+    if (!link || link.done) return
+    link.done = true
+    if (link.usedTimer) {
+      clearTimeout(link.usedTimer)
+      link.usedTimer = null
+    }
+    if (link.timer) {
+      clearTimeout(link.timer)
+      link.timer = null
+    }
+
+    for (const pending of link.pending.values()) {
+      this._sendDenied(pending.channel)
+    }
+    link.pending.clear()
+
+    for (const channel of link.channels) {
+      if (!channel.closed) {
+        try {
+          channel.close()
+        } catch (err) {
+          this.log('warn', 'link-channel-close-error', { message: err.message })
+        }
+      }
+    }
+    link.channels.clear()
+
+    for (const mux of link.muxes) {
+      try {
+        mux.unpair({ protocol: CODE_PROTOCOL, id: link.topic })
+      } catch (err) {
+        this.log('warn', 'link-unpair-error', { message: err.message })
+      }
+    }
+    link.muxes.clear()
+
+    if (link.discovery) {
+      try {
+        link.discovery.destroy()
+      } catch (err) {
+        this.log('warn', 'link-discovery-destroy-error', { message: err.message })
+      }
+    }
+
+    if (reason !== 'used') {
+      this._revokeInviteRecord(link)
+    }
+
+    this.emit('event', 'link.ended', { linkId, reason })
+  }
+
+  // Public/RPC entry: never creates account invites (any `account` field is ignored).
+  async linkCreate({ spaceId, role } = {}) {
+    return this._linkCreate({ spaceId, role, account: false })
+  }
+
+  async _linkCreate({ spaceId, role, account = false }) {
+    const space = this._getSpace(spaceId)
+    if (!account) await this._assertShareable(space)
+    const r = role || 'editor'
+    if (r !== 'admin' && r !== 'editor' && r !== 'viewer') throw new PeerNotesError('INVALID_INPUT', 'role is invalid')
+    const myRole = await space.myRole()
+    if (myRole !== 'admin') throw new PeerNotesError('NOT_ADMIN', 'Not an admin')
+    if (!space.writable) throw new PeerNotesError('NOT_WRITABLE', 'Not writable')
+
+    this._maybeAddPairingMember(space)
+
+    const meta = await reader.getMeta(space.view)
+    const spaceName = meta ? meta.name : ''
+
+    const { inviteId, inviteBytes } = this._createInviteRecord(space, r, this.linkTtlMs, { account })
+
+    // one device never serves two live links on the same topic bucket, so a
+    // connection carries at most one code channel per id
+    const liveBuckets = new Set()
+    for (const l of this.links.values()) {
+      if (!l.done) liveBuckets.add(link.codeBucket(l.code))
+    }
+    let code
+    for (let tries = 0; ; tries++) {
+      if (tries >= 10000) throw new PeerNotesError('BUSY', 'Too many active links')
+      code = link.newCode()
+      if (!liveBuckets.has(link.codeBucket(code))) break
+    }
+
+    const topic = link.codeTopic(code)
+    const discovery = this.swarm.join(topic, { server: true, client: false })
+    const linkId = newId()
+    const linkObj = {
+      linkId,
+      spaceId: space.id,
+      localId: space.localId,
+      role: r,
+      code,
+      topic,
+      inviteText: INVITE_PREFIX + z32.encode(inviteBytes),
+      inviteId,
+      expires: Date.now() + this.linkTtlMs,
+      approved: false,
+      usedTimer: null,
+      peerFailures: new Map(),
+      blockedPeers: new Set(),
+      failedPakes: 0,
+      pending: new Map(),
+      channels: new Set(),
+      muxes: new Set(),
+      discovery,
+      done: false,
+      timer: null,
+      cleanHelloLabels: link.cleanHelloLabels,
+      spaceName,
+      account
+    }
+
+    linkObj.timer = setTimeout(() => {
+      this._endLink(linkId, linkObj.approved ? 'used' : 'expired')
+    }, this.linkTtlMs)
+
+    this.links.set(linkId, linkObj)
+
+    for (const conn of this.conns) {
+      this._attachLinkChannel(conn, linkObj)
+    }
+
+    let flushTimer = null
+    try {
+      const timeout = new Promise((resolve) => {
+        flushTimer = setTimeout(() => {
+          this.log('warn', 'link-discovery-flush-timeout', {})
+          resolve()
+        }, LINK_FLUSH_TIMEOUT_MS)
+      })
+      await Promise.race([discovery.flushed(), timeout])
+    } catch (err) {
+      this.log('warn', 'link-discovery-flush-error', { message: err.message })
+    } finally {
+      if (flushTimer) clearTimeout(flushTimer)
+    }
+
+    return {
+      linkId,
+      code: link.formatCode(code),
+      expires: linkObj.expires,
+      role: r
+    }
+  }
+
+  async linkRespond({ linkId, requestId, allow }) {
+    const link = this.links.get(linkId)
+    if (!link || link.done) throw new PeerNotesError('NOT_FOUND', 'Link not found')
+    const pending = link.pending.get(requestId)
+    if (!pending) throw new PeerNotesError('NOT_FOUND', 'Request not found')
+
+    let accountPayload = null
+    if (allow) {
+      if (link.approved) throw new PeerNotesError('NOT_FOUND', 'Link already approved')
+      const space = this._getSpace(link.spaceId)
+      const rec = this.registry.loadInvites(space.localId).find((i) => i.inviteId === link.inviteId)
+      if (!rec || rec.revoked || rec.expires < Date.now()) {
+        this._endLink(linkId, 'revoked')
+        throw new PeerNotesError('NOT_FOUND', 'Invite is no longer active')
+      }
+      if ((await space.myRole()) !== 'admin') throw new PeerNotesError('NOT_ADMIN', 'Not an admin')
+      // Re-check after the role read, then reserve before account preparation yields.
+      if (link.done || link.approved) throw new PeerNotesError('NOT_FOUND', 'Link already ended or approved')
+      link.approved = true
+      try {
+        if (link.account) {
+          await this.account.ensureAnnounced()
+          await this.account.ensureKeysPublished()
+          accountPayload = await this._accountLinkPayload(space, link, pending)
+        }
+        if (!(await this._membership(space)).active || (await space.myRole()) !== 'admin')
+          throw new PeerNotesError('NOT_ADMIN', 'Not an admin')
+        const current = this.registry.loadInvites(space.localId).find((i) => i.inviteId === link.inviteId)
+        if (
+          link.done ||
+          !current ||
+          current.revoked ||
+          current.expires < Date.now() ||
+          link.pending.get(requestId) !== pending
+        )
+          throw new PeerNotesError('NOT_FOUND', 'Link ended')
+        this._sendInvite(pending.channel, link.inviteText, link.spaceName, accountPayload)
+      } catch (err) {
+        if (!link.done) link.approved = false
+        throw err
+      }
+      for (const [rid, p] of link.pending) {
+        if (rid !== requestId) this._sendDenied(p.channel)
+      }
+      link.pending.clear()
+      link.usedTimer = setTimeout(() => {
+        this._endLink(linkId, 'used')
+      }, 2000)
+    } else {
+      this._sendDenied(pending.channel)
+      link.pending.delete(requestId)
+    }
+
+    return {}
+  }
+
+  async linkCancel({ linkId }) {
+    const link = this.links.get(linkId)
+    if (!link || link.done) return {}
+    this._endLink(linkId, 'cancelled')
+    return {}
+  }
+
+  _attachJoinerChannel(conn, state) {
+    if (state.done) return
+    const mux = Protomux.from(conn)
+    const topic = link.codeTopic(state.code)
+    const channel = mux.createChannel({
+      protocol: CODE_PROTOCOL,
+      id: topic,
+      onopen: () => {
+        this._onJoinerChannelOpen(state, channel, mux.stream)
+      },
+      onclose: () => {
+        if (state.channels) state.channels.delete(channel)
+      }
+    })
+    if (channel === null) return
+    channel.userData = channel.addMessage({
+      encoding: c.json,
+      onmessage: (m) => {
+        this._onJoinerMessage(state, channel, m)
+      }
+    })
+    channel.open()
+    state.channels.add(channel)
+  }
+
+  _onJoinerChannelOpen(state, channel, conn) {
+    if (state.done || !channel || channel.closed) return
+    if (!this._beginPake(conn, channel, state.code)) this._failChannel(channel)
+  }
+
+  _sendJoinerHello(state, channel) {
+    const hello = link.cleanHelloLabels({
+      displayName: state.displayName,
+      deviceLabel: state.deviceLabel
+    })
+    try {
+      const pre = state.accountJoin
+      channel.userData.send({
+        v: 2,
+        t: 'hello',
+        ...hello,
+        ...(state.account ? { account: true } : {}),
+        ...(pre ? { deviceKey: pre.deviceKey, writer: pre.writer } : {})
+      })
+      channel._cp.state = 'hello-sent'
+    } catch (err) {
+      this.log('warn', 'joiner-hello-send-error', { message: err.message })
+    }
+  }
+
+  _onJoinerMessage(state, channel, m) {
+    if (state.done) return
+    const cp = channel._cp
+    if (!cp || cp.state === 'failed') return
+
+    if (cp.state === 'pake-sent' || cp.state === 'pake-recv') {
+      // a failed exchange is most likely another user's link in the same bucket: drop it silently
+      const r = this._pakeStep(channel, m)
+      if (r === 'failed') this._failChannel(channel)
+      else if (r === 'confirmed') {
+        state.stopRefresh()
+        this._sendJoinerHello(state, channel)
+      }
+      return
+    }
+
+    if (!m || typeof m !== 'object' || m.v !== 2) return
+
+    if (m.t === 'wait') {
+      if (cp.state !== 'hello-sent') return // only after our hello on this channel
+      cp.state = 'waiting'
+      if (state.waiting) return
+      state.waiting = true
+      if (state.findTimer) {
+        clearTimeout(state.findTimer)
+        state.findTimer = null
+      }
+      if (state.approvalTimer) clearTimeout(state.approvalTimer)
+      state.approvalTimer = setTimeout(() => {
+        state.cleanup()
+        state.reject(new PeerNotesError('JOIN_TIMEOUT', 'Approval timeout'))
+      }, this.codeApprovalTimeoutMs)
+      this._emitJoinProgress('waiting-approval', 'Waiting for approval on the other device…')
+      return
+    }
+
+    if (m.t === 'invite' && typeof m.invite === 'string') {
+      if (cp.state !== 'waiting') return // only after `wait` on this same confirmed channel
+      state.cleanup()
+      const joined = state.account ? this._joinAccount(m, state.accountJoin) : this._joinSpace({ invite: m.invite })
+      joined.then(state.resolve, state.reject)
+      return
+    }
+
+    if (m.t === 'denied' || (m.t === 'deny' && m.reason === 'wrong-type')) {
+      if (cp.state !== 'hello-sent' && cp.state !== 'waiting') return
+      state.cleanup()
+      state.reject(
+        m.reason === 'wrong-type'
+          ? new PeerNotesError('WRONG_CODE_TYPE', 'This code is for the other join flow')
+          : new PeerNotesError('JOIN_DENIED', 'Join request denied')
+      )
+    }
+  }
+
+  joinWithCode({ code, account = false, deviceName }) {
+    const key =
+      'code:' +
+      (account ? 'account:' : '') +
+      String(code || '')
+        .replace(/\s+/g, '')
+        .toLowerCase()
+    return this._singleFlightJoin(key, () => this._joinWithCode({ code, account, deviceName }))
+  }
+
+  async _joinWithCode({ code, account = false, deviceName }) {
+    if (this._join) throw new PeerNotesError('BUSY', 'Another join in progress')
+
+    const normalized = link.normalizeCode(code)
+    if (!normalized) throw new PeerNotesError('INVALID_CODE', 'Invalid code')
+
+    if (account) {
+      await this.account.assertFresh()
+      if (deviceName !== undefined) {
+        const name = cleanLabel(deviceName)
+        this.account.data.deviceName = name
+        // Pending until announced on the new Personal space; an announce already
+        // running for the old space sees the change and stops.
+        if (name) this.account.data.deviceNameLocal = { name, at: Date.now() }
+        this.account.save()
+      }
+    }
+    const deviceLabel = this._defaultDeviceLabel()
+
+    // Account links name this device's future Personal writer and its device key in
+    // the hello, so the approving device can certify them (add-device-keys).
+    let accountJoin = null
+    if (account) {
+      const localId = newId()
+      const lc = require('autobase').getLocalCore(this.store.namespace('sp-' + localId))
+      await lc.ready()
+      const writer = hex(lc.key)
+      await lc.close()
+      const kp = this.account.newDeviceKeyPair()
+      accountJoin = { localId, writer, deviceKey: hex(kp.publicKey) }
+    }
+
+    return new Promise((resolve, reject) => {
+      const state = {
+        type: 'code',
+        account: !!account,
+        accountJoin,
+        code: normalized,
+        deviceLabel,
+        displayName: '',
+        waiting: false,
+        done: false,
+        channels: new Set(),
+        discovery: null,
+        refreshTimer: null,
+        refreshing: false,
+        findTimer: null,
+        approvalTimer: null
+      }
+
+      this._join = state
+      this._emitJoinProgress('finding-code', 'Looking for the device showing this code…')
+
+      const stopRefresh = () => {
+        if (state.refreshTimer) {
+          clearInterval(state.refreshTimer)
+          state.refreshTimer = null
+        }
+      }
+      state.stopRefresh = stopRefresh
+
+      const cleanup = () => {
+        if (state.done) return
+        state.done = true
+        stopRefresh()
+        if (state.findTimer) {
+          clearTimeout(state.findTimer)
+          state.findTimer = null
+        }
+        if (state.approvalTimer) {
+          clearTimeout(state.approvalTimer)
+          state.approvalTimer = null
+        }
+        if (state.discovery) {
+          try {
+            state.discovery.destroy()
+          } catch (err) {
+            this.log('warn', 'code-discovery-destroy-error', { message: err.message })
+          }
+          state.discovery = null
+        }
+        for (const channel of state.channels) {
+          if (!channel.closed) {
+            try {
+              channel.close()
+            } catch (err) {
+              this.log('warn', 'code-channel-close-error', { message: err.message })
+            }
+          }
+        }
+        state.channels.clear()
+        if (this._join === state) this._join = null
+      }
+      state.cleanup = cleanup
+
+      const onError = (err) => {
+        cleanup()
+        reject(err)
+      }
+
+      state.findTimer = setTimeout(() => {
+        onError(new PeerNotesError('CODE_NOT_FOUND', 'Could not find a device showing that code'))
+      }, this.codeFindTimeoutMs)
+
+      try {
+        state.discovery = this.swarm.join(link.codeTopic(normalized), { client: true, server: false })
+        state.refreshTimer = setInterval(async () => {
+          if (state.refreshing) return
+          state.refreshing = true
+          try {
+            await state.discovery.refresh({ client: true, server: false })
+          } catch (err) {
+            this.log('warn', 'code-discovery-refresh-error', { message: err.message })
+          } finally {
+            state.refreshing = false
+          }
+        }, this.codeFindRefreshMs)
+      } catch (err) {
+        onError(new PeerNotesError('CODE_NOT_FOUND', err.message))
+        return
+      }
+
+      for (const conn of this.conns) {
+        this._attachJoinerChannel(conn, state)
+      }
+
+      state.cancel = (reason) => {
+        cleanup()
+        reject(new PeerNotesError(reason, 'Join cancelled'))
+      }
+
+      state.resolve = (value) => {
+        cleanup()
+        resolve(value)
+      }
+
+      state.reject = (err) => {
+        cleanup()
+        reject(err)
+      }
+    })
+  }
+
+  // Account link, joiner side: keep only the public identity, a certificate
+  // chain for this device key and writer, and the account topic; join the
+  // Personal space with a device-key proof, then drop the empty Personal space
+  // this device created for itself.
+  async _joinAccount(m, pre) {
+    const a = m.account
+    if (
+      !pre ||
+      !a ||
+      !Array.isArray(a.chain) ||
+      typeof a.person !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(a.person) ||
+      typeof a.topicKey !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(a.topicKey)
+    ) {
+      throw new PeerNotesError('NOT_ACCOUNT_LINK', 'That code is not for linking a device to your account')
+    }
+    const leaf = A.verifyChain(a.chain, a.person, null)
+    if (!leaf || leaf.device !== pre.deviceKey || leaf.writer !== pre.writer) {
+      throw new PeerNotesError('NOT_ACCOUNT_LINK', 'The other device sent an invalid device certificate')
+    }
+    await this.account.assertFresh()
+    const old = this.identity
+    const oldSpaces = [...this.spaces.values()]
+    const oldIds = new Set(oldSpaces.map((sp) => sp.id))
+    const oldEntries = new Set(this.registry.entries().map((e) => e.localId))
+    for (const sp of oldSpaces) sp._isPersonal = false
+    const deviceKeyPair = this.account.deviceKeyPair()
+    let result
+    try {
+      await this.account.adoptCertified({ person: a.person, topicKey: a.topicKey, chain: a.chain })
+      result = await this._joinSpace({ invite: m.invite, accountProof: { deviceKeyPair }, localId: pre.localId })
+    } catch (err) {
+      for (const sp of [...this.spaces.values()]) {
+        if (!oldIds.has(sp.id)) await this.account.dropSpace(sp)
+      }
+      for (const entry of this.registry.entries()) {
+        if (oldEntries.has(entry.localId)) continue
+        this.registry.removeNotebook(entry.localId)
+        this.registry.removeSecret(entry.localId)
+      }
+      for (const sp of oldSpaces) sp._isPersonal = true
+      const oldSeed = A.seedOf(old)
+      try {
+        await this.account.adoptSeed(oldSeed)
+      } finally {
+        oldSeed.fill(0)
+      }
+      throw err
+    }
+    if (old && old.secretKey) old.secretKey.fill(0)
+    for (const sp of oldSpaces) await this.account.dropSpace(sp)
+    const joined = this.spaces.get(result.spaceId)
+    if (joined) joined._isPersonal = true
+    this.account._join()
+    try {
+      await this.account.ensureAnnounced()
+    } catch (err) {
+      this.log('warn', 'announce-error', { message: err.message })
+    }
+    this.account.data.phraseShown = false
+    this.account.save()
+    this.account.changed('linked')
+    return result
+  }
+
+  _emitJoinProgress(stage, message) {
+    this.emit('event', 'join.progress', { stage, message })
+  }
+
+  // opts.folder: create a "Notes" folder; opts.welcome: also add the welcome note.
+  // Both default to false (callers opt in; joined spaces and migration never seed).
+  async createPersonalSpace(name, opts = {}) {
+    const localId = this.registry.createLocalId()
+    const ns = this.store.namespace('sp-' + localId)
+    const blobsNs = this.store.namespace('sp-' + localId + '-blobs')
+    const space = new Space({
+      store: ns,
+      blobsStore: blobsNs,
+      key: null,
+      encryptionKey: null,
+      localId,
+      log: this.log,
+      now: this.now,
+      wakeup: this.wakeup
+    })
+    await space.open()
+
+    const entry = { localId, key: space.id, name, addedAt: Date.now() }
+    await space.write('space.init', {
+      name,
+      kind: 'personal',
+      person: this.personId,
+      deviceLabel: this._defaultDeviceLabel(),
+      ...this._deviceMeta()
+    })
+    space._isPersonal = true
+    // The person secret key is never copied into the Personal view; it lives only in
+    // secrets/identity.json and is recoverable from the recovery phrase (docs/developers/accounts.md).
+
+    if (opts.folder || opts.welcome) {
+      const folderId = newId()
+      await space.write('folder.create', { folderId, parentId: null, name: 'Notes', order: 'a0' })
+      if (opts.welcome) {
+        const noteId = newId()
+        const doc = new Y.Doc()
+        doc.getText('md').insert(0, WELCOME_NOTE_TEXT)
+        const update = b4a.toString(Y.encodeStateAsUpdate(doc), 'base64')
+        await space.write('note.create', { noteId, folderId, name: WELCOME_NOTE_NAME, order: 'a0' })
+        await space.write('note.update', { noteId, update })
+      }
+    }
+
+    this.registry.saveSecret(localId, { encryptionKey: space.encryptionKeyHex })
+    this.registry.addEntry(entry)
+    space._registryEntry = entry
+    this._joinDiscovery(space)
+    this._registerSpace(space)
+    return space
+  }
+
+  // seed (default true): when this call CREATES the Personal space, add a "Notes"
+  // folder and a welcome note. Pass { seed: false } for an empty space.
+  async ensurePersonalSpace({ seed = true } = {}) {
+    // a restore from phrase is pending: the Personal space arrives from another device
+    if (this.account.data.restore && !this.account.personal()) return null
+    for (const space of this.spaces.values()) {
+      const meta = await reader.getMeta(space.view)
+      if (meta && meta.kind === 'personal') return space
+    }
+    return this.createPersonalSpace('Personal', { welcome: seed })
+  }
+
+  // Sharing: a shared folder is its own space with members.
+  async createSharedSpace(name) {
+    const localId = this.registry.createLocalId()
+    const ns = this.store.namespace('sp-' + localId)
+    const blobsNs = this.store.namespace('sp-' + localId + '-blobs')
+    const space = new Space({
+      store: ns,
+      blobsStore: blobsNs,
+      key: null,
+      encryptionKey: null,
+      localId,
+      log: this.log,
+      now: this.now,
+      wakeup: this.wakeup
+    })
+    await space.open()
+
+    const entry = { localId, key: space.id, name, addedAt: Date.now() }
+    await space.write('space.init', {
+      name,
+      kind: 'shared',
+      person: this.personId,
+      deviceLabel: this._defaultDeviceLabel(),
+      ...this._deviceMeta()
+    })
+    space._isPersonal = false
+    if (this.account.data.displayName) {
+      try {
+        await space.write('member.update', {
+          person: this.personId,
+          role: 'admin',
+          displayName: this.account.data.displayName
+        })
+      } catch {}
+    }
+
+    this.registry.saveSecret(localId, { encryptionKey: space.encryptionKeyHex })
+    this.registry.addEntry(entry)
+    space._registryEntry = entry
+    this._joinDiscovery(space)
+    this._registerSpace(space)
+    return space
+  }
+
+  async membersList({ spaceId }) {
+    const space = this._getSpace(spaceId)
+    const persons = await reader.listPersons(space.view)
+    const meta = await reader.getMeta(space.view)
+    const devices = (await reader.listDevices(space.view)).map((d) => ({
+      ...d,
+      thisDevice: d.writer === space.myWriter
+    }))
+    for (const p of persons) {
+      p.isMe = p.personId === this.personId
+      if (meta && p.personId === meta.person) p.owner = true
+      if (!p.displayName && p.isMe) p.displayName = this.account.data.displayName || ''
+    }
+    return { persons, devices }
+  }
+
+  async memberAdd({ spaceId, person, role, displayName }) {
+    const space = this._getSpace(spaceId)
+    await space.write('member.add', { person, role, displayName: displayName || '' })
+    return {}
+  }
+
+  async memberUpdate({ spaceId, person, role, displayName }) {
+    const space = this._getSpace(spaceId)
+    await space.write('member.update', {
+      person,
+      ...(role === undefined ? {} : { role }),
+      displayName: displayName || ''
+    })
+    return {}
+  }
+
+  async memberRemove({ spaceId, person }) {
+    const space = this._getSpace(spaceId)
+    const writers = new Set(
+      (await reader.listDevices(space.view)).filter((d) => d.person === person).map((d) => d.writer)
+    )
+    await space.write('member.remove', { person })
+    if (person !== this.personId) {
+      for (const device of await reader.listDevices(space.view)) {
+        if (device.person === person) writers.add(device.writer)
+      }
+    }
+    const list = this.registry.loadInvites(space.localId)
+    const revoked = new Set()
+    for (const rec of list) {
+      if (!writers.has(rec.usedBy) && rec.pendingPerson !== person) continue
+      rec.revoked = true
+      revoked.add(rec.inviteId)
+    }
+    if (revoked.size > 0) this.registry.saveInvites(space.localId, list)
+    for (const link of this.links.values()) {
+      if (link.spaceId === spaceId && revoked.has(link.inviteId)) this._endLink(link.linkId, 'revoked')
+    }
+    return {}
+  }
+
+  // ---- leaving and deleting spaces ----
+  //
+  // Leave: write member.remove for this person. Delete (admin): write it for every
+  // other active member. Either way the space disappears from the UI at once, but its
+  // data stays on disk and keeps replicating until another person's device has our
+  // events (or there is nobody to tell); only then are its cores purged.
+
+  async spaceLeave({ spaceId }) {
+    const space = this._getSpace(spaceId)
+    const meta = await reader.getMeta(space.view)
+    if (meta && meta.kind === 'personal') throw new PeerNotesError('INVALID_INPUT', 'Cannot leave your personal space')
+    const me = await this._membership(space)
+    const others = me.active ? await this._otherActivePersons(space) : []
+    // the apply rule records a last-admin rejection silently instead of throwing, so check here
+    if (me.role === 'admin' && others.length > 0 && !others.some((p) => p.role === 'admin')) {
+      throw new PeerNotesError('LAST_ADMIN', 'You are the last admin — promote someone or delete the space')
+    }
+    // nobody left to notify (solo, or already removed): just drop the local copy
+    return this._retire(space, 'leave', others.length > 0 ? [this.personId] : [])
+  }
+
+  async spaceDelete({ spaceId }) {
+    const space = this._getSpace(spaceId)
+    const meta = await reader.getMeta(space.view)
+    if (meta && meta.kind === 'personal') {
+      // Only the account's own Personal space is refused. Other personal spaces are
+      // never published through the account keys, so they exist on this device only.
+      if (space === this.account.personal())
+        throw new PeerNotesError('INVALID_INPUT', "Cannot delete your account's personal space")
+      return this._hold(space, { kind: 'delete', since: Date.now(), tell: false })
+    }
+    if (!meta || meta.person !== this.personId)
+      throw new PeerNotesError('OWNER_ONLY', 'Only the space owner can delete this space. You can leave it instead.')
+    const me = await this._membership(space)
+    // someone already removed from the space can only drop their own copy
+    const others = me.active ? await this._otherActivePersons(space) : []
+    return this._retire(
+      space,
+      'delete',
+      others.map((p) => p.personId)
+    )
+  }
+
+  // Called by the account when another of its devices left this space.
+  async removeSpaceLocally(space) {
+    if (space._retiring || space.closing || this.isRemoving(space.id)) return
+    space._retiring = true
+    await this._hold(space, { kind: 'leave', since: Date.now(), tell: false })
+  }
+
+  _checkRemovedSpace(space) {
+    if (space._removalCheck || space._retiring || space.closing || this._closed) return
+    space._removalCheck = true
+    // Track only the view read: closing the space must not wait on its own removal.
+    space
+      .track(reader.getPerson(space.view, this.personId))
+      .then(async (person) => {
+        const removed = person && person.status === 'removed'
+        if (!removed || space._retiring || space.closing || this._closed) return
+        const spaceId = space.id
+        await this.account.forgetSpace(spaceId)
+        await this.removeSpaceLocally(space)
+      })
+      .catch((err) => {
+        this.log('warn', 'removed-space-error', { message: err.message })
+      })
+      .finally(() => {
+        space._removalCheck = false
+      })
+  }
+
+  isRemoving(spaceId) {
+    return this._removing.has(spaceId)
+  }
+
+  async _membership(space) {
+    const device = await space._myDevice()
+    const person = device ? await reader.getPerson(space.view, device.person) : null
+    const active = !!(space.writable && device && device.status === 'active' && person && person.status === 'active')
+    return { active, role: person ? person.role : null }
+  }
+
+  // True when this device's person or device record in the space is 'removed'.
+  async _isRemovedMember(space) {
+    try {
+      const device = await space._myDevice()
+      if (!device) return false
+      if (device.status === 'removed') return true
+      const person = await reader.getPerson(space.view, device.person)
+      return !!person && person.status === 'removed'
+    } catch {
+      return false
+    }
+  }
+
+  async _otherActivePersons(space) {
+    return (await reader.listPersons(space.view)).filter((p) => p.personId !== this.personId && p.status === 'active')
+  }
+
+  // Writes the removals, proves they applied, then hides the space. Nothing is
+  // hidden or purged if a removal did not apply, so the call can simply be repeated.
+  async _retire(space, kind, personIds) {
+    space._retiring = true
+    try {
+      if (space.pendingNotes) {
+        for (const noteId of space.pendingNotes.keys()) await this.commitNote(space, noteId)
+      }
+      for (const person of personIds) await space.write('member.remove', { person })
+      if (personIds.length > 0) {
+        await space.base.update()
+        for (const person of personIds) {
+          const record = await reader.getPerson(space.view, person)
+          if (!record || record.status !== 'removed') {
+            throw new PeerNotesError('INTERNAL', 'Could not remove every member, so the space was kept. Try again.')
+          }
+        }
+      }
+      await this.account.forgetSpace(space.id)
+      return await this._hold(space, { kind, since: Date.now(), tell: personIds.length > 0 })
+    } catch (err) {
+      space._retiring = false
+      throw err
+    }
+  }
+
+  // Hides the space and finishes the removal now, or leaves it to the background loop.
+  async _hold(space, pending) {
+    this.registry.setPendingRemoval(space.localId, pending)
+    this.spaces.delete(space.id)
+    this._removing.set(space.id, space)
+    this._dropSpaceRefs(space)
+    await this._stopLive(space)
+    if (this.opened) this.emit('event', 'spaces.changed', {})
+    await this._tryFinishRemoval(space)
+    if (this._removing.has(space.id)) {
+      this._startRemovalTimer()
+      return { pending: true }
+    }
+    return { pending: false }
+  }
+
+  _dropSpaceRefs(space) {
+    this._stopPresence(space)
+    if (this.scheduler) this.scheduler.forgetSpace(space.id)
+    const timer = this._changeTimers && this._changeTimers.get(space.id)
+    if (timer) {
+      clearTimeout(timer)
+      this._changeTimers.delete(space.id)
+    }
+    for (const map of [this._lastSnap, this._excerptJobs]) {
+      for (const key of [...map.keys()]) if (key.startsWith(space.id)) map.delete(key)
+    }
+    this._invalidateBacklinks(space)
+  }
+
+  _startRemovalTimer() {
+    if (this._removalTimer || this._closed) return
+    this._removalTimer = setInterval(() => {
+      this._removalTick().catch(() => {})
+    }, this.removalPollMs)
+    if (this._removalTimer.unref) this._removalTimer.unref()
+  }
+
+  async _removalTick() {
+    if (this._removalBusy || this._closed || !this.opened || this.suspended) return
+    this._removalBusy = true
+    try {
+      for (const space of [...this._removing.values()]) await this._tryFinishRemoval(space)
+      if (this._removing.size === 0 && this._removalTimer) {
+        clearInterval(this._removalTimer)
+        this._removalTimer = null
+      }
+    } finally {
+      this._removalBusy = false
+    }
+  }
+
+  async _tryFinishRemoval(space) {
+    if (space._finishingRemoval) return space._finishingRemoval
+    const run = (async () => {
+      try {
+        // _purgeKeys is captured before close yields. Another removal tick must
+        // not purge those cores until that close has actually completed.
+        if (space._purgeKeys || !space._registryEntry.pendingRemoval.tell || (await this._removalDelivered(space))) {
+          await this._finishRemoval(space)
+        }
+      } catch (err) {
+        this.log('warn', 'space-removal-error', { localId: space.localId.slice(0, 8), message: err.message })
+      }
+    })()
+    space._finishingRemoval = run
+    try {
+      await run
+    } finally {
+      space._finishingRemoval = null
+    }
+  }
+
+  // True once a device of another person holds all of our local writer's events.
+  async _removalDelivered(space) {
+    return this._deliveredTo(space, await this._otherPeopleNets(space))
+  }
+
+  // True once a peer whose swarm key is in `nets` (null = any peer) holds all of
+  // our local writer's events, including peers that already disconnected.
+  _deliveredTo(space, nets) {
+    if (!space.base || space.closing) return false
+    const local = space.base.local
+    if (
+      local.peers.some(
+        (peer) => peer.remoteLength >= local.length && (nets === null || nets.has(hex(peer.stream.remotePublicKey)))
+      )
+    )
+      return true
+    for (const [net, length] of space._deliveredLengths || []) {
+      if (length >= local.length && (nets === null || nets.has(net))) return true
+    }
+    return false
+  }
+
+  // Closes the engine and deletes everything under storageDir (account.logout).
+  // The instance cannot be used afterwards; the host starts a new one.
+  async eraseLocal() {
+    const fs = require('#fs')
+    const dir = this.storageDir
+    try {
+      await this._teardown()
+    } catch (err) {
+      this.log('warn', 'erase-close-error', { message: err.message })
+    }
+    this._erased = true
+    // Windows releases file handles shortly after close: retry before giving up.
+    let lastError = null
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {
+        const entries = await fs.promises.readdir(dir).catch((err) => {
+          if (err.code === 'ENOENT') return []
+          throw err
+        })
+        for (const name of entries) await fs.promises.rm(path.join(dir, name), { recursive: true, force: true })
+        lastError = null
+        break
+      } catch (err) {
+        lastError = err
+        await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)))
+      }
+    }
+    if (lastError)
+      throw new PeerNotesError(
+        'INTERNAL',
+        "Could not erase this device's data. Close other PeerNotes windows and try again."
+      )
+    this.emit('event', 'account.erased', {})
+    return { erased: true }
+  }
+
+  // Swarm keys of the other members' devices; null when none is known (any peer then counts).
+  async _otherPeopleNets(space) {
+    const nets = new Set()
+    for (const d of await reader.listDevices(space.view)) {
+      if (d.person !== this.personId && d.net) nets.add(d.net)
+    }
+    return nets.size > 0 ? nets : null
+  }
+
+  async _finishRemoval(space) {
+    const entry = space._registryEntry
+    if (!space._purgeKeys) {
+      space._purgeKeys = space.coreDiscoveryKeys()
+      await this._closeSpace(space)
+    }
+    // corestore keeps every core of every space in one database, so cores are purged by key
+    await this.store.purge(
+      space._purgeKeys.map((discoveryKey) => ({ discoveryKey })),
+      { force: true }
+    )
+    this.registry.removeNotebook(entry.localId)
+    this.registry.removeSecret(entry.localId)
+    this.registry.removeInvites(entry.localId)
+    this._removing.delete(entry.key) // space.id is empty once the space is closed
+  }
+
+  async _closeSpace(space) {
+    try {
+      await space.close()
+    } catch (err) {
+      this.log('warn', 'space-close-error', { message: err.message })
+    }
+    if (space.member) {
+      try {
+        await space.member.close()
+      } catch {}
+    }
+    if (space.discovery) {
+      try {
+        await space.discovery.destroy()
+      } catch {}
+      space.discovery = null
+    }
+    for (const store of [space.store, space.blobsStore]) {
+      if (store) {
+        try {
+          await store.close()
+        } catch (err) {
+          this.log('warn', 'space-store-close-error', { message: err.message })
+        }
+      }
+    }
+  }
+
+  async deviceAdd({ spaceId, person, writer, label }) {
+    const space = this._getSpace(spaceId)
+    await space.write('device.add', { person, target: writer, label: label || '' })
+    return {}
+  }
+
+  async listSpaces() {
+    const list = []
+    for (const space of this.spaces.values()) {
+      const meta = await reader.getMeta(space.view)
+      list.push({
+        spaceId: space.id,
+        name: meta ? meta.name : space._registryEntry ? space._registryEntry.name : '',
+        kind: meta ? meta.kind : null,
+        person: meta ? meta.person : null,
+        writable: space.writable,
+        role: await space.myRole()
+      })
+    }
+    list.sort((a, b) => ((a.name || '').toLowerCase() < (b.name || '').toLowerCase() ? -1 : 1))
+    return list
+  }
+
+  async syncStatus() {
+    const list = []
+    const online = this.swarm && this.swarm.dht && typeof this.swarm.dht.online === 'boolean'
+    for (const space of this.spaces.values()) {
+      let name = ''
+      try {
+        const meta = await reader.getMeta(space.view)
+        name = meta ? meta.name : space._registryEntry ? space._registryEntry.name : ''
+      } catch {}
+      let activeOthers = 0
+      try {
+        const devices = await reader.listDevices(space.view)
+        activeOthers = devices.filter((d) => d.status === 'active' && d.writer !== space.myWriter).length
+      } catch {}
+      let state = 'solo'
+      if (space.interrupted) state = 'update-required'
+      else if (space.error) state = 'error'
+      else if (this.suspended) state = 'paused'
+      else if (activeOthers === 0) state = 'solo'
+      else if (online && this.swarm.dht.online === false) state = 'offline'
+      else state = 'syncing'
+      const seeder = this._seeders.get(space.id)
+      const entry = { spaceId: space.id, name, state, activeOthers }
+      if (seeder) entry.attachments = { have: seeder.have.size, total: seeder.total }
+      list.push(entry)
+    }
+    return list
+  }
+
+  async foldersList({ spaceId }) {
+    const space = this._getSpace(spaceId)
+    return reader.effectiveFolders(space.view)
+  }
+
+  async folderCreate({ spaceId, folderId, parentId, name, order }) {
+    const space = this._getSpace(spaceId)
+    const id = folderId || newId()
+    const siblings = (await reader.effectiveFolders(space.view)).filter((f) => f.parentId === (parentId || null))
+    if (siblings.some((f) => f.folderId !== id && f.name.toLowerCase() === name.toLowerCase())) {
+      throw new PeerNotesError('NAME_TAKEN', 'A folder with this name already exists here.')
+    }
+    const last = siblings[siblings.length - 1]
+    const ev = await space.write('folder.create', {
+      folderId: id,
+      parentId: parentId || null,
+      name,
+      order: order || orderBetween(last ? last.order : null, null)
+    })
+    const invalid = await space.view.get(K.invalid(ev.id))
+    if (invalid) throw new PeerNotesError('INVALID_INPUT', invalid.value.reason)
+    return { folderId: id }
+  }
+
+  async folderUpdate({ spaceId, folderId, name, parentId, order, color, icon, sort, view }) {
+    const space = this._getSpace(spaceId)
+    const fields = { folderId }
+    if (name !== undefined) {
+      const current = await reader.getFolder(space.view, folderId)
+      const targetParent = parentId === undefined ? current?.parentId : parentId
+      const siblings = await reader.effectiveFolders(space.view)
+      if (
+        siblings.some(
+          (f) => f.folderId !== folderId && f.parentId === targetParent && f.name.toLowerCase() === name.toLowerCase()
+        )
+      ) {
+        throw new PeerNotesError('NAME_TAKEN', 'A folder with this name already exists here.')
+      }
+      fields.name = name
+    }
+    if (parentId !== undefined) fields.parentId = parentId
+    if (order !== undefined) fields.order = order
+    if (color !== undefined) fields.color = color
+    if (icon !== undefined) fields.icon = icon
+    if (sort !== undefined) fields.sort = sort
+    if (view !== undefined) fields.view = view
+    const ev = await space.write('folder.update', fields)
+    const invalid = await space.view.get(K.invalid(ev.id))
+    if (invalid) throw new PeerNotesError('INVALID_INPUT', invalid.value.reason)
+    return {}
+  }
+
+  async folderDelete({ spaceId, folderId }) {
+    const space = this._getSpace(spaceId)
+    await space.write('folder.delete', { folderId })
+    this._invalidateBacklinks(space)
+    return {}
+  }
+
+  async folderRestore({ spaceId, folderId }) {
+    const space = this._getSpace(spaceId)
+    await space.write('folder.restore', { folderId })
+    this._invalidateBacklinks(space)
+    return {}
+  }
+
+  async notesList({ spaceId, folderId }) {
+    const space = this._getSpace(spaceId)
+    const notes = await reader.listNotes(space.view)
+    const liveFolders = new Set((await reader.effectiveFolders(space.view)).map((f) => f.folderId))
+    const filtered = notes.filter((n) => liveFolders.has(n.folderId) && (!folderId || n.folderId === folderId))
+    return filtered.map((n) => ({ ...n, excerpt: n.excerpt || '' }))
+  }
+
+  async noteGet({ spaceId, noteId }) {
+    const space = this._getSpace(spaceId)
+    const note = await reader.getNote(space.view, noteId)
+    if (!note) throw new PeerNotesError('NOT_FOUND', 'Note not found')
+    const body = await reader.getNoteText(space.view, noteId)
+    const ydoc = await reader.getNoteYdoc(space.view, noteId)
+    return { ...note, excerpt: note.excerpt || '', body, ydoc }
+  }
+
+  async notesBacklinks({ spaceId, noteId }) {
+    const space = this._getSpace(spaceId)
+    const note = await reader.getNote(space.view, noteId)
+    if (!note) throw new PeerNotesError('NOT_FOUND', 'Note not found')
+    const items = await reader.backlinksFor(
+      space.view,
+      space.id,
+      noteId,
+      this.liveSync ? (id) => this.cache.text(space.id, id) : null
+    )
+    return items.sort((a, b) => a.name.localeCompare(b.name) || a.noteId.localeCompare(b.noteId))
+  }
+
+  // Create a note and set its initial body. `update` is a base64 Yjs update.
+  async noteCreate({ spaceId, folderId, name, order, update }) {
+    const space = this._getSpace(spaceId)
+    return this._createNote(space, newId(), { folderId, name, order, update })
+  }
+
+  async _createNote(space, noteId, { folderId, name, order, update }) {
+    await space.write('note.create', { noteId, folderId, name: name || '', order: order || 'a0' })
+    if (update) {
+      await space.write('note.update', { noteId, update })
+      // history starts with the initial text; the list preview is stored with the note
+      try {
+        const text = this._textFromUpdate(update)
+        if (text !== '') {
+          await this._writeSnapshot(space, noteId, text, {})
+          await this._setExcerpt(space, noteId, text)
+        }
+      } catch (err) {
+        this.log('warn', 'create-extras-failed', { message: err.message })
+      }
+    }
+    this._invalidateBacklinks(space)
+    return { noteId }
+  }
+
+  // `author: 'ai'` (+ optional `label`) records the text as it was BEFORE the
+  // edit as an 'ai' version, whatever the snapshot gap, so the edit is revertable.
+  async noteUpdate({ spaceId, noteId, update, author, label }) {
+    const space = this._getSpace(spaceId)
+    if (!this.liveSync) return this._noteUpdateImmediate(space, { noteId, update, author, label })
+    await this._readyForWrites(space)
+    const result = await this._queueNote(spaceId, noteId, async () => {
+      if (author === 'ai' || author === 'import' || author === 'restore') {
+        await this._commitNote(space, noteId)
+        return { saved: Promise.resolve(await this._noteUpdateImmediate(space, { noteId, update, author, label })) }
+      }
+      await this._requireLiveEditor(space)
+      const check = validateEvent(
+        { v: 2, type: 'note.update', id: newId(), sp: space.id, ts: 1, writer: space.myWriter, noteId, update },
+        space.myWriter
+      )
+      if (!check.ok) throw new PeerNotesError('INVALID_INPUT', check.reason || 'invalid event')
+      const buf = b4a.from(update, 'base64')
+      let newContent
+      let pending = space.pendingNotes.get(noteId)
+      this.cache.pin(spaceId, noteId)
+      try {
+        newContent = await this.cache.apply(spaceId, noteId, buf, 'local')
+        if (newContent) pending = this._pendingNote(space, noteId)
+      } finally {
+        this.cache.unpin(spaceId, noteId)
+      }
+      if (!newContent) return { saved: Promise.resolve({ noteId }) }
+      if (space.openNotes.has(noteId)) {
+        try {
+          space.live.publish(noteId, buf)
+        } catch {
+          this.log('warn', 'live-publish-skipped', {})
+        }
+      }
+      pending.last = Date.now()
+      const edit = { seq: null, buf, bytes: buf.length, ready: null }
+      // Queue the append without holding the note lock through fsync: later
+      // keystrokes can publish live and join the same journal sync group.
+      edit.ready = (
+        space.journalFailed
+          ? Promise.resolve()
+          : space.journal.append(noteId, update).then(({ seq }) => {
+              edit.seq = seq
+            })
+      ).catch(() => {
+        space.journalFailed = true
+        this.log('warn', 'journal-unavailable', {})
+      })
+      pending.edits.push(edit)
+      pending.bytes += edit.bytes
+      this._scheduleCommit(space, noteId, pending)
+      return {
+        saved: edit.ready.then(async () => {
+          if (space.journalFailed) await this.commitNote(space, noteId)
+          return { noteId }
+        })
+      }
+    })
+    return result.saved
+  }
+
+  async _noteUpdateImmediate(space, { noteId, update, author, label }) {
+    await this._snapshotBefore(space, noteId, { author, label })
+    await space.write('note.update', { noteId, update })
+    if (this.liveSync) await this.cache.apply(space.id, noteId, b4a.from(update, 'base64'), 'local')
+    this._scheduleExcerpt(space, noteId)
+    this._invalidateBacklinks(space)
+    return { noteId }
+  }
+
+  // Text-based convenience wrappers: convert plain Markdown to a full-state
+  // Yjs update inside the core (so browser renderers don't need Yjs/base64).
+  _textToUpdate(text) {
+    const doc = new Y.Doc()
+    doc.getText('md').insert(0, typeof text === 'string' ? text : '')
+    return b4a.toString(Y.encodeStateAsUpdate(doc), 'base64')
+  }
+
+  _textFromUpdate(update) {
+    const doc = new Y.Doc()
+    Y.applyUpdate(doc, b4a.from(update, 'base64'))
+    return doc.getText('md').toString()
+  }
+
+  async noteCreateText({ spaceId, folderId, name, order, text }) {
+    return this.noteCreate({ spaceId, folderId, name, order, update: this._textToUpdate(text) })
+  }
+
+  // Whole-text replace expressed as a minimal diff (common prefix/suffix kept,
+  // middle deleted + inserted) against the note's current Y.Text, so concurrent
+  // edits merge instead of duplicating the whole body.
+  // updateText calls for one note run one at a time, so the optional
+  // `expectedText` compare-and-swap is atomic with the write that follows it.
+  async noteUpdateText(params) {
+    const space = this._getSpace(params.spaceId)
+    await this._readyForWrites(space)
+    return this._queueNote(params.spaceId, params.noteId, () => this._noteUpdateTextInner(params))
+  }
+
+  async _noteUpdateTextInner({ spaceId, noteId, text, author, label, expectedText }) {
+    const space = this._getSpace(spaceId)
+    await this._commitNote(space, noteId)
+    const next = typeof text === 'string' ? text : ''
+    const doc = await reader.loadNoteDoc(space.view, noteId)
+    if (typeof expectedText === 'string') {
+      const current = doc ? doc.getText('md').toString() : ''
+      if (current !== expectedText) throw new PeerNotesError('CONFLICT', 'Note changed since it was read')
+    }
+    if (!doc) {
+      const update = this._textToUpdate(next)
+      await space.write('note.update', { noteId, update })
+      if (this.liveSync) await this.cache.apply(spaceId, noteId, b4a.from(update, 'base64'), 'local')
+      await this._trySetExcerpt(space, noteId, next)
+      this._invalidateBacklinks(space)
+      return { noteId }
+    }
+    const ytext = doc.getText('md')
+    const prev = ytext.toString()
+    if (prev === next) return { noteId }
+    await this._snapshotBefore(space, noteId, { text: prev, author, label })
+    let start = 0
+    const max = Math.min(prev.length, next.length)
+    while (start < max && prev.charCodeAt(start) === next.charCodeAt(start)) start++
+    // do not split a surrogate pair at the boundary
+    if (start > 0 && prev.charCodeAt(start - 1) >= 0xd800 && prev.charCodeAt(start - 1) <= 0xdbff) start--
+    let endPrev = prev.length
+    let endNext = next.length
+    while (endPrev > start && endNext > start && prev.charCodeAt(endPrev - 1) === next.charCodeAt(endNext - 1)) {
+      endPrev--
+      endNext--
+    }
+    if (
+      endPrev < prev.length &&
+      endPrev > start &&
+      prev.charCodeAt(endPrev - 1) >= 0xd800 &&
+      prev.charCodeAt(endPrev - 1) <= 0xdbff
+    ) {
+      endPrev++
+      endNext++
+    }
+    const before = Y.encodeStateVector(doc)
+    doc.transact(() => {
+      if (endPrev > start) ytext.delete(start, endPrev - start)
+      if (endNext > start) ytext.insert(start, next.slice(start, endNext))
+    })
+    const delta = Y.encodeStateAsUpdate(doc, before)
+    await space.write('note.update', { noteId, update: b4a.toString(delta, 'base64') })
+    if (this.liveSync) await this.cache.apply(spaceId, noteId, delta, 'local')
+    await this._trySetExcerpt(space, noteId, next)
+    this._invalidateBacklinks(space)
+    return { noteId }
+  }
+
+  // ---- history (docs/developers/note-history.md) -----------------------------------------
+
+  async _canEdit(space) {
+    return space.writable && (await space.myRole()) !== 'viewer'
+  }
+
+  async _requireEditor(space) {
+    if (!(await this._canEdit(space))) throw new PeerNotesError('NOT_WRITABLE', 'This space is read-only for you')
+  }
+
+  async _writeSnapshot(space, noteId, text, { author = 'user', label = null }) {
+    const ev = await space.write('note.version', { noteId, label, text: reader.encodeVersionText(text), author })
+    this._lastSnap.set(space.id + noteId, ev.ts)
+    return ev
+  }
+
+  // Called BEFORE a text change is written. Auto rule: if the newest snapshot of
+  // the note is >= 10 minutes old (or there is none), snapshot the text as it is
+  // right now (= the end state of the previous editing burst). Never throws: a
+  // failed snapshot must not fail the edit.
+  async _snapshotBefore(space, noteId, { text, author, label }) {
+    try {
+      const getText = async () => (typeof text === 'string' ? text : reader.getNoteText(space.view, noteId))
+      if (author === 'ai') {
+        if (!(await this._canEdit(space))) return
+        const cleaned = typeof label === 'string' ? cleanLabel(label) : ''
+        await this._writeSnapshot(space, noteId, await getText(), { author: 'ai', label: cleaned || 'Edited by AI' })
+        return
+      }
+      const key = space.id + noteId
+      const nowTs = this.now()
+      let last = this._lastSnap.get(key)
+      if (last !== undefined && nowTs - last < SNAPSHOT_GAP_MS) return
+      const latest = await reader.latestVersion(space.view, noteId)
+      if (latest && (last === undefined || latest.createdAt > last)) last = latest.createdAt
+      if (last !== undefined && nowTs - last < SNAPSHOT_GAP_MS) {
+        this._lastSnap.set(key, last)
+        return
+      }
+      if (!(await this._canEdit(space))) return
+      const current = await getText()
+      // nothing worth keeping, or identical to the newest snapshot: just restart the gap
+      if (current === '' || (latest && reader.decodeVersionText(latest.value) === current)) {
+        this._lastSnap.set(key, nowTs)
+        return
+      }
+      await this._writeSnapshot(space, noteId, current, {})
+    } catch (err) {
+      this.log('warn', 'snapshot-failed', { message: err.message })
+    }
+  }
+
+  async noteHistory({ spaceId, noteId }) {
+    const space = this._getSpace(spaceId)
+    if (!(await reader.getNote(space.view, noteId))) throw new PeerNotesError('NOT_FOUND', 'Note not found')
+    const list = await reader.listVersions(space.view, noteId)
+    return list.map((v) => ({
+      versionId: v.versionId,
+      createdAt: v.createdAt,
+      deviceId: v.deviceId,
+      deviceName: v.deviceName,
+      kind: v.kind,
+      label: v.label,
+      size: v.size
+    }))
+  }
+
+  async noteVersionGet({ spaceId, noteId, versionId }) {
+    const space = this._getSpace(spaceId)
+    const v = await reader.getVersion(space.view, noteId, versionId)
+    if (!v) throw new PeerNotesError('NOT_FOUND', 'Version not found')
+    return v
+  }
+
+  async noteSaveVersion(params) {
+    const space = this._getSpace(params.spaceId)
+    await this._readyForWrites(space)
+    return this._queueNote(params.spaceId, params.noteId, async () => {
+      await this._commitNote(space, params.noteId)
+      return this._noteSaveVersionInner(params)
+    })
+  }
+
+  async _noteSaveVersionInner({ spaceId, noteId, label }) {
+    const space = this._getSpace(spaceId)
+    await this._requireEditor(space)
+    if (!(await reader.getNote(space.view, noteId))) throw new PeerNotesError('NOT_FOUND', 'Note not found')
+    const text = await reader.getNoteText(space.view, noteId)
+    const name = cleanLabel(label) || 'Saved version'
+    const ev = await this._writeSnapshot(space, noteId, text, { label: name })
+    const me = await space._myDevice()
+    return {
+      versionId: ev.id,
+      noteId,
+      createdAt: ev.ts,
+      deviceId: ev.writer,
+      deviceName: me ? me.label || '' : '',
+      kind: 'named',
+      label: name,
+      size: b4a.byteLength(text)
+    }
+  }
+
+  // Snapshots the current text first (kind 'restore') so the restore can be undone.
+  async noteRestoreVersion(params) {
+    const space = this._getSpace(params.spaceId)
+    await this._readyForWrites(space)
+    return this._queueNote(params.spaceId, params.noteId, async () => {
+      await this._commitNote(space, params.noteId)
+      return this._noteRestoreVersionInner(params)
+    })
+  }
+
+  async _noteRestoreVersionInner({ spaceId, noteId, versionId }) {
+    const space = this._getSpace(spaceId)
+    await this._requireEditor(space)
+    if (!(await reader.getNote(space.view, noteId))) throw new PeerNotesError('NOT_FOUND', 'Note not found')
+    const v = await reader.getVersion(space.view, noteId, versionId)
+    if (!v) throw new PeerNotesError('NOT_FOUND', 'Version not found')
+    const current = await reader.getNoteText(space.view, noteId)
+    const backup = await this._writeSnapshot(space, noteId, current, { author: 'restore', label: 'Before restore' })
+    await this._noteUpdateTextInner({ spaceId, noteId, text: v.text })
+    return { noteId, restoredVersionId: versionId, backupVersionId: backup.id }
+  }
+
+  async noteCopyVersionAsNote({ spaceId, noteId, versionId }) {
+    const space = this._getSpace(spaceId)
+    await this._requireEditor(space)
+    const note = await reader.getNote(space.view, noteId)
+    if (!note) throw new PeerNotesError('NOT_FOUND', 'Note not found')
+    const v = await reader.getVersion(space.view, noteId, versionId)
+    if (!v) throw new PeerNotesError('NOT_FOUND', 'Version not found')
+    const suffix = ' (copy)'
+    const name = (note.name || '').slice(0, 200 - suffix.length) + suffix
+    const created = await this.noteCreateText({ spaceId, folderId: note.folderId, name, text: v.text })
+    return { noteId: created.noteId, folderId: note.folderId }
+  }
+
+  // ---- excerpts ----------------------------------------------------------
+
+  // Store the note's list excerpt (a note.excerpt event) when it changed.
+  async _setExcerpt(space, noteId, text) {
+    const note = await reader.getNote(space.view, noteId)
+    if (!note || note.deleted) return
+    const ex = excerptOf(text, note.name)
+    if (note.excerpt === ex || (note.excerpt === undefined && ex === '')) return
+    if (!(await this._canEdit(space))) return
+    await space.write('note.excerpt', { noteId, excerpt: ex })
+  }
+
+  async _trySetExcerpt(space, noteId, text) {
+    try {
+      await this._setExcerpt(space, noteId, text)
+    } catch (err) {
+      this.log('warn', 'excerpt-failed', { message: err.message })
+    }
+  }
+
+  // For raw Yjs updates (editor): refresh in the background, coalescing bursts.
+  _scheduleExcerpt(space, noteId) {
+    const key = space.id + noteId
+    const job = this._excerptJobs.get(key)
+    if (job) {
+      job.dirty = true
+      return
+    }
+    const state = { dirty: false }
+    this._excerptJobs.set(key, state)
+    space.track(
+      (async () => {
+        try {
+          do {
+            state.dirty = false
+            if (space.closing || !space.base) break
+            await this._setExcerpt(space, noteId, await reader.getNoteText(space.view, noteId))
+          } while (state.dirty)
+        } catch (err) {
+          this.log('warn', 'excerpt-failed', { message: err.message })
+        } finally {
+          this._excerptJobs.delete(key)
+        }
+      })()
+    )
+  }
+
+  // ---- daily note --------------------------------------------------------
+
+  // Deterministic 32-hex id so two devices that both create "Daily" / today's
+  // note produce the same record (note.create / folder.create are idempotent).
+  _dailyId(kind, spaceId, date) {
+    return hex(crypto.hash(b4a.from(['peernotes', 'daily', kind, spaceId, date || ''].join('/'))).subarray(0, 16))
+  }
+
+  async dailyOpen({ spaceId, date }) {
+    const space = this._getSpace(spaceId)
+    let day = date
+    if (day === undefined || day === null) {
+      const d = new Date(this.now())
+      day =
+        d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
+    }
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(typeof day === 'string' ? day : '')
+    const check = m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])) : null
+    if (
+      !check ||
+      check.getUTCFullYear() !== +m[1] ||
+      check.getUTCMonth() !== +m[2] - 1 ||
+      check.getUTCDate() !== +m[3]
+    ) {
+      throw new PeerNotesError('INVALID_INPUT', 'date is invalid')
+    }
+    // serialized per core so concurrent calls on one device never double-create
+    const run = this._dailyQueue.then(() => this._dailyOpen(space, day))
+    this._dailyQueue = run.catch(() => {})
+    return run
+  }
+
+  async _dailyOpen(space, day) {
+    const view = space.view
+    const folders = await reader.listFolders(view)
+    const dailies = folders.filter((f) => !f.deleted && f.parentId === null && f.name === DAILY_FOLDER_NAME)
+    let folderId
+    if (dailies.length > 0) {
+      folderId = dailies.map((f) => f.folderId).sort()[0]
+    } else {
+      await this._requireEditor(space)
+      folderId = this._dailyId('folder', space.id)
+      if (folders.some((f) => f.folderId === folderId)) folderId = newId() // the derived one was deleted
+      await space.write('folder.create', { folderId, parentId: null, name: DAILY_FOLDER_NAME, order: 'a0' })
+    }
+    const notes = await reader.listNotes(view)
+    const existing = notes
+      .filter((n) => n.folderId === folderId && !n.deleted && n.name === day)
+      .sort((a, b) => a.createdAt - b.createdAt || (a.noteId < b.noteId ? -1 : 1))
+    if (existing.length > 0) return { noteId: existing[0].noteId, folderId, created: false }
+    await this._requireEditor(space)
+    let noteId = this._dailyId('note', space.id, day)
+    if (notes.some((n) => n.noteId === noteId)) noteId = newId() // the derived one was deleted or moved
+    await this._createNote(space, noteId, { folderId, name: day, order: 'a0', update: this._textToUpdate('') })
+    return { noteId, folderId, created: true }
+  }
+
+  async noteRename({ spaceId, noteId, name }) {
+    const space = this._getSpace(spaceId)
+    await space.write('note.meta', { noteId, name })
+    this._invalidateBacklinks(space)
+    return {}
+  }
+
+  async noteMove({ spaceId, noteId, folderId }) {
+    const space = this._getSpace(spaceId)
+    await space.write('note.meta', { noteId, folderId })
+    this._invalidateBacklinks(space)
+    return {}
+  }
+
+  async notePin({ spaceId, noteId, pinned }) {
+    const space = this._getSpace(spaceId)
+    await space.write('note.meta', { noteId, pinned })
+    this._invalidateBacklinks(space)
+    return {}
+  }
+
+  async noteDelete(params) {
+    const space = this._getSpace(params.spaceId)
+    await this._readyForWrites(space)
+    return this._queueNote(params.spaceId, params.noteId, async () => {
+      await this._commitNote(space, params.noteId)
+      return this._noteDeleteInner(params)
+    })
+  }
+
+  async _noteDeleteInner({ spaceId, noteId }) {
+    const space = this._getSpace(spaceId)
+    await space.write('note.delete', { noteId })
+    this._invalidateBacklinks(space)
+    return {}
+  }
+
+  async noteRestore({ spaceId, noteId }) {
+    const space = this._getSpace(spaceId)
+    await space.write('note.restore', { noteId })
+    this._invalidateBacklinks(space)
+    return {}
+  }
+
+  async noteVersion(params) {
+    const space = this._getSpace(params.spaceId)
+    await this._readyForWrites(space)
+    return this._queueNote(params.spaceId, params.noteId, async () => {
+      await this._commitNote(space, params.noteId)
+      return this._noteVersionInner(params)
+    })
+  }
+
+  async _noteVersionInner({ spaceId, noteId, label, text, author }) {
+    const space = this._getSpace(spaceId)
+    await space.write('note.version', { noteId, label: label || null, text, author: author || 'user' })
+    this._invalidateBacklinks(space)
+    return {}
+  }
+
+  async settingPut({ spaceId, key, value }) {
+    const space = this._getSpace(spaceId)
+    await space.write('settings.put', { key, value })
+    return {}
+  }
+
+  async settingGet({ spaceId, key }) {
+    const space = this._getSpace(spaceId)
+    const s = await reader.getSetting(space.view, key)
+    return s ? s.value : null
+  }
+
+  // Per-server MCP permissions. Deliberately narrow: the
+  // renderer can only touch `device.<id>.mcp`, never arbitrary Personal settings.
+  async deviceMcpGet({ deviceId }) {
+    const personal = await this.account.resolvePersonal()
+    if (!personal) throw new PeerNotesError('NOT_READY', 'Personal space not ready')
+    return normalizeDeviceMcp(await this.settingGet({ spaceId: personal.id, key: deviceMcpKey(deviceId) }))
+  }
+
+  async deviceMcpSet({ deviceId, value }) {
+    if (!isPlainObject(value) || typeof value.enabled !== 'boolean' || !isPlainObject(value.spaces)) {
+      throw new PeerNotesError('INVALID_INPUT', 'value is invalid')
+    }
+    for (const [spaceId, level] of Object.entries(value.spaces)) {
+      if (!this.spaces.has(spaceId)) throw new PeerNotesError('INVALID_INPUT', 'Unknown space: ' + spaceId)
+      if (!MCP_LEVELS.includes(level)) throw new PeerNotesError('INVALID_INPUT', 'Access level is invalid')
+    }
+    const personal = await this.account.resolvePersonal()
+    if (!personal) throw new PeerNotesError('NOT_READY', 'Personal space not ready')
+    const { devices } = await this.account.devices()
+    if (!devices.some((d) => d.deviceId === deviceId && d.kind === 'server')) {
+      throw new PeerNotesError('NOT_FOUND', 'Server device not found')
+    }
+    const next = normalizeDeviceMcp(value)
+    await this.settingPut({ spaceId: personal.id, key: deviceMcpKey(deviceId), value: next })
+    return next
+  }
+
+  // Attachments: content-addressed via BLAKE2b-256, deduped by
+  // hash, bytes stored in the space's Hyperblobs core.
+  async attachmentPut({
+    spaceId,
+    name,
+    mime,
+    data,
+    stored = 'raw',
+    thumb = null,
+    width = null,
+    height = null,
+    duration = null
+  }) {
+    const space = this._getSpace(spaceId)
+    if (!space.blobs) throw new PeerNotesError('INTERNAL', 'Blob storage unavailable')
+    const bytes = b4a.from(data, 'base64')
+    const hash = hex(crypto.hash(bytes))
+
+    const existing = await reader.getAttachment(space.view, hash)
+    if (existing && !existing.deleted) return { hash, alreadyStored: true }
+
+    const loc = await space.blobs.put(bytes)
+    const blob = b4a.toString(b4a.from(JSON.stringify({ ...loc, e: 1 })), 'base64')
+
+    await space.write('attachment.add', {
+      hash,
+      name,
+      mime,
+      size: bytes.byteLength,
+      stored,
+      blob,
+      blobsKey: space.blobsKey,
+      thumb,
+      ...(width !== null ? { width } : {}),
+      ...(height !== null ? { height } : {}),
+      ...(duration !== null ? { duration } : {})
+    })
+    return { hash, alreadyStored: false }
+  }
+
+  async attachmentGet({ spaceId, hash, timeoutMs }) {
+    const space = this._getSpace(spaceId)
+    const att = await reader.getAttachment(space.view, hash)
+    if (!att) throw new PeerNotesError('NOT_FOUND', 'Attachment not found')
+    if (!space.blobs) throw new PeerNotesError('INTERNAL', 'Blob storage unavailable')
+
+    // Read from the blob core named by the record, not always this device's.
+    // For another device's core the bytes arrive over replication, so wait a
+    // bounded time; a timeout / missing block must surface as NOT_FOUND rather
+    // than hang (the editor shows the placeholder and retries later).
+    const remote = !!att.blobsKey && att.blobsKey !== space.blobsKey
+    if (remote && !withinBlobCap(att.size, this.maxBlobBytes))
+      throw new PeerNotesError('NOT_FOUND', 'Attachment is above the download size cap')
+    const timeout = timeoutMs !== undefined ? timeoutMs : remote ? 15000 : undefined
+
+    const bytes = await space.attachmentBytes(att, { timeout })
+    if (!bytes) throw new PeerNotesError('NOT_FOUND', 'Blob not available')
+    return {
+      hash: att.hash,
+      name: att.name,
+      mime: att.mime,
+      size: att.size,
+      stored: att.stored,
+      thumb: att.thumb,
+      width: att.w,
+      height: att.h,
+      duration: att.duration,
+      deleted: att.deleted,
+      data: b4a.toString(bytes, 'base64')
+    }
+  }
+
+  async attachmentsList({ spaceId }) {
+    const space = this._getSpace(spaceId)
+    return reader.listAttachments(space.view)
+  }
+
+  async attachmentDelete({ spaceId, hash }) {
+    const space = this._getSpace(spaceId)
+    await space.write('attachment.delete', { hash })
+    return {}
+  }
+
+  async storageStats({ spaceId }) {
+    return storageStats(this, spaceId)
+  }
+
+  async exportSpace({ spaceId }) {
+    return exportSpace(this, spaceId)
+  }
+
+  async exportNote({ spaceId, noteId }) {
+    return exportNote(this, spaceId, noteId)
+  }
+
+  async importFolder({ spaceId, files }) {
+    return importMarkdownFolder(this, spaceId, files)
+  }
+
+  // Git backup manager (desktop only). '#backup' maps to a stub under the
+  // "bare" condition (package.json imports), so the Android worklet bundle never
+  // contains isomorphic-git or node:child_process.
+  get backup() {
+    if (!this._backup) {
+      if (this.platform === 'android')
+        throw new PeerNotesError('NOT_READY', 'Git backup is not available on this platform')
+      const { BackupManager } = require('#backup')
+      // Backup restore predates author metadata and uses raw notes.update for
+      // imported bodies. Give that caller the immediate import strategy while
+      // leaving editor calls on the journalled path.
+      const core = this.liveSync
+        ? new Proxy(this, {
+            get: (target, key) =>
+              key === 'noteUpdate'
+                ? (params) => target.noteUpdate({ ...params, author: 'import' })
+                : Reflect.get(target, key)
+          })
+        : this
+      this._backup = new BackupManager(core, this.backupOptions)
+    }
+    return this._backup
+  }
+
+  // ---- accounts (RPC surface) ----
+
+  async accountLinkCreate() {
+    const space = await this.account.resolvePersonal()
+    if (!space) throw new PeerNotesError('NOT_READY', 'Personal space not ready')
+    return this._linkCreate({ spaceId: space.id, role: 'admin', account: true })
+  }
+
+  async accountLinkJoin({ code, deviceName }) {
+    return this.joinWithCode({ code, account: true, deviceName })
+  }
+
+  async recoveryKit() {
+    return buildRecoveryKit(this)
+  }
+
+  // Scheduler RPCs
+  async appNetworkChanged(params) {
+    if (this.scheduler) this.scheduler.networkChanged(params || {})
+    return {}
+  }
+
+  async appWake() {
+    if (this.scheduler) this.scheduler.trigger('wake')
+    return {}
+  }
+
+  async syncSearchNow() {
+    if (this.scheduler) this.scheduler.searchNow()
+    return {}
+  }
+}
+
+// Device kind derived from the stored platform. Pure UI
+// data: never persisted on its own, always computed from the device's platform.
+function deviceKind(platform) {
+  if (platform === 'windows' || platform === 'linux' || platform === 'macos') return 'desktop'
+  if (platform === 'android' || platform === 'ios') return 'phone'
+  if (platform === 'server') return 'server'
+  return 'unknown'
+}
+
+// Decide whether a pair request names an already-active person and must be refused.
+// Allowed: no active person; account-link invite for our own account person; or an
+// idempotent retry (same writerKey already bound to that same person via this invite).
+function shouldRejectExistingPerson({ rec, writerKey, personId, selfPersonId, personActive, existingDevicePerson }) {
+  if (!personActive) return false
+  if (rec && rec.account === true && personId === selfPersonId) return false
+  if (rec && rec.usedBy === writerKey && existingDevicePerson === personId) return false
+  return true
+}
+
+module.exports = SpacesCore
+module.exports.shouldRejectExistingPerson = shouldRejectExistingPerson
+module.exports.deviceKind = deviceKind

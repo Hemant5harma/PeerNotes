@@ -1,0 +1,84 @@
+name: Bug report
+description: Something does not work as expected
+labels: ['bug']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Please search existing issues first.
+        **Security problems must not be reported here.** Use a private advisory instead (see SECURITY.md).
+        Never paste your recovery phrase, invite or link codes, QR codes, MCP tokens or server secret keys.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows desktop
+        - Linux desktop
+        - Android
+        - Self-hosted server
+        - MCP server (AI access)
+        - Other / not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: PeerNotes version
+      description: The version you installed (for the server, the release you installed).
+      placeholder: '0.1.0'
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS and device
+      description: For example Windows 11, Ubuntu 24.04, or Android 15 on a Pixel 8.
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant log output. Logs stay on your device and exclude note content, but check and remove anything private first.
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Does it involve sync between devices, a shared space, or a self-hosted server? Screenshots are welcome.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and Discussions.
+          required: true
+        - label: This is not a security vulnerability (those go through SECURITY.md).
+          required: true

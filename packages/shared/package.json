@@ -1,0 +1,33 @@
+{
+  "name": "@peernotes/shared",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TypeScript shared by the desktop and mobile UIs (no React Native / DOM imports)",
+  "license": "Apache-2.0",
+  "author": "The PeerNotes Authors",
+  "homepage": "https://github.com/Hemant5harma/PeerNotes#readme",
+  "bugs": {
+    "url": "https://github.com/Hemant5harma/PeerNotes/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Hemant5harma/PeerNotes.git",
+    "directory": "packages/shared"
+  },
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --loader ./test/ts-extension-loader.mjs test/shared.test.mjs && node --experimental-strip-types --no-warnings --loader ./test/ts-extension-loader.mjs test/contrast.test.mjs && node --experimental-strip-types --no-warnings --loader ./test/ts-extension-loader.mjs test/note-info.test.mjs && node --experimental-strip-types --no-warnings --loader ./test/ts-extension-loader.mjs test/format-toolbar.test.mjs && node --experimental-strip-types --no-warnings --loader ./test/ts-extension-loader.mjs test/qr-style.test.mjs && node --experimental-strip-types --no-warnings --loader ./test/ts-extension-loader.mjs test/recovery-file.test.mjs && node --experimental-strip-types --no-warnings --loader ./test/ts-extension-loader.mjs test/device-keys.test.mjs"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

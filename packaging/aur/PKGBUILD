@@ -1,0 +1,69 @@
+# Maintainer: PeerNotes Maintainers <peernotes@hemant5harma.in>
+#
+# peernotes-bin: installs the prebuilt PeerNotes release into /opt/PeerNotes and
+# creates the /usr/bin launchers peernotes and peernotes-mcp.
+#
+# `sha256sums` is filled from the release artefacts by the release pipeline
+# (Phase 5); never publish with SKIP.
+# Regenerate metadata after any change:  makepkg --printsrcinfo > .SRCINFO
+
+pkgname=peernotes-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='PeerNotes — peer-to-peer plain-text notebooks (prebuilt binary)'
+arch=('x86_64')
+url='https://github.com/Hemant5harma/PeerNotes'
+license=('Apache-2.0')
+depends=('gtk3' 'nss' 'alsa-lib' 'libxss')
+optdepends=('libsecret: keyring (optional)')
+provides=('peernotes')
+conflicts=('peernotes')
+options=('!strip')
+
+# Variant A (active): package the electron-builder .pacman release artifact.
+# The artifact already contains /opt/PeerNotes/* (binary + app files; asar is
+# off), /usr/share/applications/peernotes.desktop and icons.
+_asset="PeerNotes-${pkgver}-x64.pacman"
+source=("${_asset}::https://github.com/Hemant5harma/PeerNotes/releases/download/v${pkgver}/${_asset}")
+# Filled from the release artefacts by the release pipeline (Phase 5).
+sha256sums=('SKIP')
+
+package() {
+    # .pacman files are plain tarballs; bsdtar auto-detects the compression
+    # (bsdtar is present on every Arch install — libarchive ships with pacman).
+    # Skip the fpm bookkeeping files (.PKGINFO/.INSTALL/.MTREE): pacman
+    # supplies its own metadata and desktop/icon hooks are pacman's job.
+    bsdtar --exclude='.PKGINFO' --exclude='.INSTALL' --exclude='.MTREE' \
+        -xf "${srcdir}/${_asset}" -C "${pkgdir}"
+
+    # The artifact has no /usr/bin launchers, so add them.
+    install -dm755 "${pkgdir}/usr/bin"
+    ln -s '/opt/PeerNotes/peernotes' "${pkgdir}/usr/bin/peernotes"
+    # peernotes-mcp is the MCP stdio shim bundled with the desktop app.
+    ln -s '/opt/PeerNotes/main/peernotes-mcp' "${pkgdir}/usr/bin/peernotes-mcp"
+}
+
+# ---------------------------------------------------------------------------
+# Variant B (alternative): package the prebuilt AppImage instead. Replace
+# _asset/source/sha256sums above with:
+#
+# _asset="PeerNotes-${pkgver}-x86_64.AppImage"
+# source=("${_asset}::https://github.com/Hemant5harma/PeerNotes/releases/download/v${pkgver}/${_asset}")
+# sha256sums=('SKIP')
+#
+# ... and use this package(). Note: peernotes-mcp cannot be symlinked out of
+# the squashfs image, so Variant A is preferred once the MCP shim ships.
+#
+# package() {
+#     install -dm755 "${pkgdir}/opt/PeerNotes"
+#     install -m755 "${srcdir}/${_asset}" "${pkgdir}/opt/PeerNotes/PeerNotes.AppImage"
+#     install -dm755 "${pkgdir}/usr/bin"
+#     cat > "${pkgdir}/usr/bin/peernotes" <<'EOF'
+# #!/bin/sh
+# # AppImage wrapper: the SUID sandbox cannot work inside the FUSE squashfs
+# # mount, so --no-sandbox is required (electron-builder puts the same flag in
+# # the bundled .desktop Exec). --ozone-platform-hint=auto -> native Wayland.
+# exec /opt/PeerNotes/PeerNotes.AppImage --no-sandbox --ozone-platform-hint=auto "$@"
+# EOF
+#     chmod 755 "${pkgdir}/usr/bin/peernotes"
+# }

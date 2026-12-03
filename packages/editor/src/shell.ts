@@ -1,0 +1,149 @@
+// Single-file WebView shell for PeerNotes.
+//
+// This module is the entry point for the esbuild bundle that produces
+// `dist/editor.html`. It mounts a bare CodeMirror editor, wires it to the RN
+// host over postMessage, and runs inside a plain HTML page.
+
+import { createBridge, mountEditorBridge, shellCallbacks } from './bridge.ts'
+
+const ATTACHMENT_RESOLVE_TIMEOUT_MS = 30000
+const INSERT_IMAGE_TIMEOUT_MS = 120000
+
+interface PendingResolve {
+  resolve: (dataUrl: string | null) => void
+  reject: (err: unknown) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+interface PendingInsertImage {
+  resolve: (hash: string) => void
+  reject: (err: unknown) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+function start() {
+  const editorRoot = document.getElementById('editor-root')
+  if (!editorRoot) {
+    console.warn('PeerNotes shell: #editor-root not found')
+    return
+  }
+
+  let nextReqId = 1
+  const pendingResolves = new Map<number, PendingResolve>()
+  const pendingInsertImages = new Map<number, PendingInsertImage>()
+
+  const resolveAttachment = (hash: string): Promise<string | null> => {
+    return new Promise((resolve, reject) => {
+      const reqId = nextReqId++
+      const timer = setTimeout(() => {
+        pendingResolves.delete(reqId)
+        reject(new Error('Attachment resolve timeout'))
+      }, ATTACHMENT_RESOLVE_TIMEOUT_MS)
+      pendingResolves.set(reqId, { resolve, reject, timer })
+      bridge.post({ type: 'resolveAttachment', payload: { reqId, hash } })
+    })
+  }
+
+  const insertImage = (file: {
+    name: string
+    mime: string
+    base64: string
+    width: number
+    height: number
+  }): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const reqId = nextReqId++
+      const timer = setTimeout(() => {
+        pendingInsertImages.delete(reqId)
+        reject(new Error('insertImage timeout'))
+      }, INSERT_IMAGE_TIMEOUT_MS)
+      pendingInsertImages.set(reqId, {
+        resolve,
+        reject,
+        timer
+      })
+      bridge.post({
+        type: 'insertImage',
+        payload: {
+          reqId,
+          name: file.name,
+          mime: file.mime,
+          base64: file.base64,
+          width: file.width,
+          height: file.height
+        }
+      })
+    })
+  }
+
+  const bridge = createBridge({
+    onMessage: (msg) => {
+      if (msg.type === 'attachmentData') {
+        const payload = msg.payload as { reqId?: number; dataUrl?: string | null }
+        const reqIdOrNull = typeof payload.reqId === 'number' ? payload.reqId : null
+        const pending = reqIdOrNull === null ? undefined : pendingResolves.get(reqIdOrNull)
+        if (pending && reqIdOrNull !== null) {
+          clearTimeout(pending.timer)
+          pendingResolves.delete(reqIdOrNull)
+          pending.resolve(payload.dataUrl ?? null)
+        }
+        return
+      }
+      if (msg.type === 'insertImageResult') {
+        const payload = msg.payload as { reqId?: number; hash?: string | null; error?: string }
+        const reqIdOrNull = typeof payload.reqId === 'number' ? payload.reqId : null
+        const pending = reqIdOrNull === null ? undefined : pendingInsertImages.get(reqIdOrNull)
+        if (pending && reqIdOrNull !== null) {
+          clearTimeout(pending.timer)
+          pendingInsertImages.delete(reqIdOrNull)
+          if (typeof payload.error === 'string' && payload.error) {
+            pending.reject(new Error(payload.error))
+          } else if (typeof payload.hash === 'string' && payload.hash) {
+            pending.resolve(payload.hash)
+          } else {
+            pending.reject(new Error('insertImage failed'))
+          }
+        }
+        return
+      }
+      controller.handle(msg)
+    }
+  })
+
+  const controller = mountEditorBridge({
+    root: editorRoot,
+    ...shellCallbacks((msg) => bridge.post(msg)),
+    onResolveAttachment: resolveAttachment,
+    onInsertImage: insertImage
+  })
+
+  const handleMessage = (event: MessageEvent | Event) => {
+    const data = (event as MessageEvent).data
+    if (typeof data === 'string') {
+      bridge.receive(data)
+    }
+  }
+
+  bridge.post({ type: 'ready', payload: {} })
+
+  // Deterministic entry point for hosts that inject JS (react-native-webview's
+  // injectJavaScript): avoids the platform differences of message events.
+  ;(window as unknown as { __pnReceive: (data: string) => void }).__pnReceive = (data) => {
+    try {
+      bridge.receive(data)
+    } catch (err) {
+      console.warn('PeerNotes shell: bad bridge message', err)
+    }
+  }
+
+  // React Native WebView on Android dispatches on `document`;
+  // standard MessageChannel/Web hosts use `window`.
+  window.addEventListener('message', handleMessage as EventListener)
+  document.addEventListener('message', handleMessage as EventListener)
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', start)
+} else {
+  start()
+}

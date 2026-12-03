@@ -1,0 +1,860 @@
+// CodeMirror 6 editor factory for PeerNotes. Framework-free and DOM-aware: the desktop renderer mounts it
+// in a Vite host, the Android WebView mounts it inside editor.html.
+//
+// The editor is ALWAYS Yjs-backed: the note text lives in the Y.Doc's
+// 'md' Y.Text whether or not the host supplies its own doc (an internal Y.Doc
+// is created when it doesn't). CodeMirror binds to the Y.Text via yCollab +
+// Y.UndoManager, so typing, setText() and remote updates all flow through the
+// same CRDT and converge between peers.
+//
+// Modes:
+//   'live'    — editing with live-preview decorations (default).
+//   'source'  — plain editing; markdown syntax highlighting only.
+//   'reading' — the CodeMirror area is replaced by renderMarkdown() HTML in a
+//               scrollable div. The view stays mounted but hidden (the Yjs
+//               binding keeps running, so remote edits keep arriving and are
+//               re-rendered, debounced, and switching back is instant).
+
+import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
+import { defaultKeymap, indentWithTab } from '@codemirror/commands'
+import { indentOnInput } from '@codemirror/language'
+import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
+import { languages } from '@codemirror/language-data'
+import { Compartment, EditorState, Prec, type Extension } from '@codemirror/state'
+import {
+  crosshairCursor,
+  drawSelection,
+  dropCursor,
+  EditorView,
+  highlightSpecialChars,
+  keymap,
+  rectangularSelection,
+  ViewPlugin
+} from '@codemirror/view'
+import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next'
+import * as Y from 'yjs'
+import { autoformat } from './autoformat.ts'
+import { computeContext } from './context.ts'
+import type { EditorContext } from './context.ts'
+import { frontMatterExtension } from './front-matter-parser.ts'
+import { livePreview, nextRetryDelay, refreshAttachmentsEffect, setWebImagesEffect } from './live-preview.ts'
+import { spellCheckExtension } from './spellcheck.ts'
+import { sourceModeExtensions } from './live-preview-theme.ts'
+import { renderMarkdown } from './markdown.ts'
+import { renderDiagrams } from './mermaid-render.ts'
+import { slashCompletion } from './slash.ts'
+import { wikilinkCompletion, type TitleProvider } from './wikilink-complete.ts'
+import {
+  imagePasteAndDrop,
+  insertImageFile,
+  setOriginalImagesEffect,
+  type ImageFile,
+  type InsertImageCallback
+} from './paste.ts'
+import { beginImageResize, runFormatCommand, setImageSize, tableKeymap } from './commands.ts'
+import { createPresence, decodeBase64, type Presence } from './presence.ts'
+import { presenceLabels } from './presence-labels.ts'
+
+/** The Y.Text field inside the Y.Doc that holds the note body. */
+const MD_KEY = 'md'
+
+/** Debounce (ms) for re-rendering reading mode on text changes. */
+const READING_REFRESH_MS = 100
+
+export type EditorMode = 'live' | 'source' | 'reading'
+
+export interface EditorOptions {
+  /** Initial mode. Defaults to 'live'. */
+  mode?: EditorMode
+  /**
+   * Called with the full note text after it changes (typing, setText,
+   * remote edits). Fired on a microtask — the Y.Text observer runs inside
+   * CodeMirror's update cycle for local edits, and deferring lets hosts
+   * safely call editor APIs (setText, dispatch, …) from the callback.
+   */
+  onChange?: (text: string) => void
+  /**
+   * Load `![](http(s)://...)` images (Live and Reading). Default false: a
+   * placeholder chip is shown instead, so a shared note cannot phone home.
+   * `data:` images always render. Change later with `setWebImages()`.
+   */
+  webImages?: boolean
+  /**
+   * Note titles offered by the `[[` autocomplete (fuzzy, accent-insensitive;
+   * the last row is "Create 'X'"). Called every time the menu opens, so it can
+   * return a fresh list. Without it `[[` has no menu.
+   */
+  getNoteTitles?: TitleProvider
+  /**
+   * Called when the cursor context (list kind and depth, heading, code,
+   * selection, undo/redo availability) changes. Fired from an updateListener
+   * at most once per animation frame, and only when the value changed
+   * (shallow compare).
+   */
+  onContext?: (ctx: EditorContext) => void
+  /**
+   * Called with a base64 awareness update whenever the local cursor/selection
+   * changes. Hosts forward it through the core presence channel.
+   */
+  onPresence?: (update: string) => void
+  /**
+   * Resolve `attachment:<hash>` references in live preview and reading mode.
+   * Return a displayable `data:` URL, or `null` while the attachment is still
+   * syncing (a placeholder is shown and retried on `refreshAttachments`).
+   */
+  resolveAttachment?: (hash: string) => Promise<string | null>
+  /**
+   * Called for each image pasted or dropped into the editor after scaling.
+   * Return the attachment hash that will be written into the document.
+   */
+  onInsertImage?: InsertImageCallback
+  /**
+   * Keep pasted/dropped images at original resolution. Default false: large
+   * images are scaled to 2560 px on the long side and re-encoded as JPEG/WebP.
+   */
+  originalImages?: boolean
+  /**
+   * Enable browser spell checking on the editor content. Default false keeps
+   * CodeMirror's built-in `spellcheck="false"` behaviour unchanged.
+   */
+  spellCheck?: boolean
+}
+
+export interface CreateEditorParams {
+  /** Element the editor mounts into. Appended to, never replaces content. */
+  parent: HTMLElement
+  /**
+   * Host-owned doc to bind. Its `getText('md')` Y.Text is the source of
+   * truth and is NOT seeded from `initialText`. Omit (or pass null) to let
+   * the editor create and own an internal Y.Doc seeded with `initialText`.
+   */
+  doc?: Y.Doc | null
+  /** Seed text for an internally-created doc. Ignored when `doc` is given. */
+  initialText?: string
+  options?: EditorOptions
+}
+
+export interface EditorHandle {
+  /** The live CodeMirror view (mounted but hidden while in reading mode). */
+  readonly view: EditorView
+  /** Replace the whole note text. */
+  setText(text: string): void
+  /** The current note text. */
+  getText(): string
+  /** Switch between 'live', 'source' and 'reading'. */
+  setMode(mode: EditorMode): void
+  /** Focus the editor (or the reading pane in reading mode). */
+  focus(): void
+  /** Tear the editor down. Destroys the internal Y.Doc if it owns one. */
+  destroy(): void
+  /**
+   * The Y.Doc the editor is bound to — the D2 accessor for the internal doc
+   * (or the host-supplied doc passed to `createEditor`).
+   */
+  getYDoc(): Y.Doc
+  /** Show or hide remote (http/https) images in Live and Reading mode. */
+  setWebImages(on: boolean): void
+  /**
+   * Toggle browser spell checking on the editor content. When on, the editor
+   * sets `spellcheck="true"`, `autocorrect="on"` and
+   * `autocapitalize="sentences"`; when off, all three are disabled.
+   */
+  setSpellCheck(on: boolean): void
+  /** Replace the `[[` autocomplete's title source (null removes the menu). */
+  setNoteTitles(provider: TitleProvider | null): void
+  /**
+   * Apply a remote awareness update (base64). Ignored when remote cursors are
+   * disabled or the editor is destroyed.
+   */
+  applyPresence(update: string): void
+  /** Set the local user's name and stable person id for remote cursor labels. */
+  setPresenceUser(name: string, personId: string): void
+  /** Toggle whether remote cursors and selections are shown (and sent). */
+  setShowCursors(show: boolean): void
+  /**
+   * Keep the caret clear of overlays: extra scroll margin (px) at the edges
+   * of the editor, e.g. the height of the mobile toolbar / keyboard. The
+   * selection is re-scrolled into view.
+   */
+  setScrollMargins(margins: { top?: number; bottom?: number }): void
+  /**
+   * Apply a remote Yjs update. While an IME composition is running the update
+   * is queued and applied right after `compositionend`, so a peer's edit never
+   * lands mid-composition. Hosts should prefer this over `Y.applyUpdate`.
+   */
+  applyRemoteUpdate(update: Uint8Array, origin?: unknown): void
+  /**
+   * Retry resolving any missing `attachment:<hash>` references and refresh the
+   * reading pane placeholders. Called by hosts when attachment data may have
+   * arrived (e.g. after sync).
+   */
+  refreshAttachments(): void
+  /** Insert a host-provided image through the same pending/scaling/upload path. */
+  insertImageFile(file: ImageFile): void
+  /** Remove every `!(attachment:<hash>)` reference from the document. */
+  removeAttachment(hash: string): void
+  /** Toggle whether pasted/dropped images are kept at original resolution. */
+  setOriginalImages(value: boolean): void
+  /** Make the document read-only (commands and typing are refused) or editable again. */
+  setReadOnly(value: boolean): void
+  /** Move the selection to the start of `line` (1-based) and scroll it into view. */
+  scrollToLine(line: number): void
+  /** Remove a stored `|W` / `|WxH` size suffix from the image at `pos`. */
+  resetImageSize(pos: number): void
+  /** Show touch resize handles on the image at `pos` (mobile host entry point). */
+  startImageResize(pos: number): void
+}
+
+/**
+ * Minimal editing setup shared by live and source modes: basicSetup without
+ * the line-number / fold / active-line gutters, without CodeMirror history
+ * (Yjs' UndoManager provides undo) and without autocompletion.
+ */
+function baseExtensions(hooks: {
+  getTitles: () => TitleProvider | undefined
+  margins: { top: number; bottom: number }
+}): Extension[] {
+  return [
+    // `/` insert menu and `[[` note-title menu (both do their own filtering).
+    autocompletion({
+      override: [slashCompletion(), wikilinkCompletion(hooks.getTitles)],
+      icons: false,
+      defaultKeymap: true,
+      closeOnBlur: true
+    }),
+    // Room for overlays (mobile toolbar) when scrolling the caret into view.
+    EditorView.scrollMargins.of(() => ({ top: hooks.margins.top, bottom: hooks.margins.bottom })),
+    keepCaretVisible(),
+    highlightSpecialChars(),
+    drawSelection(),
+    dropCursor(),
+    EditorState.allowMultipleSelections.of(true),
+    indentOnInput(),
+    closeBrackets(),
+    rectangularSelection(),
+    crosshairCursor(),
+    highlightSelectionMatches(),
+    keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, indentWithTab]),
+    EditorView.lineWrapping
+  ]
+}
+
+/** Mode-specific look: live preview, or plain source (also used while reading). */
+function modeExtensions(
+  mode: EditorMode,
+  webImages: boolean,
+  resolveAttachment?: (hash: string) => Promise<string | null>
+): Extension {
+  return mode === 'live' ? livePreview({ webImages, resolveAttachment }) : sourceModeExtensions()
+}
+
+/**
+ * Zero-specificity guard rules for the reading pane so that nothing in the
+ * rendered note can widen it: long words wrap, code blocks and tables scroll
+ * inside themselves. Hosts can still override (`:where` adds no specificity).
+ */
+function ensureReadingBaseStyles(): void {
+  if (typeof document === 'undefined' || document.getElementById('peernotes-reading-base')) return
+  const style = document.createElement('style')
+  style.id = 'peernotes-reading-base'
+  style.textContent = [
+    ':where(.peernotes-reading){overflow-x:hidden;overflow-wrap:anywhere;min-width:0}',
+    ':where(.peernotes-reading) :where(pre){max-width:100%;overflow-x:auto}',
+    ':where(.peernotes-reading) :where(table){display:block;max-width:100%;overflow-x:auto}',
+    // A full-width table stretches across the page instead of scrolling.
+    ':where(.peernotes-reading) :where(table.table-full){display:table;width:100%}',
+    ':where(.peernotes-reading) :where(img,video,svg){max-width:100%;height:auto}',
+    ':where(.peernotes-reading) :where(.peernotes-mermaid){display:block;margin:12px 0;overflow-x:auto;text-align:center}',
+    ':where(.peernotes-reading) :where(.peernotes-mermaid) :where(svg){max-width:none;height:auto}',
+    ':where(.peernotes-reading) :where(.peernotes-mermaid-failed,.peernotes-mermaid-pending){text-align:left}',
+    ':where(.peernotes-reading) :where(.peernotes-mermaid-pending){opacity:.6}',
+    ':where(.peernotes-reading) :where(.peernotes-mermaid-error){font-size:.85em;color:var(--pn-danger,var(--danger,#cf222e));margin-top:4px}',
+    ':where(.peernotes-reading) :where(.image-blocked){display:inline-block;max-width:100%;padding:1px 10px;border:1px dashed currentColor;border-radius:10px;opacity:.7;font-size:.85em}'
+  ].join('\n')
+  document.head.appendChild(style)
+}
+
+/**
+ * Re-scroll the caret into view when the visual viewport resizes (the soft
+ * keyboard opening on Android / iOS shrinks it without resizing the layout).
+ */
+/** Report focus changes to presence so the heartbeat only runs while active. */
+function presenceFocus(presence: Presence): Extension {
+  return ViewPlugin.fromClass(
+    class {
+      private readonly view: EditorView
+      constructor(view: EditorView) {
+        this.view = view
+        presence.setFocused(view.hasFocus)
+      }
+      update(update: { view: { hasFocus: boolean } }) {
+        presence.setFocused(update.view.hasFocus)
+      }
+      destroy() {
+        presence.setFocused(false)
+      }
+    }
+  )
+}
+
+function keepCaretVisible(): Extension {
+  return ViewPlugin.fromClass(
+    class {
+      private raf = 0
+      private readonly onResize: () => void
+      private readonly vv: VisualViewport | null
+      private readonly view: EditorView
+      constructor(view: EditorView) {
+        this.view = view
+        this.vv = typeof window !== 'undefined' ? (window.visualViewport ?? null) : null
+        this.onResize = () => {
+          if (this.raf) cancelAnimationFrame(this.raf)
+          this.raf = requestAnimationFrame(() => {
+            this.raf = 0
+            if (!this.view.hasFocus) return
+            this.view.dispatch({ effects: EditorView.scrollIntoView(this.view.state.selection.main, { y: 'nearest' }) })
+          })
+        }
+        this.vv?.addEventListener('resize', this.onResize)
+      }
+      destroy(): void {
+        this.vv?.removeEventListener('resize', this.onResize)
+        if (this.raf) cancelAnimationFrame(this.raf)
+      }
+    }
+  )
+}
+
+/** Field-by-field comparison for the cursor context (all fields are primitives). */
+function contextEqual(a: EditorContext, b: EditorContext): boolean {
+  return (
+    a.hasSelection === b.hasSelection &&
+    a.list === b.list &&
+    a.listDepth === b.listDepth &&
+    a.heading === b.heading &&
+    a.inCode === b.inCode &&
+    a.canUndo === b.canUndo &&
+    a.canRedo === b.canRedo
+  )
+}
+
+/**
+ * Report the cursor context via `onContext` whenever it changes, coalescing
+ * updates within one animation frame so a burst of transactions costs one call.
+ */
+function contextReporting(undo: Y.UndoManager, onContext?: (ctx: EditorContext) => void): Extension {
+  if (!onContext) return []
+  return ViewPlugin.fromClass(
+    class {
+      private last: EditorContext | null = null
+      private raf = 0
+      private disposed = false
+      private readonly view: EditorView
+      constructor(view: EditorView) {
+        this.view = view
+        this.schedule()
+      }
+      update(): void {
+        this.schedule()
+      }
+      destroy(): void {
+        this.disposed = true
+        if (this.raf) cancelAnimationFrame(this.raf)
+      }
+      private schedule(): void {
+        if (this.raf !== 0) return
+        this.raf = requestAnimationFrame(() => {
+          this.raf = 0
+          if (this.disposed) return
+          const ctx = computeContext(this.view.state, undo)
+          if (this.last && contextEqual(this.last, ctx)) return
+          this.last = ctx
+          onContext(ctx)
+        })
+      }
+    }
+  )
+}
+
+class Editor implements EditorHandle {
+  readonly view: EditorView
+  private readonly parent: HTMLElement
+  private readonly ydoc: Y.Doc
+  private readonly ownsDoc: boolean
+  private readonly ytext: Y.Text
+  private readonly undoManager: Y.UndoManager
+  private readonly readingEl: HTMLDivElement
+  private readonly modeCompartment = new Compartment()
+  private readonly spellCheckCompartment = new Compartment()
+  private readonly readOnlyCompartment = new Compartment()
+  private readonly presenceClassCompartment = new Compartment()
+  private readonly observer: () => void
+  private readonly presence: Presence
+  private readonly onReadingClick: (event: MouseEvent) => void
+  private onChange: ((text: string) => void) | undefined
+  private onContext: ((ctx: EditorContext) => void) | undefined
+  private webImages: boolean
+  private titleProvider: TitleProvider | undefined
+  private showCursors: boolean
+  private readonly margins = { top: 0, bottom: 0 }
+  private readonly remoteQueue: { update: Uint8Array; origin: unknown }[] = []
+  private remoteTimer: ReturnType<typeof setTimeout> | null = null
+  private readonly onCompositionEnd: () => void
+  private mode: EditorMode
+  private readingTimer: ReturnType<typeof setTimeout> | null = null
+  private readingGeneration = 0
+  private notifyQueued = false
+  private destroyed = false
+  private readonly resolveAttachment?: (hash: string) => Promise<string | null>
+  // Reading-mode retry bookkeeping: the pending per-hash automatic retry
+  // timers (same bounded delays as live preview), cleared on destroy.
+  private readonly readingTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+  constructor(params: CreateEditorParams) {
+    if (!params.parent) throw new Error('createEditor: `parent` is required')
+
+    const options = params.options ?? {}
+    this.onChange = options.onChange
+    this.onContext = options.onContext
+    this.resolveAttachment = options.resolveAttachment
+    this.parent = params.parent
+    this.mode = options.mode ?? 'live'
+    this.webImages = options.webImages === true
+    const spellCheckOn = options.spellCheck === true
+    this.titleProvider = options.getNoteTitles
+
+    // --- Yjs side ------------------------------------------------------
+    this.ownsDoc = !params.doc
+    this.ydoc = params.doc ?? new Y.Doc()
+    this.ytext = this.ydoc.getText(MD_KEY)
+    // Seed before the UndoManager exists, so Ctrl+Z right after opening a
+    // note can't wipe the seeded content (pre-attach changes aren't tracked).
+    if (this.ownsDoc && params.initialText) this.ytext.insert(0, params.initialText)
+    this.undoManager = new Y.UndoManager(this.ytext)
+
+    // --- Presence / live cursors --------------------------------------------
+    this.presence = createPresence(this.ydoc, {
+      onPresence: options.onPresence,
+      throttleMs: 100,
+      heartbeatMs: 15000
+    })
+    this.showCursors = true
+
+    // --- CodeMirror side ----------------------------------------------------
+    this.view = new EditorView({
+      parent: params.parent,
+      // ySync pushes changes into the view but never performs an initial
+      // pull, so the CM doc must start from the same snapshot as the Y.Text
+      // (seeded internal doc or already-populated host doc).
+      state: EditorState.create({
+        doc: this.ytext.toString(),
+        extensions: [
+          ...baseExtensions({ getTitles: () => this.titleProvider, margins: this.margins }),
+          markdown({
+            base: markdownLanguage,
+            codeLanguages: languages,
+            extensions: [frontMatterExtension],
+            // The paste rule (autoformat) is the only URL-over-selection
+            // handler; the built-in one also rewrites `www.` / `mailto:`.
+            pasteURLAsLink: false
+          }),
+          // Automatic writing: list continuation is provided by markdown()'s
+          // Enter/Backspace keymap above; these are the input rules and the
+          // paste-URL-over-a-selection handler.
+          autoformat(),
+          // Image paste/drop: runs before the default paste handler so that
+          // non-image clipboard data still falls through to autoformat / CM.
+          Prec.high(
+            imagePasteAndDrop({ onInsertImage: options.onInsertImage, originalImages: options.originalImages })
+          ),
+          // Yjs undo owns Ctrl+Z / Ctrl+Y (no CodeMirror history extension is
+          // installed); give it priority over the default keymap.
+          Prec.high(keymap.of(yUndoManagerKeymap)),
+          // Table cell navigation; each binding falls through outside a table.
+          Prec.high(keymap.of(tableKeymap)),
+          yCollab(this.ytext, this.presence.awareness, { undoManager: this.undoManager }),
+          this.presenceClassCompartment.of(EditorView.editorAttributes.of({ class: 'peernotes-show-cursors' })),
+          presenceLabels(this.presence.awareness),
+          presenceFocus(this.presence),
+          this.modeCompartment.of(modeExtensions(this.mode, this.webImages, this.resolveAttachment)),
+          this.spellCheckCompartment.of(spellCheckExtension(spellCheckOn)),
+          this.readOnlyCompartment.of(EditorState.readOnly.of(false)),
+          contextReporting(this.undoManager, this.onContext)
+        ]
+      })
+    })
+
+    // Remote updates queued during an IME composition are applied just after
+    // it ends (CodeMirror finishes its own compositionend work first).
+    this.onCompositionEnd = () => this.scheduleRemoteFlush()
+    this.view.contentDOM.addEventListener('compositionend', this.onCompositionEnd)
+
+    // --- Reading pane ---------------------------------------------------------
+    this.readingEl = document.createElement('div')
+    this.readingEl.className = 'peernotes-reading'
+    ensureReadingBaseStyles()
+    this.readingEl.style.overflow = 'auto'
+    // Focusable via focus() only, not in the tab order.
+    this.readingEl.tabIndex = -1
+
+    this.onReadingClick = (event: MouseEvent) => {
+      const target = event.target
+      const a = target instanceof Element ? target.closest('a') : null
+      if (!a) {
+        const img = target instanceof HTMLElement ? target.closest<HTMLElement>('img.peernotes-reading-image') : null
+        if (img?.dataset.peernotesAttachment) {
+          event.preventDefault()
+          this.readingEl.dispatchEvent(
+            new CustomEvent('peernotes:open-image', {
+              detail: { hash: img.dataset.peernotesAttachment },
+              bubbles: true
+            })
+          )
+        }
+        return
+      }
+      if (a.hasAttribute('data-wikilink')) {
+        event.preventDefault()
+        this.readingEl.dispatchEvent(
+          new CustomEvent('peernotes:open-wikilink', {
+            detail: { target: a.getAttribute('data-wikilink')! },
+            bubbles: true
+          })
+        )
+        return
+      }
+      const href = a.getAttribute('href')
+      if (href !== null) {
+        event.preventDefault()
+        if (/^https?:\/\//i.test(href)) {
+          this.readingEl.dispatchEvent(new CustomEvent('peernotes:open-link', { detail: { href }, bubbles: true }))
+        }
+        return
+      }
+      // Anchor with no href (e.g. a #tag) — swallow the click.
+      event.preventDefault()
+    }
+    this.readingEl.addEventListener('click', this.onReadingClick)
+
+    // --- Text-change fan-out: onChange + reading refresh ----------------------
+    this.observer = () => {
+      if (this.destroyed) return
+      if (this.onChange && !this.notifyQueued) {
+        this.notifyQueued = true
+        queueMicrotask(() => {
+          this.notifyQueued = false
+          if (!this.destroyed) this.onChange?.(this.ytext.toString())
+        })
+      }
+      if (this.mode === 'reading') this.scheduleReadingRender()
+    }
+    this.ytext.observe(this.observer)
+
+    if (this.mode === 'reading') this.enterReading()
+  }
+
+  getText(): string {
+    return this.ytext.toString()
+  }
+
+  setText(text: string): void {
+    // One transaction → one CM update, one onChange. The default (null)
+    // origin is tracked by the UndoManager, so a setText is undoable.
+    this.ydoc.transact(() => {
+      const len = this.ytext.length
+      if (len > 0) this.ytext.delete(0, len)
+      if (text) this.ytext.insert(0, text)
+    })
+  }
+
+  setMode(mode: EditorMode): void {
+    if (this.mode === mode) return
+    const prev = this.mode
+    this.mode = mode
+    if (prev === 'reading') this.exitReading()
+    if (mode === 'reading') this.enterReading()
+    // Reconfigure only when the live <-> source/reading flavour changed.
+    if ((prev === 'live') !== (mode === 'live')) {
+      this.view.dispatch({
+        effects: this.modeCompartment.reconfigure(modeExtensions(mode, this.webImages, this.resolveAttachment))
+      })
+    }
+  }
+
+  setWebImages(on: boolean): void {
+    if (this.webImages === on) return
+    this.webImages = on
+    // No-op in source mode (the live field is not installed); live picks the
+    // value up from the effect, and a later switch to live from the option.
+    if (!this.destroyed) this.view.dispatch({ effects: setWebImagesEffect.of(on) })
+    if (this.mode === 'reading') this.renderReading()
+  }
+
+  setSpellCheck(on: boolean): void {
+    if (this.destroyed) return
+    this.view.dispatch({ effects: this.spellCheckCompartment.reconfigure(spellCheckExtension(on)) })
+  }
+
+  setNoteTitles(provider: TitleProvider | null): void {
+    this.titleProvider = provider ?? undefined
+  }
+
+  setScrollMargins(margins: { top?: number; bottom?: number }): void {
+    if (margins.top !== undefined) this.margins.top = Math.max(0, margins.top)
+    if (margins.bottom !== undefined) this.margins.bottom = Math.max(0, margins.bottom)
+    if (this.destroyed) return
+    this.view.requestMeasure()
+    if (this.view.hasFocus) {
+      this.view.dispatch({ effects: EditorView.scrollIntoView(this.view.state.selection.main, { y: 'nearest' }) })
+    }
+  }
+
+  applyRemoteUpdate(update: Uint8Array, origin: unknown = 'peernotes-remote'): void {
+    if (this.destroyed) return
+    if (this.view.compositionStarted || this.remoteQueue.length > 0) {
+      // Keep arrival order: nothing jumps the queue while one is pending.
+      this.remoteQueue.push({ update, origin })
+      if (!this.view.compositionStarted) this.scheduleRemoteFlush()
+      return
+    }
+    Y.applyUpdate(this.ydoc, update, origin)
+  }
+
+  private scheduleRemoteFlush(): void {
+    if (this.remoteTimer !== null) clearTimeout(this.remoteTimer)
+    this.remoteTimer = setTimeout(() => {
+      this.remoteTimer = null
+      if (this.destroyed) return
+      if (this.view.compositionStarted) return this.scheduleRemoteFlush()
+      const queued = this.remoteQueue.splice(0)
+      for (const { update, origin } of queued) Y.applyUpdate(this.ydoc, update, origin)
+    }, 60)
+  }
+
+  focus(): void {
+    if (this.mode === 'reading') this.readingEl.focus()
+    else this.view.focus()
+  }
+
+  getYDoc(): Y.Doc {
+    return this.ydoc
+  }
+
+  destroy(): void {
+    if (this.destroyed) return
+    this.destroyed = true
+    if (this.readingTimer !== null) {
+      clearTimeout(this.readingTimer)
+      this.readingTimer = null
+    }
+    for (const timer of this.readingTimers.values()) clearTimeout(timer)
+    this.readingTimers.clear()
+    if (this.remoteTimer !== null) clearTimeout(this.remoteTimer)
+    this.remoteQueue.length = 0
+    this.view.contentDOM.removeEventListener('compositionend', this.onCompositionEnd)
+    this.ytext.unobserve(this.observer)
+    this.readingEl.removeEventListener('click', this.onReadingClick)
+    this.readingEl.remove()
+    this.view.destroy()
+    this.undoManager.destroy()
+    this.presence.destroy()
+    // Only the internal doc is ours to destroy; a host-supplied doc may be
+    // bound to other editors / sync providers.
+    if (this.ownsDoc) this.ydoc.destroy()
+  }
+
+  private enterReading(): void {
+    // Attach first: diagrams pick their theme from the pane's background.
+    if (!this.readingEl.isConnected) this.parent.appendChild(this.readingEl)
+    this.renderReading()
+    // CodeMirror's base theme sets `display: flex !important`, so a plain inline
+    // `display: none` loses; the editor would stay visible above the reading pane.
+    this.view.dom.style.setProperty('display', 'none', 'important')
+  }
+
+  private exitReading(): void {
+    this.readingEl.remove()
+    this.view.dom.style.removeProperty('display')
+    this.view.requestMeasure()
+  }
+
+  private renderReading(): void {
+    this.readingEl.innerHTML = renderMarkdown(this.getText(), { webImages: this.webImages }).html
+    this.fillAttachmentPlaceholders()
+    // Late diagram results from an older render, or after leaving Reading
+    // mode, are dropped.
+    const generation = ++this.readingGeneration
+    void renderDiagrams(
+      this.readingEl,
+      () => !this.destroyed && this.mode === 'reading' && generation === this.readingGeneration
+    )
+  }
+
+  private fillAttachmentPlaceholders(): void {
+    if (!this.resolveAttachment) return
+    const placeholders = Array.from(this.readingEl.querySelectorAll<HTMLElement>('[data-peernotes-attachment]'))
+    const seen = new Set<string>()
+    for (const el of placeholders) {
+      const hash = el.dataset.peernotesAttachment
+      if (!hash || seen.has(hash)) continue
+      seen.add(hash)
+      // A pending retry timer already owns this hash (it re-resolves the
+      // current placeholder when it fires), so a fresh render must not
+      // double-resolve it.
+      if (this.readingTimers.has(hash)) continue
+      this.resolveReadingPlaceholder(el, hash, 0)
+    }
+  }
+
+  private resolveReadingPlaceholder(el: HTMLElement, hash: string, attempt: number): void {
+    if (this.destroyed || !this.resolveAttachment) return
+    this.resolveAttachment(hash).then(
+      (url) => {
+        if (this.destroyed) return
+        this.clearReadingTimer(hash)
+        if (!el.isConnected) return
+        if (!url) {
+          el.textContent = 'Image not available yet'
+          this.scheduleReadingRetry(el, hash, attempt)
+          return
+        }
+        const img = document.createElement('img')
+        img.className = 'peernotes-reading-image'
+        img.src = url
+        img.alt = el.textContent ?? ''
+        img.loading = 'lazy'
+        img.dataset.peernotesAttachment = hash
+        const dw = el.dataset.w
+        const dh = el.dataset.h
+        if (dw) {
+          const width = Number.parseInt(dw, 10)
+          const height = dh ? Number.parseInt(dh, 10) : undefined
+          img.style.width = `${width}px`
+          img.style.height = height === undefined ? 'auto' : 'auto'
+          img.style.aspectRatio = height === undefined ? '' : `${width} / ${height}`
+          img.style.maxWidth = '100%'
+        }
+        el.replaceWith(img)
+      },
+      () => {
+        if (this.destroyed) return
+        this.clearReadingTimer(hash)
+        if (el.isConnected) {
+          el.textContent = 'Image not available yet'
+          this.scheduleReadingRetry(el, hash, attempt)
+        }
+      }
+    )
+  }
+
+  private scheduleReadingRetry(el: HTMLElement, hash: string, attempt: number): void {
+    const delay = nextRetryDelay(attempt)
+    if (delay === null) return
+    this.clearReadingTimer(hash)
+    const timer = setTimeout(() => {
+      this.readingTimers.delete(hash)
+      if (this.destroyed) return
+      // The note may have re-rendered: retry the placeholder currently in the
+      // DOM for this hash, not the (possibly stale) element captured earlier.
+      // Compare dataset values instead of building a selector from note text,
+      // which could contain quotes and make querySelector throw.
+      const current = Array.from(this.readingEl.querySelectorAll<HTMLElement>('[data-peernotes-attachment]')).find(
+        (node) => node.tagName !== 'IMG' && node.dataset.peernotesAttachment === hash
+      )
+      if (!current) return
+      this.resolveReadingPlaceholder(current, hash, attempt + 1)
+    }, delay)
+    this.readingTimers.set(hash, timer)
+  }
+
+  private clearReadingTimer(hash: string): void {
+    const timer = this.readingTimers.get(hash)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      this.readingTimers.delete(hash)
+    }
+  }
+
+  refreshAttachments(): void {
+    if (this.destroyed) return
+    this.view.dispatch({ effects: refreshAttachmentsEffect.of() })
+    if (this.mode === 'reading') this.fillAttachmentPlaceholders()
+  }
+
+  insertImageFile(file: ImageFile): void {
+    if (this.destroyed) return
+    insertImageFile(this.view, file)
+  }
+
+  removeAttachment(hash: string): void {
+    if (this.destroyed) return
+    runFormatCommand(this.view, 'removeImage', hash)
+  }
+
+  setReadOnly(value: boolean): void {
+    if (this.destroyed) return
+    this.view.dispatch({ effects: this.readOnlyCompartment.reconfigure(EditorState.readOnly.of(value)) })
+  }
+
+  setOriginalImages(value: boolean): void {
+    if (this.destroyed) return
+    this.view.dispatch({ effects: setOriginalImagesEffect.of(value === true) })
+  }
+
+  applyPresence(update: string): void {
+    if (this.destroyed) return
+    this.presence.apply(update)
+  }
+
+  setPresenceUser(name: string, personId: string): void {
+    if (this.destroyed) return
+    this.presence.setUser(name, personId)
+  }
+
+  setShowCursors(show: boolean): void {
+    if (this.destroyed || this.showCursors === show) return
+    this.showCursors = show
+    this.presence.setEnabled(show)
+    this.view.dispatch({
+      effects: this.presenceClassCompartment.reconfigure(
+        EditorView.editorAttributes.of({ class: show ? 'peernotes-show-cursors' : 'peernotes-hide-cursors' })
+      )
+    })
+  }
+
+  scrollToLine(line: number): void {
+    if (this.destroyed) return
+    runFormatCommand(this.view, 'scrollToLine', String(Math.max(1, line)))
+  }
+
+  resetImageSize(pos: number): void {
+    if (this.destroyed) return
+    setImageSize(this.view, pos, null)
+  }
+
+  startImageResize(pos: number): void {
+    if (this.destroyed) return
+    beginImageResize(this.view, pos)
+  }
+
+  private scheduleReadingRender(): void {
+    if (this.readingTimer !== null) return
+    this.readingTimer = setTimeout(() => {
+      this.readingTimer = null
+      if (!this.destroyed && this.mode === 'reading') this.renderReading()
+    }, READING_REFRESH_MS)
+  }
+}
+
+/**
+ * Create a Yjs-backed CodeMirror 6 Markdown editor inside `parent`.
+ *
+ * With `doc` the editor binds to that doc's `getText('md')` (source of truth,
+ * not seeded from `initialText`); without it the editor creates an internal
+ * Y.Doc seeded with `initialText` — the handle is always Yjs-backed, which
+ * keeps undo, `setText` and the reading view uniform across both paths.
+ */
+export function createEditor(params: CreateEditorParams): EditorHandle {
+  return new Editor(params)
+}

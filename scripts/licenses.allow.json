@@ -1,0 +1,57 @@
+{
+  "allowed": [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "0BSD",
+    "CC0-1.0",
+    "OFL-1.1",
+    "Unlicense",
+    "Python-2.0",
+    "BlueOak-1.0.0",
+    "CC-BY-4.0"
+  ],
+  "exceptions": [
+    {
+      "package": "pako",
+      "versionRange": "1.0.11",
+      "license": "(MIT AND Zlib)",
+      "reason": "Dual MIT AND Zlib licence (package.json, confirmed by the LICENSE file shipped in the package). Zlib is a permissive OSI-approved licence; no copyleft is involved. Required by isomorphic-git in packages/core and apps/desktop."
+    },
+    {
+      "package": "khroma",
+      "versionRange": "2.1.0",
+      "license": "",
+      "reason": "package.json ships no licence field; the package itself contains the MIT licence text in its 'license' file (Copyright Fabio Spampinato, Andrew Maney), which the generator reproduces under THIRD_PARTY_LICENSES.md. Required by mermaid in packages/editor."
+    },
+    {
+      "package": "elkjs",
+      "versionRange": "0.9.3",
+      "license": "EPL-2.0",
+      "reason": "Eclipse Public License 2.0: a weak, file-level copyleft licence (not GPL/AGPL/LGPL/SSPL). elkjs is mermaid's ELK graph layout backend in packages/editor; it is redistributed unmodified and its full licence text is reproduced in THIRD_PARTY_LICENSES.md. Flagged for owner review: remove this entry to make the check fail again."
+    },
+    {
+      "package": "argparse",
+      "versionRange": "3.0.4",
+      "license": "PSF-2.0",
+      "reason": "Python Software Foundation Licence 2.0. SPDX deprecated the PSF-2.0 identifier and folded it into Python-2.0, which is allow-listed; argparse 2.x elsewhere in the tree declares the old Python-2.0 id. Required by markdown-it in packages/editor."
+    },
+    {
+      "package": "lightningcss",
+      "versionRange": "1.33.0",
+      "license": "MPL-2.0",
+      "reason": "Mozilla Public License 2.0: a weak, file-level copyleft licence (not GPL/AGPL/LGPL/SSPL). lightningcss is the CSS transformer of the Metro bundler pulled in by @expo/metro-config in apps/mobile; it runs at bundle time only and is not linked into any shipped desktop or Android artefact. Flagged for owner review."
+    }
+  ],
+  "vendored": [
+    {
+      "path": "packages/editor/assets/SourceSerif4-latin.woff2",
+      "name": "Source Serif 4",
+      "license": "OFL-1.1",
+      "copyright": "Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'",
+      "licenseFile": "licenses/OFL-1.1.txt"
+    }
+  ]
+}

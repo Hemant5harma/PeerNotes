@@ -1,0 +1,17 @@
+const test = require('brittle')
+const tmp = require('test-tmp')
+const SpacesCore = require('../lib/core')
+
+test('sync.status lists spaces with solo state', async function (t) {
+  t.timeout(60000)
+  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await core.open()
+  t.teardown(() => core.close())
+  const personal = await core.ensurePersonalSpace({ seed: false })
+  const status = await core.syncStatus()
+  t.ok(Array.isArray(status), 'returns an array')
+  const entry = status.find((s) => s.spaceId === personal.id)
+  t.ok(entry, 'includes the personal space')
+  t.is(entry.state, 'solo', 'solo when no other device')
+  t.is(entry.activeOthers, 0)
+})

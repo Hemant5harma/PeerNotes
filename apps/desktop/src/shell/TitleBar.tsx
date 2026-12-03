@@ -1,0 +1,372 @@
+// Desktop title bar: back/forward navigation, tab strip, the
+// command-palette search pill, Share and the app menu (View / spaces / settings).
+
+import * as ContextMenu from '@radix-ui/react-context-menu'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import * as Tooltip from '@radix-ui/react-tooltip'
+import React, { useEffect, useRef, useState } from 'react'
+import { Check, FileText, MoreHorizontal, PanelLeft, Plus, Search, X } from 'lucide-react'
+import { run, shortcutLabel, type CommandId } from '../commands'
+import { commandIcon } from '../command-icons'
+import type { LayoutMode } from './layout'
+
+// Registry icons so the glyphs match the palette, menus and tooltips.
+const BackIcon = commandIcon('arrow-left')
+const ForwardIcon = commandIcon('arrow-right')
+const ShareIcon = commandIcon('share-2')
+const ViewIcon = commandIcon('layout-template')
+const NewSpaceIcon = commandIcon('plus')
+const JoinIcon = commandIcon('user-plus')
+const MembersIcon = commandIcon('users')
+const AttachmentsIcon = commandIcon('paperclip')
+const SettingsIcon = commandIcon('settings')
+const CloseIcon = commandIcon('x')
+const NoteIcon = commandIcon('file-text')
+
+export interface TabInfo {
+  noteId: string
+  title: string
+}
+
+/** View-menu layout value -> the command that switches to it. */
+const LAYOUT_COMMANDS: Record<string, CommandId> = {
+  three: 'layout.three',
+  two: 'layout.two',
+  focus: 'layout.focus'
+}
+
+export interface TitleBarProps {
+  layout: LayoutMode
+  showExpand: boolean
+  hasSpace: boolean
+  canShare: boolean
+  navBack: boolean
+  navForward: boolean
+  tabs: TabInfo[]
+  activeTabId: string | null
+  previewId: string | null
+  onTabClick: (noteId: string) => void
+  onTabPin: (noteId: string) => void
+  onTabClose: (noteId: string) => void
+  onTabContextMenu: (action: 'close' | 'closeOthers' | 'closeRight', noteId: string) => void
+  onTabReorder: (fromIndex: number, toIndex: number) => void
+  onNewTab: () => void
+}
+
+export function TitleBar({
+  layout,
+  showExpand,
+  hasSpace,
+  canShare,
+  navBack,
+  navForward,
+  tabs,
+  activeTabId,
+  previewId,
+  onTabClick,
+  onTabPin,
+  onTabClose,
+  onTabContextMenu,
+  onTabReorder,
+  onNewTab
+}: TitleBarProps) {
+  const stripRef = useRef<HTMLDivElement>(null)
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null)
+  const searchRef = useRef<HTMLButtonElement>(null)
+  const [searchCompact, setSearchCompact] = useState(false)
+
+  // Below ~290px the pill can't fit its placeholder: show just icon + hint.
+  useEffect(() => {
+    const el = searchRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const update = () => setSearchCompact(el.getBoundingClientRect().width < 290)
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  // Keep the active tab scrolled into view.
+  useEffect(() => {
+    if (!stripRef.current || !activeTabId) return
+    const activeEl = stripRef.current.querySelector('[data-tab-active="true"]') as HTMLElement | null
+    if (!activeEl) return
+    const strip = stripRef.current
+    const left = activeEl.offsetLeft
+    const right = left + activeEl.offsetWidth
+    if (left < strip.scrollLeft) {
+      strip.scrollTo({ left, behavior: 'smooth' })
+    } else if (right > strip.scrollLeft + strip.clientWidth) {
+      strip.scrollTo({ left: right - strip.clientWidth, behavior: 'smooth' })
+    }
+  }, [activeTabId])
+
+  const handleWheel = (e: React.WheelEvent) => {
+    if (!stripRef.current) return
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      e.preventDefault()
+      stripRef.current.scrollLeft += e.deltaY
+    }
+  }
+
+  return (
+    <header className="toolbar titlebar">
+      <div className="toolbar-left">
+        {showExpand ? (
+          <Tooltip.Root>
+            <Tooltip.Trigger asChild>
+              <button
+                className="button-ghost toolbar-button"
+                onClick={() => run('sidebar.toggle')}
+                aria-label="Show sidebar"
+              >
+                <PanelLeft size={16} />
+              </button>
+            </Tooltip.Trigger>
+            <Tooltip.Content className="tooltip-content" side="bottom">
+              Show sidebar <span className="tooltip-shortcut">{shortcutLabel('sidebar.toggle')}</span>
+            </Tooltip.Content>
+          </Tooltip.Root>
+        ) : null}
+
+        <div className="titlebar-nav">
+          <button
+            className="button-ghost toolbar-button"
+            aria-label="Go back"
+            onClick={() => run('nav.back')}
+            disabled={!navBack}
+          >
+            <BackIcon size={16} />
+          </button>
+          <button
+            className="button-ghost toolbar-button"
+            aria-label="Go forward"
+            onClick={() => run('nav.forward')}
+            disabled={!navForward}
+          >
+            <ForwardIcon size={16} />
+          </button>
+        </div>
+      </div>
+
+      <div ref={stripRef} className="tab-strip" onWheel={handleWheel} role="tablist" aria-label="Open notes">
+        {tabs.map((tab, index) => {
+          const active = tab.noteId === activeTabId
+          return (
+            <TabItem
+              key={tab.noteId}
+              tab={tab}
+              active={active}
+              isPreview={tab.noteId === previewId}
+              index={index}
+              dragOverIndex={dragOverIndex}
+              onActivate={() => onTabClick(tab.noteId)}
+              onPin={() => onTabPin(tab.noteId)}
+              onClose={(e) => {
+                e.stopPropagation()
+                onTabClose(tab.noteId)
+              }}
+              onContextMenu={(action) => onTabContextMenu(action, tab.noteId)}
+              onDragStart={(e) => {
+                e.dataTransfer.setData('text/plain', String(index))
+                e.dataTransfer.effectAllowed = 'move'
+              }}
+              onDragOver={(e) => {
+                e.preventDefault()
+                e.dataTransfer.dropEffect = 'move'
+                setDragOverIndex(index)
+              }}
+              onDrop={(e) => {
+                e.preventDefault()
+                const from = parseInt(e.dataTransfer.getData('text/plain'), 10)
+                setDragOverIndex(null)
+                if (!Number.isNaN(from) && from !== index) {
+                  onTabReorder(from, index)
+                }
+              }}
+              onDragEnd={() => setDragOverIndex(null)}
+            />
+          )
+        })}
+        <Tooltip.Root>
+          <Tooltip.Trigger asChild>
+            <button className="button-ghost tab-new" onClick={onNewTab} disabled={!hasSpace} aria-label="New tab">
+              <Plus size={14} />
+            </button>
+          </Tooltip.Trigger>
+          <Tooltip.Content className="tooltip-content" side="bottom">
+            New tab <span className="tooltip-shortcut">{shortcutLabel('tab.new')}</span>
+          </Tooltip.Content>
+        </Tooltip.Root>
+      </div>
+
+      <button
+        ref={searchRef}
+        className={`titlebar-search ${searchCompact ? 'compact' : ''}`}
+        onClick={() => run('palette.open')}
+        aria-label="Search and run a command"
+      >
+        <Search size={15} />
+        <span className="titlebar-search-label">Search or run a command…</span>
+        <kbd className="titlebar-search-kbd">{shortcutLabel('palette.open')}</kbd>
+      </button>
+
+      <div className="toolbar-right">
+        <button className="button-ghost titlebar-share" onClick={() => run('space.share')} disabled={!canShare}>
+          <ShareIcon size={16} /> Share
+        </button>
+
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger asChild>
+            <button className="button-ghost toolbar-button" aria-label="More">
+              <MoreHorizontal size={16} />
+            </button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content className="menu-content" align="end" sideOffset={6}>
+              <DropdownMenu.Sub>
+                <DropdownMenu.SubTrigger className="menu-item menu-sub-trigger">
+                  <ViewIcon size={14} /> View
+                </DropdownMenu.SubTrigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.SubContent className="menu-content" sideOffset={4}>
+                    <DropdownMenu.RadioGroup
+                      value={layout}
+                      onValueChange={(v) => {
+                        const id = LAYOUT_COMMANDS[v]
+                        if (id) run(id)
+                      }}
+                    >
+                      <DropdownMenu.RadioItem className="menu-item" value="three">
+                        <DropdownMenu.ItemIndicator className="menu-item-indicator">
+                          <Check size={14} />
+                        </DropdownMenu.ItemIndicator>
+                        Three panes
+                      </DropdownMenu.RadioItem>
+                      <DropdownMenu.RadioItem className="menu-item" value="two">
+                        <DropdownMenu.ItemIndicator className="menu-item-indicator">
+                          <Check size={14} />
+                        </DropdownMenu.ItemIndicator>
+                        Two panes
+                      </DropdownMenu.RadioItem>
+                      <DropdownMenu.RadioItem className="menu-item" value="focus">
+                        <DropdownMenu.ItemIndicator className="menu-item-indicator">
+                          <Check size={14} />
+                        </DropdownMenu.ItemIndicator>
+                        Focus
+                        <span className="menu-shortcut">{shortcutLabel('layout.focus')}</span>
+                      </DropdownMenu.RadioItem>
+                    </DropdownMenu.RadioGroup>
+                  </DropdownMenu.SubContent>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Sub>
+
+              <DropdownMenu.Separator className="menu-separator" />
+
+              <DropdownMenu.Item className="menu-item" onSelect={() => run('space.new')}>
+                <NewSpaceIcon size={14} /> New space…
+              </DropdownMenu.Item>
+              <DropdownMenu.Item className="menu-item" onSelect={() => run('space.join')}>
+                <JoinIcon size={14} /> Join with invite code…
+              </DropdownMenu.Item>
+              <DropdownMenu.Item className="menu-item" onSelect={() => run('members.open')} disabled={!canShare}>
+                <MembersIcon size={14} /> Share & members
+              </DropdownMenu.Item>
+              <DropdownMenu.Item className="menu-item" onSelect={() => run('attachments.open')} disabled={!hasSpace}>
+                <AttachmentsIcon size={14} /> Attachments
+              </DropdownMenu.Item>
+
+              <DropdownMenu.Separator className="menu-separator" />
+
+              <DropdownMenu.Item className="menu-item" onSelect={() => run('settings.open')}>
+                <SettingsIcon size={14} /> Settings
+                <span className="menu-shortcut">{shortcutLabel('settings.open')}</span>
+              </DropdownMenu.Item>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
+      </div>
+    </header>
+  )
+}
+
+function TabItem({
+  tab,
+  active,
+  isPreview,
+  index,
+  dragOverIndex,
+  onActivate,
+  onPin,
+  onClose,
+  onContextMenu,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd
+}: {
+  tab: TabInfo
+  active: boolean
+  isPreview: boolean
+  index: number
+  dragOverIndex: number | null
+  onActivate: () => void
+  onPin: () => void
+  onClose: (e: React.MouseEvent) => void
+  onContextMenu: (action: 'close' | 'closeOthers' | 'closeRight') => void
+  onDragStart: (e: React.DragEvent) => void
+  onDragOver: (e: React.DragEvent) => void
+  onDrop: (e: React.DragEvent) => void
+  onDragEnd: () => void
+}) {
+  const [hover, setHover] = useState(false)
+  const showClose = active || hover
+  const NoteGlyph = NoteIcon
+
+  return (
+    <ContextMenu.Root>
+      <ContextMenu.Trigger asChild>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={active}
+          data-tab-active={active}
+          className={`tab-strip-item ${active ? 'active' : ''} ${isPreview ? 'preview' : ''} ${dragOverIndex === index ? 'drag-over' : ''}`}
+          onClick={onActivate}
+          onDoubleClick={isPreview ? onPin : undefined}
+          onMouseEnter={() => setHover(true)}
+          onMouseLeave={() => setHover(false)}
+          draggable
+          onDragStart={onDragStart}
+          onDragOver={onDragOver}
+          onDrop={onDrop}
+          onDragEnd={onDragEnd}
+        >
+          <NoteGlyph size={13} className="tab-icon" />
+          <span className="tab-title">{tab.title || 'Untitled'}</span>
+          <span
+            className={`tab-close ${showClose ? 'visible' : ''}`}
+            role="button"
+            aria-label="Close tab"
+            onClick={onClose}
+          >
+            <CloseIcon size={12} />
+          </span>
+        </button>
+      </ContextMenu.Trigger>
+      <ContextMenu.Portal>
+        <ContextMenu.Content className="context-menu-content" alignOffset={-4}>
+          <ContextMenu.Item className="context-menu-item" onSelect={() => onContextMenu('close')}>
+            <CloseIcon size={14} /> Close
+          </ContextMenu.Item>
+          <ContextMenu.Item className="context-menu-item" onSelect={() => onContextMenu('closeOthers')}>
+            <X size={14} /> Close others
+          </ContextMenu.Item>
+          <ContextMenu.Item className="context-menu-item" onSelect={() => onContextMenu('closeRight')}>
+            <X size={14} /> Close tabs to the right
+          </ContextMenu.Item>
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>
+  )
+}

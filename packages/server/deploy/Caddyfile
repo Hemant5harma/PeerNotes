@@ -1,0 +1,31 @@
+# Caddy reverse proxy for the PeerNotes server peer.
+#
+# * Caddy terminates TLS (certificate issued/renewed automatically via
+#   ACME); the PeerNotes server process speaks plain HTTP and is never
+#   exposed to the internet directly (the peernotes service publishes no
+#   ports — see docker-compose.yml).
+# * Replace `notes.example.com` with your domain. It must resolve to this
+#   machine, and ports 80/443 must be reachable from the internet so the
+#   certificate can be issued and renewed.
+# * Caddy passes the original Host header (`notes.example.com`) upstream; the
+#   server checks it against PEERNOTES_MCP_ALLOWED_HOSTS (see ./.env), which
+#   is why the allow-list must contain the domain.
+# * The `route` block pins the order: proxy the MCP endpoint and the liveness
+#   probe, then refuse everything else — the rest of the server is not public
+#   by design.
+
+notes.example.com {
+	# Recommended: expiry notices for the TLS certificate.
+	# tls you@example.com
+
+	route {
+		# MCP over Streamable HTTP — the endpoint AI clients use.
+		reverse_proxy /mcp* peernotes:9876
+
+		# Liveness probe (used by the Docker healthcheck and monitoring).
+		reverse_proxy /healthz peernotes:9876
+
+		# Anything else is not part of the server's public surface.
+		respond 404
+	}
+}

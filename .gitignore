@@ -1,0 +1,31 @@
+node_modules/
+dist/
+release/
+apps/mobile/src/generated/
+apps/mobile/bundle/
+apps/mobile/android/
+apps/mobile/ios/
+.expo/
+*.log
+*.tmp
+.env
+ui-qa/
+apps/desktop/main/mcp-lib.cjs
+/builds/
+apps/desktop/resources/dictionaries/
+apps/mobile/android/keystore.properties
+*.jks
+*.keystore
+.env.*
+!.env.example
+coverage/
+*.apk
+*.aab
+.DS_Store
+
+# Benchmark output (packages/core/bench)
+packages/core/bench/results/
+
+# Local Claude Code settings
+.claude/settings.local.json
+.claude/launch.json

@@ -1,0 +1,59 @@
+name: Feature request
+description: Suggest an idea or an improvement
+labels: ['feature']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea. For questions or open-ended discussion, please use Discussions instead.
+        For anything larger than a small fix, we agree on the approach in this issue before code is written (see CONTRIBUTING.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What would you like to happen? Sketches or screenshots help for UI ideas.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other ways to solve it, or workarounds you use now.
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Core / sync
+        - Desktop
+        - Android
+        - Server
+        - MCP / AI access
+        - Editor
+        - Documentation
+        - Not sure
+    validations:
+      required: false
+  - type: textarea
+    id: privacy
+    attributes:
+      label: Privacy and security impact
+      description: Could this change what data leaves a device, who can read it, or how keys are handled?
+    validations:
+      required: false
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - label: I would like to help build this (I understand we may agree on the approach here first).
+          required: false

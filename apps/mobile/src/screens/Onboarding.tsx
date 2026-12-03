@@ -1,0 +1,637 @@
+// First run: create an account, save the recovery
+// phrase, or bring this device into an account you already have (code, phrase or
+// recovery file). The phrase and the file password are only held in this
+// component's state and are cleared on unmount.
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View
+} from 'react-native'
+import * as DocumentPicker from 'expo-document-picker'
+import { File } from 'expo-file-system'
+
+import { call, ApiError } from '../api'
+import { PHRASE_REMINDER, defaultDeviceName, markOnboarded, useAccountStatus } from '../account'
+import { PhraseInput, PhraseWords, completeWords, emptyWords } from '../account/phrase'
+import { Body, Button, Header, Notice, Screen, Title } from '../account/ui'
+import { useBlockScreenCapture } from '../account/deviceAuth'
+import { userMessage } from '../labels'
+import { useBackHandler, useNav } from '../nav'
+import { useTheme } from '../theme'
+
+import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
+type Step = 'welcome' | 'create' | 'phrase' | 'verify' | 'existing' | 'enterPhrase' | 'enterFile' | 'waiting'
+
+type Props = { step?: Step }
+
+const WAIT_NOTICE_MS = 30000
+
+export default function Onboarding(props: Props) {
+  const nav = useNav()
+  const theme = useTheme()
+
+  const [step, setStep] = useState<Step>(props.step ?? 'welcome')
+  const [name, setName] = useState('')
+  const [deviceName, setDeviceName] = useState(defaultDeviceName(''))
+  const deviceTouched = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [errorIndex, setErrorIndex] = useState<number | null>(null)
+  // The 24 words: shown after "Create account", or typed back to check / restore.
+  const [shown, setShown] = useState<string[]>([])
+  const [typed, setTyped] = useState<string[]>(emptyWords)
+  // Restore from a recovery file: the picked file's text and its password.
+  const [fileText, setFileText] = useState('')
+  const [fileName, setFileName] = useState('')
+  const [filePassword, setFilePassword] = useState('')
+  const [longWait, setLongWait] = useState(false)
+  const [keepWaiting, setKeepWaiting] = useState(false)
+
+  // Screenshots and the recents preview are blocked while words are on screen.
+  useBlockScreenCapture(step === 'phrase' || step === 'verify')
+
+  // Never keep the phrase around after leaving this screen.
+  useEffect(
+    () => () => {
+      setShown([])
+      setTyped(emptyWords())
+      setFilePassword('')
+      setFileText('')
+    },
+    []
+  )
+
+  useBackHandler(
+    useCallback(() => {
+      if (busy) return true
+      switch (step) {
+        case 'create':
+        case 'existing':
+          setStep('welcome')
+          break
+        case 'enterPhrase':
+          setTyped(emptyWords())
+          setStep('existing')
+          break
+        case 'enterFile':
+          setFilePassword('')
+          setFileText('')
+          setFileName('')
+          setStep('existing')
+          break
+        case 'verify':
+          setStep('phrase')
+          break
+        default:
+          break // welcome, phrase, waiting: stay (no way around account setup)
+      }
+      setError('')
+      setErrorIndex(null)
+      return true
+    }, [busy, step])
+  )
+
+  // Come back to "I already use PeerNotes" (not the welcome step) after Back.
+  const openRoute = (name: string) => {
+    nav.replace('onboarding', { step: 'existing' })
+    nav.push(name)
+  }
+
+  const goHome = useCallback(() => {
+    nav.reset('home')
+  }, [nav])
+
+  const onName = (text: string) => {
+    setName(text)
+    if (!deviceTouched.current) setDeviceName(defaultDeviceName(text))
+  }
+
+  const fail = (e: unknown) => {
+    if (e instanceof ApiError && e.code === 'INVALID_PHRASE') {
+      const idx = e.details?.wordIndex
+      setErrorIndex(typeof idx === 'number' ? idx : null)
+      setError(typeof idx === 'number' ? `Word ${idx + 1} isn't right. Check it and try again.` : e.message)
+    } else {
+      setError(userMessage(e))
+    }
+  }
+
+  // ---- create ------------------------------------------------------------
+  const createAccount = async () => {
+    const trimmed = name.trim()
+    if (trimmed === '' || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await call('account.profile.set', {
+        displayName: trimmed,
+        deviceName: deviceName.trim() || defaultDeviceName(trimmed)
+      })
+      await markOnboarded()
+      const res = await call<{ words: string[] }>('account.createPhrase', { confirm: true })
+      setShown(res.words)
+      setStep('phrase')
+    } catch (e) {
+      fail(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const skipPhrase = () => {
+    setShown([])
+    Alert.alert(
+      'You can save it later',
+      `${PHRASE_REMINDER} It is in Settings, under Your account & devices.`,
+      [{ text: 'OK', onPress: goHome }],
+      { cancelable: false }
+    )
+  }
+
+  const checkPhrase = async () => {
+    const words = completeWords(typed)
+    if (words === null || busy) return
+    setBusy(true)
+    setError('')
+    setErrorIndex(null)
+    try {
+      const res = await call<{ ok: boolean }>('account.verifyPhrase', { words })
+      if (res.ok) {
+        setShown([])
+        setTyped(emptyWords())
+        goHome()
+      } else {
+        setError("Those words don't match your recovery phrase. Check them against the list.")
+      }
+    } catch (e) {
+      fail(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // ---- restore from the phrase ---------------------------------------------
+  const restore = async () => {
+    const words = completeWords(typed)
+    if (words === null || busy) return
+    setBusy(true)
+    setError('')
+    setErrorIndex(null)
+    try {
+      await call('account.restore', { words, deviceName: deviceName.trim() || defaultDeviceName('') })
+      await refresh()
+      setTyped(emptyWords())
+      setLongWait(false)
+      setKeepWaiting(false)
+      setStep('waiting')
+    } catch (e) {
+      fail(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // ---- restore from a recovery file ------------------------------------------
+  const pickFile = async () => {
+    setError('')
+    const result = await DocumentPicker.getDocumentAsync({ multiple: false, copyToCacheDirectory: true })
+    if (result.canceled || !result.assets || result.assets.length === 0) return
+    const asset = result.assets[0]
+    const copy = new File(asset.uri)
+    try {
+      if (typeof asset.size === 'number' && asset.size > 16384) throw new Error('too big')
+      const text = await copy.text()
+      const parsed = JSON.parse(text) as { kind?: string }
+      if (!parsed || parsed.kind !== 'peernotes-recovery') throw new Error('not a recovery file')
+      setFileText(text)
+      setFileName(asset.name || 'Recovery file')
+    } catch {
+      setFileText('')
+      setFileName('')
+      setError('That is not a PeerNotes recovery file.')
+    } finally {
+      try {
+        copy.delete()
+      } catch {
+        /* the picker's cache copy may already be gone */
+      }
+    }
+  }
+
+  const restoreFromFile = async () => {
+    if (busy || fileText === '' || filePassword === '') return
+    setBusy(true)
+    setError('')
+    try {
+      await call('account.restore', {
+        file: fileText,
+        password: filePassword,
+        deviceName: deviceName.trim() || defaultDeviceName('')
+      })
+      await refresh()
+      setFilePassword('')
+      setFileText('')
+      setLongWait(false)
+      setKeepWaiting(false)
+      setStep('waiting')
+    } catch (e) {
+      fail(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // ---- waiting for another device ------------------------------------------------
+  const { status, refresh } = useAccountStatus(1500)
+  useEffect(() => {
+    if (step === 'waiting' && !busy && status?.account.state === 'ready') {
+      void markOnboarded().then(goHome)
+    }
+  }, [step, status, busy, goHome])
+
+  useEffect(() => {
+    if (step !== 'waiting') return
+    const timer = setTimeout(() => {
+      setLongWait(true)
+    }, WAIT_NOTICE_MS)
+    return () => {
+      clearTimeout(timer)
+    }
+  }, [step])
+
+  const cancelRestore = async (next: Step) => {
+    setBusy(true)
+    setError('')
+    try {
+      await call('account.restore.cancel', {})
+      setTyped(emptyWords())
+      setStep(next)
+      setLongWait(false)
+    } catch (e) {
+      fail(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // ---- views -----------------------------------------------------------------
+  const inputStyle = [
+    s.input,
+    { backgroundColor: theme.colors.inputBg, borderColor: theme.colors.borderStrong, color: theme.colors.text }
+  ]
+
+  const deviceField = (
+    <>
+      <Text style={[s.label, { color: theme.colors.textMuted }]}>Name this device</Text>
+      <TextInput
+        style={inputStyle}
+        value={deviceName}
+        onChangeText={(t) => {
+          deviceTouched.current = true
+          setDeviceName(t)
+        }}
+        placeholder="Alex's Phone"
+        placeholderTextColor={theme.colors.textHint}
+        autoCapitalize="words"
+        maxLength={60}
+        accessibilityLabel="Device name"
+      />
+    </>
+  )
+
+  let title = 'Welcome'
+  let back: (() => void) | undefined
+  let content: React.ReactNode = null
+
+  if (step === 'welcome') {
+    title = 'PeerNotes'
+    content = (
+      <View style={s.stack}>
+        <Title>Notes that stay yours</Title>
+        <Body>
+          Your notes are saved on your own devices and sync straight between them. There is no server and no sign-in.
+        </Body>
+        <View style={s.spacer} />
+        <Button
+          label="Create account"
+          onPress={() => {
+            setStep('create')
+          }}
+        />
+        <Button
+          kind="secondary"
+          label="I already use PeerNotes"
+          onPress={() => {
+            setStep('existing')
+          }}
+        />
+      </View>
+    )
+  } else if (step === 'create') {
+    title = 'Create account'
+    back = () => {
+      setStep('welcome')
+    }
+    content = (
+      <View style={s.stack}>
+        <Text style={[s.label, { color: theme.colors.textMuted }]}>Your name</Text>
+        <TextInput
+          style={inputStyle}
+          value={name}
+          onChangeText={onName}
+          placeholder="Alex"
+          placeholderTextColor={theme.colors.textHint}
+          autoCapitalize="words"
+          autoFocus
+          maxLength={60}
+          returnKeyType="next"
+          accessibilityLabel="Your name"
+        />
+        {deviceField}
+        <Body>Other people see your name when you share a space. Device names help you tell your devices apart.</Body>
+        {error !== '' ? <Notice tone="danger" text={error} /> : null}
+        <Button
+          label="Continue"
+          onPress={() => {
+            void createAccount()
+          }}
+          disabled={name.trim() === ''}
+          busy={busy}
+        />
+      </View>
+    )
+  } else if (step === 'phrase') {
+    title = 'Save your recovery phrase'
+    content = (
+      <View style={s.stack}>
+        <Body>
+          These 24 words are the only way to get your notes back if you lose your devices. Write them down in order and
+          keep them somewhere safe.
+        </Body>
+        <Notice tone="warning" text="Don't share this. Anyone with these words can read and change all your notes." />
+        <PhraseWords words={shown} />
+        <Button
+          label="I've written it down"
+          onPress={() => {
+            setTyped(emptyWords())
+            setStep('verify')
+          }}
+        />
+        <Button kind="link" label="Skip for now" onPress={skipPhrase} />
+      </View>
+    )
+  } else if (step === 'verify') {
+    title = 'Check your phrase'
+    back = () => {
+      setStep('phrase')
+    }
+    content = (
+      <View style={s.stack}>
+        <Body>
+          Type the 24 words back to be sure you wrote them down correctly. You can paste them all into any box.
+        </Body>
+        <PhraseInput
+          words={typed}
+          onChange={(w) => {
+            setTyped(w)
+            setErrorIndex(null)
+            setError('')
+          }}
+          errorIndex={errorIndex}
+        />
+        {error !== '' ? <Notice tone="danger" text={error} /> : null}
+        <Button
+          label="Check phrase"
+          onPress={() => {
+            void checkPhrase()
+          }}
+          disabled={completeWords(typed) === null}
+          busy={busy}
+        />
+        <Button
+          kind="link"
+          label="Show the words again"
+          onPress={() => {
+            setStep('phrase')
+          }}
+        />
+      </View>
+    )
+  } else if (step === 'existing') {
+    title = 'I already use PeerNotes'
+    back = () => {
+      setStep('welcome')
+    }
+    content = (
+      <View style={s.stack}>
+        <Body>
+          Add this device to your account. The easiest way is a code from another device that has PeerNotes open.
+        </Body>
+        <Button
+          label="Scan QR code"
+          onPress={() => {
+            openRoute('scanQr')
+          }}
+        />
+        <Button
+          kind="secondary"
+          label="Enter 8-digit code"
+          onPress={() => {
+            openRoute('join')
+          }}
+        />
+        <Button
+          kind="secondary"
+          label="Enter recovery phrase"
+          onPress={() => {
+            setTyped(emptyWords())
+            setError('')
+            setStep('enterPhrase')
+          }}
+        />
+        <Button
+          kind="secondary"
+          label="Restore from recovery file"
+          onPress={() => {
+            setFilePassword('')
+            setFileText('')
+            setFileName('')
+            setError('')
+            setStep('enterFile')
+          }}
+        />
+        <Body>On your other device open Settings → Your account &amp; devices → Add a device.</Body>
+      </View>
+    )
+  } else if (step === 'enterPhrase') {
+    title = 'Enter recovery phrase'
+    back = () => {
+      setTyped(emptyWords())
+      setError('')
+      setErrorIndex(null)
+      setStep('existing')
+    }
+    content = (
+      <View style={s.stack}>
+        <Body>Type your 24 words in order. Pasting all of them into any box fills every box.</Body>
+        {deviceField}
+        <PhraseInput
+          words={typed}
+          onChange={(w) => {
+            setTyped(w)
+            setErrorIndex(null)
+            setError('')
+          }}
+          errorIndex={errorIndex}
+        />
+        {error !== '' ? <Notice tone="danger" text={error} /> : null}
+        <Body>Your notes download from your other devices, so one of them needs to have PeerNotes open.</Body>
+        <Button
+          label="Restore"
+          onPress={() => {
+            void restore()
+          }}
+          disabled={completeWords(typed) === null}
+          busy={busy}
+        />
+      </View>
+    )
+  } else if (step === 'enterFile') {
+    title = 'Restore from recovery file'
+    back = () => {
+      setFilePassword('')
+      setFileText('')
+      setFileName('')
+      setError('')
+      setStep('existing')
+    }
+    content = (
+      <View style={s.stack}>
+        <Body>Choose the recovery file you saved and type its password.</Body>
+        <Button
+          kind="secondary"
+          label={fileName === '' ? 'Choose file' : 'Choose another file'}
+          onPress={() => {
+            void pickFile()
+          }}
+          disabled={busy}
+        />
+        {fileName !== '' ? <Body muted={false}>{fileName}</Body> : null}
+        <Text style={[s.label, { color: theme.colors.textMuted }]}>Password</Text>
+        <TextInput
+          style={inputStyle}
+          value={filePassword}
+          onChangeText={setFilePassword}
+          secureTextEntry
+          autoCapitalize="none"
+          autoCorrect={false}
+          editable={fileName !== '' && !busy}
+          accessibilityLabel="Recovery file password"
+        />
+        {deviceField}
+        {error !== '' ? <Notice tone="danger" text={error} /> : null}
+        <Body>Your notes download from your other devices, so one of them needs to have PeerNotes open.</Body>
+        <Button
+          label="Restore"
+          onPress={() => {
+            void restoreFromFile()
+          }}
+          disabled={fileText === '' || filePassword === ''}
+          busy={busy}
+        />
+      </View>
+    )
+  } else {
+    title = 'Your account'
+    content = (
+      <View style={[s.stack, s.center]}>
+        {status?.account.state !== 'interrupted' ? (
+          <ActivityIndicator size="large" color={theme.colors.primary} />
+        ) : null}
+        <Title>
+          {status?.account.state === 'restoring'
+            ? 'Downloading your notes…'
+            : status?.account.state === 'interrupted'
+              ? 'Restore interrupted'
+              : 'Looking for your other devices…'}
+        </Title>
+        {error !== '' ? <Notice tone="danger" text={error} /> : null}
+        {status?.account.state === 'interrupted' ? (
+          <>
+            <Body>The restore was interrupted. Enter your recovery phrase again.</Body>
+            <Button
+              label="Enter recovery phrase again"
+              onPress={() => {
+                void cancelRestore('enterPhrase')
+              }}
+              busy={busy}
+            />
+          </>
+        ) : status?.account.state === 'restoring' ? (
+          <Body>Keep PeerNotes open while your notes download.</Body>
+        ) : longWait ? (
+          <>
+            <Notice
+              tone="info"
+              text="None of your devices are online. Your notes will download when one of them opens PeerNotes."
+            />
+            {!keepWaiting ? (
+              <Button
+                style={s.fill}
+                label="Keep waiting"
+                onPress={() => {
+                  setKeepWaiting(true)
+                }}
+              />
+            ) : null}
+            <Button
+              style={s.fill}
+              kind="secondary"
+              label="Start fresh on this device"
+              onPress={() => {
+                void cancelRestore('welcome')
+              }}
+              busy={busy}
+            />
+          </>
+        ) : (
+          <Body>Open PeerNotes on one of your other devices so this one can copy your notes.</Body>
+        )}
+      </View>
+    )
+  }
+
+  return (
+    <Screen>
+      <Header title={title} onBack={back} />
+      <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <ScrollView
+          style={s.flex}
+          contentContainerStyle={s.content}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+        >
+          {content}
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </Screen>
+  )
+}
+
+const s = StyleSheet.create({
+  flex: { flex: 1 },
+  content: { padding: spacing.lg, paddingBottom: 48, flexGrow: 1 },
+  stack: { gap: 16 },
+  center: { alignItems: 'center', justifyContent: 'center', paddingTop: 48 },
+  spacer: { height: 16 },
+  fill: { alignSelf: 'stretch' },
+  label: { fontSize: textSize.ui, fontWeight: textWeight.semibold },
+  input: { minHeight: 48, borderWidth: 1, borderRadius: corner.card, paddingHorizontal: 12, fontSize: textSize.body }
+})

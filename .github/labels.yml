@@ -1,0 +1,38 @@
+# The label set for the repository. This file only documents the labels; nothing
+# syncs it to GitHub yet, so create or edit labels there to match.
+- name: bug
+  color: d73a4a
+  description: Something does not work as expected
+- name: feature
+  color: a2eeef
+  description: New feature or request
+- name: docs
+  color: 0075ca
+  description: Documentation
+- name: good first issue
+  color: 7057ff
+  description: Good for newcomers
+- name: help wanted
+  color: 008672
+  description: Extra attention is needed
+- name: security
+  color: b60205
+  description: Security-related (report vulnerabilities privately, see SECURITY.md)
+- name: area:core
+  color: 1d76db
+  description: Sync engine (packages/core)
+- name: area:desktop
+  color: 1d76db
+  description: Electron desktop app
+- name: area:mobile
+  color: 1d76db
+  description: Android app
+- name: area:server
+  color: 1d76db
+  description: Self-hosted server peer
+- name: area:mcp
+  color: 1d76db
+  description: MCP server and AI access
+- name: area:editor
+  color: 1d76db
+  description: Markdown editor

@@ -1,0 +1,443 @@
+const Y = require('yjs')
+const b4a = require('b4a')
+const { deflateSync } = require('fflate/browser')
+const { inflateCapped } = require('./inflate')
+const { PeerNotesError } = require('./errors')
+const C = require('./constants')
+const K = require('./keys')
+const { excerptOf } = require('./excerpt')
+const { compareFolders } = require('./order')
+
+// Read models over a space's Hyperbee view (never write). Note bodies are
+// Yjs docs with a Text('md'); "merge on read" is the fallback
+// until log trimming lands.
+
+async function getValue(view, key) {
+  const node = await view.get(key)
+  return node === null ? null : node.value
+}
+
+async function getMeta(view) {
+  return getValue(view, K.META)
+}
+
+async function getDigest(view) {
+  return (await getValue(view, K.DIGEST)) || { count: 0, hash: '0'.repeat(32) }
+}
+
+async function listPersons(view) {
+  const out = []
+  for await (const { value } of view.createReadStream(K.prefixRange('person/'))) {
+    out.push(value)
+  }
+  return out
+}
+
+async function listDevices(view) {
+  const out = []
+  for await (const { value } of view.createReadStream(K.prefixRange('device/'))) {
+    out.push(value)
+  }
+  return out
+}
+
+async function getPerson(view, personId) {
+  return getValue(view, K.person(personId))
+}
+
+async function getDevice(view, writer) {
+  return getValue(view, K.device(writer))
+}
+
+async function listFolders(view) {
+  const out = []
+  for await (const { value } of view.createReadStream(K.prefixRange('folder/'))) {
+    out.push(value)
+  }
+  return out
+}
+
+// Walk only view records: safe during apply and independent of local state.
+async function isUnderDeleted(view, folderId) {
+  const seen = new Set()
+  while (folderId !== null && folderId !== undefined) {
+    if (seen.has(folderId)) return true
+    seen.add(folderId)
+    const folder = await getFolder(view, folderId)
+    if (!folder || folder.deleted) return true
+    folderId = folder.parentId
+  }
+  return false
+}
+
+async function effectiveFolders(view) {
+  const folders = await listFolders(view)
+  const byId = new Map(folders.map((f) => [f.folderId, f]))
+  const deleted = new Map()
+  function hidden(id, path = new Set()) {
+    if (id === null) return false
+    if (deleted.has(id)) return deleted.get(id)
+    const f = byId.get(id)
+    if (!f || f.deleted || path.has(id)) return true
+    path.add(id)
+    const result = hidden(f.parentId, path)
+    deleted.set(id, result)
+    return result
+  }
+  return folders.filter((f) => !hidden(f.folderId)).sort(compareFolders)
+}
+
+async function getFolder(view, folderId) {
+  return getValue(view, K.folder(folderId))
+}
+
+async function listNotes(view) {
+  const live = new Set((await effectiveFolders(view)).map((f) => f.folderId))
+  const out = []
+  for await (const { value } of view.createReadStream(K.prefixRange('note/'))) {
+    out.push(value.deleted || live.has(value.folderId) ? value : { ...value, deleted: true })
+  }
+  return out
+}
+
+async function getNote(view, noteId) {
+  return getValue(view, K.note(noteId))
+}
+
+// Load the compacted state, falling back to legacy yu records (null when none).
+async function loadNoteDoc(view, noteId) {
+  const state = await getValue(view, K.ys(noteId))
+  if (state) {
+    let bytes = b4a.from(state.update, 'base64')
+    if (state.z) bytes = inflateCapped(bytes, C.MAX_NOTE_TOTAL_INFLATED)
+    if (bytes.length > C.MAX_NOTE_TOTAL_INFLATED)
+      throw new PeerNotesError('NOTE_TOO_LARGE', 'Note exceeds the size limit')
+    const doc = new Y.Doc({ gc: true })
+    Y.applyUpdate(doc, bytes)
+    return doc
+  }
+  const updates = []
+  let total = 0
+  for await (const { value } of view.createReadStream(K.prefixRange('yu/' + noteId + '/'))) {
+    let bytes = b4a.from(value.update, 'base64')
+    if (value.z) bytes = b4a.from(inflateCapped(bytes, C.MAX_NOTE_UPDATE_INFLATED))
+    total += bytes.length
+    if (total > C.MAX_NOTE_TOTAL_INFLATED) throw new PeerNotesError('NOTE_TOO_LARGE', 'Note exceeds the size limit')
+    updates.push(bytes)
+  }
+  if (updates.length === 0) return null
+  const doc = new Y.Doc({ gc: true })
+  Y.applyUpdate(doc, Y.mergeUpdates(updates))
+  return doc
+}
+
+async function getNoteText(view, noteId) {
+  const doc = await loadNoteDoc(view, noteId)
+  return doc ? doc.getText('md').toString() : ''
+}
+
+// Base64 of the full merged Yjs state for a note ('' when it has no updates).
+async function getNoteYdoc(view, noteId) {
+  const doc = await loadNoteDoc(view, noteId)
+  return doc ? b4a.toString(Y.encodeStateAsUpdate(doc), 'base64') : ''
+}
+
+// Version records live at ver/<noteId>/<ts16>/<eventId>; value is
+// { label, text (base64 deflate of the Markdown), writer, author }.
+function parseVerKey(key) {
+  const parts = String(key).split('/')
+  return { createdAt: parseInt(parts[2], 16), versionId: parts[3] }
+}
+
+// kind is derived from existing event fields so the wire schema is unchanged:
+// author ai -> 'ai', author restore -> 'restore', a label -> 'named', else 'auto'.
+function versionKind(value) {
+  if (value.author === 'ai') return 'ai'
+  if (value.author === 'restore') return 'restore'
+  if (value.label !== null && value.label !== undefined) return 'named'
+  return 'auto'
+}
+
+function encodeVersionText(text) {
+  return b4a.toString(b4a.from(deflateSync(b4a.from(typeof text === 'string' ? text : ''))), 'base64')
+}
+
+function decodeVersionBytes(value) {
+  try {
+    return b4a.from(inflateCapped(b4a.from(value.text, 'base64'), C.MAX_VERSION_INFLATED))
+  } catch (err) {
+    if (err && err.code === 'NOTE_TOO_LARGE') throw err
+    return null
+  }
+}
+
+function decodeVersionText(value) {
+  const bytes = decodeVersionBytes(value)
+  return bytes ? b4a.toString(bytes) : null
+}
+
+function versionMeta(key, value, devices) {
+  const { createdAt, versionId } = parseVerKey(key)
+  const dev = devices ? devices.get(value.writer) : null
+  let bytes = null
+  try {
+    bytes = decodeVersionBytes(value)
+  } catch (err) {
+    if (!err || err.code !== 'NOTE_TOO_LARGE') throw err
+  }
+  return {
+    versionId,
+    createdAt,
+    deviceId: value.writer,
+    deviceName: dev ? dev.label || '' : '',
+    kind: versionKind(value),
+    label: value.label === undefined ? null : value.label,
+    size: bytes ? bytes.length : 0
+  }
+}
+
+// All versions of a note, newest first (no text).
+async function listVersions(view, noteId) {
+  const devices = new Map((await listDevices(view)).map((d) => [d.writer, d]))
+  const out = []
+  for await (const { key, value } of view.createReadStream(K.prefixRange('ver/' + noteId + '/'))) {
+    out.push({ ...value, noteId, ...versionMeta(key, value, devices) })
+  }
+  out.sort((a, b) => (a.createdAt !== b.createdAt ? b.createdAt - a.createdAt : a.versionId < b.versionId ? 1 : -1))
+  return out
+}
+
+// One version with its text, or null.
+async function getVersion(view, noteId, versionId) {
+  const devices = new Map((await listDevices(view)).map((d) => [d.writer, d]))
+  for await (const { key, value } of view.createReadStream(K.prefixRange('ver/' + noteId + '/'))) {
+    if (parseVerKey(key).versionId !== versionId) continue
+    const text = decodeVersionText(value)
+    return { noteId, ...versionMeta(key, value, devices), text: text === null ? '' : text }
+  }
+  return null
+}
+
+// The newest version record of a note ({ createdAt, value }) or null.
+async function latestVersion(view, noteId) {
+  for await (const { key, value } of view.createReadStream(K.prefixRange('ver/' + noteId + '/'), {
+    reverse: true,
+    limit: 1
+  })) {
+    return { createdAt: parseVerKey(key).createdAt, value }
+  }
+  return null
+}
+
+async function listAttachments(view) {
+  const out = []
+  for await (const { value } of view.createReadStream(K.prefixRange('att/'))) {
+    out.push(value)
+  }
+  return out
+}
+
+async function getAttachment(view, hash) {
+  return getValue(view, K.att(hash))
+}
+
+async function getSetting(view, key) {
+  return getValue(view, K.settings(key))
+}
+
+async function listSettings(view) {
+  const out = []
+  for await (const { value } of view.createReadStream(K.prefixRange('settings/'))) {
+    out.push(value)
+  }
+  return out
+}
+
+async function listThemes(view) {
+  const out = []
+  for await (const { value } of view.createReadStream(K.prefixRange('theme/'))) {
+    out.push(value)
+  }
+  return out
+}
+
+async function listSnippets(view) {
+  const out = []
+  for await (const { value } of view.createReadStream(K.prefixRange('snippet/'))) {
+    out.push(value)
+  }
+  return out
+}
+
+async function listSmart(view) {
+  const out = []
+  for await (const { value } of view.createReadStream(K.prefixRange('smart/'))) {
+    out.push(value)
+  }
+  return out
+}
+
+async function listKeyEntries(view) {
+  const out = []
+  for await (const { value } of view.createReadStream(K.prefixRange('keys/'))) {
+    out.push(value)
+  }
+  return out
+}
+
+async function listKeys(view) {
+  return (await listKeyEntries(view)).filter((k) => !k.removed)
+}
+
+// tombstones ({ spaceId, ts }) of spaces the account has left or deleted
+async function listRemovedKeys(view) {
+  return (await listKeyEntries(view)).filter((k) => k.removed)
+}
+
+async function listRequests(view) {
+  const out = []
+  for await (const { value } of view.createReadStream(K.prefixRange('req/'))) {
+    out.push(value)
+  }
+  return out
+}
+
+// ---- backlink index ------------------------------------------------------
+
+const backlinkCaches = new Map() // spaceId -> { promise, map: Map<normalizedTarget, note[]> }
+
+function normalizeBacklinkTarget(s) {
+  return s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036F]/g, '')
+    .toLowerCase()
+}
+
+const FENCE_RE = /^(\s{0,3})(`{3,}|~{3,})/
+const WIKILINK_RE = /!?\[\[([^[\]]+)\]\]/g
+
+function extractWikilinkTargets(text) {
+  const lines = text.split(/\r?\n/)
+  let fence = null
+  const kept = []
+  for (const line of lines) {
+    const m = FENCE_RE.exec(line)
+    if (m) {
+      const ch = m[2][0]
+      if (fence === null) fence = ch
+      else if (fence === ch) fence = null
+      continue
+    }
+    if (fence === null) kept.push(line)
+  }
+  const targets = new Set()
+  for (const m of kept.join('\n').matchAll(WIKILINK_RE)) {
+    const target = m[1].split(/[#|]/, 1)[0].trim()
+    if (target) targets.add(target)
+  }
+  return [...targets]
+}
+
+async function buildBacklinksCache(view, spaceId, loadText) {
+  const notes = await listNotes(view)
+  const entries = await Promise.all(
+    notes.map(async (note) => {
+      if (note.deleted) return null
+      let text = ''
+      try {
+        text = await (loadText ? loadText(note.noteId) : getNoteText(view, note.noteId))
+      } catch (err) {
+        if (!err || err.code !== 'NOTE_TOO_LARGE') throw err
+      }
+      return { note, text, targets: extractWikilinkTargets(text) }
+    })
+  )
+  const map = new Map()
+  for (const e of entries) {
+    if (!e) continue
+    for (const target of e.targets) {
+      const key = normalizeBacklinkTarget(target)
+      let arr = map.get(key)
+      if (!arr) {
+        arr = []
+        map.set(key, arr)
+      }
+      arr.push({ noteId: e.note.noteId, name: e.note.name, folderId: e.note.folderId, text: e.text })
+    }
+  }
+  return map
+}
+
+function ensureBacklinksCache(view, spaceId, loadText) {
+  let cache = backlinkCaches.get(spaceId)
+  if (cache) return cache
+  cache = { promise: null, map: null }
+  cache.promise = buildBacklinksCache(view, spaceId, loadText).then((map) => {
+    if (backlinkCaches.get(spaceId) === cache) cache.map = map
+    return map
+  })
+  backlinkCaches.set(spaceId, cache)
+  return cache
+}
+
+async function backlinksFor(view, spaceId, noteId, loadText) {
+  const note = await getNote(view, noteId)
+  if (!note || note.deleted || (await isUnderDeleted(view, note.folderId))) return []
+  const cache = ensureBacklinksCache(view, spaceId, loadText)
+  // An update may invalidate this cache while the scan is in flight. Its
+  // promise still resolves to the scan's map even when it is no longer cached.
+  const map = cache.map === null ? await cache.promise : cache.map
+  if (!map) return []
+  const key = normalizeBacklinkTarget(note.name || '')
+  const items = map.get(key) || []
+  const out = []
+  for (const item of items) {
+    if (item.noteId === noteId) continue
+    out.push({
+      noteId: item.noteId,
+      name: item.name,
+      folderId: item.folderId,
+      excerpt: excerptOf(item.text, item.name)
+    })
+  }
+  return out
+}
+
+function invalidateBacklinksCache(spaceId) {
+  backlinkCaches.delete(spaceId)
+}
+
+module.exports = {
+  getMeta,
+  getDigest,
+  listPersons,
+  listDevices,
+  getPerson,
+  getDevice,
+  listFolders,
+  effectiveFolders,
+  isUnderDeleted,
+  getFolder,
+  listNotes,
+  getNote,
+  loadNoteDoc,
+  getNoteText,
+  getNoteYdoc,
+  listVersions,
+  getVersion,
+  latestVersion,
+  encodeVersionText,
+  decodeVersionText,
+  listAttachments,
+  getAttachment,
+  getSetting,
+  listSettings,
+  listThemes,
+  listSnippets,
+  listSmart,
+  listKeys,
+  listRemovedKeys,
+  listRequests,
+  backlinksFor,
+  invalidateBacklinksCache
+}

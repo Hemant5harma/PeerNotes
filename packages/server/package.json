@@ -1,0 +1,39 @@
+{
+  "name": "@peernotes/server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Headless PeerNotes server",
+  "license": "Apache-2.0",
+  "author": "The PeerNotes Authors",
+  "homepage": "https://github.com/Hemant5harma/PeerNotes#readme",
+  "bugs": {
+    "url": "https://github.com/Hemant5harma/PeerNotes/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Hemant5harma/PeerNotes.git",
+    "directory": "packages/server"
+  },
+  "type": "module",
+  "bin": {
+    "peernotes-server": "./bin/peernotes-server.mjs"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types test/config.test.mjs && node --experimental-strip-types test/log.test.mjs && node --experimental-strip-types test/secrets.test.mjs && node --experimental-strip-types test/init.test.mjs && node --experimental-strip-types test/control.test.mjs && node --experimental-strip-types test/logout.test.mjs && node --experimental-strip-types test/link.test.mjs && node --experimental-strip-types test/mcp-config.test.mjs && node --experimental-strip-types test/connect.test.mjs && node --experimental-strip-types test/runtime.test.mjs && node --experimental-strip-types test/mcp-e2e.test.mjs"
+  },
+  "dependencies": {
+    "@peernotes/core": "*",
+    "@peernotes/mcp": "*",
+    "sodium-native": "5.2.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@types/node": "22.15.3",
+    "hyperdht": "6.34.1",
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

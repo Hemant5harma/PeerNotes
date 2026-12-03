@@ -1,0 +1,1413 @@
+const path = require('path')
+const fs = require('fs')
+const { execFile } = require('child_process')
+const { pathToFileURL } = require('url')
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  protocol,
+  safeStorage,
+  session,
+  Tray,
+  nativeImage,
+  nativeTheme,
+  powerMonitor,
+  shell
+} = require('electron')
+const { startMcpServer } = require('./mcp')
+const { retryOnAddrInUse } = require('./mcp-retry')
+const { cleanWriteMode, cleanAlwaysAllow, isChoice, createApprovalBroker } = require('./mcp-approval')
+const { writeExport } = require('./export-utils')
+const { settingsAfterErase } = require('./erase')
+const spell = require('./spellcheck-utils')
+
+// Fallback scheme for the bundled Linux spelling dictionaries (see
+// setupSpellDictionaries). Must be registered before app is ready.
+const DICT_SCHEME = 'peernotes-dict'
+protocol.registerSchemesAsPrivileged([
+  { scheme: DICT_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } }
+])
+
+// 1. --profile=<name>: separate userData dir (and therefore a separate
+// single-instance lock) so two instances can run on one PC for testing.
+// Must run before app.whenReady() and before requestSingleInstanceLock().
+const profileArg = process.argv.find((a) => a.startsWith('--profile='))
+if (profileArg !== undefined) {
+  const profileName = profileArg.slice('--profile='.length)
+  if (/^[a-z0-9-]{1,20}$/.test(profileName)) {
+    app.setPath('userData', app.getPath('userData') + '-' + profileName)
+  }
+}
+
+// --hidden starts without a window (autostart / second instance that
+// should keep syncing in the tray only).
+const HIDDEN = process.argv.includes('--hidden')
+// --quick-note opens the quick-capture window (global shortcut on
+// Linux/Wayland goes through this CLI rather than Electron globalShortcut).
+const QUICK_NOTE = process.argv.includes('--quick-note')
+const PAUSE_SYNC_MS = 60 * 60 * 1000 // "Pause sync 1 h"
+
+// 2. single instance lock per profile.
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  main()
+}
+
+function main() {
+  let win = null
+  let winLoaded = false
+  let pendingQuickNote = false
+  // peernotes:// links received before the renderer finished loading (cold start).
+  let pendingUrls = []
+  let quitting = false
+  let core = null // v2 SpacesCore
+  let dispatcher = null // v2 dispatcher
+  let coreError = null
+  let opening = null
+  let coreModule = null
+  let flushWaiter = null
+  let mcp = null
+  let tray = null
+  let pauseTimer = null
+  let syncStatusLabel = 'Syncing…'
+  let settings = loadSettings()
+  let updater = null
+
+  function getUpdater() {
+    if (updater !== null) return updater
+    const { createUpdater, detectPlatform } = require('./updater')
+    const electronUpdater = require('electron-updater')
+    const platform = detectPlatform()
+    // Select the matching installer even on old packages without package-type.
+    const Installer =
+      platform === 'linux-x64-deb'
+        ? electronUpdater.DebUpdater
+        : platform === 'linux-x64-pacman'
+          ? electronUpdater.PacmanUpdater
+          : null
+    updater = createUpdater({
+      app,
+      platform,
+      autoUpdater: Installer ? new Installer() : electronUpdater.autoUpdater,
+      packageSupport: { deb: !!electronUpdater.DebUpdater, pacman: !!electronUpdater.PacmanUpdater },
+      prefs: settings.prefs,
+      save: saveSettings,
+      changed: (state) => emitEvent('app.update.changed', state),
+      cleanQuit: (install) => quitApp(install)
+    })
+    return updater
+  }
+
+  function settingsPath() {
+    return path.join(app.getPath('userData'), 'settings.json')
+  }
+
+  function loadSettings() {
+    try {
+      const raw = fs.readFileSync(settingsPath(), 'utf8')
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object') {
+        return {
+          startAtLogin: !!parsed.startAtLogin,
+          backgroundSync: parsed.backgroundSync !== false,
+          aiAccess: !!parsed.aiAccess,
+          mcpSpaces: cleanMcpSpaces(parsed.mcpSpaces),
+          mcpToken: typeof parsed.mcpToken === 'string' ? parsed.mcpToken.slice(0, 2048) : '',
+          // "AI changes": ask before each write (default) or allow everything.
+          mcpWriteMode: cleanWriteMode(parsed.mcpWriteMode),
+          mcpAlwaysAllow: cleanAlwaysAllow(parsed.mcpAlwaysAllow),
+          prefs: cleanPrefs(parsed.prefs)
+        }
+      }
+    } catch {}
+    return {
+      startAtLogin: false,
+      backgroundSync: true,
+      aiAccess: false,
+      mcpSpaces: {},
+      mcpToken: '',
+      mcpWriteMode: 'ask',
+      mcpAlwaysAllow: [],
+      prefs: {}
+    }
+  }
+
+  // AI access: { [spaceId]: 'read' | 'write' }; a space not listed is "None".
+  function cleanMcpSpaces(raw) {
+    const out = {}
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return out
+    for (const [id, level] of Object.entries(raw)) {
+      if (/^[0-9a-f]{64}$/.test(id) && (level === 'read' || level === 'write')) out[id] = level
+    }
+    return out
+  }
+
+  // UI preferences (Settings dialog): { 'appearance.theme': 'dark', ... }.
+  // Only primitive values under dotted keys are kept; the renderer validates
+  // them against the shared schema and ignores keys it does not know.
+  function cleanPrefs(raw) {
+    const out = {}
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return out
+    for (const [key, value] of Object.entries(raw)) {
+      if (Object.keys(out).length >= 64) break
+      if (isPrefKey(key) && isPrefValue(value)) out[key] = value
+    }
+    return out
+  }
+
+  function isPrefKey(key) {
+    return typeof key === 'string' && /^[a-z]+\.[A-Za-z]+$/.test(key)
+  }
+
+  function isPrefValue(value) {
+    return (
+      typeof value === 'boolean' ||
+      (typeof value === 'number' && Number.isFinite(value)) ||
+      (typeof value === 'string' && value.length <= 64)
+    )
+  }
+
+  // Theme -> native theme + window background, so the next launch (and a
+  // window shown before the renderer paints) has no white flash. Colours come
+  // from packages/shared/src/palette.ts; they are concrete here because the
+  // native window cannot read CSS custom properties before the renderer loads.
+  const THEME_BACKGROUNDS = {
+    default: { light: '#FCFCFD', dark: '#15191F' },
+    clay: { light: '#FAF9F5', dark: '#262624' },
+    paper: { light: '#FAF5E9', dark: '#221D14' },
+    nord: { light: '#ECEFF4', dark: '#2E3440' },
+    catppuccin: { light: '#EFF1F5', dark: '#1E1E2E' },
+    rosepine: { light: '#FFFAF3', dark: '#191724' },
+    gruvbox: { light: '#FBF1C7', dark: '#282828' },
+    solarized: { light: '#FDF6E3', dark: '#002B36' },
+    tokyonight: { light: '#E1E2E7', dark: '#1A1B26' },
+    dracula: { dark: '#282A36' },
+    github: { light: '#FFFFFF', dark: '#0D1117' },
+    oled: { dark: '#000000' },
+    'high-contrast': { light: '#FFFFFF', dark: '#000000' }
+  }
+
+  const THEME_FAMILIES = Object.keys(THEME_BACKGROUNDS)
+  const THEME_MODES = ['system', 'light', 'dark']
+
+  function isThemeFamily(value) {
+    return typeof value === 'string' && THEME_FAMILIES.includes(value)
+  }
+
+  function isThemeMode(value) {
+    return typeof value === 'string' && THEME_MODES.includes(value)
+  }
+
+  function themeFamilyAndMode() {
+    const theme = settings.prefs['appearance.theme']
+    const mode = settings.prefs['appearance.mode']
+    return { family: isThemeFamily(theme) ? theme : 'default', mode: isThemeMode(mode) ? mode : 'system' }
+  }
+
+  function resolveFamilyVariant(family, mode) {
+    const familyBg = THEME_BACKGROUNDS[family]
+    if (!familyBg) return 'light'
+    if (mode !== 'system') return familyBg[mode] ? mode : familyBg.dark ? 'dark' : 'light'
+    return nativeTheme.shouldUseDarkColors
+      ? familyBg.dark
+        ? 'dark'
+        : familyBg.light
+          ? 'light'
+          : 'dark'
+      : familyBg.light
+        ? 'light'
+        : familyBg.dark
+          ? 'dark'
+          : 'light'
+  }
+
+  function themeBackground() {
+    const { family, mode } = themeFamilyAndMode()
+    const variant = resolveFamilyVariant(family, mode)
+    const familyBg = THEME_BACKGROUNDS[family]
+    return (familyBg && familyBg[variant]) || (variant === 'dark' ? '#000000' : '#FFFFFF')
+  }
+
+  function linuxWindowIcon() {
+    return app.isPackaged
+      ? path.join(process.resourcesPath, 'icon.png')
+      : path.join(__dirname, '..', 'build', 'icon.png')
+  }
+
+  function applyThemePref() {
+    const { mode } = themeFamilyAndMode()
+    nativeTheme.themeSource = mode === 'light' ? 'light' : mode === 'dark' ? 'dark' : 'system'
+    if (win !== null && !win.isDestroyed()) win.setBackgroundColor(themeBackground())
+  }
+
+  function saveSettings() {
+    try {
+      fs.writeFileSync(settingsPath(), JSON.stringify(settings, null, 2), 'utf8')
+    } catch (err) {
+      // settings are non-critical
+    }
+  }
+
+  function applyLoginItemSetting() {
+    if (!app.isPackaged) return
+    try {
+      app.setLoginItemSettings({
+        openAtLogin: settings.startAtLogin,
+        args: ['--hidden']
+      })
+    } catch (err) {
+      // non-fatal (e.g. portable install)
+    }
+  }
+
+  // The connection token is kept across restarts (so an AI client's config
+  // keeps working), encrypted with the OS keystore. Without a keystore it is
+  // regenerated on every start. It is never logged.
+  function mcpToken() {
+    try {
+      if (settings.mcpToken && safeStorage.isEncryptionAvailable()) {
+        return safeStorage.decryptString(Buffer.from(settings.mcpToken, 'base64'))
+      }
+    } catch {}
+    const fresh = require('crypto').randomBytes(32).toString('hex')
+    try {
+      if (safeStorage.isEncryptionAvailable()) {
+        settings.mcpToken = safeStorage.encryptString(fresh).toString('base64')
+        saveSettings()
+      }
+    } catch {}
+    return fresh
+  }
+
+  // "Ask before each AI change": one approval request per AI write, shown by
+  // AiWriteApprovalPrompt in the window and answered with app.mcpRespond.
+  const mcpApprovals = createApprovalBroker({
+    getAlwaysAllow: () => settings.mcpAlwaysAllow,
+    rememberAlways: (tool) => {
+      settings.mcpAlwaysAllow = cleanAlwaysAllow([...settings.mcpAlwaysAllow, tool])
+      saveSettings()
+    },
+    canAsk: () => win !== null && !win.isDestroyed(),
+    ask: async ({ requestId, tool, spaceId }) => {
+      let spaceName = ''
+      if (spaceId && dispatcher !== null) {
+        const res = await dispatcher.handle('spaces.list', {})
+        const found = res.ok ? res.result.find((s) => s.spaceId === spaceId) : null
+        if (found) spaceName = found.name || ''
+      }
+      if (win === null || win.isDestroyed()) throw new Error('No window')
+      // Like a device-link request: bring the window up even from the tray.
+      if (win.isMinimized()) win.restore()
+      win.show()
+      win.focus()
+      win.flashFrame(true)
+      emitEvent('mcp.approval', { requestId, tool, spaceId: spaceId || null, spaceName })
+    },
+    ended: (requestId) => emitEvent('mcp.approval.ended', { requestId })
+  })
+
+  // Starts and stops are serialized: a start waits for the previous server to
+  // release its port, and retries EADDRINUSE with backoff.
+  let mcpChain = Promise.resolve()
+  let mcpWanted = false
+  // The final error after retries gave up, shown in Settings while MCP is on.
+  let mcpLastError = null
+
+  // startMcpServer reports listen failures through server.state, not by
+  // throwing, so wait for it to settle and turn "in use" into EADDRINUSE.
+  async function startMcpOnce() {
+    const server = startMcpServer(dispatcher, {
+      enabled: true,
+      token: mcpToken(),
+      spaces: settings.mcpSpaces,
+      askBeforeWrite: () => settings.mcpWriteMode !== 'all',
+      approveWrite: mcpApprovals.approve
+    })
+    if (server === null) return
+    mcp = server
+    // Bounded wait: a server that never settles must not block later toggles.
+    const deadline = Date.now() + 10000
+    while (!server.state.running && server.state.error === null && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    if (!server.state.running && server.state.error === null) {
+      server.close()
+      if (mcp === server) mcp = null
+      throw Object.assign(new Error('MCP server did not start in time'), { code: 'EMCP' })
+    }
+    if (server.state.error !== null) {
+      server.close()
+      if (mcp === server) mcp = null
+      throw Object.assign(new Error(server.state.error), {
+        code: /already in use/.test(server.state.error) ? 'EADDRINUSE' : 'EMCP'
+      })
+    }
+  }
+
+  function startMcpWithRetry() {
+    mcpLastError = null
+    return retryOnAddrInUse(async () => {
+      if (!mcpWanted) return
+      await startMcpOnce()
+    }).catch((err) => {
+      // MCP is optional; never block the app. Keep the reason for Settings.
+      mcpLastError = err && err.message ? err.message : String(err)
+    })
+  }
+
+  function applyMcpSetting() {
+    const want = settings.aiAccess && dispatcher !== null
+    if (want && !mcpWanted) {
+      mcpWanted = true
+      mcpChain = mcpChain.then(startMcpWithRetry)
+    } else if (!want && mcpWanted) {
+      mcpWanted = false
+      mcpApprovals.denyAll()
+      mcpChain = mcpChain
+        .then(() => {
+          const old = mcp
+          mcp = null
+          if (old === null) return undefined
+          old.close()
+          // close() is not awaitable; give the port a moment to be released
+          return new Promise((resolve) => setTimeout(resolve, 150))
+        })
+        .catch(() => {})
+    }
+  }
+
+  // Everything the Settings "AI access" section shows. The token is only
+  // returned while the server is on.
+  async function mcpInfo() {
+    const res = dispatcher !== null ? await dispatcher.handle('spaces.list', {}) : { ok: false }
+    const names = new Map(res.ok ? res.result.map((s) => [s.spaceId, s.name]) : [])
+    const running = mcp !== null && mcp.state.running === true
+    return {
+      enabled: settings.aiAccess === true,
+      running,
+      error: mcp !== null ? mcp.state.error : settings.aiAccess === true ? mcpLastError : null,
+      url: running ? mcp.url : null,
+      token: running ? mcp.token : null,
+      spaces: settings.mcpSpaces,
+      writeMode: settings.mcpWriteMode,
+      alwaysAllow: settings.mcpAlwaysAllow,
+      activity:
+        mcp !== null
+          ? mcp.activityList(30).map((a) => ({
+              id: a.id,
+              tool: a.tool,
+              spaceName: a.spaceId ? names.get(a.spaceId) || '' : '',
+              description: a.description,
+              at: a.at
+            }))
+          : []
+    }
+  }
+
+  function timeout(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms))
+  }
+
+  function emitEvent(name, data) {
+    if (win !== null && !win.isDestroyed()) win.webContents.send('peernotes:event', { name, data })
+  }
+
+  function backendErrorMessage() {
+    return coreError !== null && coreError.message ? String(coreError.message) : 'Backend failed to open'
+  }
+
+  function notifyBackendError() {
+    if (winLoaded) emitEvent('backend.error', { code: 'INTERNAL', message: backendErrorMessage() })
+  }
+
+  // 3. create + open the core. Never throws: failures are kept in coreError.
+  async function openCore() {
+    // core.opened precedes Personal-space setup, migration and the dispatcher.
+    // Concurrent renderer calls must wait for the entire startup operation.
+    if (opening !== null) return opening
+    if (dispatcher !== null && core !== null && core.opened === true) return true
+    opening = runOpen()
+    try {
+      return await opening
+    } finally {
+      opening = null
+    }
+  }
+
+  async function runOpen() {
+    try {
+      if (coreModule === null) coreModule = require('@peernotes/core')
+      coreError = null
+
+      // Open the engine and ensure the Personal space before any data request.
+      core = new coreModule.SpacesCore({
+        storageDir: path.join(app.getPath('userData'), 'spaces'),
+        platform: 'windows',
+        // OS keystore (DPAPI / Keychain / libsecret) protects the identity seed on disk.
+        // safeStorage only works after app 'ready'; availability is checked at each use.
+        secretsCodec: {
+          isAvailable: () => {
+            try {
+              return app.isReady() && safeStorage.isEncryptionAvailable()
+            } catch {
+              return false
+            }
+          },
+          encrypt: (buf) => safeStorage.encryptString(Buffer.from(buf).toString('latin1')),
+          decrypt: (buf) => Buffer.from(safeStorage.decryptString(Buffer.from(buf)), 'latin1')
+        }
+      })
+      core.on('event', (name, data) => {
+        if (name === 'sync.changed' && data && data.state && typeof data.state.state === 'string') {
+          syncStatusLabel = syncLabelFor(data.state.state)
+          rebuildTrayMenu()
+        }
+        // A device is waiting for approval: the prompt lives in the window, so
+        // bring it up even when it was minimized or closed to the tray.
+        if (name === 'link.request' && win !== null && !win.isDestroyed()) {
+          if (win.isMinimized()) win.restore()
+          win.show()
+          win.focus()
+          win.flashFrame(true)
+        }
+        // Log out of this device / remote erase: the engine deleted its data and
+        // closed. Clear what the main process keeps for the account, then restart
+        // into onboarding with a fresh engine.
+        if (name === 'account.erased') {
+          void restartAfterErase()
+          return
+        }
+        emitEvent(name, data)
+      })
+      await core.open()
+      // Git backup: hand the stored token (safeStorage) to the engine, in memory only.
+      applyStoredBackupToken()
+      await core.ensurePersonalSpace({ seed: true })
+
+      dispatcher = coreModule.createDispatcher(() => (core !== null && core.opened === true ? core : null))
+      applyMcpSetting()
+
+      return true
+    } catch (err) {
+      if (core !== null) {
+        await Promise.race([
+          Promise.resolve()
+            .then(() => core.close())
+            .catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 5000))
+        ])
+      }
+      core = null
+      dispatcher = null
+      coreError = err
+      notifyBackendError()
+      return false
+    }
+  }
+
+  function syncLabelFor(state) {
+    const labels = {
+      'up-to-date': 'Synced',
+      syncing: 'Syncing…',
+      offline: 'Offline',
+      paused: 'Paused',
+      searching: 'Searching…',
+      'no-peers': 'Waiting for devices',
+      solo: 'Only on this device',
+      'update-required': 'Update required',
+      error: 'Sync error'
+    }
+    return labels[state] || state
+  }
+
+  // ---- Spell checking ----
+  // Words the person chose "Ignore" for. Electron has no session-only ignore
+  // API, so an ignored word goes into the spell checker's custom dictionary and
+  // is taken out again on quit unless it was added deliberately afterwards. A
+  // crash before quit can leave an ignored word in the dictionary; accepted.
+  const ignoredWords = new Set()
+  let dictMode = 'none' // 'none' | 'file' | 'protocol' (Linux bundled dictionaries only)
+
+  function dictionaryDir() {
+    return app.isPackaged
+      ? path.join(process.resourcesPath, 'dictionaries')
+      : path.join(__dirname, '..', 'resources', 'dictionaries')
+  }
+
+  function setDictionaryUrl(mode) {
+    const base = mode === 'file' ? pathToFileURL(dictionaryDir()).href + '/' : DICT_SCHEME + '://dictionaries/'
+    session.defaultSession.setSpellCheckerDictionaryDownloadURL(base)
+    dictMode = mode
+  }
+
+  // Electron's spell checker (hunspell) downloads each .bdic dictionary from a
+  // Google server the first time a language is used. PeerNotes must never
+  // fetch dictionaries from the network at runtime, so on Linux the download
+  // base URL points at the dictionaries bundled with the app
+  // (extraResources, fetched at build time by scripts/fetch-dictionaries.mjs).
+  // A file:// base is tried first. The download goes through Chromium's network
+  // stack, which may refuse file://; the 'spellcheck-dictionary-download-failure'
+  // event then switches to the privileged peernotes-dict:// scheme, served by
+  // protocol.handle from the dictionary directory only (never the network).
+  // Nothing is requested until a base URL is set, so this runs before any
+  // language is set. macOS uses the OS spell checker, so nothing is needed there.
+  function setupSpellDictionaries() {
+    if (!spell.usesBundledDictionaries(process.platform)) return
+    const ses = session.defaultSession
+    ses.protocol.handle(DICT_SCHEME, async (request) => {
+      try {
+        const dir = dictionaryDir()
+        const name = spell.resolveDictionaryName(request.url, await fs.promises.readdir(dir))
+        const file = name === null ? null : spell.dictionaryFilePath(dir, name)
+        if (file === null) return new Response('Not found', { status: 404 })
+        const data = await fs.promises.readFile(file)
+        return new Response(data, { status: 200, headers: { 'content-type': 'application/octet-stream' } })
+      } catch {
+        return new Response('Not found', { status: 404 })
+      }
+    })
+    setDictionaryUrl('file')
+    ses.on('spellcheck-dictionary-download-failure', () => {
+      if (dictMode !== 'file') return
+      setDictionaryUrl('protocol')
+      try {
+        ses.setSpellCheckerLanguages(ses.getSpellCheckerLanguages())
+      } catch {}
+    })
+  }
+
+  function spellLanguagesInfo() {
+    const ses = session.defaultSession
+    return {
+      available: ses.availableSpellCheckerLanguages,
+      managedByOs: process.platform === 'darwin',
+      systemDefault: spell.resolveSpellLanguages(
+        [],
+        ses.availableSpellCheckerLanguages,
+        app.getPreferredSystemLanguages(),
+        process.platform
+      )
+    }
+  }
+
+  function setSpellLanguages(params) {
+    const ses = session.defaultSession
+    const requested = params ? params.codes : undefined
+    if (!spell.allKnownLanguages(requested, ses.availableSpellCheckerLanguages)) {
+      return { ok: false, error: { code: 'INVALID_INPUT', message: 'Unknown spelling language' } }
+    }
+    const codes = spell.resolveSpellLanguages(
+      requested,
+      ses.availableSpellCheckerLanguages,
+      app.getPreferredSystemLanguages(),
+      process.platform
+    )
+    if (codes !== null && codes.length > 0) ses.setSpellCheckerLanguages(codes)
+    return { ok: true, result: { applied: codes !== null } }
+  }
+
+  function removeIgnoredWords() {
+    for (const word of ignoredWords) {
+      try {
+        session.defaultSession.removeWordFromSpellCheckerDictionary(word)
+      } catch {}
+    }
+    ignoredWords.clear()
+  }
+
+  function showEditMenu(contents, params) {
+    const items = spell.buildEditMenuTemplate(params, { ignored: ignoredWords })
+    if (items.length === 0) return
+    const ses = session.defaultSession
+    const menu = Menu.buildFromTemplate(
+      items.map((item) => {
+        if (item.type === 'separator') return { type: 'separator' }
+        if (item.type === 'suggestion')
+          return { label: item.label, click: () => contents.replaceMisspelling(item.label) }
+        if (item.type === 'action' && item.id === 'addToDictionary') {
+          return {
+            label: item.label,
+            click: () => {
+              ses.addWordToSpellCheckerDictionary(item.word)
+              ignoredWords.delete(item.word) // explicitly added: keep it past quit
+            }
+          }
+        }
+        if (item.type === 'action') {
+          return {
+            label: item.label,
+            click: async () => {
+              // Only track the word for removal at quit if it was not already a
+              // permanent dictionary entry.
+              let existed = false
+              try {
+                existed = (await ses.listWordsInSpellCheckerDictionary()).includes(item.word)
+              } catch {}
+              if (!existed) ignoredWords.add(item.word)
+              ses.addWordToSpellCheckerDictionary(item.word)
+            }
+          }
+        }
+        return { label: item.label, role: item.role, enabled: item.enabled }
+      })
+    )
+    menu.popup()
+  }
+
+  function createWindow() {
+    win = new BrowserWindow({
+      width: 1200,
+      height: 800,
+      minWidth: 800,
+      minHeight: 500,
+      title: 'PeerNotes',
+      show: false,
+      backgroundColor: themeBackground(),
+      // Linux takes the window/taskbar icon from the BrowserWindow; Windows uses the
+      // icon embedded in the exe by electron-builder.
+      ...(process.platform === 'linux' ? { icon: linuxWindowIcon() } : {}),
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        spellcheck: true
+      }
+    })
+
+    win.once('show', () => getUpdater().start())
+    win.once('ready-to-show', () => {
+      if (!HIDDEN && !win.isDestroyed()) win.show()
+    })
+
+    win.webContents.on('did-finish-load', () => {
+      winLoaded = true
+      if (coreError !== null) notifyBackendError()
+      // A quick note asked for before the page existed: give React a moment to mount.
+      if (pendingQuickNote) {
+        pendingQuickNote = false
+        setTimeout(() => emitEvent('quick-note', {}), 1500)
+      }
+      // Links that arrived before the page existed: give React a moment to mount.
+      if (pendingUrls.length > 0) {
+        const urls = pendingUrls
+        pendingUrls = []
+        setTimeout(() => {
+          for (const url of urls) emitEvent('command', { command: 'open-url', url })
+        }, 1500)
+      }
+    })
+
+    // Right-click menu for editable targets (the note editor and the title).
+    // Image targets get the renderer's own menu; elsewhere there is no menu.
+    win.webContents.on('context-menu', (_event, params) => showEditMenu(win.webContents, params))
+
+    // 4. keep devtools reachable (Ctrl+Shift+I) without the default menu.
+    if (!app.isPackaged) {
+      win.webContents.on('before-input-event', (event, input) => {
+        if (input.type === 'keyDown' && input.control && input.shift && input.key.toLowerCase() === 'i') {
+          event.preventDefault()
+          win.webContents.toggleDevTools()
+        }
+      })
+    }
+
+    // Closing the window hides it; the process keeps syncing in the
+    // tray. Only an explicit quit (tray "Quit", or app.quit) exits.
+    win.on('close', (e) => {
+      if (quitting) return
+      e.preventDefault()
+      win.hide()
+    })
+
+    win.loadFile(path.join(__dirname, '../dist/index.html'))
+  }
+
+  async function quitApp(install = null) {
+    if (quitting) return
+    // Later means install on the next real quit, through the same flush path.
+    if (install === null && updater !== null && updater.status().state === 'ready') return updater.install(false)
+    quitting = true
+    try {
+      globalShortcut.unregisterAll()
+    } catch {}
+    try {
+      const flushed = new Promise((resolve) => {
+        flushWaiter = resolve
+      })
+      emitEvent('app.flush', {})
+      await Promise.race([flushed, timeout(2000)])
+      flushWaiter = null
+      mcpWanted = false // a pending retry must not start a server after quit
+      if (mcp !== null) {
+        mcp.close()
+        mcp = null
+      }
+      if (core !== null) {
+        await Promise.race([core.close(), timeout(5000)])
+      }
+    } catch (err) {
+      // exiting anyway
+    }
+    if (install !== null && !(await install())) {
+      // An admin prompt was cancelled or installation failed. Resume the old
+      // app with a new backend; the verified installer remains ready to retry.
+      quitting = false
+      core = null
+      dispatcher = null
+      await openCore()
+      registerQuickNoteShortcut()
+      return
+    }
+    if (updater !== null) updater.stop()
+    removeIgnoredWords()
+    if (tray !== null) tray.destroy()
+    tray = null
+    // quitAndInstall schedules app.quit itself, only after a successful install.
+    if (install === null) app.exit(0)
+  }
+
+  function pauseSync() {
+    if (pauseTimer !== null) return
+    // Really stop networking + storage replication until resumed.
+    if (core !== null) core.suspend().catch(() => {})
+    syncStatusLabel = 'Paused (1 h)'
+    rebuildTrayMenu()
+    pauseTimer = setTimeout(() => {
+      pauseTimer = null
+      resumeSync()
+    }, PAUSE_SYNC_MS)
+  }
+
+  function resumeSync() {
+    if (pauseTimer !== null) {
+      clearTimeout(pauseTimer)
+      pauseTimer = null
+    }
+    if (core !== null) core.resume().catch(() => {})
+    syncStatusLabel = 'Searching…'
+    rebuildTrayMenu()
+  }
+
+  // Power/wake events trigger smart rediscovery + catch-up.
+  // While the user has paused sync, wake events must not resume networking.
+  function triggerWake(reason) {
+    if (core === null || core.opened !== true || pauseTimer !== null) return
+    if (core.suspended) {
+      core.resume().catch(() => {})
+    } else {
+      core.appWake().catch(() => {})
+    }
+    void reason
+  }
+
+  // A simple in-memory tray icon (16px filled circle).
+  function createTrayIcon() {
+    const size = 16
+    const buf = Buffer.alloc(size * size * 4)
+    const cx = 7.5
+    const cy = 7.5
+    const r = 7
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const dx = x - cx
+        const dy = y - cy
+        const i = (y * size + x) * 4
+        if (dx * dx + dy * dy <= r * r) {
+          buf[i] = 246 // B
+          buf[i + 1] = 130 // G
+          buf[i + 2] = 59 // R
+          buf[i + 3] = 255
+        } else {
+          buf[i] = 0
+          buf[i + 1] = 0
+          buf[i + 2] = 0
+          buf[i + 3] = 0
+        }
+      }
+    }
+    return nativeImage.createFromBitmap(buf, { width: size, height: size })
+  }
+
+  function showWindow() {
+    if (win === null) {
+      createWindow()
+      return
+    }
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+  }
+
+  function requestQuickNote() {
+    const ready = winLoaded && win !== null
+    showWindow()
+    if (ready) emitEvent('quick-note', {})
+    else pendingQuickNote = true
+  }
+
+  // Quick capture: Ctrl+Alt+N (Cmd+Alt+N on mac) from anywhere. Registration
+  // can fail (another app owns the combo); that must never break startup.
+  const QUICK_NOTE_ACCELERATOR = 'CommandOrControl+Alt+N'
+  function registerQuickNoteShortcut() {
+    try {
+      const ok = globalShortcut.register(QUICK_NOTE_ACCELERATOR, () => requestQuickNote())
+      if (!ok)
+        console.warn(
+          '[quick-note] global shortcut ' + QUICK_NOTE_ACCELERATOR + ' is already taken; continuing without it'
+        )
+    } catch (err) {
+      console.warn(
+        '[quick-note] could not register the global shortcut: ' + (err && err.message ? err.message : String(err))
+      )
+    }
+  }
+
+  function rebuildTrayMenu() {
+    if (tray === null) return
+    const paused = pauseTimer !== null
+    tray.setToolTip('PeerNotes — ' + syncStatusLabel)
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: 'Open PeerNotes', click: () => showWindow() },
+        {
+          label: 'New quick note',
+          click: () => {
+            requestQuickNote()
+          }
+        },
+        { type: 'separator' },
+        { label: 'Sync: ' + syncStatusLabel, enabled: false },
+        {
+          label: paused ? 'Resume sync' : 'Pause sync for 1 hour',
+          click: () => (paused ? resumeSync() : pauseSync())
+        },
+        { type: 'separator' },
+        {
+          label: 'Start at login',
+          type: 'checkbox',
+          checked: settings.startAtLogin,
+          click: (item) => {
+            settings.startAtLogin = item.checked
+            saveSettings()
+            applyLoginItemSetting()
+          }
+        },
+        { type: 'separator' },
+        { label: 'Quit PeerNotes', click: () => quitApp() }
+      ])
+    )
+  }
+
+  function createTray() {
+    if (tray !== null) return
+    tray = new Tray(createTrayIcon())
+    rebuildTrayMenu()
+    tray.on('click', () => showWindow())
+  }
+
+  // Settings -> Your data -> Export as Markdown. The notes never leave the
+  // main process: the folder is chosen here and the engine's export is written
+  // here (see export-utils.js for the path safety rules).
+  async function exportMarkdown(params) {
+    const spaceId = params && params.spaceId
+    if (typeof spaceId !== 'string' || dispatcher === null) {
+      return { ok: false, error: { code: 'INVALID_INPUT', message: 'No space to export' } }
+    }
+    const picked = await dialog.showOpenDialog(win, {
+      title: 'Choose a folder for your exported notes',
+      buttonLabel: 'Export here',
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (picked.canceled || picked.filePaths.length === 0) return { ok: true, result: { canceled: true } }
+    const exported = await dispatcher.handle('export.space', { spaceId })
+    if (!exported || exported.ok !== true) return exported
+    const files = exported.result && Array.isArray(exported.result.files) ? exported.result.files : []
+    const out = writeExport(picked.filePaths[0], files)
+    return { ok: true, result: { canceled: false, notes: out.notes, files: out.written, folder: out.folder } }
+  }
+
+  // Settings -> Your data -> Save backup key file. The key goes from the engine
+  // straight into the file the person chooses; they never reach the renderer
+  // or the clipboard.
+  async function saveRecoveryKit() {
+    if (dispatcher === null) return { ok: false, error: { code: 'NOT_READY', message: 'Backend is not running' } }
+    const picked = await dialog.showSaveDialog(win, {
+      title: 'Save your backup key file',
+      defaultPath: path.join(app.getPath('documents'), 'PeerNotes-backup-key.json'),
+      buttonLabel: 'Save',
+      filters: [{ name: 'JSON', extensions: ['json'] }]
+    })
+    if (picked.canceled || !picked.filePath) return { ok: true, result: { canceled: true } }
+    const kit = await dispatcher.handle('recovery.kit', {})
+    if (!kit || kit.ok !== true) return kit
+    fs.writeFileSync(picked.filePath, JSON.stringify(kit.result, null, 2), { encoding: 'utf8', mode: 0o600 })
+    return { ok: true, result: { canceled: false } }
+  }
+
+  // Settings -> Account -> Create recovery file.
+  // The engine encrypts the seed under the password; this process writes the file,
+  // so the renderer only ever sends the password.
+  function recoveryFileName() {
+    const d = new Date()
+    const pad = (n) => String(n).padStart(2, '0')
+    return `PeerNotes recovery ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.peernotes-recovery`
+  }
+
+  async function saveRecoveryFile(params) {
+    if (dispatcher === null) return { ok: false, error: { code: 'NOT_READY', message: 'Backend is not running' } }
+    const password = params && params.password
+    if (typeof password !== 'string')
+      return { ok: false, error: { code: 'INVALID_INPUT', message: 'password is invalid' } }
+    const picked = await dialog.showSaveDialog(win, {
+      title: 'Save your recovery file',
+      defaultPath: path.join(app.getPath('documents'), recoveryFileName()),
+      buttonLabel: 'Save',
+      filters: [{ name: 'PeerNotes recovery file', extensions: ['peernotes-recovery'] }]
+    })
+    if (picked.canceled || !picked.filePath) return { ok: true, result: { canceled: true } }
+    const res = await dispatcher.handle('account.recoveryFile.create', { password })
+    if (!res || res.ok !== true) return res
+    fs.writeFileSync(picked.filePath, JSON.stringify(res.result.file, null, 2), { encoding: 'utf8', mode: 0o600 })
+    return { ok: true, result: { canceled: false, fileName: path.basename(picked.filePath) } }
+  }
+
+  // First run -> Restore from recovery file. The picked file stays in this process
+  // until app.recoveryFile.restore sends it to the engine with the password.
+  let pickedRecoveryFile = null
+  async function pickRecoveryFile() {
+    const picked = await dialog.showOpenDialog(win, {
+      title: 'Choose your recovery file',
+      properties: ['openFile'],
+      filters: [
+        { name: 'PeerNotes recovery file', extensions: ['peernotes-recovery', 'json'] },
+        { name: 'All files', extensions: ['*'] }
+      ]
+    })
+    if (picked.canceled || !picked.filePaths || !picked.filePaths[0]) return { ok: true, result: { canceled: true } }
+    const file = picked.filePaths[0]
+    let text
+    try {
+      if (fs.statSync(file).size > 16384) throw new Error('too big')
+      text = fs.readFileSync(file, 'utf8')
+      const parsed = JSON.parse(text)
+      if (!parsed || parsed.kind !== 'peernotes-recovery') throw new Error('not a recovery file')
+    } catch {
+      pickedRecoveryFile = null
+      return { ok: false, error: { code: 'NOT_RECOVERY_FILE', message: 'That is not a PeerNotes recovery file' } }
+    }
+    pickedRecoveryFile = text
+    return { ok: true, result: { canceled: false, fileName: path.basename(file) } }
+  }
+
+  async function restoreFromRecoveryFile(params) {
+    if (dispatcher === null) return { ok: false, error: { code: 'NOT_READY', message: 'Backend is not running' } }
+    if (!pickedRecoveryFile)
+      return { ok: false, error: { code: 'NOT_RECOVERY_FILE', message: 'Choose your recovery file first' } }
+    const password = params && params.password
+    const deviceName = params && typeof params.deviceName === 'string' ? params.deviceName : undefined
+    if (typeof password !== 'string')
+      return { ok: false, error: { code: 'INVALID_INPUT', message: 'password is invalid' } }
+    const res = await dispatcher.handle('account.restore', { file: pickedRecoveryFile, password, deviceName })
+    if (res && res.ok === true) pickedRecoveryFile = null
+    return res
+  }
+
+  // ---- Git backup: token in safeStorage ----
+  // The token is encrypted at rest with the OS (DPAPI / keychain / libsecret) and
+  // lives in memory only inside the main process and the engine. The renderer can
+  // set, replace or remove it but never read it back. It is never logged.
+  let backupMemToken = null
+
+  function backupTokenPath() {
+    return path.join(app.getPath('userData'), 'backup-token.bin')
+  }
+
+  // After account.erased: drop the account-tied settings, the backup token and the
+  // renderer's stored tabs and lists, then relaunch into onboarding.
+  let restartingAfterErase = false
+  async function restartAfterErase() {
+    if (restartingAfterErase) return
+    restartingAfterErase = true
+    try {
+      settings = settingsAfterErase(settings)
+      saveSettings()
+      backupMemToken = null
+      try {
+        fs.rmSync(backupTokenPath(), { force: true })
+      } catch {}
+      try {
+        await session.defaultSession.clearStorageData({
+          storages: ['localstorage', 'indexdb', 'serviceworkers', 'cachestorage']
+        })
+      } catch {}
+    } finally {
+      app.relaunch()
+      app.exit(0)
+    }
+  }
+
+  function backupStorageInfo() {
+    let available = false
+    let weak = false
+    try {
+      available = safeStorage.isEncryptionAvailable()
+      if (available && process.platform === 'linux' && typeof safeStorage.getSelectedStorageBackend === 'function') {
+        weak = safeStorage.getSelectedStorageBackend() === 'basic_text'
+      }
+    } catch {}
+    return { available, weak }
+  }
+
+  function readStoredBackupToken() {
+    try {
+      if (!safeStorage.isEncryptionAvailable()) return null
+      const buf = fs.readFileSync(backupTokenPath())
+      const t = safeStorage.decryptString(buf)
+      return t || null
+    } catch {
+      return null
+    }
+  }
+
+  function applyBackupTokenToCore(token) {
+    if (core === null || core.opened !== true) return
+    try {
+      core.backup.setToken(token)
+    } catch {}
+  }
+
+  function applyStoredBackupToken() {
+    const t = readStoredBackupToken()
+    if (t) {
+      backupMemToken = t
+      applyBackupTokenToCore(t)
+    }
+  }
+
+  function backupTokenState() {
+    const info = backupStorageInfo()
+    const stored = fs.existsSync(backupTokenPath())
+    return {
+      ok: true,
+      result: {
+        hasToken: backupMemToken !== null || stored,
+        stored,
+        encryptionAvailable: info.available,
+        weakStorage: info.weak
+      }
+    }
+  }
+
+  function backupSetToken(params) {
+    const token = params && typeof params.token === 'string' ? params.token.trim() : ''
+    if (token.length < 8 || token.length > 400 || /\s/.test(token)) {
+      return {
+        ok: false,
+        error: {
+          code: 'INVALID_INPUT',
+          message: 'That does not look like a token. Paste the whole token without spaces.'
+        }
+      }
+    }
+    backupMemToken = token
+    applyBackupTokenToCore(token)
+    if (params.persist === true) return backupSaveToken()
+    return backupTokenState()
+  }
+
+  // Writes the in-memory token to safeStorage. Never writes plain text.
+  function backupSaveToken() {
+    if (backupMemToken === null) return { ok: false, error: { code: 'INVALID_INPUT', message: 'No token to save' } }
+    if (!backupStorageInfo().available) return backupTokenState()
+    try {
+      fs.writeFileSync(backupTokenPath(), safeStorage.encryptString(backupMemToken), { mode: 0o600 })
+    } catch {
+      return { ok: false, error: { code: 'INTERNAL', message: "Couldn't save the token on this computer." } }
+    }
+    return backupTokenState()
+  }
+
+  function backupClearToken() {
+    backupMemToken = null
+    try {
+      fs.rmSync(backupTokenPath(), { force: true })
+    } catch {}
+    applyBackupTokenToCore(null)
+    return backupTokenState()
+  }
+
+  function backupGitAvailable() {
+    return new Promise((resolve) => {
+      try {
+        execFile('git', ['--version'], { timeout: 5000, windowsHide: true }, (err) =>
+          resolve({ ok: true, result: { available: !err } })
+        )
+      } catch {
+        resolve({ ok: true, result: { available: false } })
+      }
+    })
+  }
+
+  async function backupPickFolder(params) {
+    const picked = await dialog.showOpenDialog(win, {
+      title:
+        params && params.title === 'restore'
+          ? 'Choose the folder that holds your backup'
+          : 'Choose a folder for your backup repository',
+      buttonLabel: 'Choose folder',
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (picked.canceled || picked.filePaths.length === 0) return { ok: true, result: { canceled: true } }
+    return { ok: true, result: { canceled: false, path: picked.filePaths[0] } }
+  }
+
+  function isBadMessage(msg) {
+    if (msg === null || typeof msg !== 'object' || Array.isArray(msg)) return true
+    if (typeof msg.method !== 'string') return true
+    if (msg.params === null || typeof msg.params !== 'object' || Array.isArray(msg.params)) return true
+    return false
+  }
+
+  // Saved UI preferences for the preload (synchronous, before the first paint).
+  ipcMain.on('peernotes:prefs-sync', (event) => {
+    const url = event.senderFrame ? event.senderFrame.url : ''
+    event.returnValue = url.startsWith('file://') ? { ...settings.prefs } : {}
+  })
+
+  // 6. single IPC entry point. 9. never logs params.
+  ipcMain.handle('peernotes:invoke', async (event, msg) => {
+    if (event.senderFrame === null || !event.senderFrame.url.startsWith('file://')) {
+      return { ok: false, error: { code: 'INTERNAL', message: 'Rejected' } }
+    }
+    if (isBadMessage(msg)) {
+      return { ok: false, error: { code: 'INVALID_INPUT', message: 'Bad message' } }
+    }
+    const { method, params } = msg
+    try {
+      if (method === 'app.flushed') {
+        const waiter = flushWaiter
+        if (waiter !== null) {
+          flushWaiter = null
+          waiter()
+        }
+        return { ok: true, result: {} }
+      }
+      if (method === 'app.retryOpen') {
+        const opened = await openCore()
+        if (!opened) {
+          return { ok: false, error: { code: 'INTERNAL', message: backendErrorMessage() } }
+        }
+        return { ok: true, result: {} }
+      }
+      if (method === 'app.getSettings') {
+        const { prefs, mcpToken: _tok, mcpSpaces: _sp, ...rest } = settings
+        return { ok: true, result: { ...rest } }
+      }
+      if (method === 'app.update.status') return { ok: true, result: getUpdater().status() }
+      if (method === 'app.update.check') return { ok: true, result: await getUpdater().check() }
+      if (method === 'app.update.install') return { ok: true, result: await getUpdater().install() }
+      if (method === 'app.setPref') {
+        const key = params && params.key
+        const value = params && params.value
+        if (
+          !isPrefKey(key) ||
+          !isPrefValue(value) ||
+          (key === 'updates.channel' && !['stable', 'beta'].includes(value)) ||
+          (key === 'updates.autoCheck' && typeof value !== 'boolean') ||
+          key === 'updates.lastCheck'
+        ) {
+          return { ok: false, error: { code: 'INVALID_INPUT', message: 'Bad setting' } }
+        }
+        settings.prefs[key] = value
+        saveSettings()
+        if (key === 'appearance.theme' || key === 'appearance.mode') applyThemePref()
+        return { ok: true, result: {} }
+      }
+      if (method === 'app.exportMarkdown') {
+        return await exportMarkdown(params)
+      }
+      if (method === 'app.saveRecoveryKit') {
+        return await saveRecoveryKit()
+      }
+      if (method === 'app.recoveryFile.save') return await saveRecoveryFile(params)
+      if (method === 'app.recoveryFile.pick') return await pickRecoveryFile()
+      if (method === 'app.recoveryFile.restore') return await restoreFromRecoveryFile(params)
+      if (method === 'app.backupTokenState') return backupTokenState()
+      if (method === 'app.backupSetToken') return backupSetToken(params)
+      if (method === 'app.backupSaveToken') return backupSaveToken()
+      if (method === 'app.backupClearToken') return backupClearToken()
+      if (method === 'app.backupGitAvailable') return await backupGitAvailable()
+      if (method === 'app.backupPickFolder') return await backupPickFolder(params)
+      if (method === 'app.setSettings') {
+        if (params && typeof params.startAtLogin === 'boolean') settings.startAtLogin = params.startAtLogin
+        if (params && typeof params.backgroundSync === 'boolean') settings.backgroundSync = params.backgroundSync
+        if (params && typeof params.aiAccess === 'boolean') settings.aiAccess = params.aiAccess
+        if (params && (params.mcpWriteMode === 'ask' || params.mcpWriteMode === 'all'))
+          settings.mcpWriteMode = params.mcpWriteMode
+        saveSettings()
+        applyLoginItemSetting()
+        applyMcpSetting()
+        rebuildTrayMenu()
+        const { prefs, mcpToken: _tok, mcpSpaces: _sp, ...rest } = settings
+        return { ok: true, result: { ...rest } }
+      }
+      if (method === 'spell.languages') return { ok: true, result: spellLanguagesInfo() }
+      if (method === 'spell.setLanguages') return setSpellLanguages(params)
+      if (method === 'app.mcpInfo') return { ok: true, result: await mcpInfo() }
+      if (method === 'app.mcpRespond') {
+        const requestId = params && params.requestId
+        const choice = params && params.choice
+        if (typeof requestId !== 'string' || !isChoice(choice)) {
+          return { ok: false, error: { code: 'INVALID_INPUT', message: 'Bad approval answer' } }
+        }
+        // false: already answered, timed out, or MCP was turned off.
+        return { ok: true, result: { answered: mcpApprovals.respond(requestId, choice) } }
+      }
+      if (method === 'app.mcpResetAlwaysAllow') {
+        settings.mcpAlwaysAllow = []
+        saveSettings()
+        return { ok: true, result: await mcpInfo() }
+      }
+      if (method === 'app.mcpSetSpace') {
+        const id = params && params.spaceId
+        const level = params && params.level
+        if (typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id) || !['off', 'read', 'write'].includes(level)) {
+          return { ok: false, error: { code: 'INVALID_INPUT', message: 'Bad AI access setting' } }
+        }
+        if (level === 'off') delete settings.mcpSpaces[id]
+        else settings.mcpSpaces[id] = level
+        saveSettings()
+        return { ok: true, result: await mcpInfo() }
+      }
+      if (method === 'app.wake') {
+        triggerWake('wake')
+        return { ok: true, result: {} }
+      }
+      if (method === 'app.openExternal') {
+        const url = params && typeof params.url === 'string' ? params.url : ''
+        if (!/^https?:\/\//i.test(url)) {
+          return { ok: false, error: { code: 'INVALID_INPUT', message: 'Only http(s) links can be opened' } }
+        }
+        await shell.openExternal(url)
+        return { ok: true, result: {} }
+      }
+      if (dispatcher === null) {
+        const opened = await openCore()
+        if (!opened || dispatcher === null) {
+          return { ok: false, error: { code: 'INTERNAL', message: backendErrorMessage() } }
+        }
+      }
+      if (method.startsWith('backup.') && 'token' in params) {
+        // the token only ever comes from safeStorage / app.backupSetToken, never per call
+        const { token: _ignored, ...rest } = params
+        return await dispatcher.handle(method, rest)
+      }
+      return await dispatcher.handle(method, params)
+    } catch (err) {
+      return { ok: false, error: { code: 'INTERNAL', message: 'Internal error' } }
+    }
+  })
+
+  function handleUrl(url) {
+    // Forward peernotes:// URLs to the renderer. It opens code joins and
+    // says so when a URL is not a code link.
+    if (typeof url === 'string' && url.startsWith('peernotes://')) {
+      // Cold start: handleUrl runs before createWindow. Never create a window
+      // here (createWindow follows in whenReady); queue until the page loaded.
+      if (!app.isReady() || win === null || !winLoaded) {
+        pendingUrls.push(url)
+        if (app.isReady() && win !== null) showWindow()
+        return
+      }
+      showWindow()
+      emitEvent('command', { command: 'open-url', url })
+    }
+  }
+
+  app.on('second-instance', (event, argv) => {
+    showWindow()
+    const url = argv && argv.find((a) => typeof a === 'string' && a.startsWith('peernotes://'))
+    if (url) {
+      handleUrl(url)
+    } else if (argv && argv.includes('--quick-note')) {
+      requestQuickNote()
+    }
+  })
+
+  app.on('open-url', (event, url) => {
+    event.preventDefault()
+    handleUrl(url)
+  })
+
+  // 5. security: no new windows, no navigation away, no permissions
+  // (except clipboard-sanitized-write for Copy buttons).
+  app.on('web-contents-created', (_, contents) => {
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    contents.on('will-navigate', (e) => e.preventDefault())
+  })
+
+  // OS shutdown / installer / app.quit(): let the window close handler stand
+  // aside so the quit isn't swallowed by "hide to tray".
+  // Route every quit path through quitApp so the editor flushes and the core
+  // closes (both waits are time-limited, so quitting can never hang).
+  app.on('before-quit', (e) => {
+    if (quitting) return
+    e.preventDefault()
+    void quitApp()
+  })
+
+  app.on('will-quit', () => {
+    try {
+      globalShortcut.unregisterAll()
+    } catch {}
+    removeIgnoredWords()
+  })
+
+  app.on('window-all-closed', () => {
+    // Do NOT quit — keep syncing in the tray. The process only exits
+    // via the tray "Quit" action (quitApp).
+  })
+
+  app.whenReady().then(() => {
+    app.setAppUserModelId('app.peernotes.desktop')
+    Menu.setApplicationMenu(null)
+    // "Show images from web links" is also enforced here: the CSP lets http(s)
+    // images through, so cancel them unless the pref is on (unknown = block).
+    session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+      callback({ cancel: !spell.allowImageRequest(details, settings.prefs['privacy.webImages']) })
+    })
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+      callback(permission === 'clipboard-sanitized-write')
+    })
+
+    // Power/wake/unlock triggers rediscovery + catch-up.
+    powerMonitor.on('resume', () => triggerWake('resume'))
+    powerMonitor.on('unlock-screen', () => triggerWake('unlock-screen'))
+    if (process.platform === 'darwin')
+      powerMonitor.on('user-did-become-active', () => triggerWake('user-did-become-active'))
+
+    // Protocol handler for peernotes:// invite links.
+    if (process.defaultApp && process.argv.length >= 2) {
+      app.setAsDefaultProtocolClient('peernotes', process.execPath, [path.resolve(process.argv[1])])
+    } else {
+      app.setAsDefaultProtocolClient('peernotes')
+    }
+    const startupUrl = process.argv.find((a) => typeof a === 'string' && a.startsWith('peernotes://'))
+    if (startupUrl) handleUrl(startupUrl)
+
+    setupSpellDictionaries()
+    applyLoginItemSetting()
+    applyThemePref()
+    registerQuickNoteShortcut()
+    createWindow()
+    createTray()
+    if (QUICK_NOTE) requestQuickNote()
+    openCore()
+  })
+}

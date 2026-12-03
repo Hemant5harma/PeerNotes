@@ -1,0 +1,790 @@
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import * as Y from 'yjs'
+import * as b4a from 'b4a'
+import {
+  applyFormat,
+  createEditor,
+  fileToImageFile,
+  EditorHandle,
+  EditorMode,
+  runFormatCommand,
+  type EditorContext,
+  type FormatCommand,
+  type FormatKind
+} from '@peernotes/editor'
+import { useSetting } from '../settings-runtime'
+import { ApiError, call, onEvent } from '../api'
+import { useToasts } from '../hooks/useToasts'
+import { Preview } from './Preview'
+
+export interface NoteEditorHandle {
+  readonly noteId: string
+  readonly spaceId?: string
+  /** Apply a remote Yjs update (base64). */
+  applyRemoteUpdate(updateB64: string): void
+  encodeStateVector(): string
+  reload(stateB64: string, pendingUpdates: string[]): void
+  /** Apply a remote awareness update (base64). */
+  applyPresence(update: string): void
+  /** Replace the editor text from a merged / server-provided body. */
+  setRemoteText(text: string): void
+  /** Current editor text. */
+  getText(): string
+  /** Flush any pending debounced onChange so the host can save immediately. */
+  flush(): void
+  /** Focus the editor. */
+  focus(): void
+  /** True when keyboard focus is inside the editor. */
+  hasFocus(): boolean
+  /** Toggle a Markdown format (bold, heading, task, ...) on the selection. */
+  format(kind: FormatKind): void
+  /** Run an editor formatting command (including ones not in FormatKind, e.g. insertText). */
+  run(command: string, arg?: string): void
+  /** Insert an image file through the editor's own path (scaling, dimensions, upload). */
+  insertImage(file: File): Promise<void>
+  /** Move the caret to the start of the given 1-based line and scroll it into view. */
+  scrollToLine(line: number): void
+}
+
+interface NoteEditorProps {
+  initialText: string
+  /**
+   * Base64 Yjs state of the note from the backend (`notes.get` → `ydoc`). The
+   * editor's Y.Doc MUST be built from this (not from plain text) so local
+   * edits merge with the backend's history instead of duplicating it.
+   * `initialText` is only a fallback when the backend sent no state.
+   */
+  initialState?: string
+  /**
+   * Id of the note this editor instance was created for. Bound once at
+   * creation: every save is reported with THIS id, never the id of whichever
+   * note happens to be selected when the debounce fires.
+   */
+  noteId: string
+  /**
+   * Called ~50 ms after local edits (and synchronously on flush / unmount)
+   * with a base64 incremental Yjs update plus the bound note and space ids.
+   */
+  onChange: (updateB64: string, noteId: string, spaceId?: string) => void | Promise<void>
+  mode?: EditorMode
+  disabled?: boolean
+  /** Called when the user Ctrl/Cmd+clicks a `[[wikilink]]`. `target` may include `#heading`. */
+  onOpenWikilink?: (target: string) => void
+  /** Called when the user Ctrl/Cmd+clicks an external `[link](url)`. */
+  onOpenLink?: (href: string) => void
+  /**
+   * Note titles offered by the `[[` autocomplete (titles of the notes in the
+   * current space). Called each time the menu opens.
+   * App.tsx passes the titles of every note in the open space.
+   */
+  getNoteTitles?: () => Promise<string[]> | string[]
+  /**
+   * Space id for resolving `attachment:<hash>` references. When omitted the
+   * editor shows placeholders but never attempts to load them.
+   */
+  spaceId?: string
+  /** Called when the editor's cursor context (list, heading, code, selection, undo/redo) changes. */
+  onContext?: (ctx: EditorContext) => void
+  /** Account display name for remote cursor labels. */
+  displayName?: string
+  /** Stable person id used to pick the cursor colour and identify this user. */
+  personId?: string
+}
+
+const SAVE_DEBOUNCE_MS = 50
+/** Transaction origin for updates that came from the backend (never echoed). */
+const REMOTE_ORIGIN = Symbol('peernotes-remote')
+
+/**
+ * The stored attachment name already carries its original extension; if it
+ * lost it, fall back to one derived from the mime type.
+ */
+function downloadFileName(name: string, mime: string): string {
+  const base = (name ?? '').trim() || 'Image'
+  if (/\.[A-Za-z0-9]{1,5}$/.test(base)) return base
+  const ext = mime.includes('/') ? (mime.split('/').pop() ?? '') : ''
+  return /^[A-Za-z0-9]{1,5}$/.test(ext) ? `${base}.${ext}` : base
+}
+
+export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function NoteEditor(
+  {
+    noteId,
+    initialText,
+    initialState,
+    onChange,
+    mode = 'live',
+    disabled = false,
+    onOpenWikilink,
+    onOpenLink,
+    getNoteTitles,
+    spaceId,
+    onContext,
+    displayName,
+    personId
+  },
+  ref
+) {
+  const parentRef = useRef<HTMLDivElement>(null)
+  const editorRef = useRef<EditorHandle | null>(null)
+  const [openImageHash, setOpenImageHash] = useState<string | null>(null)
+  const [openImageData, setOpenImageData] = useState<{ name: string; mime: string; data: string } | null>(null)
+  const [imageMenu, setImageMenu] = useState<{
+    hash: string
+    x: number
+    y: number
+    pos?: number
+    hasSize?: boolean
+  } | null>(null)
+  const [imageMenuData, setImageMenuData] = useState<{ name: string; mime: string; data: string } | null>(null)
+  const errorLoggedRef = useRef(false)
+  const { add: addToast } = useToasts()
+  const [spellCheck] = useSetting<boolean>('editor.spellCheck')
+  const [originalImages] = useSetting<boolean>('editor.originalImages')
+  const [showCursors] = useSetting<boolean>('editor.showCursors')
+  // Settings -> Privacy -> "Show images from web links" (off by default).
+  const [webImages] = useSetting<boolean>('privacy.webImages')
+  const webImagesRef = useRef(webImages === true)
+  const originalImagesRef = useRef(originalImages === true)
+  webImagesRef.current = webImages === true
+  originalImagesRef.current = originalImages === true
+  const getNoteTitlesRef = useRef(getNoteTitles)
+  getNoteTitlesRef.current = getNoteTitles
+  const modeRef = useRef(mode)
+  modeRef.current = mode
+  const disabledRef = useRef(disabled)
+  disabledRef.current = disabled
+  const spellCheckRef = useRef(spellCheck)
+  spellCheckRef.current = spellCheck
+  const onChangeRef = useRef(onChange)
+  onChangeRef.current = onChange
+  // Keep link callbacks fresh without re-subscribing the DOM listener.
+  const onOpenWikilinkRef = useRef(onOpenWikilink)
+  onOpenWikilinkRef.current = onOpenWikilink
+  const onOpenLinkRef = useRef(onOpenLink)
+  onOpenLinkRef.current = onOpenLink
+  // The insert-image / context-menu callbacks read the space through a ref so
+  // they always see the current value without re-creating the editor.
+  const spaceIdRef = useRef(spaceId)
+  spaceIdRef.current = spaceId
+  // Keep the context callback fresh without recreating the editor.
+  const onContextRef = useRef(onContext)
+  onContextRef.current = onContext
+  const showCursorsRef = useRef(showCursors !== false)
+  showCursorsRef.current = showCursors !== false
+  const displayNameRef = useRef(displayName)
+  displayNameRef.current = displayName
+  const personIdRef = useRef(personId)
+  personIdRef.current = personId
+
+  // Local (non-remote) Yjs updates not yet handed to onChange.
+  const pendingRef = useRef<Uint8Array[]>([])
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Captured at creation; the parent keys this component by note id.
+  const boundRef = useRef({ noteId, spaceId })
+  const savesRef = useRef(new Set<Promise<unknown>>())
+  const reloadSeedRef = useRef<{ state: string; pending: Uint8Array[] } | null>(null)
+  const reloadPositionRef = useRef<{ anchor: number; head: number; scrollTop: number; focused: boolean } | null>(null)
+  const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [documentVersion, setDocumentVersion] = useState(0)
+
+  useEffect(() => {
+    const bound = boundRef.current
+    if (!bound.spaceId) return
+    const params = { spaceId: bound.spaceId, noteId: bound.noteId }
+    const opened = call('notes.open', params).catch(() => {
+      addToast({ message: 'Couldn’t start live editing.' })
+    })
+    let closed = false
+    const close = () => {
+      if (closed) return
+      closed = true
+      emitPending()
+      void Promise.all([opened, ...savesRef.current])
+        .then(() => call('notes.close', params))
+        .catch(() => {
+          addToast({ message: 'Couldn’t finish saving the closed note.' })
+        })
+    }
+    window.addEventListener('beforeunload', close)
+    return () => {
+      if (reloadTimerRef.current !== null) clearTimeout(reloadTimerRef.current)
+      window.removeEventListener('beforeunload', close)
+      close()
+    }
+    // The parent mounts one editor for the selected tab; other tabs have no doc.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    if (!parentRef.current) return
+    const timer = timerRef
+    const pending = pendingRef
+
+    // Build the Y.Doc from the backend's Yjs state when available.
+    let hostDoc: Y.Doc | null = null
+    const seed = reloadSeedRef.current
+    const state = seed?.state ?? initialState
+    if (state) {
+      hostDoc = new Y.Doc()
+      Y.applyUpdate(hostDoc, b4a.from(state, 'base64'), REMOTE_ORIGIN)
+      for (const update of seed?.pending ?? []) Y.applyUpdate(hostDoc, update, REMOTE_ORIGIN)
+    }
+    reloadSeedRef.current = null
+
+    const editor = createEditor({
+      parent: parentRef.current,
+      doc: hostDoc,
+      initialText,
+      options: {
+        mode: modeRef.current,
+        webImages: webImagesRef.current,
+        originalImages: originalImagesRef.current,
+        spellCheck: spellCheckRef.current,
+        // Read through a ref so the prop can change without recreating the editor.
+        getNoteTitles: () => getNoteTitlesRef.current?.() ?? [],
+        onContext: (ctx) => onContextRef.current?.(ctx),
+        resolveAttachment: spaceId
+          ? async (hash) => {
+              try {
+                const a = await call<{ name: string; mime: string; data: string }>('attachment.get', { spaceId, hash })
+                return a.mime.startsWith('image/') ? `data:${a.mime};base64,${a.data}` : null
+              } catch (e) {
+                if (e instanceof ApiError && e.code === 'NOT_FOUND') return null
+                if (!errorLoggedRef.current) {
+                  errorLoggedRef.current = true
+                  addToast({ message: 'Some images in this note could not be loaded.' })
+                }
+                return null
+              }
+            }
+          : undefined,
+        // Pasted/dropped images: persist as an attachment, return the hash the
+        // editor writes into the document. Errors are toasted and rethrown so
+        // the editor can turn them into the failure chip.
+        onInsertImage: spaceId
+          ? async (file) => {
+              try {
+                const r = await call<{ hash: string }>('attachment.put', {
+                  spaceId: spaceIdRef.current,
+                  name: file.name,
+                  mime: file.mime,
+                  data: file.base64,
+                  width: file.width,
+                  height: file.height
+                })
+                return r.hash
+              } catch (e) {
+                addToast({ message: 'Couldn’t add image.' })
+                throw e
+              }
+            }
+          : undefined,
+        onPresence: (update) => {
+          const bound = boundRef.current
+          if (!bound.spaceId) return
+          call('presence.publish', { spaceId: bound.spaceId, noteId: bound.noteId, update }).catch((e) => {
+            // Presence is best-effort; noisy failures are not surfaced to the user.
+            // eslint-disable-next-line no-console
+            console.debug('presence.publish failed', e)
+          })
+        }
+      }
+    })
+    const doc = editor.getYDoc()
+
+    // Collect only local updates; remote ones carry REMOTE_ORIGIN.
+    const onDocUpdate = (update: Uint8Array, origin: unknown) => {
+      if (origin === REMOTE_ORIGIN) return
+      pending.current.push(update)
+      reloadSeedRef.current?.pending.push(update)
+      if (timer.current) return
+      timer.current = setTimeout(() => {
+        timer.current = null
+        emitPending()
+      }, SAVE_DEBOUNCE_MS)
+    }
+    doc.on('update', onDocUpdate)
+
+    editorRef.current = editor
+    const position = reloadPositionRef.current
+    reloadPositionRef.current = null
+    if (position) {
+      const length = editor.view.state.doc.length
+      editor.view.dispatch({
+        selection: { anchor: Math.min(position.anchor, length), head: Math.min(position.head, length) }
+      })
+      editor.view.scrollDOM.scrollTop = position.scrollTop
+      if (position.focused) editor.focus()
+    } else {
+      editor.focus()
+    }
+
+    // The editor dispatches bubbling CustomEvents on its own DOM for link
+    // interactions (Ctrl/Cmd+click in Live mode; plain clicks in Reading mode).
+    const onWikilink = (e: Event) => {
+      const detail = (e as CustomEvent<{ target?: string }>).detail
+      if (detail && typeof detail.target === 'string') onOpenWikilinkRef.current?.(detail.target)
+    }
+    const onLink = (e: Event) => {
+      const detail = (e as CustomEvent<{ href?: string }>).detail
+      if (detail && typeof detail.href === 'string') onOpenLinkRef.current?.(detail.href)
+    }
+    // The editor dispatches 'peernotes:open-image' on click/enter and
+    // 'peernotes:image-menu' on right-click / touch long-press (detail.menu is
+    // true). One handler covers both names: menu requests open the image
+    // context menu, plain ones open the full-screen viewer.
+    const onImageEvent = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{ hash?: string; menu?: boolean; x?: number; y?: number; pos?: number; hasSize?: boolean }>
+      ).detail
+      if (!detail || typeof detail.hash !== 'string') return
+      if (detail.menu === true) {
+        // Touch long-press sends no coordinates; centre the menu instead.
+        const x = typeof detail.x === 'number' ? detail.x : window.innerWidth / 2
+        const y = typeof detail.y === 'number' ? detail.y : window.innerHeight / 2
+        setImageMenu({ hash: detail.hash, x, y, pos: detail.pos, hasSize: detail.hasSize === true })
+        return
+      }
+      setOpenImageHash(detail.hash)
+    }
+    parentRef.current.addEventListener('peernotes:open-wikilink', onWikilink)
+    parentRef.current.addEventListener('peernotes:open-link', onLink)
+    parentRef.current.addEventListener('peernotes:open-image', onImageEvent)
+    parentRef.current.addEventListener('peernotes:image-menu', onImageEvent)
+
+    if (disabledRef.current) {
+      editor.setReadOnly(true)
+      editor.view.contentDOM.contentEditable = 'false'
+    }
+    editor.setSpellCheck(spellCheckRef.current === true)
+    editor.setShowCursors(showCursorsRef.current)
+    editor.setPresenceUser(displayNameRef.current ?? '', personIdRef.current ?? '')
+
+    return () => {
+      parentRef.current?.removeEventListener('peernotes:open-wikilink', onWikilink)
+      parentRef.current?.removeEventListener('peernotes:open-link', onLink)
+      parentRef.current?.removeEventListener('peernotes:open-image', onImageEvent)
+      parentRef.current?.removeEventListener('peernotes:image-menu', onImageEvent)
+      if (timer.current) {
+        clearTimeout(timer.current)
+        timer.current = null
+      }
+      // Flush, never discard: the last keystrokes must reach the backend.
+      // Capture edits typed between the reload request and this effect cleanup.
+      reloadSeedRef.current?.pending.push(...pending.current)
+      if (reloadSeedRef.current) {
+        const { anchor, head } = editor.view.state.selection.main
+        reloadPositionRef.current = {
+          anchor,
+          head,
+          scrollTop: editor.view.scrollDOM.scrollTop,
+          focused: editor.view.hasFocus
+        }
+      }
+      emitPending()
+      doc.off('update', onDocUpdate)
+      editor.destroy()
+      if (hostDoc) hostDoc.destroy()
+      editorRef.current = null
+    }
+    // The parent keys the editor by noteId, so initialText is stable for the
+    // lifetime of this component. Mode and disabled updates are handled below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [documentVersion])
+
+  useEffect(() => {
+    editorRef.current?.setMode(mode)
+  }, [mode])
+
+  useEffect(() => {
+    editorRef.current?.setSpellCheck(spellCheck === true)
+  }, [spellCheck])
+
+  useEffect(() => {
+    if (!openImageHash || !spaceId) return
+    let cancelled = false
+    void call<{ name: string; mime: string; data: string }>('attachment.get', { spaceId, hash: openImageHash }).then(
+      (a) => {
+        if (cancelled || !a.mime.startsWith('image/')) return
+        setOpenImageData({ name: a.name ?? 'Image', mime: a.mime, data: a.data })
+      },
+      (e) => {
+        if (cancelled) return
+        if (e instanceof ApiError && e.code === 'NOT_FOUND') {
+          setOpenImageData(null)
+          return
+        }
+        setOpenImageData(null)
+        if (!errorLoggedRef.current) {
+          errorLoggedRef.current = true
+          addToast({ message: 'This image could not be loaded.' })
+        }
+      }
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [openImageHash, spaceId, addToast])
+
+  const closeImage = () => {
+    setOpenImageHash(null)
+    setOpenImageData(null)
+  }
+
+  const closeImageMenu = () => {
+    setImageMenu(null)
+    setImageMenuData(null)
+  }
+
+  const loadImageData = async (hash: string): Promise<{ name: string; mime: string; data: string } | null> => {
+    if (!spaceId) return null
+    try {
+      const a = await call<{ name: string; mime: string; data: string }>('attachment.get', { spaceId, hash })
+      return a.mime.startsWith('image/') ? { name: a.name ?? 'Image', mime: a.mime, data: a.data } : null
+    } catch (e) {
+      if (!errorLoggedRef.current) {
+        errorLoggedRef.current = true
+        addToast({ message: 'This image could not be loaded.' })
+      }
+      return null
+    }
+  }
+
+  const copyImage = async () => {
+    const data = imageMenuData
+    if (!data) return
+    const dataUrl = `data:${data.mime};base64,${data.data}`
+    try {
+      const bytes = b4a.from(data.data, 'base64')
+      const blob = new Blob([bytes.buffer as ArrayBuffer], { type: data.mime })
+      await navigator.clipboard.write([new ClipboardItem({ [data.mime]: blob })])
+      addToast({ message: 'Image copied.' })
+    } catch {
+      // The Clipboard API refused the blob (unsupported type, missing focus,
+      // ...): fall back to copying the data URL as plain text.
+      try {
+        await navigator.clipboard.writeText(dataUrl)
+        addToast({ message: 'Copied image as data URL.' })
+      } catch {
+        addToast({ message: 'Couldn’t copy image.' })
+      }
+    }
+    closeImageMenu()
+  }
+
+  const saveImage = () => {
+    const data = imageMenuData
+    if (!data) return
+    try {
+      const bytes = b4a.from(data.data, 'base64')
+      const blob = new Blob([bytes.buffer as ArrayBuffer], { type: data.mime })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = downloadFileName(data.name, data.mime)
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+    } catch {
+      addToast({ message: 'Couldn’t save image.' })
+    }
+    closeImageMenu()
+  }
+
+  const removeImage = () => {
+    if (!imageMenu) return
+    editorRef.current?.removeAttachment(imageMenu.hash)
+    closeImageMenu()
+  }
+
+  const resetImageSize = () => {
+    if (!imageMenu || typeof imageMenu.pos !== 'number') return
+    editorRef.current?.resetImageSize(imageMenu.pos)
+    closeImageMenu()
+  }
+
+  // Fetch the attachment behind the context menu as the menu opens; cancelled
+  // when it closes or re-opens. Copy / Save stay disabled until it arrives.
+  useEffect(() => {
+    if (!imageMenu) return
+    let cancelled = false
+    setImageMenuData(null)
+    void loadImageData(imageMenu.hash).then((data) => {
+      if (!cancelled) setImageMenuData(data)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [imageMenu, spaceId, addToast])
+
+  useEffect(() => {
+    if (!spaceId) return
+    return onEvent((name, data) => {
+      if (name === 'space.changed' && (data as { spaceId?: string })?.spaceId === spaceId) {
+        editorRef.current?.refreshAttachments()
+      }
+    })
+  }, [spaceId])
+
+  useEffect(() => {
+    if (!spaceId || !noteId) return
+    return onEvent((name, data) => {
+      if (name !== 'presence.update') return
+      const d = data as { spaceId?: string; noteId?: string; update?: string } | undefined
+      if (!d || d.spaceId !== spaceId || d.noteId !== noteId) return
+      if (typeof d.update === 'string') editorRef.current?.applyPresence(d.update)
+    })
+  }, [spaceId, noteId])
+
+  useEffect(() => {
+    if (!personId) return
+    editorRef.current?.setPresenceUser(displayName ?? '', personId)
+  }, [displayName, personId])
+
+  useEffect(() => {
+    editorRef.current?.setWebImages(webImages === true)
+  }, [webImages])
+
+  useEffect(() => {
+    editorRef.current?.setOriginalImages(originalImages === true)
+  }, [originalImages])
+
+  useEffect(() => {
+    editorRef.current?.setShowCursors(showCursors !== false)
+  }, [showCursors])
+
+  useEffect(() => {
+    const view = editorRef.current?.view
+    if (view) {
+      editorRef.current?.setReadOnly(disabled)
+      view.contentDOM.contentEditable = disabled ? 'false' : 'true'
+    }
+  }, [disabled])
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      noteId: boundRef.current.noteId,
+      spaceId: boundRef.current.spaceId,
+
+      encodeStateVector() {
+        const doc = editorRef.current?.getYDoc()
+        return doc ? b4a.toString(Y.encodeStateVector(doc), 'base64') : ''
+      },
+
+      reload(stateB64, pendingUpdates) {
+        const retained = reloadSeedRef.current?.pending ?? []
+        reloadSeedRef.current = {
+          state: stateB64,
+          pending: [...retained, ...pendingUpdates.map((u) => b4a.from(u, 'base64'))]
+        }
+        if (reloadTimerRef.current !== null) clearTimeout(reloadTimerRef.current)
+        const rebuild = () => {
+          reloadTimerRef.current = null
+          if (editorRef.current?.view.compositionStarted) {
+            reloadTimerRef.current = setTimeout(rebuild, 20)
+            return
+          }
+          setDocumentVersion((version) => version + 1)
+        }
+        rebuild()
+      },
+
+      applyRemoteUpdate(updateB64) {
+        const handle = editorRef.current
+        if (!handle) return
+        const update = b4a.from(updateB64, 'base64')
+        handle.applyRemoteUpdate(update, REMOTE_ORIGIN)
+      },
+
+      applyPresence(update) {
+        editorRef.current?.applyPresence(update)
+      },
+
+      setRemoteText(text) {
+        const handle = editorRef.current
+        if (!handle) return
+        if (handle.getText() === text) return
+        // Not marked remote: the replacement is a real delta against the
+        // backend's history and must be sent so both sides converge.
+        handle.setText(text)
+      },
+
+      getText() {
+        return editorRef.current?.getText() ?? ''
+      },
+
+      flush() {
+        if (timerRef.current !== null) {
+          clearTimeout(timerRef.current)
+          timerRef.current = null
+        }
+        emitPending()
+      },
+
+      focus() {
+        editorRef.current?.focus()
+      },
+
+      hasFocus() {
+        const parent = parentRef.current
+        return !!parent && parent.contains(document.activeElement)
+      },
+
+      format(kind) {
+        const handle = editorRef.current
+        if (!handle || disabledRef.current || modeRef.current === 'reading') return
+        handle.view.focus()
+        applyFormat(handle.view, kind)
+      },
+
+      run(command, arg) {
+        const handle = editorRef.current
+        if (!handle || disabledRef.current || modeRef.current === 'reading') return
+        handle.view.focus()
+        runFormatCommand(handle.view, command as FormatCommand, arg)
+      },
+
+      async insertImage(file) {
+        const handle = editorRef.current
+        if (!handle || disabledRef.current || modeRef.current === 'reading') return
+        handle.insertImageFile(await fileToImageFile(file))
+      },
+
+      scrollToLine(line) {
+        editorRef.current?.scrollToLine(line)
+      }
+    }),
+    []
+  )
+
+  /** Merge pending local updates into one delta and send it. */
+  function emitPending() {
+    const list = pendingRef.current
+    if (list.length === 0) return
+    pendingRef.current = []
+    const merged = list.length === 1 ? list[0] : Y.mergeUpdates(list)
+    const result = onChangeRef.current(
+      b4a.toString(merged, 'base64'),
+      boundRef.current.noteId,
+      boundRef.current.spaceId
+    )
+    const saving = Promise.resolve(result)
+    savesRef.current.add(saving)
+    void saving.finally(() => savesRef.current.delete(saving))
+  }
+
+  // Keep the menu fully inside the viewport even when opened near an edge.
+  const menuLeft = imageMenu ? Math.max(8, Math.min(imageMenu.x, window.innerWidth - 200)) : 0
+  const menuTop = imageMenu ? Math.max(8, Math.min(imageMenu.y, window.innerHeight - 150)) : 0
+
+  return (
+    <>
+      <div ref={parentRef} className="note-editor-cm" />
+      {openImageData ? (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'var(--scrim)',
+            zIndex: 170,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 24
+          }}
+          onClick={closeImage}
+          role="dialog"
+          aria-label="Image viewer"
+        >
+          <button
+            style={{
+              position: 'fixed',
+              top: 16,
+              right: 16,
+              background: 'var(--bg-primary)',
+              color: 'var(--ink)',
+              border: '1px solid var(--border)',
+              borderRadius: 'var(--radius)',
+              width: 40,
+              height: 40,
+              cursor: 'pointer'
+            }}
+            onClick={closeImage}
+            aria-label="Close image viewer"
+          >
+            ✕
+          </button>
+          <Preview
+            attachment={{ name: openImageData.name, mime: openImageData.mime, data: openImageData.data }}
+            defaultOpen
+            onClose={closeImage}
+          />
+        </div>
+      ) : null}
+      {imageMenu ? (
+        <>
+          <div
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 180
+            }}
+            onClick={closeImageMenu}
+            onContextMenu={(e) => {
+              e.preventDefault()
+              closeImageMenu()
+            }}
+            aria-hidden="true"
+          />
+          <div
+            className="context-menu-content"
+            role="menu"
+            aria-label="Image options"
+            style={{
+              position: 'fixed',
+              left: menuLeft,
+              top: menuTop,
+              zIndex: 181
+            }}
+          >
+            <button
+              type="button"
+              className="context-menu-item"
+              role="menuitem"
+              onClick={copyImage}
+              disabled={imageMenuData === null}
+            >
+              Copy image
+            </button>
+            <button
+              type="button"
+              className="context-menu-item"
+              role="menuitem"
+              onClick={saveImage}
+              disabled={imageMenuData === null}
+            >
+              Save to device
+            </button>
+            {imageMenu?.hasSize ? (
+              <button type="button" className="context-menu-item" role="menuitem" onClick={resetImageSize}>
+                Reset size
+              </button>
+            ) : null}
+            {disabled ? null : (
+              <button
+                type="button"
+                className="context-menu-item context-menu-item-danger"
+                role="menuitem"
+                onClick={removeImage}
+              >
+                Remove from note
+              </button>
+            )}
+          </div>
+        </>
+      ) : null}
+    </>
+  )
+})

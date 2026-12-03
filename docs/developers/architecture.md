@@ -1,0 +1,186 @@
+# Architecture
+
+How PeerNotes is put together. For behaviour, see the
+[user guides](../user/); for security properties see the
+[threat model](../security/threat-model.md); for the reasons behind the big
+choices see the [ADRs](../adr/).
+
+## Components
+
+One npm workspace (`packages/*`, `apps/*`), one root lockfile.
+
+| Path                                    | What it is                                                                                                                                                                            | Runs in                                   |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `packages/core` (`@peernotes/core`)     | The sync engine: spaces, notes, sharing, accounts, search, attachments, backup. CommonJS JavaScript. Entry: `SpacesCore` (`lib/core.js`) and `createDispatcher` (`lib/dispatcher.js`) | Node (desktop, server) and Bare (Android) |
+| `packages/shared` (`@peernotes/shared`) | TypeScript: design tokens, theme and settings schemas, search-query parser, shortcuts                                                                                                 | Wherever UI or tooling needs it           |
+| `packages/editor` (`@peernotes/editor`) | CodeMirror 6 editor with Yjs binding, Markdown rendering and the WebView bridge                                                                                                       | Desktop renderer; Android WebView         |
+| `packages/mcp` (`@peernotes/mcp`)       | The Model Context Protocol server: HTTP host, tool adapter, permissions, activity log                                                                                                 | Desktop main process (bundled), server    |
+| `packages/server` (`@peernotes/server`) | The optional always-on peer: `peernotes-server` CLI, control socket, systemd and Docker deployment                                                                                    | Node 24 on your own hardware              |
+| `apps/desktop` (`peernotes-desktop`)    | Electron app (Windows, Linux): React + Vite renderer, main process, tray, packaging                                                                                                   | Electron                                  |
+| `apps/mobile` (`peernotes-mobile`)      | Expo / React Native app (Android) with a Bare worklet that hosts the engine                                                                                                           | React Native + Bare                       |
+
+The apps import `@peernotes/core`, `@peernotes/shared` and `@peernotes/editor`
+by package name through the workspace links. There are no copies and no sync
+scripts.
+
+## Data model
+
+- **Account.** One person identity: an Ed25519 key pair derived from a 32-byte
+  seed, which is also the 24-word recovery phrase. All devices of a person share
+  it. See [accounts](accounts.md).
+- **Device.** One install. It has its own swarm (network) key and, per space,
+  its own writer core. A device belongs to a person in each space it is in.
+- **Space.** The unit of sharing and replication. A space is one
+  [Autobase](https://github.com/holepunchto/autobase) (`packages/core/lib/space.js`):
+  every device that may write appends events to its own core, and Autobase
+  linearises them. Each space has its own 32-byte encryption key and its own
+  discovery key. Two kinds exist:
+  - **Personal** space: your own folders and notes plus account-only data
+    (settings, themes, snippets, the keys of your shared spaces, device
+    requests).
+  - **Shared** space: a folder tree you share. Members have a role: admin,
+    editor or viewer.
+- **View.** A deterministic Hyperbee built by the Autobase `apply` function
+  (`lib/apply.js`) from the event log. It holds people, devices, folders,
+  notes, versions, attachment records, settings and counters. Every device
+  that applies the same events holds the same view. Key layout: `lib/keys.js`.
+- **Events.** JSON records with a type (`note.create`, `note.update`,
+  `member.add`, `device.add`, ...) validated by `lib/schema.js`. Metadata fields
+  (names, labels, order) are last-writer-wins registers stamped by
+  (timestamp, writer, event id) (`lib/stamp.js`).
+- **Notes.** A note's body is a Yjs document (a `Y.Text`) carried as a list of
+  `note.update` events (compressed Yjs updates). The view keeps individual
+  updates under `yu/` and compacted merged state under `ys/<note>`. Reads use
+  `ys/`, falling back to merging `yu/` for older notes until their next update
+  builds the compacted state. Concurrent edits merge at character level. The
+  engine also caches in-memory documents, pinning open notes. Named and
+  automatic versions are `note.version` events.
+- **Attachments.** An `attachment.add` event records a content hash (BLAKE2b-256)
+  and the location of the bytes in the writing device's Hyperblobs core. The
+  bytes themselves replicate separately from the log.
+- **On disk** (`<data>`): `registry.json` (the list of spaces), `secrets/`
+  (identity and space keys), `invites/`, `account.json`, and `corestore/` (all
+  replicated cores, one namespace per space plus one for blobs). Pending local
+  edits live in `<data>/journal/<localId>.log`, one journal per space.
+
+## Sync flow
+
+1. On start, `SpacesCore.open()` loads the identity, opens a Corestore, starts
+   Hyperswarm with a per-device key, opens each space from the registry and
+   joins its discovery key as both client and server. Journalled edits are
+   replayed into durable commits before new writes are accepted.
+2. When Hyperswarm connects to a peer, the engine replicates the Corestore over
+   that Noise-secured connection and attaches the account, presence, live and
+   pairing channels to it, plus Autobase's wakeup protocol, which tells peers which
+   writers have new blocks. Every device builds each space's view from the whole
+   log (fast-forward is off), so it keeps a complete copy and can read every note
+   after its peers go offline.
+3. The host calls `notes.open` / `notes.close` to pin or unpin the cached
+   document and update live subscriptions. The editor flushes merged Yjs deltas
+   every 50 ms through `notes.update`. The engine applies them to its in-memory
+   document and appends them to the local journal. Appends and fsyncs are grouped
+   every 250 ms. Only then does the call resolve and the editor report "saved".
+   If the journal fails, the engine waits for a durable commit before reporting
+   saved.
+4. **Live path.** In parallel with journalling, the engine signs each update
+   with the origin writer's key, seals the frame with a key derived from the
+   space key, and sends it on `peernotes/live/1` to peers with the note open.
+   Each receiver checks the signature and authorizes the origin writer against
+   its own view: an active device of an active editor or admin. Peers forward
+   accepted frames unchanged to other subscribed peers, keeping the origin
+   signature. Every receiver checks the origin again. Live frames are not
+   stored in the log or view.
+5. **Durable path.** The engine merges pending local edits into one
+   `note.update` when typing pauses for 1 s, after 3 s of continuous typing, at
+   64 KiB pending, or on note close, engine close or suspend. `Space.write`
+   serialises and validates the event before appending it to this device's
+   writer core. Replication carries it to all peers, including offline peers
+   when they reconnect and older peers without the live channel. Text, AI and
+   restore writes commit immediately, after any pending editor edits. Committed
+   journal entries are removed. Excerpts refresh from the cached document at
+   commit time; automatic snapshots and named versions keep their existing
+   behaviour.
+6. Each device's Autobase applies durable events through `apply.js`, which
+   validates and authorizes every event again. One Hyperbee batch holds the
+   view writes for each apply call. Note updates maintain `ys/` alongside `yu/`.
+   Rejected events are counted and skipped. The durable log remains the source
+   of truth.
+7. The engine emits `space.changed` for view changes and `note.remoteUpdate`
+   for new remote text. Cached documents merge both live and durable updates;
+   only new content is emitted, so the durable copy of an edit already received
+   live does not reach the editor twice. A bounded cache of signature ids
+   suppresses duplicate frames and stops forwarding loops. The desktop's 5 s safety
+   poll uses `notes.diff` with the editor's state vector to fetch only missing
+   changes. Membership or device removal and role changes drop the space's
+   cached documents and emit `note.reload`. Hosts rebuild open editors from
+   `notes.get` and re-apply unsent local edits.
+8. A scheduler (`lib/scheduler.js`) rediscovers peers after network changes,
+   wake or resume, backing off while a space has no connected peer.
+
+The `SpacesCore` option `liveSync` defaults to `true`. Setting it to `false`
+disables the live channel, journal and commit batching. Each editor flush then
+commits through the durable path. Compacted state and batched view writes still
+apply.
+
+```mermaid
+flowchart TB
+  subgraph host["Host process (desktop main / Bare worklet / server)"]
+    D["Dispatcher (RPC)"]
+    C["SpacesCore"]
+    DOC["In-memory Yjs documents"]
+    J["Local journal (250 ms fsync groups)"]
+    L["Live channel (signed + sealed)"]
+    S1["Space (Autobase + Hyperbee view)"]
+    B["Hyperblobs (attachments)"]
+    AM["AccountManager"]
+    SW["Hyperswarm"]
+    D --> C
+    C --> DOC
+    DOC --> J
+    DOC --> L
+    J -->|"merged durable commits"| S1
+    C --> B
+    C --> AM
+    C --> SW
+    L <-->|"peernotes/live/1"| SW
+    S1 <-->|"core replication"| SW
+  end
+  UI["UI: React renderer / React Native + WebView editor"] -->|"JSON-RPC (IPC)"| D
+  MCP["MCP host (packages/mcp)"] --> D
+  SW <-->|"Noise-encrypted, via DHT"| PEERS["Other devices, members, optional server"]
+```
+
+## How the apps use the packages
+
+- **Desktop.** The Electron main process (`apps/desktop/main/main.js`)
+  `require`s `@peernotes/core`, opens `SpacesCore` on the user's data directory
+  with an OS-keystore codec, and serves the renderer through a preload bridge
+  (`contextIsolation` on, sandbox on, `peernotes:invoke` / `peernotes:event`).
+  The MCP host is bundled from `packages/mcp` into `main/mcp-lib.cjs` by
+  `npm run build:mcp` and started in the same process when AI access is on.
+  The renderer is built by Vite from `apps/desktop/src` and imports
+  `@peernotes/shared` and `@peernotes/editor`.
+- **Mobile.** The React Native side never touches the engine directly. A Bare
+  worklet (`apps/mobile/backend/worklet.js`) runs `SpacesCore` and speaks
+  newline-delimited JSON-RPC over `BareKit` IPC; `apps/mobile/src/backend.ts` is
+  the client. The editor runs in a WebView built from `packages/editor`.
+- **Server.** `packages/server` opens `SpacesCore` headless (no Personal space of
+  its own; it uses the one it received when linked), starts attachment seeding,
+  the MCP host and a local control socket.
+
+## Build outputs
+
+| Output                             | Command (from the repo root)                                                                                                 | Where it lands                                                       |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| Windows installer (NSIS, per-user) | `npm run dist -w peernotes-desktop`                                                                                          | `apps/desktop/release/`                                              |
+| Linux AppImage, deb, pacman        | `npm run dist:linux -w peernotes-desktop` (on Linux)                                                                         | `apps/desktop/release/`                                              |
+| Android release APK                | `npm run prepare:android -w peernotes-mobile`, `npx expo prebuild --platform android --clean`, then Gradle `assembleRelease` | `apps/mobile/android/app/build/outputs/apk/release/`                 |
+| Server bundle                      | `npm run pack:server`                                                                                                        | `release/server/`                                                    |
+| Bare backend bundle (mobile)       | `npm run bundle:backend -w peernotes-mobile`                                                                                 | `apps/mobile/bundle/app.bundle.mjs` (generated)                      |
+| Mobile editor HTML                 | `npm run build:editor -w peernotes-mobile`                                                                                   | `apps/mobile/src/generated/editorHtml.ts` (generated, not committed) |
+
+Icons and the splash come from `brand/` (see [brand/README.md](../../brand/README.md)); after changing them, run `npx expo prebuild --platform android --clean` from `apps/mobile` so `android/` drops stale template images.
+
+Build and signing details: [CONTRIBUTING.md](../../CONTRIBUTING.md#build-an-android-release-apk).
+The server image recipe is `packages/server/Dockerfile`
+([server guide](../self-hosting/server.md)).

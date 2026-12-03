@@ -1,0 +1,117 @@
+const test = require('brittle')
+const tmp = require('test-tmp')
+const SpacesCore = require('../lib/core')
+
+test('ensurePersonalSpace() default seeds Notes folder and welcome note', async function (t) {
+  t.timeout(60000)
+  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await core.open()
+  t.teardown(() => core.close())
+
+  const personal = await core.ensurePersonalSpace()
+  const spaceId = personal.id
+
+  const folders = await core.foldersList({ spaceId })
+  t.is(folders.length, 1, 'one seeded folder')
+  t.is(folders[0].name, 'Notes', 'seeded folder is named Notes')
+  t.is(folders[0].parentId, null, 'Notes folder has no parent')
+
+  const notes = await core.notesList({ spaceId })
+  t.is(notes.length, 1, 'one seeded note')
+  t.is(notes[0].name, 'Welcome to PeerNotes', 'seeded note is named Welcome to PeerNotes')
+  t.is(notes[0].folderId, folders[0].folderId, 'welcome note lives in Notes folder')
+
+  const full = await core.noteGet({ spaceId, noteId: notes[0].noteId })
+  t.ok(full.body && full.body.length > 0, 'welcome note body is non-empty')
+  t.ok(full.body.includes('Welcome to PeerNotes'), 'body mentions PeerNotes')
+})
+
+test('ensurePersonalSpace({ seed: false }) seeds nothing', async function (t) {
+  t.timeout(60000)
+  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await core.open()
+  t.teardown(() => core.close())
+
+  const personal = await core.ensurePersonalSpace({ seed: false })
+  const spaceId = personal.id
+
+  t.alike(await core.foldersList({ spaceId }), [], 'no folders seeded')
+  t.alike(await core.notesList({ spaceId }), [], 'no notes seeded')
+})
+
+test('ensurePersonalSpace is idempotent and does not add a second Notes folder', async function (t) {
+  t.timeout(60000)
+  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await core.open()
+  t.teardown(() => core.close())
+
+  const personal1 = await core.ensurePersonalSpace()
+  const spaceId = personal1.id
+
+  const personal2 = await core.ensurePersonalSpace()
+  t.is(personal2.id, spaceId, 'second call returns same space')
+
+  const folders = await core.foldersList({ spaceId })
+  t.is(folders.length, 1, 'still only one seeded folder')
+
+  const notes = await core.notesList({ spaceId })
+  t.is(notes.length, 1, 'still only one seeded note')
+})
+
+test('space.changed event fires after a local write', async function (t) {
+  t.timeout(60000)
+  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await core.open()
+  t.teardown(() => core.close())
+
+  const personal = await core.ensurePersonalSpace({ seed: false })
+  const spaceId = personal.id
+
+  const events = []
+  core.on('event', (name, data) => {
+    if (name === 'space.changed') events.push(data)
+  })
+
+  await core.folderCreate({ spaceId, name: 'F', order: 'a0' })
+  await new Promise((resolve) => setTimeout(resolve, 300))
+
+  t.ok(events.length >= 1, 'received at least one space.changed event')
+  t.ok(
+    events.some((e) => e.spaceId === spaceId),
+    'event references the personal space'
+  )
+})
+
+test('spaces.changed event fires when a space is created while the core is open', async function (t) {
+  t.timeout(60000)
+  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await core.open()
+  t.teardown(() => core.close())
+
+  const events = []
+  core.on('event', (name, data) => {
+    if (name === 'spaces.changed') events.push(data)
+  })
+
+  await core.createSharedSpace('Team')
+
+  t.ok(events.length >= 1, 'received at least one spaces.changed event')
+  t.alike(events[0], {}, 'spaces.changed data is empty object')
+})
+
+test('createPersonalSpace with folder option adds Notes folder but no welcome note', async function (t) {
+  t.timeout(60000)
+  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await core.open()
+  t.teardown(() => core.close())
+
+  const space = await core.createPersonalSpace('Second', { folder: true })
+  const spaceId = space.id
+
+  const folders = await core.foldersList({ spaceId })
+  t.is(folders.length, 1, 'one Notes folder')
+  t.is(folders[0].name, 'Notes')
+
+  const notes = await core.notesList({ spaceId })
+  t.is(notes.length, 0, 'no welcome note')
+})

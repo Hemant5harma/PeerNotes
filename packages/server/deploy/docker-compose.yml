@@ -1,0 +1,81 @@
+# PeerNotes server peer — example Compose stack.
+#
+# Two services:
+#   * `peernotes` — the server image (packages/server/Dockerfile), data in a
+#     named volume. It publishes NO ports: it is only reachable by caddy over
+#     the internal Compose network. Hyperswarm needs outbound UDP only, so no
+#     inbound port mapping is required for syncing.
+#   * `caddy` — terminates TLS (ACME/Let's Encrypt) and reverse-proxies the
+#     MCP endpoint. The PeerNotes server process itself never speaks TLS.
+#
+# ── Setup ─────────────────────────────────────────────────────────────
+# 1. Create ./.env next to this file:
+#
+#      # 32-byte key as 64 hex chars. Generate one with:
+#      #   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+#      PEERNOTES_SECRET_KEY=<64 hex chars>
+#
+#      # REQUIRED, non-empty: the image binds 0.0.0.0 and `run` refuses to
+#      # start without an allow-list. `notes.example.com` is the public domain
+#      # (caddy forwards it as the Host header, which the server checks).
+#      PEERNOTES_MCP_ALLOWED_HOSTS=notes.example.com
+#
+#    If you omit PEERNOTES_SECRET_KEY, `init` writes a secret.key inside the
+#    volume instead — simpler, but the key then sits on the same disk as the
+#    data (see docs/self-hosting/server.md, threat model).
+#
+# 2. Build and enrol (approve the link request on your other device):
+#
+#      docker compose build
+#      docker compose run --rm peernotes init --name "Home server"
+#      docker compose run --rm peernotes link 1234 5678
+#
+#    `run` exits non-zero until the account is linked, so enrol BEFORE
+#    starting the long-running service, or it will keep restarting.
+#
+# 3. Run and operate:
+#
+#      docker compose up -d
+#      docker compose exec peernotes node /app/packages/server/bin/peernotes-server.mjs status --json
+#      docker compose logs -f peernotes
+#
+# The MCP client connects to https://notes.example.com/mcp with the token
+# from:  docker compose run --rm peernotes token show
+# ──────────────────────────────────────────────────────────────────────
+
+services:
+  peernotes:
+    image: peernotes-server:latest
+    build:
+      # Build context = repo root (packages/core, mcp, shared, server).
+      context: ../../..
+      dockerfile: packages/server/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - peernotes-data:/var/lib/peernotes
+    # Documentation only: 9876 is reachable on the Compose network, never
+    # published to the host.
+    expose:
+      - '9876'
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - peernotes
+    ports:
+      - '80:80'
+      - '443:443'
+      # HTTP/3 (optional; remove if your host firewall blocks UDP 443)
+      - '443:443/udp'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  peernotes-data:
+  caddy-data:
+  caddy-config:

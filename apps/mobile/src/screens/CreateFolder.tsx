@@ -1,0 +1,230 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View
+} from 'react-native'
+import { SafeAreaView } from 'react-native-safe-area-context'
+
+import { call } from '../api'
+import { userMessage } from '../labels'
+import { useLiveRefresh } from '../hooks/useLiveRefresh'
+import { useNav } from '../nav'
+import { useTheme } from '../theme'
+import type { Space } from '../types'
+
+import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
+type CreateFolderProps = Record<string, unknown>
+
+type CreateFolderParams = {
+  spaceId?: string
+  folderId?: string
+  name?: string
+}
+
+function validateFolderName(name: string): string | null {
+  if (name.length < 1 || name.length > 200) return 'Use between 1 and 200 characters.'
+  if (/[\/\\:*?"<>|\u0000-\u001f\u007f]/.test(name))
+    return 'Names cannot contain / \\ : * ? " < > | or control characters.'
+  return null
+}
+
+// Name entry for folders.create (root level). The Folders screen passes
+// spaceId — plus an existing folderId + name to rename it (folders.update).
+
+export default function CreateFolder(_props: CreateFolderProps) {
+  const nav = useNav()
+  const theme = useTheme()
+  const styles = useStyles(theme)
+
+  const [params] = useState(() => (nav.current.params ?? {}) as CreateFolderParams)
+  const spaceId = params.spaceId ?? ''
+  // Rename mode: the Folders screen passes the existing folderId and name.
+  const folderId = params.folderId ?? ''
+  const initialName = params.name ?? ''
+  const renaming = folderId !== ''
+
+  const [name, setName] = useState(initialName)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [writable, setWritable] = useState(false)
+  const trimmed = name.trim()
+  const validationError = validateFolderName(trimmed)
+
+  const fetchPermission = useCallback(async () => {
+    try {
+      const spaces = await call<Space[]>('spaces.list', {})
+      const space = spaces.find((s) => s.spaceId === spaceId)
+      setWritable(space?.writable === true && space.role !== 'viewer')
+    } catch {
+      setWritable(false)
+    }
+  }, [spaceId])
+  useEffect(() => {
+    void fetchPermission()
+  }, [fetchPermission])
+  useLiveRefresh(
+    () => {
+      void fetchPermission()
+    },
+    { spaceId }
+  )
+
+  async function submit() {
+    if (validationError || !writable || busy || spaceId === '') return
+    setBusy(true)
+    setError(null)
+    try {
+      if (renaming) {
+        await call('folders.update', { spaceId, folderId, name: trimmed })
+      } else {
+        await call('folders.create', { spaceId, name: trimmed })
+      }
+      nav.pop()
+    } catch (e) {
+      setError(userMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.bg }]}>
+      <KeyboardAvoidingView style={styles.keyboard} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
+          <TouchableOpacity onPress={nav.pop}>
+            <Text style={[styles.cancelText, { color: theme.colors.primary }]}>Cancel</Text>
+          </TouchableOpacity>
+          <Text style={[styles.headerTitle, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="tail">
+            {renaming ? 'Rename folder' : 'New folder'}
+          </Text>
+          <View style={styles.headerSpacer} />
+        </View>
+
+        <ScrollView style={styles.scroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+          <Text style={[styles.label, { color: theme.colors.textMuted }]}>Folder name</Text>
+          <TextInput
+            style={[
+              styles.input,
+              {
+                backgroundColor: theme.colors.inputBg,
+                borderColor: theme.colors.border,
+                color: theme.colors.text
+              }
+            ]}
+            value={name}
+            onChangeText={(value) => {
+              setName(value)
+              setError(null)
+            }}
+            placeholder="Folder name"
+            placeholderTextColor={theme.colors.textMuted}
+            editable={writable && !busy}
+            autoFocus
+          />
+
+          {(name !== '' && validationError) || error ? (
+            <Text accessibilityRole="alert" style={[styles.error, { color: theme.colors.danger }]}>
+              {(name !== '' && validationError) || error}
+            </Text>
+          ) : null}
+
+          {!writable ? (
+            <Text style={[styles.error, { color: theme.colors.textMuted }]}>
+              You can view this space but not change it
+            </Text>
+          ) : null}
+
+          {writable ? (
+            <TouchableOpacity
+              style={[
+                styles.button,
+                { backgroundColor: busy || validationError ? theme.colors.border : theme.colors.primary }
+              ]}
+              onPress={submit}
+              disabled={busy || validationError !== null}
+            >
+              <Text style={styles.buttonText}>{renaming ? 'Save' : 'Create'}</Text>
+            </TouchableOpacity>
+          ) : null}
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  )
+}
+
+function useStyles(theme: { colors: { text: string } }) {
+  return useMemo(
+    () =>
+      StyleSheet.create({
+        container: {
+          flex: 1
+        },
+        keyboard: {
+          flex: 1
+        },
+        header: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          paddingHorizontal: 16,
+          paddingVertical: 12,
+          borderBottomWidth: StyleSheet.hairlineWidth
+        },
+        cancelText: {
+          fontSize: textSize.body
+        },
+        headerTitle: {
+          flex: 1,
+          minWidth: 0,
+          fontSize: textSize.body,
+          fontWeight: textWeight.semibold,
+          textAlign: 'center'
+        },
+        headerSpacer: {
+          width: 50
+        },
+        scroll: {
+          flex: 1
+        },
+        content: {
+          padding: 24
+        },
+        label: {
+          fontSize: textSize.ui,
+          fontWeight: textWeight.semibold,
+          marginBottom: spacing.sm
+        },
+        input: {
+          height: 48,
+          borderWidth: 1,
+          borderRadius: corner.card,
+          paddingHorizontal: 12,
+          fontSize: textSize.body,
+          marginBottom: 16
+        },
+        error: {
+          fontSize: textSize.ui,
+          marginBottom: 16,
+          lineHeight: 20
+        },
+        button: {
+          paddingVertical: spacing.lg,
+          borderRadius: corner.card,
+          alignItems: 'center',
+          justifyContent: 'center'
+        },
+        buttonText: {
+          color: 'white',
+          fontSize: textSize.body,
+          fontWeight: textWeight.semibold
+        }
+      }),
+    [theme.colors.text]
+  )
+}

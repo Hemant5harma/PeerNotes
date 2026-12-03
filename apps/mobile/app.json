@@ -1,0 +1,90 @@
+{
+  "expo": {
+    "name": "PeerNotes",
+    "slug": "peernotes",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "app.peernotes.mobile",
+      "allowBackup": false,
+      "adaptiveIcon": {
+        "backgroundColor": "#15191F",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "POST_NOTIFICATIONS",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_DATA_SYNC",
+        "USE_BIOMETRIC",
+        "REQUEST_INSTALL_PACKAGES"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-dev-client",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 160,
+          "resizeMode": "contain",
+          "backgroundColor": "#FCFCFD",
+          "dark": {
+            "image": "./assets/splash-icon-dark.png",
+            "backgroundColor": "#15191F"
+          }
+        }
+      ],
+      "expo-sharing",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "PeerNotes uses Face ID to protect your recovery phrase."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "PeerNotes uses the camera only to scan a QR code from your other device.",
+          "recordAudioAndroid": false,
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "PeerNotes uses the camera to add photos to your notes.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "minSdkVersion": 29,
+            "enableMinifyInReleaseBuilds": false,
+            "enableShrinkResourcesInReleaseBuilds": false,
+            "extraProguardRules": "# WorkManager creates its Room database by reflection (WorkDatabase_Impl); R8 must keep it.\n-keep class * extends androidx.room.RoomDatabase { <init>(); }\n-keep class androidx.work.impl.WorkDatabase_Impl { *; }\n-keep class androidx.work.impl.** { *; }"
+          }
+        }
+      ],
+      "./plugins/with-notifee-fgs",
+      "./plugins/with-share-and-shortcuts",
+      "./plugins/with-release-signing"
+    ],
+    "scheme": "peernotes",
+    "extra": {
+      "updater": true
+    }
+  }
+}

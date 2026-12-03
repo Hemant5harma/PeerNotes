@@ -1,0 +1,684 @@
+// Android WebView ↔ CodeMirror editor bridge.
+//
+// Framework-free and DOM-aware: `createBridge()` is pure enough to test in
+// Node (it only touches `globalThis`), while `mountEditorBridge()` creates a
+// CodeMirror instance inside a host element and wires it to the JSON postMessage
+// protocol used by the React Native WebView.
+
+import * as Y from 'yjs'
+import { createEditor } from './editor.ts'
+import type { EditorHandle, EditorMode } from './editor.ts'
+import { isFormatCommand, runFormatCommand } from './commands.ts'
+import type { EditorContext } from './context.ts'
+import { setOriginalImagesEffect, type ImageFile, type InsertImageCallback } from './paste.ts'
+
+export type BridgeMessageType =
+  | 'open'
+  | 'applyRemote'
+  | 'localUpdate'
+  | 'command'
+  | 'theme'
+  | 'toolbar'
+  | 'webImages'
+  | 'insets'
+  | 'noteTitles'
+  | 'focus'
+  | 'blur'
+  | 'ready'
+  | 'openWikilink'
+  | 'openLink'
+  | 'context'
+  | 'resolveAttachment'
+  | 'attachmentData'
+  | 'attachmentsChanged'
+  | 'openImage'
+  | 'insertImage'
+  | 'insertImageResult'
+  | 'imageMenu'
+  | 'originalImages'
+  | 'flushed'
+  | 'presence'
+  | 'reloadReady'
+
+export interface BridgeMessage {
+  type: BridgeMessageType
+  payload: any
+  nonce?: number
+}
+
+export interface Bridge {
+  post(msg: BridgeMessage): void
+  receive(data: string): void
+}
+
+export interface BridgeController {
+  handle(msg: BridgeMessage): void
+  destroy(): void
+  readonly editor: EditorHandle
+}
+
+const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
+  'open',
+  'applyRemote',
+  'localUpdate',
+  'command',
+  'theme',
+  'toolbar',
+  'webImages',
+  'insets',
+  'noteTitles',
+  'focus',
+  'blur',
+  'ready',
+  'openWikilink',
+  'openLink',
+  'context',
+  'resolveAttachment',
+  'attachmentData',
+  'attachmentsChanged',
+  'openImage',
+  'insertImage',
+  'insertImageResult',
+  'imageMenu',
+  'originalImages',
+  'flushed',
+  'presence',
+  'reloadReady'
+])
+
+/** Transaction origin for remote / seed updates: never echoed, never undoable. */
+const REMOTE_ORIGIN = 'peernotes-remote'
+
+/** Local-update batching. */
+const BATCH_MS = 50
+const BATCH_MAX_OPS = 50
+
+const TOOLBAR_SELECTOR = '[data-peernotes="toolbar"]'
+
+export const bridgeProtocol = `
+PeerNotes WebView bridge protocol (JSON over postMessage)
+========================================================
+
+ Direction: RN host → editor (call bridge.receive(data))
+ ---------------------------------------------------------
+  open      { stateB64?: string, textB64?: string, pendingUpdates?: string[] }
+                                             Open a note. stateB64 is the backend's
+                                             Yjs state (preferred: edits then merge
+                                             with backend history); textB64 (UTF-8
+                                             text) is a legacy fallback.
+                                             pendingUpdates are unsaved local
+                                             deltas replayed after a reload.
+  applyRemote { updateB64: string }            Apply a remote Yjs update.
+  command   { name: string, arg?: string }     Known names:
+                                             - mode:live|source|reading
+                                             - readonly:true|false
+                                             - flush   (emit pending localUpdate now)
+                                             - prepareReload (freeze, flush after IME,
+                                               then acknowledge with reloadReady)
+                                             - focus, blur
+                                             - bold, italic, heading, list,
+                                               checklist, link, code, undo, redo
+                                             - indent, outdent, numbered, strike,
+                                               highlight, quote, divider, date,
+                                               table, codeblock, callout, linkNote,
+                                               insertText (uses 'arg')
+                                             - tableAddRow, tableAddColumn,
+                                               tableDeleteRow, tableDeleteColumn,
+                                               tableFormat (act on the table
+                                               holding the caret)
+                                             - removeImage { arg: hash }
+                                             - insertImage { arg: JSON ImageFile }
+                                              - scrollToLine { arg: line } (1-based)
+                                              - resetImageSize { arg: pos }
+                                              - startImageResize { arg: pos }
+                                              - setSpellCheck { arg: true|false }
+                                              - applyPresence { arg: base64 awareness update }
+                                              - setPresenceUser { arg: JSON {"name","personId"} }
+                                              - setShowCursors { arg: true|false }
+                                              'arg' carries an optional argument
+                                             (e.g. the text for 'insertText').
+  theme     { [tokenName]: string }          Sets CSS variables on <html>.
+  toolbar   { visible: boolean }             Toggle toolbar sibling class.
+  webImages { on: boolean }                  Show remote http(s) images (default off:
+                                             a "hidden" placeholder chip is drawn).
+  insets    { top?: number, bottom?: number } Extra scroll margin in CSS px (e.g. the
+                                             native toolbar height) so the caret stays
+                                             above overlays; also re-scrolls the caret.
+  noteTitles { titles: string[] }            Note titles for the [[ autocomplete.
+  focus     {}                               Focus the editor.
+  blur      {}                               Blur the active editor element.
+  originalImages { on: boolean }             Toggle the "keep original image quality"
+                                             setting at runtime.
+
+ Direction: editor → RN host (bridge.post(msg))
+ --------------------------------------------
+  ready       {}                                   Editor is mounted; host may send 'open'.
+  localUpdate { updateB64: string, text: string }  Incremental Yjs update (local edits batched
+                                                   50 ms / 50 ops, merged into one).
+  openWikilink { target: string }                  User opened a [[wikilink]] (Ctrl/Cmd+click in
+                                                   live mode, plain click in reading mode); the
+                                                   host should open (or create) that note. The
+                                                   target may carry a "#heading" suffix.
+  openLink    { href: string }                     User opened an external http(s) link; the host
+                                                   should open it outside the editor.
+
+  context    { hasSelection, list, listDepth,     The cursor context changed (list kind and depth,
+                heading, inCode, canUndo, canRedo }  heading level, code, selection, undo/redo
+                                                    availability). Fired at most once per animation
+                                                    frame, only when the value changed.
+
+ All messages may carry nonce?: number for request/response correlation.
+
+  resolveAttachment { reqId, hash }            Ask the host to resolve an \`attachment:<hash>\` to a
+                                                    displayable \`data:\` URL. The host replies with
+                                                    \`attachmentData { reqId, dataUrl | null }\`.
+  openImage    { hash }                             User tapped/clicked an inline attachment image;
+                                                    the host should open the image viewer.
+  imageMenu    { hash, x?, y? }                     User right-clicked/long-pressed an inline
+                                                     attachment image; the host should show the
+                                                     image context menu.
+  insertImage  { reqId, name, mime, base64,          Ask the host to persist a pasted/dropped image
+                 width, height }                     and return its attachment hash. The host
+                                                     replies with \`insertImageResult\`.
+   flushed      {}                                   Acknowledges a \`flush\` command, sent after any
+                                                      \`localUpdate\` that the flush produced. If there
+                                                      were no pending edits, this is sent immediately.
+   presence     { update: string }                   Local awareness update for the core presence channel.
+   reloadReady  {}                                   prepareReload has frozen and flushed the editor.
+
+  Direction: RN host → editor (call bridge.receive(data))
+  ---------------------------------------------------------
+  attachmentData  { reqId, dataUrl: string? }      Reply to \`resolveAttachment\`; null means the
+                                                    attachment is not available yet.
+  attachmentsChanged  {}                            Attachment data may have changed; the editor
+                                                    retries any missing references.
+  insertImageResult { reqId, hash?: string | null,  Reply to \`insertImage\`.
+                      error?: string }
+`.trim()
+
+// ---------------------------------------------------------------------------
+// Bridge transport
+// ---------------------------------------------------------------------------
+
+type Sender = (data: string) => void
+
+function findSender(): Sender {
+  const w = globalThis as typeof globalThis & {
+    ReactNativeWebView?: { postMessage: (data: string) => void }
+  }
+
+  if (w.ReactNativeWebView?.postMessage) {
+    return (data: string) => w.ReactNativeWebView!.postMessage(data)
+  }
+
+  // Use a plain Window view for the cross-frame fallback so the comparison to
+  // `globalThis` type-checks without losing the runtime check.
+  const host = globalThis as unknown as Window
+  if (typeof host.parent?.postMessage === 'function' && host.parent !== host) {
+    return (data: string) => host.parent!.postMessage(data, '*')
+  }
+
+  // No-op fallback when loaded outside a WebView host (e.g. unit tests).
+  return () => {}
+}
+
+function parseMessage(data: unknown): BridgeMessage {
+  const parsed: unknown = typeof data === 'string' ? JSON.parse(data) : data
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Invalid bridge message')
+  }
+  const msg = parsed as Record<string, unknown>
+  const type = msg.type as BridgeMessageType
+  if (typeof msg.type !== 'string' || !BRIDGE_TYPES.has(type)) {
+    throw new Error(`Invalid bridge message type: ${String(msg.type)}`)
+  }
+  return {
+    type,
+    payload: msg.payload ?? {},
+    nonce: typeof msg.nonce === 'number' ? msg.nonce : undefined
+  }
+}
+
+export function createBridge({ onMessage }: { onMessage: (msg: BridgeMessage) => void }): Bridge {
+  const send = findSender()
+  return {
+    post(msg: BridgeMessage) {
+      send(JSON.stringify(msg))
+    },
+    receive(data: string) {
+      onMessage(parseMessage(data))
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Editor mount
+// ---------------------------------------------------------------------------
+
+function encodeBase64(bytes: Uint8Array): string {
+  let binary = ''
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i])
+  }
+  return btoa(binary)
+}
+
+function decodeBase64(b64: string): Uint8Array {
+  const normalized = b64.replace(/\s/g, '')
+  const binary = atob(normalized)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  return bytes
+}
+
+function encodeTextBase64(text: string): string {
+  return btoa(
+    encodeURIComponent(text).replace(/%([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+  )
+}
+
+function decodeTextBase64(b64: string): string {
+  const binary = atob(b64.replace(/\s/g, ''))
+  return decodeURIComponent(
+    Array.from(binary)
+      .map((c) => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`)
+      .join('')
+  )
+}
+
+function readString(payload: any, key: string, fallback = ''): string {
+  if (!payload || typeof payload !== 'object') return fallback
+  const value = (payload as Record<string, unknown>)[key]
+  return typeof value === 'string' ? value : fallback
+}
+
+function readOptionalString(payload: unknown, key: string): string | undefined {
+  if (!payload || typeof payload !== 'object') return undefined
+  const value = (payload as Record<string, unknown>)[key]
+  return typeof value === 'string' ? value : undefined
+}
+
+function readNumber(payload: any, key: string): number | undefined {
+  if (!payload || typeof payload !== 'object') return undefined
+  const value = (payload as Record<string, unknown>)[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function readStringArray(payload: any, key: string): string[] {
+  if (!payload || typeof payload !== 'object') return []
+  const value = (payload as Record<string, unknown>)[key]
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
+}
+
+function readBoolean(payload: any, key: string, fallback = false): boolean {
+  if (!payload || typeof payload !== 'object') return fallback
+  const value = (payload as Record<string, unknown>)[key]
+  return typeof value === 'boolean' ? value : fallback
+}
+
+interface BridgeCoreOptions {
+  editor: EditorHandle
+  onLocalUpdate: (updateB64: string, text: string) => void
+  postToHost: (msg: BridgeMessage) => void
+  applyTheme: (tokens: Record<string, unknown>) => void
+  setToolbar: (visible: boolean) => void
+  blurActive: () => void
+  setNoteTitles: (titles: string[]) => void
+}
+
+/**
+ * The DOM-free bridge core: Yjs update batching, command dispatch and message
+ * handling. Exported so the flush/flush-ack path can be unit-tested without a
+ * full CodeMirror view.
+ */
+export function createBridgeCore(opts: BridgeCoreOptions): {
+  handle: (msg: BridgeMessage) => void
+  destroy: () => void
+} {
+  const editor = opts.editor
+  const ydoc = editor.getYDoc()
+  let destroyed = false
+
+  // Emit the incremental update for local edits only; remote / seed updates
+  // carry REMOTE_ORIGIN and are never echoed back to the host.
+  // Local updates are batched (50 ms or 50 ops), merged with
+  // Y.mergeUpdates and emitted as ONE incremental update.
+  let pending: Uint8Array[] = []
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let reloadTimer: ReturnType<typeof setTimeout> | null = null
+
+  const flushPending = () => {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+    if (destroyed || pending.length === 0) return
+    const batch = pending
+    pending = []
+    const merged = batch.length === 1 ? batch[0] : Y.mergeUpdates(batch)
+    opts.onLocalUpdate(encodeBase64(merged), editor.getText())
+  }
+
+  const updateHandler = (update: Uint8Array, origin: unknown) => {
+    if (destroyed || origin === REMOTE_ORIGIN) return
+    pending.push(update)
+    if (pending.length >= BATCH_MAX_OPS) flushPending()
+    else if (timer === null) timer = setTimeout(flushPending, BATCH_MS)
+  }
+  ydoc.on('update', updateHandler)
+
+  const prepareReload = () => {
+    reloadTimer = null
+    if (destroyed) return
+    if (editor.view.compositionStarted) {
+      reloadTimer = setTimeout(prepareReload, 20)
+      return
+    }
+    // Making an active composition read-only can discard its final keystroke.
+    editor.setReadOnly(true)
+    editor.view.contentDOM.contentEditable = 'false'
+    flushPending()
+    opts.postToHost({ type: 'reloadReady', payload: {} })
+  }
+
+  const runCommand = (name: string, arg?: string) => {
+    if (name.startsWith('mode:')) {
+      const mode = name.slice(5) as EditorMode
+      if (mode === 'live' || mode === 'source' || mode === 'reading') {
+        editor.setMode(mode)
+      }
+      return
+    }
+    if (name === 'flush') {
+      flushPending()
+      opts.postToHost({ type: 'flushed', payload: {} })
+      return
+    }
+    if (name === 'prepareReload') {
+      if (reloadTimer === null) prepareReload()
+      return
+    }
+    if (name.startsWith('readonly:')) {
+      editor.setReadOnly(name.slice(9) === 'true')
+      editor.view.contentDOM.contentEditable = name.slice(9) === 'true' ? 'false' : 'true'
+      return
+    }
+    if (name === 'insertImage') {
+      const payload = arg ? (JSON.parse(arg) as unknown) : null
+      if (payload && typeof payload === 'object') {
+        const p = payload as Record<string, unknown>
+        const file: ImageFile = {
+          name: typeof p.name === 'string' ? p.name : '',
+          mime: typeof p.mime === 'string' ? p.mime : 'image/png',
+          base64: typeof p.base64 === 'string' ? p.base64 : '',
+          width: typeof p.width === 'number' && Number.isFinite(p.width) ? p.width : 0,
+          height: typeof p.height === 'number' && Number.isFinite(p.height) ? p.height : 0
+        }
+        editor.insertImageFile(file)
+      }
+      editor.focus()
+      return
+    }
+    if (isFormatCommand(name)) {
+      runFormatCommand(editor.view, name, arg)
+      editor.focus()
+      return
+    }
+    switch (name) {
+      case 'focus':
+        editor.focus()
+        break
+      case 'blur':
+        opts.blurActive()
+        break
+      case 'resetImageSize': {
+        const pos = Number.parseInt(arg ?? '-1', 10)
+        if (!Number.isNaN(pos) && pos >= 0) editor.resetImageSize(pos)
+        editor.focus()
+        break
+      }
+      case 'startImageResize': {
+        const pos = Number.parseInt(arg ?? '-1', 10)
+        if (!Number.isNaN(pos) && pos >= 0) editor.startImageResize(pos)
+        editor.focus()
+        break
+      }
+      case 'setSpellCheck': {
+        editor.setSpellCheck(arg === 'true')
+        editor.focus()
+        break
+      }
+      case 'applyPresence': {
+        if (arg) editor.applyPresence(arg)
+        break
+      }
+      case 'setPresenceUser': {
+        try {
+          const payload = JSON.parse(arg ?? '{}') as unknown
+          if (payload && typeof payload === 'object') {
+            const p = payload as Record<string, unknown>
+            const name = typeof p.name === 'string' ? p.name : ''
+            const personId = typeof p.personId === 'string' ? p.personId : ''
+            editor.setPresenceUser(name, personId)
+          }
+        } catch {
+          // Ignore malformed JSON.
+        }
+        break
+      }
+      case 'setShowCursors': {
+        editor.setShowCursors(arg === 'true')
+        break
+      }
+    }
+  }
+
+  const handle = (msg: BridgeMessage) => {
+    if (destroyed) return
+    switch (msg.type) {
+      case 'open': {
+        const stateB64 = readString(msg.payload, 'stateB64')
+        if (stateB64) {
+          Y.applyUpdate(ydoc, decodeBase64(stateB64), REMOTE_ORIGIN)
+        } else {
+          editor.setText(decodeTextBase64(readString(msg.payload, 'textB64')))
+        }
+        for (const update of readStringArray(msg.payload, 'pendingUpdates')) {
+          Y.applyUpdate(ydoc, decodeBase64(update), REMOTE_ORIGIN)
+        }
+        break
+      }
+      case 'applyRemote': {
+        // Queued by the editor while an IME composition is running.
+        editor.applyRemoteUpdate(decodeBase64(readString(msg.payload, 'updateB64')), REMOTE_ORIGIN)
+        break
+      }
+      case 'command':
+        runCommand(readString(msg.payload, 'name'), readOptionalString(msg.payload, 'arg'))
+        break
+      case 'theme':
+        opts.applyTheme(msg.payload as Record<string, unknown>)
+        break
+      case 'toolbar':
+        opts.setToolbar(readBoolean(msg.payload, 'visible'))
+        break
+      case 'webImages':
+        editor.setWebImages(readBoolean(msg.payload, 'on'))
+        break
+      case 'insets':
+        editor.setScrollMargins({ top: readNumber(msg.payload, 'top'), bottom: readNumber(msg.payload, 'bottom') })
+        break
+      case 'noteTitles':
+        opts.setNoteTitles(readStringArray(msg.payload, 'titles'))
+        break
+      case 'focus':
+        editor.focus()
+        break
+      case 'blur':
+        opts.blurActive()
+        break
+      case 'attachmentsChanged':
+        editor.refreshAttachments()
+        break
+      case 'originalImages':
+        editor.view.dispatch({ effects: setOriginalImagesEffect.of(readBoolean(msg.payload, 'on')) })
+        break
+    }
+  }
+
+  const destroy = () => {
+    if (destroyed) return
+    flushPending()
+    destroyed = true
+    if (reloadTimer !== null) clearTimeout(reloadTimer)
+    ydoc.off('update', updateHandler)
+  }
+
+  return { handle, destroy }
+}
+
+/**
+ * The `mountEditorBridge` callbacks of the WebView shell that only forward an
+ * editor event to the host as a bridge message. Pure so the wiring (notably
+ * `onPresence`, without which the host never sees the phone's cursor) is
+ * unit-testable.
+ */
+export function shellCallbacks(post: (msg: BridgeMessage) => void): {
+  onLocalUpdate: (updateB64: string, text: string) => void
+  onOpenWikilink: (target: string) => void
+  onOpenLink: (href: string) => void
+  onContext: (ctx: EditorContext) => void
+  onOpenImage: (hash: string) => void
+  onPresence: (update: string) => void
+} {
+  return {
+    onLocalUpdate: (updateB64, text) => post({ type: 'localUpdate', payload: { updateB64, text } }),
+    onOpenWikilink: (target) => post({ type: 'openWikilink', payload: { target } }),
+    onOpenLink: (href) => post({ type: 'openLink', payload: { href } }),
+    onContext: (ctx) => post({ type: 'context', payload: ctx }),
+    onOpenImage: (hash) => post({ type: 'openImage', payload: { hash } }),
+    onPresence: (update) => post({ type: 'presence', payload: { update } })
+  }
+}
+
+export function mountEditorBridge(opts: {
+  root: HTMLElement
+  onLocalUpdate: (updateB64: string, text: string) => void
+  onOpenWikilink?: (target: string) => void
+  onOpenLink?: (href: string) => void
+  onContext?: (ctx: EditorContext) => void
+  onResolveAttachment?: (hash: string) => Promise<string | null>
+  onOpenImage?: (hash: string) => void
+  onInsertImage?: InsertImageCallback
+  onImageMenu?: (hash: string, detail?: { x?: number; y?: number }) => void
+  onPresence?: (update: string) => void
+}): BridgeController {
+  const ydoc = new Y.Doc()
+  let noteTitles: string[] = []
+
+  const editor = createEditor({
+    parent: opts.root,
+    doc: ydoc,
+    options: {
+      getNoteTitles: () => noteTitles,
+      onContext: opts.onContext,
+      resolveAttachment: opts.onResolveAttachment,
+      onInsertImage: opts.onInsertImage,
+      onPresence: opts.onPresence
+    }
+  })
+
+  const toolbarEl = opts.root.parentElement?.querySelector<HTMLElement>(TOOLBAR_SELECTOR)
+  let bridgePost: (msg: BridgeMessage) => void = () => {}
+
+  // The editor dispatches bubbling CustomEvents on its own DOM (a child of
+  // opts.root) when the user opens a link: Ctrl/Cmd+click in live mode, plain
+  // click in reading mode. Forward detail.target / detail.href to the host.
+  const onWikilinkEvent = (event: Event) => {
+    const detail = (event as CustomEvent<{ target?: string }>).detail
+    if (detail && typeof detail.target === 'string') opts.onOpenWikilink?.(detail.target)
+  }
+  const onLinkEvent = (event: Event) => {
+    const detail = (event as CustomEvent<{ href?: string }>).detail
+    if (detail && typeof detail.href === 'string') opts.onOpenLink?.(detail.href)
+  }
+  const onOpenImageEvent = (event: Event) => {
+    const detail = (event as CustomEvent<{ hash?: string }>).detail
+    if (detail && typeof detail.hash === 'string') opts.onOpenImage?.(detail.hash)
+  }
+  const onImageMenuEvent = (event: Event) => {
+    const detail = (event as CustomEvent<{ hash?: string; x?: number; y?: number; pos?: number; hasSize?: boolean }>)
+      .detail
+    if (detail && typeof detail.hash === 'string') {
+      bridgePost({
+        type: 'imageMenu',
+        payload: { hash: detail.hash, x: detail.x, y: detail.y, pos: detail.pos, hasSize: detail.hasSize === true }
+      })
+      opts.onImageMenu?.(detail.hash, { x: detail.x, y: detail.y })
+    }
+  }
+  opts.root.addEventListener('peernotes:open-wikilink', onWikilinkEvent)
+  opts.root.addEventListener('peernotes:open-link', onLinkEvent)
+  opts.root.addEventListener('peernotes:open-image', onOpenImageEvent)
+  opts.root.addEventListener('peernotes:image-menu', onImageMenuEvent)
+
+  const applyTheme = (tokens: Record<string, unknown>) => {
+    const rootStyle = document.documentElement.style
+    for (const [key, value] of Object.entries(tokens)) {
+      if (typeof value === 'string') {
+        rootStyle.setProperty(`--${key}`, value)
+      }
+    }
+  }
+
+  const setToolbar = (visible: boolean) => {
+    if (!toolbarEl) return
+    toolbarEl.classList.toggle('peernotes-toolbar-hidden', !visible)
+    toolbarEl.classList.toggle('peernotes-toolbar-visible', visible)
+  }
+
+  const blurActive = () => {
+    const active = editor.view.dom.ownerDocument.activeElement as HTMLElement | null
+    if (active && (editor.view.dom.contains(active) || toolbarEl?.contains(active))) {
+      active.blur()
+    }
+  }
+
+  const core = createBridgeCore({
+    editor,
+    onLocalUpdate: opts.onLocalUpdate,
+    postToHost: (msg) => bridgePost(msg),
+    applyTheme,
+    setToolbar,
+    blurActive,
+    setNoteTitles: (titles) => {
+      noteTitles = titles
+    }
+  })
+
+  const bridge = createBridge({
+    onMessage: (msg) => {
+      core.handle(msg)
+    }
+  })
+  bridgePost = bridge.post
+
+  let destroyed = false
+  const destroy = () => {
+    if (destroyed) return
+    destroyed = true
+    core.destroy()
+    opts.root.removeEventListener('peernotes:open-wikilink', onWikilinkEvent)
+    opts.root.removeEventListener('peernotes:open-link', onLinkEvent)
+    opts.root.removeEventListener('peernotes:open-image', onOpenImageEvent)
+    opts.root.removeEventListener('peernotes:image-menu', onImageMenuEvent)
+    editor.destroy()
+    ydoc.destroy()
+  }
+
+  return { handle: core.handle, destroy, editor }
+}
+
+export { encodeBase64 as __encodeBase64ForTests, decodeBase64 as __decodeBase64ForTests }

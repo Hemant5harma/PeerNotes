@@ -1,0 +1,170 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces the run in progress; runs on
+# main always finish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      # One install for every workspace, from the root lockfile. The mobile
+      # Android tooling (bare-pack / bare-link) is no longer an install hook;
+      # it runs from `npm run prepare:android`, so CI never builds it.
+      - name: Install dependencies
+        run: npm ci
+
+      - name: 'Check: licences'
+        run: npm run licenses:check
+
+      - name: 'Test: licence check'
+        run: node --test scripts/test/licenses.test.mjs
+
+      - name: 'Test: core'
+        run: npm run test:core
+
+      # ---- Green suites: any failure here is a regression ----
+
+      - name: 'Test: shared'
+        run: npm run test:shared
+
+      - name: 'Test: editor'
+        run: npm run test:editor
+
+      - name: 'Test: mcp'
+        run: npm run test:mcp
+
+      - name: 'Test: server'
+        run: npm run test:server
+
+      - name: 'Test: pack-server'
+        run: npm run test:pack-server
+
+      - name: 'Test: install-server-static'
+        run: npm run test:install-server-static
+
+      - name: 'Test: desktop'
+        run: npm run test:desktop
+
+      - name: 'Test: mobile'
+        run: npm run test:mobile
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: 'Test: workspace wiring'
+        run: npm run test:wiring
+
+      # Errors fail the build; warnings are the ratchet list in eslint.config.mjs.
+      - name: Lint
+        run: npm run lint
+
+      - name: 'Check: formatting'
+        run: npm run format:check
+
+      # Native dialogs Electron lacks, unrouted mobile screens, jargon in mobile copy.
+      - name: 'Check: banned APIs'
+        run: npm run lint:banned
+
+      - name: Check dependency versions
+        run: npm run check-versions
+
+      - name: 'Test: version check'
+        run: node --test scripts/test/check-versions.test.mjs
+
+      - name: Check Markdown links
+        run: npm run links:check
+
+      - name: 'Test: link check'
+        run: node --test scripts/test/check-links.test.mjs
+
+      - name: 'Test: PR title check'
+        run: node --test scripts/test/check-pr-title.test.mjs
+
+      - name: 'Test: DCO check'
+        run: node --test scripts/test/check-dco.test.mjs
+
+      # The remaining repository-script suites that `npm test` runs.
+      - name: 'Test: repository scripts'
+        run: >-
+          node --test
+          scripts/test/release-manifest.test.mjs
+          scripts/test/gen-release-manifest.test.mjs
+          scripts/test/release-checksums.test.mjs
+          scripts/test/release-links.test.mjs
+          scripts/test/install-scripts.test.mjs
+          scripts/test/brand-assets.test.mjs
+          scripts/test/workflows.test.mjs
+
+  # Build the server container image and smoke-test its entrypoint. This is
+  # what the "Container smoke test" requires: the
+  # image builds, `--help` and `init` succeed, `status` reports "not running"
+  # (exit 3), `run` refuses to start unlinked (exit 1, "not linked"), and the
+  # image runs as uid 10001. Steps share the named volume `pn-ci`.
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Build server image
+        run: docker build -f packages/server/Dockerfile -t peernotes-server:ci .
+
+      - name: Smoke test (help)
+        run: docker run --rm peernotes-server:ci --help
+
+      - name: Smoke test (init)
+        run: |
+          docker volume create pn-ci
+          docker run --rm -v pn-ci:/var/lib/peernotes peernotes-server:ci init --name "CI server"
+
+      - name: Smoke test (status is "not running", exit 3)
+        run: |
+          set +e
+          out=$(docker run --rm -v pn-ci:/var/lib/peernotes peernotes-server:ci status 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          if [ "$code" -ne 3 ]; then echo "::error::status exited $code, expected 3"; exit 1; fi
+          if ! echo "$out" | grep -q "not running"; then echo "::error::status output lacks 'not running'"; exit 1; fi
+
+      - name: Smoke test (run refuses when unlinked, exit 1)
+        run: |
+          set +e
+          # The image binds 0.0.0.0, so `run` needs an allow-list before it
+          # gets as far as the link check.
+          out=$(docker run --rm -e PEERNOTES_MCP_ALLOWED_HOSTS=notes.example.com -v pn-ci:/var/lib/peernotes peernotes-server:ci run 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          if [ "$code" -ne 1 ]; then echo "::error::run exited $code, expected 1"; exit 1; fi
+          if ! echo "$out" | grep -q "not linked"; then echo "::error::run output lacks 'not linked'"; exit 1; fi
+
+      - name: Smoke test (runs as uid 10001)
+        run: |
+          uid=$(docker run --rm --entrypoint id peernotes-server:ci -u)
+          echo "uid=$uid"
+          if [ "$uid" != "10001" ]; then echo "::error::container uid is $uid, expected 10001"; exit 1; fi

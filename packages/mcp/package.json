@@ -1,0 +1,32 @@
+{
+  "name": "@peernotes/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MCP server for PeerNotes",
+  "license": "Apache-2.0",
+  "author": "The PeerNotes Authors",
+  "homepage": "https://github.com/Hemant5harma/PeerNotes#readme",
+  "bugs": {
+    "url": "https://github.com/Hemant5harma/PeerNotes/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Hemant5harma/PeerNotes.git",
+    "directory": "packages/mcp"
+  },
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types test/server.test.mjs && node --experimental-strip-types test/core-tools.test.mjs && node --experimental-strip-types test/write-prechecks.test.mjs && node --experimental-strip-types test/activity.test.mjs && node --experimental-strip-types test/http.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.15.3",
+    "typescript": "5.9.3"
+  }
+}

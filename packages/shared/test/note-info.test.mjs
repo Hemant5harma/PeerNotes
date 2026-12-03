@@ -1,0 +1,58 @@
+import { extractHeadings, extractWikilinks, extractAttachmentRefs, wordCount } from '../src/note-info.ts'
+
+const assert = (cond, msg) => {
+  if (!cond) {
+    console.error('FAIL: ' + msg)
+    process.exit(1)
+  }
+}
+
+// extractHeadings
+{
+  const md = '# One\n## Two\nplain\n### Three #\n```\n# In code\n```\n#### Four still here\n'
+  const h = extractHeadings(md)
+  assert(h.length === 4, 'headings length')
+  assert(h[0].level === 1 && h[0].text === 'One' && h[0].line === 1, 'h1')
+  assert(h[1].level === 2 && h[1].text === 'Two' && h[1].line === 2, 'h2')
+  assert(h[2].level === 3 && h[2].text === 'Three' && h[2].line === 4, 'h3 with trailing hashes')
+  assert(h[3].level === 4 && h[3].text === 'Four still here' && h[3].line === 8, 'h4 after fence')
+}
+
+// extractWikilinks
+{
+  const md = 'See [[Project plan]] and [[Project plan#roadmap]].\nAlso [[Team|the team]] and ![[Photo]].\n'
+  const links = extractWikilinks(md)
+  assert(links.length === 3, 'unique wikilinks')
+  assert(links[0] === 'Project plan', 'simple')
+  assert(links[1] === 'Team', 'alias removed')
+  assert(links[2] === 'Photo', 'embed')
+}
+
+// extractAttachmentRefs
+{
+  const md =
+    '![a](attachment:' +
+    'a'.repeat(64) +
+    ') and ![b](attachment:' +
+    'b'.repeat(64) +
+    ')\n![a again](attachment:' +
+    'a'.repeat(64) +
+    ')'
+  const refs = extractAttachmentRefs(md)
+  assert(refs.length === 2, 'attachment dedupe')
+  assert(refs[0] === 'a'.repeat(64), 'first hash')
+  assert(refs[1] === 'b'.repeat(64), 'second hash')
+}
+
+// wordCount
+{
+  assert(wordCount('hello world') === 2, 'two words')
+  assert(wordCount('# Heading\nparagraph with **bold**.') === 4, 'heading + bold')
+  assert(wordCount('- list item\n- another item') === 4, 'list')
+  assert(wordCount('```\nignored code here\n```\nvisible text') === 2, 'code fence ignored')
+  assert(wordCount('[label](https://x.com)') === 1, 'markdown link text counted')
+  assert(wordCount('[[Target|alias]]') === 1, 'wikilink alias counted')
+  assert(wordCount('Café résumé naïve') === 3, 'unicode words')
+}
+
+console.log('note-info tests OK')

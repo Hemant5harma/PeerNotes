@@ -1,0 +1,767 @@
+// Reading-view Markdown renderer.
+//
+// Pure function: note body text in → sanitized HTML out. Used by the desktop
+// renderer and the Android WebView reading view to display notes.
+//
+// Security model:
+//   - `markdown-it` is configured with `html: false`, so raw HTML in note
+//     bodies is escaped, never emitted. Every tag in the output comes from
+//     this module's own rules, and all user-derived text interpolated into
+//     attributes/HTML is escaped (markdown-it escapes token attributes; the
+//     few places below that build HTML by hand use `escapeHtml`).
+//   - markdown-it's default link validation still rejects `javascript:` /
+//     `vbscript:` / `file:` / most `data:` URLs in links and images.
+//   - KaTeX runs with `trust` off (default) so `\href`/`\includegraphics`
+//     cannot produce links or remote content, and `throwOnError: false` so a
+//     bad formula renders as error markup instead of throwing.
+//   - Mermaid blocks are emitted as inert `<div class="mermaid">` text.
+//     The reading pane draws them afterwards (see mermaid-render.ts).
+//
+// Feature map (what the product needs):
+//   CommonMark, GFM tables / strikethrough / task lists / autolinks,
+//   YAML front-matter, [[wiki links]] + ![[embeds]] + #tags, callouts,
+//   mermaid fences, KaTeX math ($…$, $$…$$), hljs code blocks, ==highlights==.
+//
+// Footnotes ([^1] … [^1]: definition) are not rendered yet.
+//   `footnoteRefRule` below keeps `[^1]` literal so it is not mistaken for a
+//   reference link. Footnote support (e.g. markdown-it-footnote) is a welcome
+//   contribution.
+import MarkdownIt from 'markdown-it'
+import type { Env, StateBlock, StateCore, StateInline, Token } from 'markdown-it'
+import hljs from 'highlight.js'
+import katex from 'katex'
+import { imagePlaceholderText, isRemoteImageUrl, parseTableMeta, type TableMeta } from './live-preview-blocks.ts'
+import { isAttachmentUrl } from './live-preview-plan.ts'
+import { parseImageAlt } from './image-size.ts'
+
+// ---------------------------------------------------------------------------
+// Public types
+// ---------------------------------------------------------------------------
+
+/** Options for {@link renderMarkdown}. All flags default to `true`. */
+export interface RenderOptions {
+  /**
+   * Render `$…$` / `$$…$$` TeX with KaTeX. When `false`, math is left as
+   * literal `<code>` showing the source.
+   */
+  math?: boolean
+  /**
+   * Emit `<div class="mermaid">` placeholders for ```` ```mermaid ```` fences.
+   * When `false`, mermaid fences render as ordinary code blocks. Diagrams are
+   * drawn later by mermaid-render.ts, never here.
+   */
+  mermaid?: boolean
+  /**
+   * Load `http(s)` images. Unlike the other flags this defaults to `false`
+   * (privacy: a remote image tells its host the note was opened): a blocked
+   * image renders as a `<span class="image-blocked">` chip. `data:` images
+   * always render.
+   */
+  webImages?: boolean
+}
+
+/** Front-matter parsed from the leading YAML block, or `null` if absent. */
+export type FrontMatter = Record<string, unknown> | null
+
+/** Result of {@link renderMarkdown}. */
+export interface RenderMarkdownResult {
+  /** Sanitized HTML for the note body (front matter excluded). */
+  html: string
+  /** Best-effort parsed YAML front matter, or `null` when there is none. */
+  frontMatter: FrontMatter
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+// ---------------------------------------------------------------------------
+// YAML front matter (no YAML dependency — deliberately best-effort)
+// ---------------------------------------------------------------------------
+
+// Supported: a leading `---` block with top-level `key: value` lines where the
+// value is a string / number / true / false / null / inline `[a, b]` array, or
+// empty (→ null). Quoted strings are unquoted minimally.
+// NOT supported (skipped, kept simple on purpose): nested maps, block scalars
+// (`|` / `>`), anchors/aliases, multi-line lists — indented continuation and
+// `- item` lines are ignored rather than guessed at.
+const FRONT_MATTER_DELIM_RE = /^-{3}[ \t]*\r?$/
+
+function splitFrontMatter(body: string): { frontMatter: FrontMatter; markdown: string } {
+  const lines = body.split('\n')
+  if (!FRONT_MATTER_DELIM_RE.test(lines[0] ?? '')) {
+    return { frontMatter: null, markdown: body }
+  }
+  let closeIdx = -1
+  for (let i = 1; i < lines.length; i++) {
+    if (FRONT_MATTER_DELIM_RE.test(lines[i] ?? '')) {
+      closeIdx = i
+      break
+    }
+  }
+  if (closeIdx === -1) {
+    // Leading `---` with no closing delimiter: it is a thematic break, not
+    // front matter — render the body untouched.
+    return { frontMatter: null, markdown: body }
+  }
+  const frontMatter = parseFrontMatterYaml(lines.slice(1, closeIdx))
+  return { frontMatter, markdown: lines.slice(closeIdx + 1).join('\n') }
+}
+
+function parseFrontMatterYaml(lines: string[]): Record<string, unknown> {
+  const result: Record<string, unknown> = {}
+  for (const raw of lines) {
+    const line = raw.replace(/\r$/, '')
+    if (!line.trim() || line.startsWith('#')) continue
+    // Indented lines are nested structures / continuations — out of scope.
+    if (/^\s/.test(line)) continue
+    const m = /^([^\s:#][^:]*):[ \t]*(.*)$/.exec(line)
+    if (!m) continue
+    let key = m[1].trim()
+    const keyQuoted = /^"(.*)"$/.exec(key) ?? /^'(.*)'$/.exec(key)
+    if (keyQuoted) key = keyQuoted[1] ?? key
+    result[key] = parseFrontMatterScalar(m[2].trim())
+  }
+  return result
+}
+
+function parseFrontMatterScalar(value: string): unknown {
+  if (value === '' || value === '~' || value === 'null') return null
+  const dq = /^"(.*)"$/.exec(value)
+  if (dq) return (dq[1] ?? '').replace(/\\(["\\])/g, '$1')
+  const sq = /^'(.*)'$/.exec(value)
+  if (sq) return (sq[1] ?? '').replace(/''/g, "'")
+  if (value === 'true') return true
+  if (value === 'false') return false
+  if (/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) return Number(value)
+  if (value.startsWith('[') && value.endsWith(']')) {
+    const inner = value.slice(1, -1).trim()
+    if (!inner) return []
+    return inner.split(',').map((item) => parseFrontMatterScalar(item.trim()))
+  }
+  return value
+}
+
+// ---------------------------------------------------------------------------
+// KaTeX
+// ---------------------------------------------------------------------------
+
+function renderKatex(tex: string, displayMode: boolean): string {
+  try {
+    return katex.renderToString(tex, { displayMode, throwOnError: false })
+  } catch {
+    // Unreachable with throwOnError: false, but never let a formula take the
+    // whole render down.
+    return `<code class="katex-error">${escapeHtml(tex)}</code>`
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Custom inline rules
+// ---------------------------------------------------------------------------
+
+// A character-safe target: no brackets or pipes inside `[[…]]`.
+const WIKILINK_RE = /^\[\[([^[\]|]+)(?:\|([^[\]|]*))?\]\]/
+const TAG_RE = /^#([\p{L}\p{N}_/-]+)/u
+// GFM: `[x]`/`[ ]` must be followed by whitespace or end of text. The
+// lookahead is zero-width so the space stays in the output after the checkbox.
+const TASK_ITEM_RE = /^\[([ xX])\](?=$|[ \t])/
+
+const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'avif', 'ico'])
+
+/** Splits `Name#heading` (also `#heading`, `Name#h1#h2`) into its parts. */
+function splitWikilinkTarget(target: string): { page: string; heading: string } {
+  const hash = target.indexOf('#')
+  if (hash === -1) return { page: target, heading: '' }
+  return { page: target.slice(0, hash), heading: target.slice(hash + 1) }
+}
+
+function classifyEmbed(target: string): 'image' | 'pdf' | 'note' | 'file' {
+  const page = splitWikilinkTarget(target).page
+  const ext = page.includes('.') ? (page.split('.').pop() ?? '').toLowerCase() : ''
+  if (IMAGE_EXTENSIONS.has(ext)) return 'image'
+  if (ext === 'pdf') return 'pdf'
+  if (ext === '' || ext === 'md' || ext === 'markdown') return 'note'
+  return 'file'
+}
+
+/**
+ * `![[file]]` embeds. Registered before the image rule, which declines
+ * `![[` on its own, so the `!` never leaks into text output.
+ */
+function embedRule(state: StateInline, silent: boolean): boolean {
+  const pos = state.pos
+  if (state.src.charCodeAt(pos) !== 0x21 /* ! */) return false
+  if (state.src.charCodeAt(pos + 1) !== 0x5b || state.src.charCodeAt(pos + 2) !== 0x5b) return false
+  const m = WIKILINK_RE.exec(state.src.slice(pos + 1))
+  if (!m) return false
+  if (silent) return true
+
+  const target = (m[1] ?? '').trim()
+  const alias = (m[2] ?? '').trim()
+  // Regex guarantees a non-empty target, but stay defensive.
+  if (!target) return false
+  const token = state.push('embed', 'span', 0)
+  token.content = alias || target
+  token.meta = { target, kind: classifyEmbed(target) }
+  state.pos += 1 + (m[0]?.length ?? 0)
+  return true
+}
+
+/**
+ * `[^label]` renders as literal text until real footnote support lands (see
+ * the note at the top of this file). Without this rule, markdown-it parses
+ * `[^1]` as a reference link as soon as a `[^1]: …` definition exists —
+ * producing a bogus `<a href="…">^1</a>`.
+ */
+function footnoteRefRule(state: StateInline, silent: boolean): boolean {
+  const src = state.src
+  const pos = state.pos
+  if (src.charCodeAt(pos) !== 0x5b || src.charCodeAt(pos + 1) !== 0x5e /* ^ */) return false
+  const close = src.indexOf(']', pos + 2)
+  if (close === -1) return false
+  if (!src.slice(pos + 2, close).trim()) return false // `[^]` → normal parsing
+  if (silent) return true
+  const text = state.push('text', '', 0)
+  text.content = src.slice(pos, close + 1)
+  state.pos = close + 1
+  return true
+}
+
+/** `[[Name]]`, `[[Name#heading]]`, `[[Name|alias]]` → placeholder anchors. */
+function wikilinkRule(state: StateInline, silent: boolean): boolean {
+  const pos = state.pos
+  if (state.src.charCodeAt(pos) !== 0x5b || state.src.charCodeAt(pos + 1) !== 0x5b) return false
+  const m = WIKILINK_RE.exec(state.src.slice(pos))
+  if (!m) return false
+  if (silent) return true
+
+  const target = (m[1] ?? '').trim()
+  const alias = (m[2] ?? '').trim()
+  if (!target) return false
+  const { page, heading } = splitWikilinkTarget(target)
+
+  const open = state.push('wikilink_open', 'a', 1)
+  open.attrSet('class', 'wikilink')
+  open.attrSet('data-wikilink', target)
+  if (heading) open.attrSet('data-wikilink-heading', heading)
+  const text = state.push('text', '', 0)
+  text.content = alias || page || target
+  state.push('wikilink_close', 'a', -1)
+  state.pos += m[0]?.length ?? 0
+  return true
+}
+
+/** `#nested/tags` → placeholder tag anchors. */
+function tagRule(state: StateInline, silent: boolean): boolean {
+  const pos = state.pos
+  if (state.src.charCodeAt(pos) !== 0x23 /* # */) return false
+  // Must start a "word" here: whitespace, text start or an opening paren.
+  // This keeps URL fragments (`http://x#y`) out of the tag parser.
+  if (pos > 0 && !/[\s(]/.test(state.src[pos - 1] ?? '')) return false
+  const m = TAG_RE.exec(state.src.slice(pos))
+  if (!m) return false
+  const tag = m[1] ?? ''
+  // Tags must contain a letter or underscore; `#123` / `#1/2` stay literal.
+  if (!/[\p{L}_]/u.test(tag)) return false
+  if (silent) return true
+
+  const open = state.push('tag_open', 'a', 1)
+  open.attrSet('class', 'tag')
+  open.attrSet('data-tag', tag)
+  const text = state.push('text', '', 0)
+  text.content = `#${tag}`
+  state.push('tag_close', 'a', -1)
+  state.pos += m[0]?.length ?? 0
+  return true
+}
+
+/** `$…$` inline math and `$$…$$` display math appearing inside a paragraph. */
+function mathInlineRule(state: StateInline, silent: boolean): boolean {
+  const src = state.src
+  const start = state.pos
+  if (src.charCodeAt(start) !== 0x24 /* $ */) return false
+  const next = src[start + 1]
+  if (next === undefined) return false
+  if (next === '$') {
+    // `$$…$$` written inside a paragraph line: display math.
+    const close = src.indexOf('$$', start + 2)
+    if (close === -1) return false
+    const before = src[close - 1]
+    if (before === undefined || /[ \t\n]/.test(before) || before === '$') return false
+    if (silent) return true
+    const token = state.push('math_inline', 'span', 0)
+    token.content = src.slice(start + 2, close)
+    token.markup = '$$'
+    token.meta = { display: true }
+    state.pos = close + 2
+    return true
+  }
+  // Opening `$` must be followed by content (Pandoc-style): no whitespace and
+  // no digit directly after it, so prices like "$5" stay literal text.
+  if (next === ' ' || next === '\t' || next === '\n' || /[0-9]/.test(next)) return false
+
+  let close = -1
+  let pos = start + 1
+  while (pos < state.posMax) {
+    const ch = src[pos]
+    if (ch === '\\') {
+      // Skip escaped characters; keep the backslash in the TeX source.
+      pos += 2
+      continue
+    }
+    if (ch === '$') {
+      const before = src[pos - 1]
+      // Closing `$` must hug content: no space/tab/newline before it.
+      if (before === ' ' || before === '\t' || before === '\n') return false
+      close = pos
+      break
+    }
+    pos++
+  }
+  if (close === -1) return false
+  if (silent) return true
+  const token = state.push('math_inline', 'span', 0)
+  token.content = src.slice(start + 1, close)
+  token.markup = '$'
+  state.pos = close + 1
+  return true
+}
+
+/** `==highlight==` → `<mark>…</mark>`. Content is plain text (no nested markup). */
+function highlightRule(state: StateInline, silent: boolean): boolean {
+  const src = state.src
+  const pos = state.pos
+  if (src.charCodeAt(pos) !== 0x3d /* = */ || src.charCodeAt(pos + 1) !== 0x3d) return false
+  const after = src[pos + 2]
+  if (after === undefined || after === '=' || /[ \t\n]/.test(after)) return false
+
+  let close = -1
+  for (let i = pos + 2; i < state.posMax - 1; i++) {
+    if (src.charCodeAt(i) !== 0x3d || src.charCodeAt(i + 1) !== 0x3d) continue
+    const before = src[i - 1]
+    if (before === undefined || /[ \t\n]/.test(before) || before === '=') return false
+    if (src[i + 2] === '=') continue // `===` — not a closer here
+    close = i
+    break
+  }
+  if (close === -1) return false
+  if (silent) return true
+  state.push('mark_open', 'mark', 1)
+  const text = state.push('text', '', 0)
+  text.content = src.slice(pos + 2, close)
+  state.push('mark_close', 'mark', -1)
+  state.pos = close + 2
+  return true
+}
+
+// ---------------------------------------------------------------------------
+// Custom block rule
+// ---------------------------------------------------------------------------
+
+/**
+ * `[^label]:` definition lines stay visible as ordinary paragraphs until real
+ * footnote support lands (see the note at the top of this file). Without this
+ * rule markdown-it's reference parser silently consumes them as link
+ * definitions — the text would vanish from the rendered note.
+ */
+function footnoteDefRule(state: StateBlock, startLine: number, endLine: number, silent: boolean): boolean {
+  const start = state.bMarks[startLine] + state.tShift[startLine]
+  if (start + 3 > state.eMarks[startLine]) return false
+  if (state.src.charCodeAt(start) !== 0x5b || state.src.charCodeAt(start + 1) !== 0x5e /* ^ */) return false
+  if (!/^\[\^[^\]\n]+\]:/.test(state.src.slice(start, state.eMarks[startLine]))) return false
+  if (silent) return true
+
+  // Consume the definition plus directly following non-blank lines as one
+  // paragraph (inline parsing happens later in the core `inline` rule, which
+  // also routes `[^1]` through `footnoteRefRule`).
+  let next = startLine + 1
+  for (; next < endLine; next++) {
+    if (state.isEmpty(next)) break
+  }
+  const open = state.push('paragraph_open', 'p', 1)
+  open.map = [startLine, next]
+  const inline = state.push('inline', '', 0)
+  // markdown-it's core `inline` rule parses `content` into this exact array,
+  // so it must be initialized here (same as the built-in paragraph rule).
+  inline.children = []
+  inline.content = state.getLines(startLine, next, state.tShift[startLine], true)
+  state.push('paragraph_close', 'p', -1)
+  state.line = next
+  return true
+}
+
+/** `$$ … $$` math block, single- or multi-line. */
+/**
+ * Table settings comment (`<!-- table cols=120,240 full -->`, see
+ * live-preview-blocks.ts): never shown, its widths and full width are applied
+ * to the table on the next line by the table_open renderer below.
+ */
+function tableMetaRule(state: StateBlock, startLine: number, _endLine: number, silent: boolean): boolean {
+  if (state.sCount[startLine] - state.blkIndent >= 4) return false
+  const meta = parseTableMeta(state.src.slice(state.bMarks[startLine], state.eMarks[startLine]))
+  if (!meta) return false
+  if (silent) return true
+  const token = state.push('table_meta', '', 0)
+  token.meta = { ...meta }
+  token.map = [startLine, startLine + 1]
+  token.hidden = true
+  state.line = startLine + 1
+  return true
+}
+
+/** Hand each settings comment to the table right after it. */
+function tableMetaCoreRule(state: StateCore): void {
+  const tokens = state.tokens
+  for (let i = 0; i < tokens.length - 1; i++) {
+    if (tokens[i].type === 'table_meta' && tokens[i + 1].type === 'table_open') tokens[i + 1].meta = tokens[i].meta
+  }
+}
+
+function mathBlockRule(state: StateBlock, startLine: number, endLine: number, silent: boolean): boolean {
+  const start = state.bMarks[startLine] + state.tShift[startLine]
+  const max = state.eMarks[startLine]
+  if (start + 2 > max) return false
+  if (state.src.charCodeAt(start) !== 0x24 || state.src.charCodeAt(start + 1) !== 0x24) return false
+  if (silent) return true
+
+  const firstRest = state.src.slice(start + 2, max)
+
+  // Single-line form: `$$ x $$` (nothing but optional whitespace after the
+  // closing `$$`).
+  const inlineMatch = /^(.*?)\$\$[ \t]*$/.exec(firstRest)
+  if (inlineMatch) {
+    const token = state.push('math_block', 'div', 0)
+    token.block = true
+    token.content = inlineMatch[1] ?? ''
+    token.markup = '$$'
+    token.map = [startLine, startLine + 1]
+    state.line = startLine + 1
+    return true
+  }
+
+  // Multi-line form: closing line contains only `$$`.
+  const parts: string[] = []
+  if (firstRest.trim() !== '') parts.push(firstRest)
+  for (let line = startLine + 1; line < endLine; line++) {
+    const linePos = state.bMarks[line] + state.tShift[line]
+    const lineText = state.src.slice(linePos, state.eMarks[line])
+    const trimmed = lineText.trim()
+    if (trimmed === '$$') {
+      const token = state.push('math_block', 'div', 0)
+      token.block = true
+      token.content = parts.join('\n')
+      token.markup = '$$'
+      token.map = [startLine, line + 1]
+      state.line = line + 1
+      return true
+    }
+    parts.push(lineText)
+  }
+  return false
+}
+
+// ---------------------------------------------------------------------------
+// Core rules
+// ---------------------------------------------------------------------------
+
+/** GFM task lists: turn a leading `[ ]` / `[x]` in a list item into a checkbox. */
+function taskListRule(state: StateCore): void {
+  const tokens = state.tokens
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].type !== 'list_item_open') continue
+    let inline: Token | null = null
+    for (let j = i + 1; j < tokens.length; j++) {
+      const t = tokens[j] as Token
+      if (t.type === 'list_item_close') break
+      if (t.type === 'inline') {
+        inline = t
+        break
+      }
+    }
+    const first = inline?.children?.[0]
+    if (!first || first.type !== 'text') continue
+    const m = TASK_ITEM_RE.exec(first.content)
+    if (!m) continue
+    tokens[i].attrJoin('class', 'task-list-item')
+    const box = new state.Token('task_checkbox', 'input', 0)
+    box.meta = { checked: m[1] !== ' ' }
+    // Everything after `[x]` (including its leading space) stays as text.
+    const rest = first.content.slice(3)
+    if (rest) first.content = rest
+    else inline?.children?.splice(0, 1)
+    inline?.children?.unshift(box)
+  }
+}
+
+// `[!note]`, `[!warning]-`, `[!custom-type] Title …`
+const CALLOUT_MARKER_RE = /^\[!([A-Za-z][\w-]*)\]([+-]?)[ \t]*(.*)$/
+
+/**
+ * Obsidian-style callouts: a blockquote whose first paragraph starts with
+ * `[!type] [fold] [Title]` becomes `<div class="callout callout-type">` with
+ * a title paragraph followed by the remaining content.
+ */
+function calloutRule(state: StateCore): void {
+  const tokens = state.tokens
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].type !== 'blockquote_open') continue
+    // Nested blockquotes are handled when the loop reaches their own `_open`.
+    if (tokens[i + 1]?.type !== 'paragraph_open') continue
+    if (tokens[i + 2]?.type !== 'inline' || tokens[i + 3]?.type !== 'paragraph_close') continue
+
+    const inline = tokens[i + 2] as Token
+    const content = inline.content
+    const nl = content.indexOf('\n')
+    const firstLine = nl === -1 ? content : content.slice(0, nl)
+    const m = CALLOUT_MARKER_RE.exec(firstLine)
+    if (!m) continue
+
+    const type = (m[1] ?? 'note').toLowerCase()
+    const fold = m[2] ?? ''
+    const title = (m[3] ?? '').trim() || type[0].toUpperCase() + type.slice(1)
+
+    // Re-shape the blockquote into a callout div.
+    const open = tokens[i]
+    open.tag = 'div'
+    open.attrSet('class', `callout callout-${type}`)
+    open.attrSet('data-callout', type)
+    if (fold) open.attrSet('data-callout-fold', fold)
+    let depth = 1
+    let k = i + 1
+    while (k < tokens.length && depth > 0) {
+      if (tokens[k].type === 'blockquote_open') depth++
+      else if (tokens[k].type === 'blockquote_close') depth--
+      k++
+    }
+    const closeIdx = k - 1
+    if (closeIdx > i) tokens[closeIdx].tag = 'div'
+
+    // Insert `<p class="callout-title">…</p>` before the body.
+    const titleOpen = new state.Token('paragraph_open', 'p', 1)
+    titleOpen.attrSet('class', 'callout-title')
+    const titleInline = new state.Token('inline', '', 0)
+    titleInline.content = title
+    titleInline.children = []
+    state.md.inline.parse(title, state.md, state.env, titleInline.children)
+    const titleClose = new state.Token('paragraph_close', 'p', -1)
+    tokens.splice(i + 1, 0, titleOpen, titleInline, titleClose)
+
+    // The marker line was the first paragraph of the body: replace it with
+    // the remaining lines, or drop it entirely.
+    const rest = nl === -1 ? '' : content.slice(nl + 1)
+    if (rest.trim() === '') {
+      tokens.splice(i + 4, 3)
+    } else {
+      const bodyInline = new state.Token('inline', '', 0)
+      bodyInline.content = rest
+      bodyInline.children = []
+      state.md.inline.parse(rest, state.md, state.env, bodyInline.children)
+      tokens[i + 5] = bodyInline
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Renderer rules
+// ---------------------------------------------------------------------------
+
+interface RenderEnv extends Env {
+  peernotes?: { math: boolean; mermaid: boolean; webImages: boolean }
+}
+
+function renderFlags(env: Env | undefined): { math: boolean; mermaid: boolean; webImages: boolean } {
+  const flags = (env as RenderEnv | undefined)?.peernotes
+  return { math: flags?.math ?? true, mermaid: flags?.mermaid ?? true, webImages: flags?.webImages ?? false }
+}
+
+// ---------------------------------------------------------------------------
+// markdown-it instance
+// ---------------------------------------------------------------------------
+
+const md = new MarkdownIt({
+  // Raw HTML is escaped (security); GFM tables & strikethrough are part of
+  // markdown-it's default preset, linkify makes bare URLs clickable.
+  html: false,
+  linkify: true,
+  breaks: false,
+  typographer: false
+})
+
+// Inline rules, in priority order, right after backslash escapes so that
+// `\$`, `\]`, … keep winning over the syntax below. Fenced code spans
+// (backticks) come later in the chain, so `[[`, `$`, `==` inside `` `…` ``
+// stay literal.
+md.inline.ruler.after('escape', 'peernotes_footnote_ref', footnoteRefRule)
+md.inline.ruler.after('peernotes_footnote_ref', 'peernotes_embed', embedRule)
+md.inline.ruler.after('peernotes_embed', 'peernotes_wikilink', wikilinkRule)
+md.inline.ruler.after('peernotes_wikilink', 'peernotes_tag', tagRule)
+md.inline.ruler.after('peernotes_tag', 'peernotes_math_inline', mathInlineRule)
+md.inline.ruler.after('peernotes_math_inline', 'peernotes_highlight', highlightRule)
+md.block.ruler.before('fence', 'peernotes_math_block', mathBlockRule)
+// Before the reference parser, so `[^1]: …` is not eaten as a link definition.
+md.block.ruler.before('reference', 'peernotes_footnote_def', footnoteDefRule)
+// Core rules run at the end of the chain, over the finished token stream.
+md.core.ruler.push('peernotes_task_lists', taskListRule)
+md.core.ruler.push('peernotes_callouts', calloutRule)
+md.block.ruler.before('table', 'peernotes_table_meta', tableMetaRule, { alt: ['paragraph', 'reference', 'blockquote'] })
+md.core.ruler.push('peernotes_table_meta', tableMetaCoreRule)
+
+md.renderer.rules.table_meta = () => ''
+md.renderer.rules.table_open = (tokens, idx, options, _env, self) => {
+  const meta = tokens[idx].meta as TableMeta | null | undefined
+  if (!meta) return self.renderToken(tokens, idx, options)
+  // Column count: the header row's cells.
+  let cols = 0
+  for (let i = idx + 1; i < tokens.length && tokens[i].type !== 'tr_close'; i++)
+    if (tokens[i].type === 'th_open') cols++
+  const widths = Array.from({ length: cols }, (_, c) => meta.widths[c] ?? null)
+  const allSized = cols > 0 && widths.every((w) => w !== null)
+  const style: string[] = []
+  if (allSized) style.push('table-layout:fixed')
+  if (meta.full) style.push('width:100%')
+  else if (allSized) style.push(`width:${widths.reduce<number>((sum, w) => sum + (w ?? 0), 0)}px`)
+  const colgroup = widths.some((w) => w !== null)
+    ? '<colgroup>' + widths.map((w) => (w === null ? '<col>' : `<col style="width:${w}px">`)).join('') + '</colgroup>\n'
+    : ''
+  const cls = meta.full ? ' class="table-full"' : ''
+  return `<table${cls}${style.length ? ` style="${style.join(';')}"` : ''}>\n${colgroup}`
+}
+
+// Fenced code: mermaid → inert placeholder div (drawn by mermaid-render.ts),
+// `math` → display-mode KaTeX, everything else → highlight.js with a
+// plaintext fallback for unknown/failed languages.
+md.renderer.rules.fence = (tokens, idx, options, env) => {
+  const token = tokens[idx] as Token
+  const flags = renderFlags(env)
+  const lang = token.info ? (md.utils.unescapeAll(token.info).trim().split(/\s+/)[0] ?? '') : ''
+  const source = token.content
+  if (lang === 'mermaid' && flags.mermaid) {
+    // Trim the fence's trailing newline so the placeholder holds only the
+    // diagram source; mermaid-render.ts draws it.
+    return `<div class="mermaid">${escapeHtml(source.replace(/\n$/, ''))}</div>\n`
+  }
+  if (lang === 'math' && flags.math) {
+    return `<div class="math-block">${renderKatex(source, true)}</div>\n`
+  }
+  let highlighted = ''
+  if (lang && hljs.getLanguage(lang)) {
+    try {
+      highlighted = hljs.highlight(source, { language: lang, ignoreIllegals: true }).value
+    } catch {
+      highlighted = ''
+    }
+  }
+  const langClass = lang ? ` language-${escapeHtml(lang)}` : ''
+  const cls = highlighted ? `hljs${langClass}` : lang ? `language-${escapeHtml(lang)}` : ''
+  const attr = cls ? ` class="${cls}"` : ''
+  return `<pre><code${attr}>${highlighted || escapeHtml(source)}</code></pre>\n`
+}
+
+md.renderer.rules.math_inline = (tokens, idx, _options, env) => {
+  const token = tokens[idx] as Token
+  const flags = renderFlags(env)
+  if (!flags.math) return `<code class="math-source">${escapeHtml(token.content)}</code>`
+  const display = token.meta?.display === true
+  const tex = renderKatex(token.content, display)
+  const cls = display ? 'math-inline math-display' : 'math-inline'
+  return `<span class="${cls}">${tex}</span>`
+}
+
+md.renderer.rules.math_block = (tokens, idx, _options, env) => {
+  const token = tokens[idx] as Token
+  const flags = renderFlags(env)
+  if (!flags.math) return `<pre><code class="math-source">${escapeHtml(token.content)}</code></pre>\n`
+  return `<div class="math-block">${renderKatex(token.content, true)}</div>\n`
+}
+
+/** Flatten inline tokens to plain text, mirroring markdown-it's renderInlineAsText. */
+function renderInlineAsText(tokens: Token[]): string {
+  return tokens
+    .map((token) => {
+      if (token.type === 'text' || token.type === 'code_inline') return token.content
+      if (token.children && token.children.length > 0) return renderInlineAsText(token.children)
+      return ''
+    })
+    .join('')
+}
+
+const defaultImageRule = md.renderer.rules.image!
+md.renderer.rules.image = (tokens, idx, options, env, self) => {
+  const token = tokens[idx] as Token
+  const src = String(token.attrGet('src') ?? '')
+  const alt = token.children && token.children.length > 0 ? renderInlineAsText(token.children) : token.content
+  const parsed = parseImageAlt(alt)
+  token.attrSet('alt', parsed.text)
+  const width = parsed.size?.width
+  const height = parsed.size?.height
+  const style =
+    width === undefined
+      ? ''
+      : height === undefined
+        ? `width:${width}px;height:auto;max-width:100%`
+        : `width:${width}px;height:auto;aspect-ratio:${width}/${height};max-width:100%`
+  if (style) token.attrSet('style', style)
+  else token.attrs = token.attrs?.filter(([name]) => name !== 'style') ?? null
+  if (isAttachmentUrl(src)) {
+    const hash = src.slice('attachment:'.length)
+    const dataW = width !== undefined ? ` data-w="${width}"` : ''
+    const dataH = height !== undefined ? ` data-h="${height}"` : ''
+    const styleAttr = style ? ` style="${style}"` : ''
+    return `<span class="peernotes-attachment-placeholder" data-peernotes-attachment="${escapeHtml(hash)}"${dataW}${dataH}${styleAttr}>Image not available yet</span>`
+  }
+  if (isRemoteImageUrl(src) && !renderFlags(env).webImages) {
+    return `<span class="image-blocked peernotes-image-blocked" title="Web images are off (Settings → Privacy)">${escapeHtml(imagePlaceholderText(src))}</span>`
+  }
+  return `<img${self.renderAttrs(token)}>`
+}
+
+md.renderer.rules.embed = (tokens, idx) => {
+  const token = tokens[idx] as Token
+  const meta = token.meta ?? {}
+  const target = typeof meta.target === 'string' ? meta.target : ''
+  const kind = meta.kind === 'image' || meta.kind === 'pdf' || meta.kind === 'file' ? meta.kind : 'note'
+  return `<span class="embed embed-${kind}" data-embed="${escapeHtml(target)}">${escapeHtml(token.content)}</span>`
+}
+
+md.renderer.rules.task_checkbox = (tokens, idx) => {
+  const meta = tokens[idx].meta ?? {}
+  const checked = meta.checked === true
+  return `<input class="task-list-item-checkbox" type="checkbox" disabled${checked ? ' checked' : ''}>`
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+/**
+ * Render a note body to sanitized reading-view HTML.
+ *
+ * Pure function: it never touches the DOM, the filesystem or shared state.
+ * YAML front matter (leading `--- … ---` block) is parsed out of the body and
+ * returned separately; it is not rendered. See the module header for the
+ * supported feature set and the security model.
+ */
+export function renderMarkdown(body: string, options: RenderOptions = {}): RenderMarkdownResult {
+  // A leading BOM would break front-matter detection and show up in output.
+  const clean = body.charCodeAt(0) === 0xfeff ? body.slice(1) : body
+  const { frontMatter, markdown } = splitFrontMatter(clean)
+  const env: RenderEnv = {
+    peernotes: {
+      math: options.math !== false,
+      mermaid: options.mermaid !== false,
+      webImages: options.webImages === true
+    }
+  }
+  const html = md.render(markdown, env)
+  return { html, frontMatter }
+}

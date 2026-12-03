@@ -1,0 +1,59 @@
+{
+  "name": "peernotes",
+  "private": true,
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "author": "The PeerNotes Authors",
+  "homepage": "https://github.com/Hemant5harma/PeerNotes#readme",
+  "bugs": {
+    "url": "https://github.com/Hemant5harma/PeerNotes/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Hemant5harma/PeerNotes.git"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "brand:generate": "node scripts/gen-brand-assets.mjs",
+    "test:core": "npm run test -w @peernotes/core",
+    "check-versions": "node scripts/check-versions.js",
+    "links:check": "node scripts/check-links.mjs",
+    "licenses": "node scripts/licenses.mjs",
+    "licenses:check": "node scripts/licenses.mjs --check",
+    "pack:server": "node scripts/pack-server.mjs",
+    "test:shared": "npm run test -w @peernotes/shared",
+    "test:editor": "npm run test -w @peernotes/editor",
+    "test:mcp": "npm run test -w @peernotes/mcp",
+    "test:server": "npm run test -w @peernotes/server",
+    "test:pack-server": "node scripts/test/pack-server.test.mjs",
+    "test:install-server-static": "node scripts/test/install-server-static.test.mjs",
+    "test:wiring": "node --test scripts/test/workspace-wiring.test.mjs",
+    "test:desktop": "npm run test -w peernotes-desktop",
+    "test:mobile": "npm run test -w peernotes-mobile",
+    "lint": "eslint .",
+    "lint:banned": "node scripts/qa/check-banned.mjs",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test:release-manifest": "node --test scripts/test/release-manifest.test.mjs",
+    "test": "npm run test:release-manifest && node scripts/test-all.js"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.15.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "17.14.0",
+    "lefthook": "2.2.2",
+    "prettier": "3.10.1",
+    "typescript-eslint": "8.73.0"
+  },
+  "overrides": {
+    "bare-type": "1.4.0"
+  }
+}

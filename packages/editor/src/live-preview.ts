@@ -1,0 +1,2249 @@
+// CodeMirror live-preview extension (Obsidian-style "Live Preview").
+//
+// Three layers, all driven by data that is computed outside CodeMirror where
+// possible:
+//
+//   1. scanField (StateField, rebuilt on doc change): the pure
+//      {@link scanDecorations} spans (live-preview-scan.ts) mapped to
+//      class-only mark/line decorations. Also keeps the raw spans, which the
+//      plugin reuses for the constructs Lezer's GFM grammar lacks
+//      (wikilinks, embeds, ==highlight==).
+//   2. livePreviewPlugin (ViewPlugin, rebuilt on doc / selection / viewport /
+//      syntax-tree change): walks the Lezer Markdown tree over the visible
+//      ranges only and emits (a) Decoration.replace to hide syntax markers of
+//      constructs the selection does NOT touch (see live-preview-plan.ts for
+//      the rule), (b) widgets (checkbox, bullet, rule, image) and (c) line /
+//      mark decorations (blockquote bar, code blocks, links, strikethrough).
+//      Every replace is confined to a single line.
+//   3. Ctrl/Cmd+click on a link dispatches a bubbling DOM CustomEvent on the
+//      editor DOM (`peernotes:open-link` {href} / `peernotes:open-wikilink`
+//      {target}); hosts decide what to do with it. A plain click just places
+//      the caret, which reveals the raw syntax.
+//
+// Block-level constructs (GFM tables, the front-matter "Properties" chip) are
+// block widgets, which CodeMirror only accepts from a StateField, so they live
+// in blockField (layer 4) rather than the plugin. Hidden ranges and widgets are
+// also exposed through EditorView.atomicRanges so the caret never rests inside
+// invisible syntax. While an IME composition is running the plugin only maps
+// its decorations and rebuilds after compositionend.
+//
+// Styling lives in live-preview-theme.ts (EditorView.theme), so both hosts get
+// it automatically. Task toggling dispatches an ordinary document change, which
+// yCollab turns into a Yjs edit just like typing.
+
+import { syntaxTree } from '@codemirror/language'
+import {
+  Facet,
+  StateEffect,
+  StateField,
+  type EditorState,
+  type Extension,
+  type Range,
+  type Text,
+  type TransactionSpec
+} from '@codemirror/state'
+import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
+import type { SyntaxNode } from '@lezer/common'
+import {
+  calloutHeader,
+  CALLOUT_ICONS,
+  frontMatterTouched,
+  imageHost,
+  imagePlaceholderText,
+  isRemoteImageUrl,
+  renderCellHtml,
+  scanFrontMatter,
+  scanMermaidBlocks,
+  scanTables,
+  type CalloutKind,
+  type FrontMatterBlock,
+  type MermaidBlock,
+  type TableBlock,
+  type TableMeta
+} from './live-preview-blocks.ts'
+import { yUndoManagerKeymap } from 'y-codemirror.next'
+import {
+  MIN_COLUMN_WIDTH,
+  planMoveColumn,
+  planMoveRow,
+  planSetCell,
+  planSetWidths,
+  planTableOp,
+  tableAt,
+  type TableOp
+} from './table-edit.ts'
+import type { FormatPlan } from './format.ts'
+import {
+  cachedDiagram,
+  diagramHeight,
+  fillDiagram,
+  fillPending,
+  pickTheme,
+  rememberHeight,
+  renderDiagram
+} from './mermaid-render.ts'
+import {
+  frontMatterEnd,
+  FRONT_MATTER_RE,
+  livePreviewClasses,
+  scanDecorations,
+  type DecorationSpec
+} from './live-preview-scan.ts'
+import {
+  highlightMarkers,
+  isAttachmentUrl,
+  isPreviewableImageUrl,
+  linkAtOffset,
+  selectionTouches,
+  toggledTaskBox,
+  wikilinkMarkers,
+  type Span
+} from './live-preview-plan.ts'
+import { chromeTheme, liveHighlighting, liveTheme, LIVE_ROOT_CLASS } from './live-preview-theme.ts'
+import { clamp, formatImageAlt, parseImageAlt, type ImageSize } from './image-size.ts'
+
+export { calloutTypeClass, livePreviewClasses, scanDecorations } from './live-preview-scan.ts'
+export type { DecorationSpec, DecorationSpecType } from './live-preview-scan.ts'
+
+// ---------------------------------------------------------------------------
+// Layer 1: scanner spans -> class decorations
+// ---------------------------------------------------------------------------
+
+// Decoration instances are immutable and compared by value, and the scan only
+// ever produces a handful of distinct (type, class) pairs - share them.
+const decorationCache = new Map<string, Decoration>()
+
+function decorationFor(spec: Pick<DecorationSpec, 'type' | 'class'>): Decoration {
+  const key = `${spec.type}:${spec.class}`
+  let deco = decorationCache.get(key)
+  if (!deco) {
+    deco = spec.type === 'line' ? Decoration.line({ class: spec.class }) : Decoration.mark({ class: spec.class })
+    decorationCache.set(key, deco)
+  }
+  return deco
+}
+
+interface ScanState {
+  specs: DecorationSpec[]
+  decorations: DecorationSet
+}
+
+const EMPTY_SCAN: ScanState = { specs: [], decorations: Decoration.none }
+
+function buildScan(doc: Text): ScanState {
+  if (doc.length === 0) return EMPTY_SCAN
+  const specs = scanDecorations(doc.toString())
+  if (specs.length === 0) return EMPTY_SCAN
+  const ranges: Range<Decoration>[] = []
+  for (const spec of specs) {
+    const deco = decorationFor(spec)
+    // Line decorations are zero-length and sit at the line start (the
+    // scanner guarantees `from` is a line start for every line spec); mark
+    // decorations cover the scanned span.
+    ranges.push(spec.type === 'line' ? deco.range(spec.from) : deco.range(spec.from, spec.to))
+  }
+  return { specs, decorations: Decoration.set(ranges, true) }
+}
+
+const scanField = StateField.define<ScanState>({
+  create: (state) => buildScan(state.doc),
+  // Recompute on doc changes; selection-only transactions keep the set.
+  update: (value, tr) => (tr.docChanged ? buildScan(tr.state.doc) : value),
+  provide: (field) => EditorView.decorations.from(field, (value) => value.decorations)
+})
+
+// ---------------------------------------------------------------------------
+// Options state: web images
+// ---------------------------------------------------------------------------
+
+/** Effect that switches remote (http/https) image previews on or off. */
+export const setWebImagesEffect = StateEffect.define<boolean>()
+
+const webImagesInit = Facet.define<boolean, boolean>({ combine: (v) => (v.length ? v[0] : false) })
+
+const webImagesField = StateField.define<boolean>({
+  create: (state) => state.facet(webImagesInit),
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setWebImagesEffect)) return e.value
+    return value
+  }
+})
+
+// ---------------------------------------------------------------------------
+// Attachment image resolution (live preview)
+// ---------------------------------------------------------------------------
+
+/** Host-supplied resolver: returns a data URL for an `attachment:<hash>` or null. */
+const attachmentResolverFacet = Facet.define<
+  ((hash: string) => Promise<string | null>) | null,
+  ((hash: string) => Promise<string | null>) | null
+>({ combine: (vals) => vals.find((v) => v !== null) ?? null })
+
+/** Effect that updates the in-editor attachment cache with a resolved (or missing) URL. */
+const attachmentCacheEffect = StateEffect.define<{ hash: string; url: string | null; height?: number }>()
+
+/** Effect that tells the resolver to retry any currently-missing entries. */
+export const refreshAttachmentsEffect = StateEffect.define<void>()
+
+/**
+ * Bounded automatic retry schedule for an attachment lookup that has failed
+ * (resolved to null or rejected). The first automatic retry fires after 1 s,
+ * the second after 3 s, the third after 10 s, then the editor gives up — a
+ * later `refreshAttachments()` (e.g. after sync) still retries. `attempt` is
+ * the 0-based retry index.
+ */
+export function nextRetryDelay(attempt: number): number | null {
+  if (attempt === 0) return 1000
+  if (attempt === 1) return 3000
+  if (attempt === 2) return 10000
+  return null
+}
+
+interface AttachmentCacheEntry {
+  url: string | null
+  height?: number
+}
+
+const ATTACHMENT_CACHE_LIMIT = 50
+
+function attachmentCacheSet(
+  map: Map<string, AttachmentCacheEntry>,
+  hash: string,
+  entry: AttachmentCacheEntry
+): Map<string, AttachmentCacheEntry> {
+  if (map.size >= ATTACHMENT_CACHE_LIMIT && !map.has(hash)) {
+    const first = map.keys().next().value as string | undefined
+    if (first !== undefined) map.delete(first)
+  }
+  map.set(hash, entry)
+  return map
+}
+
+// Exported (with AttachmentResolverPlugin below) so the headless tests can
+// exercise the resolve → refresh → resolve-again state machine without a DOM.
+export const attachmentCacheField = StateField.define<Map<string, AttachmentCacheEntry>>({
+  create: () => new Map(),
+  update(value, tr) {
+    let next: Map<string, AttachmentCacheEntry> | null = null
+    for (const e of tr.effects) {
+      if (e.is(attachmentCacheEffect)) {
+        next ??= new Map(value)
+        attachmentCacheSet(next, e.value.hash, { url: e.value.url, height: e.value.height })
+      } else if (e.is(refreshAttachmentsEffect)) {
+        // Drop missing entries so the resolver tries them again.
+        for (const [hash, entry] of value) {
+          if (entry.url === null || entry.url === undefined) {
+            next ??= new Map(value)
+            next.delete(hash)
+          }
+        }
+      }
+    }
+    return next ?? value
+  }
+})
+
+// Exported so tests can drive it headless (see attachmentCacheField above).
+export class AttachmentResolverPlugin {
+  private readonly pending = new Set<string>()
+  private readonly attempts = new Map<string, number>()
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
+
+  update(update: ViewUpdate): void {
+    const resolver = update.state.facet(attachmentResolverFacet)
+    if (!resolver) return
+    const cache = update.state.field(attachmentCacheField)
+    const view = update.view
+    if ((view as unknown as { destroyed?: boolean }).destroyed) return
+    const doc = view.state.doc
+    const tree = syntaxTree(view.state)
+    for (const { from, to } of view.visibleRanges) {
+      tree.iterate({
+        from,
+        to,
+        enter: (ref) => {
+          if (ref.name !== 'Image') return
+          const urlNode = ref.node.getChild('URL')
+          if (!urlNode) return
+          const url = doc.sliceString(urlNode.from, urlNode.to).replace(/^<|>$/g, '')
+          if (!isAttachmentUrl(url)) return
+          const hash = url.slice('attachment:'.length)
+          if (cache.has(hash) || this.pending.has(hash)) return
+          this.pending.add(hash)
+          this.lookup(view, resolver, hash)
+        }
+      })
+    }
+  }
+
+  private lookup(view: EditorView, resolver: (hash: string) => Promise<string | null>, hash: string): void {
+    resolver(hash).then(
+      (dataUrl) => {
+        // A settled lookup leaves `pending` so the next refresh really retries.
+        this.pending.delete(hash)
+        if (dataUrl) {
+          this.attempts.delete(hash)
+          this.clearTimer(hash)
+        }
+        if (!(view as unknown as { destroyed?: boolean }).destroyed) {
+          view.dispatch({ effects: attachmentCacheEffect.of({ hash, url: dataUrl, height: undefined }) })
+        }
+        if (!dataUrl) this.scheduleRetry(view, hash)
+      },
+      () => {
+        this.pending.delete(hash)
+        if (!(view as unknown as { destroyed?: boolean }).destroyed) {
+          view.dispatch({ effects: attachmentCacheEffect.of({ hash, url: null, height: undefined }) })
+        }
+        this.scheduleRetry(view, hash)
+      }
+    )
+  }
+
+  private scheduleRetry(view: EditorView, hash: string): void {
+    if ((view as unknown as { destroyed?: boolean }).destroyed) {
+      this.attempts.delete(hash)
+      return
+    }
+    const attempt = this.attempts.get(hash) ?? 0
+    const delay = nextRetryDelay(attempt)
+    if (delay === null) {
+      this.attempts.delete(hash)
+      return
+    }
+    this.attempts.set(hash, attempt + 1)
+    const existing = this.timers.get(hash)
+    if (existing !== undefined) clearTimeout(existing)
+    const timer = setTimeout(() => {
+      this.timers.delete(hash)
+      if (!(view as unknown as { destroyed?: boolean }).destroyed) {
+        view.dispatch({ effects: refreshAttachmentsEffect.of() })
+      }
+    }, delay)
+    this.timers.set(hash, timer)
+  }
+
+  private clearTimer(hash: string): void {
+    const timer = this.timers.get(hash)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      this.timers.delete(hash)
+    }
+  }
+
+  destroy(): void {
+    for (const timer of this.timers.values()) clearTimeout(timer)
+    this.timers.clear()
+  }
+}
+
+const attachmentResolver = ViewPlugin.fromClass(AttachmentResolverPlugin)
+
+// ---------------------------------------------------------------------------
+// Layer 4: block widgets (tables, front-matter chip)
+// ---------------------------------------------------------------------------
+
+/** Focus changes reach the block field through this effect (exported for tests). */
+export const setFocusEffect = StateEffect.define<boolean>()
+
+interface BlockScan {
+  frontMatter: FrontMatterBlock | null
+  tables: TableBlock[]
+  diagrams: MermaidBlock[]
+}
+
+interface BlockState {
+  /** Mirrors EditorView.hasFocus: an unfocused editor reveals nothing. */
+  focused: boolean
+  scan: BlockScan
+  decorations: DecorationSet
+  /** Document spans currently covered by a block widget. */
+  covered: readonly Span[]
+}
+
+function scanBlocks(doc: Text): BlockScan {
+  const text = doc.toString()
+  return { frontMatter: scanFrontMatter(text), tables: scanTables(text), diagrams: scanMermaidBlocks(text) }
+}
+
+function buildBlocks(
+  state: EditorState,
+  scan: BlockScan,
+  focused: boolean
+): Pick<BlockState, 'decorations' | 'covered'> {
+  const selection: readonly Span[] = focused ? state.selection.ranges : []
+  const ranges: Range<Decoration>[] = []
+  const covered: Span[] = []
+  const fm = scan.frontMatter
+  if (fm && !frontMatterTouched(selection, fm)) {
+    const widget = new FrontMatterWidget(fm, state.sliceDoc(fm.from, fm.to))
+    ranges.push(Decoration.replace({ widget, block: true }).range(fm.from, fm.to))
+    covered.push(fm)
+  }
+  for (const table of scan.tables) {
+    // Tables stay drawn while the caret is in them: their cells are edited in
+    // place (see TableWidget), so the markdown source never shows here.
+    ranges.push(Decoration.replace({ widget: new TableWidget(table), block: true }).range(table.blockFrom, table.to))
+    covered.push({ from: table.blockFrom, to: table.to })
+  }
+  for (const diagram of scan.diagrams) {
+    if (selectionTouches(selection, diagram.from, diagram.to)) continue
+    ranges.push(Decoration.replace({ widget: new MermaidWidget(diagram), block: true }).range(diagram.from, diagram.to))
+    covered.push(diagram)
+  }
+  return { decorations: Decoration.set(ranges, true), covered }
+}
+
+const blockField = StateField.define<BlockState>({
+  create(state) {
+    const scan = scanBlocks(state.doc)
+    return { focused: false, scan, ...buildBlocks(state, scan, false) }
+  },
+  update(value, tr) {
+    let focused = value.focused
+    for (const e of tr.effects) if (e.is(setFocusEffect)) focused = e.value
+    if (!tr.docChanged && !tr.selection && focused === value.focused) return value
+    const scan = tr.docChanged ? scanBlocks(tr.state.doc) : value.scan
+    return { focused, scan, ...buildBlocks(tr.state, scan, focused) }
+  },
+  provide: (field) => [
+    EditorView.decorations.from(field, (value) => value.decorations),
+    EditorView.atomicRanges.of((view) => view.state.field(field).decorations)
+  ]
+})
+
+// ---------------------------------------------------------------------------
+// Widgets
+// ---------------------------------------------------------------------------
+
+/** Clickable task checkbox replacing `- [ ]` / `- [x]`. */
+class CheckboxWidget extends WidgetType {
+  /** `boxOffset` = distance from the replaced range start to the `[`. */
+  readonly checked: boolean
+  readonly boxOffset: number
+  constructor(checked: boolean, boxOffset: number) {
+    super()
+    this.checked = checked
+    this.boxOffset = boxOffset
+  }
+  eq(other: CheckboxWidget): boolean {
+    return other.checked === this.checked && other.boxOffset === this.boxOffset
+  }
+  toDOM(view: EditorView): HTMLElement {
+    const el = document.createElement('span')
+    el.className = 'peernotes-checkbox' + (this.checked ? ' peernotes-checkbox-checked' : '')
+    el.setAttribute('role', 'checkbox')
+    el.setAttribute('aria-checked', String(this.checked))
+    if (this.checked) el.textContent = '✓'
+    // Keep the caret where it is (no jump into the raw syntax).
+    el.addEventListener('mousedown', (e) => e.preventDefault())
+    el.addEventListener('click', (e) => {
+      e.preventDefault()
+      const pos = view.posAtDOM(el) + this.boxOffset
+      const box = view.state.doc.sliceString(pos, pos + 3)
+      const next = toggledTaskBox(box)
+      if (next) view.dispatch({ changes: { from: pos, to: pos + 3, insert: next } })
+    })
+    return el
+  }
+}
+
+/** Drawn bullet replacing `-` / `*` / `+`. */
+class BulletWidget extends WidgetType {
+  eq(): boolean {
+    return true
+  }
+  toDOM(): HTMLElement {
+    const el = document.createElement('span')
+    el.className = 'peernotes-bullet'
+    el.textContent = '•'
+    return el
+  }
+}
+
+/** Horizontal rule replacing `---` / `***`. */
+class RuleWidget extends WidgetType {
+  eq(): boolean {
+    return true
+  }
+  toDOM(): HTMLElement {
+    const el = document.createElement('span')
+    el.className = 'peernotes-hr'
+    return el
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Image size helpers
+// ---------------------------------------------------------------------------
+
+const MIN_IMAGE_SIZE = 32
+const MAX_IMAGE_HEIGHT = 10000
+const HANDLE_NAMES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
+
+function contentWidth(view: EditorView): number {
+  const rect = view.contentDOM.getBoundingClientRect()
+  const computed = getComputedStyle(view.contentDOM)
+  const padLeft = Number.parseFloat(computed.paddingLeft) || 0
+  const padRight = Number.parseFloat(computed.paddingRight) || 0
+  return Math.max(MIN_IMAGE_SIZE, Math.round(rect.width - padLeft - padRight))
+}
+
+function setImageSizeStyle(el: HTMLElement, size: ImageSize | null): void {
+  if (!size) {
+    el.style.width = ''
+    el.style.height = ''
+    el.style.aspectRatio = ''
+    el.style.maxWidth = ''
+    return
+  }
+  el.style.width = `${size.width}px`
+  el.style.height = size.height === undefined ? 'auto' : 'auto'
+  el.style.aspectRatio = size.height === undefined ? '' : `${size.width} / ${size.height}`
+  el.style.maxWidth = '100%'
+}
+
+function setPlaceholderSizeStyle(el: HTMLElement, size: ImageSize | null): void {
+  if (!size) {
+    el.style.minHeight = '160px'
+    el.style.width = '100%'
+    el.style.height = ''
+    el.style.aspectRatio = ''
+  } else {
+    el.style.minHeight = ''
+    el.style.width = `${size.width}px`
+    el.style.height = size.height === undefined ? 'auto' : `${size.height}px`
+    el.style.aspectRatio = size.height === undefined ? '' : `${size.width} / ${size.height}`
+  }
+}
+
+type ImageAnchor = 'start' | 'end'
+
+// `pos` is the widget's start (view.posAtDOM(wrap)), i.e. the Image node's
+// `from`. Resolve to the right of it first (side 1) — side -1 lands in the
+// node that ends there (the preceding text/line), which is never the image.
+// Fall back to side -1 for callers that pass a position inside / at the end.
+// When `anchor` is given, prefer the side that matches it (start → node.from,
+// end → node.to), then fall back to the default order.
+function findImageNode(state: EditorState, pos: number, anchor?: ImageAnchor): SyntaxNode | null {
+  const tree = syntaxTree(state)
+  if (anchor) {
+    const order = anchor === 'end' ? ([-1, 1] as const) : ([1, -1] as const)
+    for (const side of order) {
+      let node: SyntaxNode | null = tree.resolveInner(pos, side)
+      while (node && node.name !== 'Image') node = node.parent
+      if (node) {
+        if (anchor === 'start' && node.from === pos) return node
+        if (anchor === 'end' && node.to === pos) return node
+      }
+    }
+  }
+  // Default behaviour, or anchor match not found: fall back to the current order.
+  for (const side of [1, -1] as const) {
+    let node: SyntaxNode | null = tree.resolveInner(pos, side)
+    while (node && node.name !== 'Image') node = node.parent
+    if (node) return node
+  }
+  return null
+}
+
+/**
+ * Build a transaction that rewrites just the alt suffix on the image whose
+ * widget starts at `imageFrom`. Returns null when the position no longer
+ * points at an image.
+ */
+export function applyImageSize(
+  state: EditorState,
+  imageFrom: number,
+  size: ImageSize | null,
+  anchor?: ImageAnchor
+): TransactionSpec | null {
+  const node = findImageNode(state, imageFrom, anchor)
+  if (!node) return null
+  const marks = node.getChildren('LinkMark')
+  if (marks.length < 2) return null
+  const altFrom = marks[0].to
+  const altTo = marks[1].from
+  const alt = state.doc.sliceString(altFrom, altTo)
+  const nextAlt = formatImageAlt(alt, size)
+  if (nextAlt === alt) return null
+  return {
+    changes: { from: altFrom, to: altTo, insert: nextAlt },
+    userEvent: 'input.resize'
+  }
+}
+
+/** The 8 resize handles, by compass direction (styled in live-preview-theme.ts). */
+export const IMAGE_HANDLE_DIRECTIONS = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const
+
+type ResizeCleanup = () => void
+
+function attachResizeHandlers(wrap: HTMLElement, img: HTMLElement, view: EditorView, anchor: ImageAnchor): void {
+  for (const dir of IMAGE_HANDLE_DIRECTIONS) {
+    const handle = document.createElement('span')
+    handle.className = `peernotes-img-handle peernotes-img-handle-${dir}`
+    handle.dataset.handle = dir
+    handle.setAttribute('aria-hidden', 'true')
+    wrap.appendChild(handle)
+  }
+  let drag: {
+    handle: string
+    startX: number
+    startY: number
+    startWidth: number
+    startHeight: number
+    ratio: number
+    free: boolean
+    /** Inline styles before the drag, restored on Escape / cancel. */
+    orig: { width: string; height: string; aspectRatio: string; maxWidth: string }
+    handleEl: HTMLElement
+    onMove: (e: PointerEvent) => void
+    onUp: (e: PointerEvent) => void
+    onKey: (e: KeyboardEvent) => void
+  } | null = null
+
+  const cleanup = () => {
+    if (!drag) return
+    drag.handleEl.removeEventListener('pointermove', drag.onMove)
+    drag.handleEl.removeEventListener('pointerup', drag.onUp)
+    drag.handleEl.removeEventListener('pointercancel', onCancel)
+    document.removeEventListener('keydown', drag.onKey)
+    wrap.classList.remove('resizing')
+    drag = null
+  }
+  ;(wrap as HTMLElement & { __pnResizeCleanup?: ResizeCleanup }).__pnResizeCleanup = cleanup
+
+  const onMove = (e: PointerEvent) => {
+    if (!drag) return
+    e.preventDefault()
+    const dx = e.clientX - drag.startX
+    const dy = e.clientY - drag.startY
+    const maxW = contentWidth(view)
+    let rawW = drag.startWidth
+    let rawH = drag.startHeight
+    if (drag.handle.includes('e')) rawW += dx
+    if (drag.handle.includes('w')) rawW -= dx
+    if (drag.handle.includes('s')) rawH += dy
+    if (drag.handle.includes('n')) rawH -= dy
+
+    const corner = drag.handle.length === 2
+    let width: number
+    let height: number
+    if (corner && !drag.free) {
+      width = clamp(Math.round(rawW), MIN_IMAGE_SIZE, maxW)
+      height = clamp(Math.round(width * drag.ratio), MIN_IMAGE_SIZE, MAX_IMAGE_HEIGHT)
+    } else {
+      width = clamp(Math.round(rawW), MIN_IMAGE_SIZE, maxW)
+      height = clamp(Math.round(rawH), MIN_IMAGE_SIZE, MAX_IMAGE_HEIGHT)
+    }
+
+    img.style.width = `${width}px`
+    img.style.height = `${height}px`
+    img.style.aspectRatio = corner && !drag.free ? `${width} / ${height}` : ''
+    img.style.maxWidth = '100%'
+  }
+
+  const onUp = (e: PointerEvent) => {
+    if (!drag) return
+    e.preventDefault()
+    const corner = drag.handle.length === 2
+    const free = drag.free
+    const ratio = drag.ratio // read before cleanup() clears `drag`
+    const currentWidth = Number.parseFloat(img.style.width) || drag.startWidth
+    const currentHeight = Number.parseFloat(img.style.height) || drag.startHeight
+    cleanup()
+    const pos = view.posAtDOM(wrap)
+    const maxW = contentWidth(view)
+    const width = clamp(Math.round(currentWidth), MIN_IMAGE_SIZE, maxW)
+    let height = clamp(Math.round(currentHeight), MIN_IMAGE_SIZE, MAX_IMAGE_HEIGHT)
+    let size: ImageSize
+    if (corner && !free) {
+      height = clamp(Math.round(width * ratio), MIN_IMAGE_SIZE, MAX_IMAGE_HEIGHT)
+      size = { width }
+    } else {
+      size = { width, height }
+    }
+    if (width <= 0 || height <= 0) return
+    const tr = applyImageSize(view.state, pos, size, anchor)
+    if (tr) view.dispatch(tr)
+  }
+
+  // Abort the drag and put back the size the image had before it started.
+  const restore = () => {
+    if (!drag) return
+    const { orig } = drag
+    cleanup()
+    img.style.width = orig.width
+    img.style.height = orig.height
+    img.style.aspectRatio = orig.aspectRatio
+    img.style.maxWidth = orig.maxWidth
+  }
+
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && drag) {
+      e.preventDefault()
+      restore()
+    }
+  }
+
+  // Touch interrupted (scroll takeover, call, etc.): never leave a drag stuck.
+  const onCancel = () => restore()
+
+  const onDown = (e: PointerEvent) => {
+    const target = e.target as HTMLElement | null
+    const handleEl = target?.closest<HTMLElement>('.peernotes-img-handle')
+    if (!handleEl) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (!handleEl.hasPointerCapture(e.pointerId)) handleEl.setPointerCapture(e.pointerId)
+    const rect = img.getBoundingClientRect()
+    wrap.classList.add('resizing')
+    drag = {
+      handle: handleEl.dataset.handle ?? 'se',
+      startX: e.clientX,
+      startY: e.clientY,
+      startWidth: rect.width,
+      startHeight: rect.height,
+      ratio: rect.width ? rect.height / rect.width : 1,
+      free: e.shiftKey,
+      orig: {
+        width: img.style.width,
+        height: img.style.height,
+        aspectRatio: img.style.aspectRatio,
+        maxWidth: img.style.maxWidth
+      },
+      handleEl,
+      onMove,
+      onUp,
+      onKey
+    }
+    handleEl.addEventListener('pointermove', onMove)
+    handleEl.addEventListener('pointerup', onUp)
+    handleEl.addEventListener('pointercancel', onCancel)
+    document.addEventListener('keydown', onKey)
+  }
+
+  wrap.addEventListener('pointerdown', onDown)
+}
+
+function isHandleTarget(event: Event): boolean {
+  const target = event.target
+  return target instanceof Element && target.closest('.peernotes-img-handle') !== null
+}
+
+/**
+ * Inline preview of `![alt](http-url)`.
+ * Exported for test/image-widget-dom.test.mjs only.
+ */
+export class ImageWidget extends WidgetType {
+  readonly src: string
+  readonly alt: string
+  readonly size: ImageSize | null
+  readonly anchor: ImageAnchor
+  constructor(src: string, alt: string, anchor: ImageAnchor = 'start') {
+    super()
+    this.src = src
+    this.anchor = anchor
+    const parsed = parseImageAlt(alt)
+    this.alt = parsed.text
+    this.size = parsed.size
+  }
+  eq(other: ImageWidget): boolean {
+    return (
+      other.src === this.src &&
+      other.alt === this.alt &&
+      other.anchor === this.anchor &&
+      other.size?.width === this.size?.width &&
+      other.size?.height === this.size?.height
+    )
+  }
+  toDOM(view: EditorView): HTMLElement {
+    const wrap = document.createElement('span')
+    wrap.className = 'peernotes-img-wrap'
+    const img = document.createElement('img')
+    img.className = 'peernotes-image'
+    img.src = this.src
+    img.alt = this.alt
+    img.loading = 'lazy'
+    setImageSizeStyle(img, this.size)
+    wrap.appendChild(img)
+    attachResizeHandlers(wrap, img, view, this.anchor)
+    return wrap
+  }
+  ignoreEvent(event: Event): boolean {
+    return isHandleTarget(event)
+  }
+}
+
+/**
+ * Inline preview of `![alt](attachment:<hash>)`, resolved by the host.
+ * `url` is the resolved data URL at decoration-build time (null while missing).
+ * It is part of `eq()` so that when the lookup lands, CodeMirror replaces the
+ * placeholder DOM instead of keeping it as an "equal" widget.
+ */
+export class AttachmentImageWidget extends WidgetType {
+  readonly hash: string
+  readonly alt: string
+  readonly url: string | null
+  readonly size: ImageSize | null
+  readonly anchor: ImageAnchor
+  constructor(hash: string, alt: string, url: string | null = null, anchor: ImageAnchor = 'start') {
+    super()
+    this.hash = hash
+    this.anchor = anchor
+    const parsed = parseImageAlt(alt)
+    this.alt = parsed.text
+    this.url = url
+    this.size = parsed.size
+  }
+  eq(other: AttachmentImageWidget): boolean {
+    return (
+      other.hash === this.hash &&
+      other.alt === this.alt &&
+      other.url === this.url &&
+      other.anchor === this.anchor &&
+      other.size?.width === this.size?.width &&
+      other.size?.height === this.size?.height
+    )
+  }
+  toDOM(view: EditorView): HTMLElement {
+    const cache = view.state.field(attachmentCacheField)
+    const entry = cache.get(this.hash)
+    const url = this.url ?? entry?.url ?? null
+    if (url) {
+      const wrap = document.createElement('span')
+      wrap.className = 'peernotes-img-wrap'
+      const img = document.createElement('img')
+      img.className = 'peernotes-image peernotes-attachment-image'
+      img.src = url
+      img.alt = this.alt
+      img.loading = 'lazy'
+      setImageSizeStyle(img, this.size)
+      img.addEventListener('load', () => {
+        const h = img.naturalHeight
+        if (h && view.dom.isConnected) {
+          view.dispatch({ effects: attachmentCacheEffect.of({ hash: this.hash, url, height: h }) })
+        }
+      })
+      // The <img> must be in the wrapper before the handles (as in ImageWidget);
+      // without it Live mode shows an empty box (fix-live-mode-attachment-images).
+      wrap.appendChild(img)
+      this.attachOpenHandlers(wrap, view)
+      attachResizeHandlers(wrap, img, view, this.anchor)
+      return wrap
+    }
+    const wrap = document.createElement('span')
+    wrap.className = 'peernotes-img-wrap peernotes-attachment-placeholder peernotes-image-blocked'
+    const inner = document.createElement('span')
+    inner.className = 'peernotes-attachment-placeholder-inner'
+    inner.textContent = 'Image not available yet'
+    setPlaceholderSizeStyle(wrap, this.size)
+    wrap.appendChild(inner)
+    this.attachOpenHandlers(wrap, view)
+    attachResizeHandlers(wrap, wrap, view, this.anchor)
+    return wrap
+  }
+  updateDOM(node: HTMLElement, view: EditorView): boolean {
+    const cache = view.state.field(attachmentCacheField)
+    const entry = cache.get(this.hash)
+    const url = this.url ?? entry?.url ?? null
+    const isPlaceholder = node.classList.contains('peernotes-attachment-placeholder')
+    if (url) {
+      if (isPlaceholder) return false
+      const img = node.querySelector('img') as HTMLImageElement | null
+      if (!img) return false
+      if (img.src !== url) img.src = url
+      if (img.alt !== this.alt) img.alt = this.alt
+      setImageSizeStyle(img, this.size)
+      return true
+    }
+    if (!isPlaceholder) return false
+    setPlaceholderSizeStyle(node, this.size)
+    return true
+  }
+  destroy(dom: HTMLElement): void {
+    ;(dom as HTMLElement & { __pnResizeCleanup?: ResizeCleanup }).__pnResizeCleanup?.()
+  }
+  ignoreEvent(event: Event): boolean {
+    return isHandleTarget(event)
+  }
+  private attachOpenHandlers(wrap: HTMLElement, view: EditorView): void {
+    const openImage = (e: Event) => {
+      e.preventDefault()
+      view.dom.dispatchEvent(new CustomEvent('peernotes:open-image', { detail: { hash: this.hash }, bubbles: true }))
+    }
+    wrap.addEventListener('click', (e) => {
+      if (isHandleTarget(e)) return
+      openImage(e)
+    })
+    wrap.addEventListener('contextmenu', (e) => {
+      if (isHandleTarget(e)) return
+      e.preventDefault()
+      const pos = view.posAtDOM(wrap)
+      view.dom.dispatchEvent(
+        new CustomEvent('peernotes:image-menu', {
+          detail: {
+            hash: this.hash,
+            x: (e as MouseEvent).clientX,
+            y: (e as MouseEvent).clientY,
+            menu: true,
+            pos,
+            hasSize: this.size !== null
+          },
+          bubbles: true
+        })
+      )
+    })
+    let longPressTimer: ReturnType<typeof setTimeout> | null = null
+    wrap.addEventListener('touchstart', (e) => {
+      if (longPressTimer !== null) clearTimeout(longPressTimer)
+      if (isHandleTarget(e)) return
+      longPressTimer = setTimeout(() => {
+        longPressTimer = null
+        e.preventDefault()
+        const pos = view.posAtDOM(wrap)
+        view.dom.dispatchEvent(
+          new CustomEvent('peernotes:image-menu', {
+            detail: { hash: this.hash, menu: true, pos, hasSize: this.size !== null },
+            bubbles: true
+          })
+        )
+      }, 600)
+    })
+    const cancelLongPress = () => {
+      if (longPressTimer !== null) {
+        clearTimeout(longPressTimer)
+        longPressTimer = null
+      }
+    }
+    wrap.addEventListener('touchend', cancelLongPress)
+    wrap.addEventListener('touchcancel', cancelLongPress)
+    wrap.addEventListener('touchmove', cancelLongPress)
+  }
+}
+
+/** Stand-in for a remote image while web images are off (privacy). */
+class ImagePlaceholderWidget extends WidgetType {
+  readonly url: string
+  constructor(url: string) {
+    super()
+    this.url = url
+  }
+  eq(other: ImagePlaceholderWidget): boolean {
+    return other.url === this.url
+  }
+  toDOM(): HTMLElement {
+    const el = document.createElement('span')
+    el.className = 'peernotes-image-blocked'
+    el.textContent = imagePlaceholderText(this.url)
+    el.title = 'Web images are off (Settings → Privacy)'
+    return el
+  }
+  // Clicks reach the editor and just place the caret (revealing the raw syntax).
+  ignoreEvent(): boolean {
+    return false
+  }
+}
+
+/** Icon (+ default title) replacing a callout's `[!type]` marker. */
+class CalloutHeadWidget extends WidgetType {
+  readonly kind: CalloutKind
+  readonly label: string
+  constructor(kind: CalloutKind, label: string) {
+    super()
+    this.kind = kind
+    this.label = label
+  }
+  eq(other: CalloutHeadWidget): boolean {
+    return other.kind === this.kind && other.label === this.label
+  }
+  toDOM(): HTMLElement {
+    const el = document.createElement('span')
+    el.className = 'peernotes-callout-head'
+    const icon = document.createElement('span')
+    icon.className = 'peernotes-callout-icon'
+    icon.textContent = CALLOUT_ICONS[this.kind]
+    el.appendChild(icon)
+    if (this.label) el.appendChild(document.createTextNode(this.label))
+    return el
+  }
+  ignoreEvent(): boolean {
+    return false
+  }
+}
+
+/**
+ * A GFM table drawn as a real `<table>` whose cells are edited in place.
+ * Around it: column resize grips, drag handles to move rows and columns (a
+ * tap on a handle opens the table menu), a right-click menu on cells, and
+ * buttons to add a row or column and to switch full width.
+ */
+class TableWidget extends WidgetType {
+  readonly table: TableBlock
+  constructor(table: TableBlock) {
+    super()
+    this.table = table
+  }
+  eq(other: TableWidget): boolean {
+    return other.table.source === this.table.source
+  }
+  get estimatedHeight(): number {
+    return (this.table.rows.length + 1) * 32 + 54
+  }
+  toDOM(view: EditorView): HTMLElement {
+    const t = this.table
+    const wrap = document.createElement('div')
+    wrap.className = 'peernotes-table-wrap'
+    const table = document.createElement('table')
+    table.className = 'peernotes-table'
+    const cols = t.align.length
+    const fill = (tr: HTMLTableRowElement, cells: typeof t.header, tag: 'th' | 'td') => {
+      for (let c = 0; c < cols; c++) {
+        const cell = document.createElement(tag)
+        // Each cell is edited in place; the source is never shown.
+        cell.setAttribute('contenteditable', 'plaintext-only')
+        // renderCellHtml escapes the text before adding any markup.
+        cell.innerHTML = renderCellHtml(cells[c]?.text ?? '')
+        const align = t.align[c]
+        if (align) cell.style.textAlign = align
+        tr.appendChild(cell)
+      }
+    }
+    const thead = table.createTHead().insertRow()
+    fill(thead, t.header, 'th')
+    const tbody = table.createTBody()
+    for (const row of t.rows) fill(tbody.insertRow(), row, 'td')
+    applyTableSizing(table, t.meta, cols)
+    wrap.appendChild(table)
+    const overlay = document.createElement('div')
+    overlay.className = 'peernotes-table-overlay'
+    wrap.appendChild(overlay)
+    const actions = document.createElement('div')
+    actions.className = 'peernotes-table-actions'
+    for (const [op, label] of [
+      ['addRowEnd', '+ Row'],
+      ['addColumnEnd', '+ Column'],
+      ['toggleFull', t.meta.full ? 'Fit to text' : 'Full width']
+    ] as const) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'peernotes-table-action'
+      btn.dataset.op = op
+      btn.textContent = label
+      actions.appendChild(btn)
+    }
+    wrap.appendChild(actions)
+    bindTableCells(wrap, view)
+    bindTableChrome(wrap, view)
+    watchTableLayout(wrap)
+    return wrap
+  }
+  updateDOM(dom: HTMLElement): boolean {
+    // Same shape: refresh the cells in place so the cell being typed in keeps
+    // its focus and caret. A new row or column rebuilds the table.
+    const t = this.table
+    const table = dom.querySelector('table')
+    const cols = t.align.length
+    if (!table || table.rows.length !== t.rows.length + 1) return false
+    for (let r = 0; r < table.rows.length; r++) {
+      const tr = table.rows[r]
+      if (tr.cells.length !== cols) return false
+    }
+    for (let r = 0; r < table.rows.length; r++) {
+      const cells = r === 0 ? t.header : t.rows[r - 1]
+      for (let c = 0; c < cols; c++) {
+        const el = table.rows[r].cells[c]
+        const text = cells[c]?.text ?? ''
+        if (el.ownerDocument.activeElement === el) {
+          // Only an undo or a remote edit gets here with different text.
+          if ((el.textContent ?? '').trim() !== unescapeCell(text).trim()) {
+            el.textContent = unescapeCell(text)
+            placeCaret(el, false)
+          }
+        } else {
+          el.innerHTML = renderCellHtml(text)
+        }
+        el.style.textAlign = t.align[c] ?? ''
+      }
+    }
+    applyTableSizing(table, t.meta, cols)
+    const full = dom.querySelector<HTMLElement>('.peernotes-table-action[data-op="toggleFull"]')
+    if (full) full.textContent = t.meta.full ? 'Fit to text' : 'Full width'
+    layoutTableOverlay(dom)
+    return true
+  }
+  destroy(dom: HTMLElement): void {
+    tableObservers.get(dom)?.disconnect()
+    tableObservers.delete(dom)
+  }
+  ignoreEvent(): boolean {
+    return true
+  }
+}
+
+/** Column widths (a `<colgroup>`) and full width, from the table's settings. */
+function applyTableSizing(table: HTMLTableElement, meta: TableMeta, cols: number): void {
+  let group = table.querySelector('colgroup')
+  if (!group) {
+    group = document.createElement('colgroup')
+    table.insertBefore(group, table.firstChild)
+  }
+  while (group.children.length > cols) group.lastElementChild!.remove()
+  while (group.children.length < cols) group.appendChild(document.createElement('col'))
+  const widths = Array.from({ length: cols }, (_, c) => meta.widths[c] ?? null)
+  widths.forEach((w, c) => {
+    ;(group!.children[c] as HTMLElement).style.width = w === null ? '' : `${w}px`
+  })
+  const allSized = cols > 0 && widths.every((w) => w !== null)
+  table.style.tableLayout = allSized ? 'fixed' : ''
+  table.style.width = meta.full ? '100%' : allSized ? `${widths.reduce<number>((s, w) => s + (w ?? 0), 0)}px` : ''
+  table.classList.toggle('peernotes-table-full', meta.full)
+}
+
+const tableObservers = new WeakMap<HTMLElement, ResizeObserver>()
+
+/** Keep the grips and handles on the column and row borders as the table changes size. */
+function watchTableLayout(wrap: HTMLElement): void {
+  const table = wrap.querySelector('table')
+  if (!table) return
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => layoutTableOverlay(wrap))
+    ro.observe(table)
+    tableObservers.set(wrap, ro)
+  }
+  requestAnimationFrame(() => layoutTableOverlay(wrap))
+}
+
+/**
+ * Place the grips and handles on the column and row borders. Existing
+ * elements are moved, not replaced, so one being dragged keeps its pointer.
+ */
+function layoutTableOverlay(wrap: HTMLElement): void {
+  const table = wrap.querySelector('table')
+  const overlay = wrap.querySelector<HTMLElement>('.peernotes-table-overlay')
+  if (!table || !overlay || !table.isConnected) return
+  const header = table.rows[0]
+  if (!header) return
+  const tx = table.offsetLeft
+  const ty = table.offsetTop
+  let n = 0
+  const box = (
+    className: string,
+    key: 'col' | 'row',
+    index: number,
+    title: string,
+    left: number,
+    top: number,
+    width: number,
+    height: number
+  ) => {
+    let el = overlay.children[n] as HTMLElement | undefined
+    if (!el || el.className !== className) {
+      const fresh = document.createElement('div')
+      fresh.className = className
+      if (el) overlay.replaceChild(fresh, el)
+      else overlay.appendChild(fresh)
+      el = fresh
+    }
+    n++
+    el.dataset[key] = String(index)
+    el.title = title
+    el.style.left = `${left}px`
+    el.style.top = `${top}px`
+    el.style.width = `${width}px`
+    el.style.height = `${height}px`
+  }
+  for (let c = 0; c < header.cells.length; c++) {
+    const th = header.cells[c]
+    // The last grip stays inside the table so it never adds a scrollbar.
+    const last = c === header.cells.length - 1
+    box(
+      'peernotes-col-resize',
+      'col',
+      c,
+      'Drag to resize the column. Double-click to reset widths.',
+      tx + th.offsetLeft + th.offsetWidth - (last ? 8 : 4),
+      ty,
+      8,
+      table.offsetHeight
+    )
+    box(
+      'peernotes-col-handle',
+      'col',
+      c,
+      'Drag to move the column. Click for options.',
+      tx + th.offsetLeft + th.offsetWidth / 2 - 12,
+      ty - 11,
+      24,
+      9
+    )
+  }
+  for (let r = 1; r < table.rows.length; r++) {
+    const tr = table.rows[r]
+    box(
+      'peernotes-row-handle',
+      'row',
+      r,
+      'Drag to move the row. Click for options.',
+      tx - 12,
+      ty + tr.offsetTop + tr.offsetHeight / 2 - 12,
+      9,
+      24
+    )
+  }
+  while (overlay.children.length > n) overlay.lastElementChild!.remove()
+}
+
+/** Run a whole-table plan from the table chrome; optionally focus a cell after. */
+function dispatchTablePlan(
+  view: EditorView,
+  from: number,
+  plan: FormatPlan | null,
+  focus?: { row: number; col: number; select?: boolean }
+): void {
+  if (!plan) return
+  view.dispatch({ changes: plan.changes, userEvent: 'input.table' })
+  if (focus) focusTableCell(view, from, focus.row, focus.col, focus.select ?? false)
+}
+
+/** Resize grips, row/column drag handles, the cell menu and the action buttons. */
+function bindTableChrome(wrap: HTMLElement, view: EditorView): void {
+  wrap.addEventListener('mousedown', (e) => {
+    const target = e.target as HTMLElement | null
+    if (target?.closest('a') && (e.ctrlKey || e.metaKey)) return
+    if (view.state.readOnly) {
+      e.preventDefault()
+      return
+    }
+    const action = target?.closest<HTMLElement>('.peernotes-table-action')
+    // A click on a cell focuses it for editing (the browser does that).
+    if (!action) return
+    e.preventDefault()
+    const t = currentTable(wrap, view)
+    if (!t) return
+    const op = action.dataset.op as TableOp
+    const doc = view.state.doc.toString()
+    if (op === 'addRowEnd') {
+      dispatchTablePlan(view, t.blockFrom, planTableOp(doc, t.blockFrom, op, { row: 0, col: 0 }), {
+        row: t.rows.length + 1,
+        col: 0
+      })
+    } else if (op === 'addColumnEnd') {
+      dispatchTablePlan(view, t.blockFrom, planTableOp(doc, t.blockFrom, op, { row: 0, col: 0 }), {
+        row: 0,
+        col: t.align.length,
+        select: true
+      })
+    } else dispatchTablePlan(view, t.blockFrom, planTableOp(doc, t.blockFrom, op, { row: 0, col: 0 }))
+  })
+
+  wrap.addEventListener('dblclick', (e) => {
+    if (!(e.target as HTMLElement | null)?.closest('.peernotes-col-resize') || view.state.readOnly) return
+    e.preventDefault()
+    const t = currentTable(wrap, view)
+    if (t)
+      dispatchTablePlan(
+        view,
+        t.blockFrom,
+        planTableOp(view.state.doc.toString(), t.blockFrom, 'resetWidths', { row: 0, col: 0 })
+      )
+  })
+
+  wrap.addEventListener('contextmenu', (e) => {
+    const cell = (e.target as HTMLElement | null)?.closest<HTMLElement>('th,td')
+    if (!cell || view.state.readOnly) return
+    e.preventDefault()
+    const { row, col } = cellPosition(cell)
+    openTableMenu(view, wrap, row, col, e.clientX, e.clientY)
+  })
+
+  wrap.addEventListener('pointerdown', (e) => {
+    const target = e.target as HTMLElement | null
+    if (!target || view.state.readOnly || e.button !== 0) return
+    if (target.classList.contains('peernotes-col-resize')) startColumnResize(e, wrap, view, Number(target.dataset.col))
+    else if (target.classList.contains('peernotes-col-handle'))
+      startHandleDrag(e, wrap, view, 'col', Number(target.dataset.col))
+    else if (target.classList.contains('peernotes-row-handle'))
+      startHandleDrag(e, wrap, view, 'row', Number(target.dataset.row))
+  })
+}
+
+function startColumnResize(e: PointerEvent, wrap: HTMLElement, view: EditorView, col: number): void {
+  const table = wrap.querySelector('table')
+  const t = currentTable(wrap, view)
+  if (!table || !t) return
+  e.preventDefault()
+  const grip = e.target as HTMLElement
+  grip.setPointerCapture(e.pointerId)
+  const header = table.rows[0]
+  const start = Array.from(header.cells, (th) => th.getBoundingClientRect().width)
+  const startX = e.clientX
+  let widths = start.slice()
+  wrap.classList.add('peernotes-table-resizing')
+  const move = (ev: PointerEvent) => {
+    widths = start.slice()
+    widths[col] = Math.max(MIN_COLUMN_WIDTH, start[col] + ev.clientX - startX)
+    applyTableSizing(table, { widths, full: t.meta.full }, start.length)
+    layoutTableOverlay(wrap)
+  }
+  const up = () => {
+    grip.removeEventListener('pointermove', move)
+    grip.removeEventListener('pointerup', up)
+    grip.removeEventListener('pointercancel', up)
+    wrap.classList.remove('peernotes-table-resizing')
+    const now = currentTable(wrap, view)
+    if (!now) return
+    const plan = planSetWidths(view.state.doc.toString(), now.blockFrom, widths)
+    if (plan) dispatchTablePlan(view, now.blockFrom, plan)
+    else applyTableSizing(table, now.meta, now.align.length)
+  }
+  grip.addEventListener('pointermove', move)
+  grip.addEventListener('pointerup', up)
+  grip.addEventListener('pointercancel', up)
+}
+
+/**
+ * Drag a row or column handle to move it; a tap without moving opens the
+ * table menu for that row or column instead.
+ */
+function startHandleDrag(
+  e: PointerEvent,
+  wrap: HTMLElement,
+  view: EditorView,
+  kind: 'row' | 'col',
+  index: number
+): void {
+  const table = wrap.querySelector('table')
+  const overlay = wrap.querySelector<HTMLElement>('.peernotes-table-overlay')
+  if (!table || !overlay) return
+  e.preventDefault()
+  const handle = e.target as HTMLElement
+  handle.setPointerCapture(e.pointerId)
+  const startX = e.clientX
+  const startY = e.clientY
+  let dragging = false
+  let target = index
+  const marker = document.createElement('div')
+  marker.className = 'peernotes-table-drop'
+  // Where the item would land: the row/column under the pointer.
+  const pick = (ev: PointerEvent): number => {
+    if (kind === 'col') {
+      const cells = Array.from(table.rows[0].cells)
+      const i = cells.findIndex((c) => ev.clientX < c.getBoundingClientRect().right)
+      return i === -1 ? cells.length - 1 : i
+    }
+    const rows = Array.from(table.rows).slice(1)
+    const i = rows.findIndex((r) => ev.clientY < r.getBoundingClientRect().bottom)
+    return i === -1 ? rows.length : i + 1
+  }
+  const showMarker = () => {
+    const tx = table.offsetLeft
+    const ty = table.offsetTop
+    if (kind === 'col') {
+      const th = table.rows[0].cells[target]
+      Object.assign(marker.style, {
+        left: `${tx + th.offsetLeft}px`,
+        top: `${ty}px`,
+        width: `${th.offsetWidth}px`,
+        height: `${table.offsetHeight}px`
+      })
+    } else {
+      const tr = table.rows[target]
+      Object.assign(marker.style, {
+        left: `${tx}px`,
+        top: `${ty + tr.offsetTop}px`,
+        width: `${table.offsetWidth}px`,
+        height: `${tr.offsetHeight}px`
+      })
+    }
+    if (!marker.isConnected) wrap.appendChild(marker)
+  }
+  const move = (ev: PointerEvent) => {
+    if (!dragging && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return
+    dragging = true
+    wrap.classList.add('peernotes-table-dragging')
+    target = pick(ev)
+    showMarker()
+  }
+  const up = (ev: PointerEvent) => {
+    handle.removeEventListener('pointermove', move)
+    handle.removeEventListener('pointerup', up)
+    handle.removeEventListener('pointercancel', cancel)
+    wrap.classList.remove('peernotes-table-dragging')
+    marker.remove()
+    const t = currentTable(wrap, view)
+    if (!t) return
+    if (!dragging) {
+      const rect = handle.getBoundingClientRect()
+      openTableMenu(view, wrap, kind === 'row' ? index : 0, kind === 'col' ? index : 0, rect.right, rect.bottom, kind)
+      return
+    }
+    target = pick(ev)
+    const doc = view.state.doc.toString()
+    if (kind === 'col') dispatchTablePlan(view, t.blockFrom, planMoveColumn(doc, t.blockFrom, index, target))
+    else dispatchTablePlan(view, t.blockFrom, planMoveRow(doc, t.blockFrom, index, target))
+  }
+  const cancel = () => {
+    handle.removeEventListener('pointermove', move)
+    handle.removeEventListener('pointerup', up)
+    handle.removeEventListener('pointercancel', cancel)
+    wrap.classList.remove('peernotes-table-dragging')
+    marker.remove()
+  }
+  handle.addEventListener('pointermove', move)
+  handle.addEventListener('pointerup', up)
+  handle.addEventListener('pointercancel', cancel)
+}
+
+let openMenu: { el: HTMLElement; close: () => void } | null = null
+
+/**
+ * The table menu for cell (`row`, `col`), at client point (`x`, `y`).
+ * `focus` limits it to the row or column items when opened from a handle.
+ */
+function openTableMenu(
+  view: EditorView,
+  wrap: HTMLElement,
+  row: number,
+  col: number,
+  x: number,
+  y: number,
+  focus?: 'row' | 'col'
+): void {
+  openMenu?.close()
+  const t = currentTable(wrap, view)
+  if (!t) return
+  const cols = t.align.length
+  const body = row > 0
+  const menu = document.createElement('div')
+  menu.className = 'peernotes-table-menu'
+  menu.setAttribute('role', 'menu')
+  type Item = { label: string; op: TableOp; focus?: { row: number; col: number }; danger?: boolean; checked?: boolean }
+  const groups: Item[][] = []
+  if (focus !== 'col') {
+    const rowItems: Item[] = [
+      { label: 'Insert row above', op: 'insertRowAbove', focus: { row: body ? row : 1, col } },
+      { label: 'Insert row below', op: 'addRow', focus: { row: row + 1, col } }
+    ]
+    if (body && row > 1) rowItems.push({ label: 'Move row up', op: 'moveRowUp' })
+    if (body && row < t.rows.length) rowItems.push({ label: 'Move row down', op: 'moveRowDown' })
+    groups.push(rowItems)
+  }
+  if (focus !== 'row') {
+    const colItems: Item[] = [
+      { label: 'Insert column left', op: 'insertColumnLeft', focus: { row: 0, col } },
+      { label: 'Insert column right', op: 'addColumn', focus: { row: 0, col: col + 1 } }
+    ]
+    if (col > 0) colItems.push({ label: 'Move column left', op: 'moveColumnLeft' })
+    if (col < cols - 1) colItems.push({ label: 'Move column right', op: 'moveColumnRight' })
+    groups.push(colItems)
+    const align = t.align[col]
+    groups.push([
+      { label: 'Align left', op: align === 'left' ? 'alignNone' : 'alignLeft', checked: align === 'left' },
+      { label: 'Align center', op: align === 'center' ? 'alignNone' : 'alignCenter', checked: align === 'center' },
+      { label: 'Align right', op: align === 'right' ? 'alignNone' : 'alignRight', checked: align === 'right' }
+    ])
+  }
+  const tableItems: Item[] = [{ label: 'Full width', op: 'toggleFull', checked: t.meta.full }]
+  if (t.meta.widths.some((w) => w !== null)) tableItems.push({ label: 'Reset column widths', op: 'resetWidths' })
+  groups.push(tableItems)
+  const deletes: Item[] = []
+  if (body && focus !== 'col') deletes.push({ label: 'Delete row', op: 'deleteRow', danger: true })
+  if (cols > 1 && focus !== 'row') deletes.push({ label: 'Delete column', op: 'deleteColumn', danger: true })
+  if (deletes.length) groups.push(deletes)
+
+  groups.forEach((items, g) => {
+    if (g > 0) menu.appendChild(document.createElement('hr'))
+    for (const item of items) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.setAttribute('role', item.checked === undefined ? 'menuitem' : 'menuitemcheckbox')
+      if (item.checked !== undefined) btn.setAttribute('aria-checked', String(item.checked))
+      btn.className = item.danger ? 'peernotes-table-menu-item danger' : 'peernotes-table-menu-item'
+      btn.textContent = (item.checked ? '✓ ' : '') + item.label
+      btn.addEventListener('mousedown', (ev) => ev.preventDefault())
+      btn.addEventListener('click', () => {
+        close()
+        const now = currentTable(wrap, view)
+        if (!now) return
+        const plan = planTableOp(view.state.doc.toString(), now.blockFrom, item.op, { row, col })
+        dispatchTablePlan(view, now.blockFrom, plan, item.focus)
+      })
+      menu.appendChild(btn)
+    }
+  })
+
+  view.dom.appendChild(menu)
+  // Keep the menu on screen.
+  const rect = menu.getBoundingClientRect()
+  const left = Math.max(4, Math.min(x, window.innerWidth - rect.width - 4))
+  const top = y + rect.height > window.innerHeight - 4 ? Math.max(4, y - rect.height) : y
+  menu.style.left = `${left}px`
+  menu.style.top = `${top}px`
+  ;(menu.querySelector('button') as HTMLButtonElement | null)?.focus({ preventScroll: true })
+
+  const onDown = (ev: Event) => {
+    if (!menu.contains(ev.target as Node)) close()
+  }
+  const onKey = (ev: KeyboardEvent) => {
+    if (ev.key === 'Escape') {
+      ev.preventDefault()
+      close()
+      return
+    }
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      ev.preventDefault()
+      const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('button'))
+      const i = items.indexOf(document.activeElement as HTMLButtonElement)
+      const next = ev.key === 'ArrowDown' ? (i + 1) % items.length : (i - 1 + items.length) % items.length
+      items[next]?.focus()
+    }
+  }
+  const close = () => {
+    menu.remove()
+    document.removeEventListener('pointerdown', onDown, true)
+    document.removeEventListener('keydown', onKey, true)
+    window.removeEventListener('blur', close)
+    view.scrollDOM.removeEventListener('scroll', close)
+    if (openMenu?.el === menu) openMenu = null
+  }
+  document.addEventListener('pointerdown', onDown, true)
+  document.addEventListener('keydown', onKey, true)
+  window.addEventListener('blur', close)
+  view.scrollDOM.addEventListener('scroll', close)
+  openMenu = { el: menu, close }
+}
+
+/** Source text of a cell as the user edits it (escaped pipes shown plain). */
+function unescapeCell(text: string): string {
+  return text.replace(/\\\|/g, '|')
+}
+
+function placeCaret(el: HTMLElement, selectAll: boolean): void {
+  const sel = el.ownerDocument.getSelection()
+  if (!sel) return
+  const range = el.ownerDocument.createRange()
+  range.selectNodeContents(el)
+  if (!selectAll) range.collapse(false)
+  sel.removeAllRanges()
+  sel.addRange(range)
+}
+
+/**
+ * The table a widget currently shows, rescanned from the document. Null while the view
+ * is redrawing the widget: a focused cell that is being removed fires focusout during
+ * the view's update, when posAtDOM can no longer place the old widget and throws.
+ */
+export function currentTable(wrap: HTMLElement, view: Pick<EditorView, 'state' | 'posAtDOM'>): TableBlock | null {
+  if (!wrap.isConnected) return null
+  let pos: number
+  try {
+    pos = view.posAtDOM(wrap)
+  } catch {
+    return null
+  }
+  return tableAt(view.state.doc.toString(), pos)
+}
+
+function cellPosition(el: HTMLElement): { row: number; col: number } {
+  return { row: (el.parentElement as HTMLTableRowElement).rowIndex, col: (el as HTMLTableCellElement).cellIndex }
+}
+
+function cellText(t: TableBlock | null, row: number, col: number): string {
+  if (!t) return ''
+  return (row === 0 ? t.header : t.rows[row - 1])?.[col]?.text ?? ''
+}
+
+/** Focus cell (`row`, `col`) of the table widget that starts at `from`. */
+function focusTableCell(view: EditorView, from: number, row: number, col: number, selectAll: boolean): void {
+  for (const w of Array.from(view.contentDOM.querySelectorAll<HTMLElement>('.peernotes-table-wrap'))) {
+    if (view.posAtDOM(w) !== from) continue
+    const el = w.querySelector('table')?.rows[row]?.cells[col]
+    if (!el) return
+    el.focus()
+    placeCaret(el, selectAll)
+    return
+  }
+}
+
+/** Leave the table: caret just before (`up`) or after it, in the editor. */
+function leaveTable(view: EditorView, t: TableBlock, up: boolean): void {
+  const doc = view.state.doc
+  ;(view.contentDOM.ownerDocument.activeElement as HTMLElement | null)?.blur()
+  view.focus()
+  // A table at the very start or end of the note gets a line to land on.
+  if (up && t.blockFrom === 0)
+    view.dispatch({ changes: { from: 0, insert: '\n' }, selection: { anchor: 0 }, scrollIntoView: true })
+  else if (!up && t.to >= doc.length)
+    view.dispatch({
+      changes: { from: doc.length, insert: '\n' },
+      selection: { anchor: doc.length + 1 },
+      scrollIntoView: true
+    })
+  else view.dispatch({ selection: { anchor: up ? t.blockFrom - 1 : t.to + 1 }, scrollIntoView: true })
+}
+
+/** Run a structural table op from a cell, then focus `next` in the rebuilt table. */
+function runCellOp(
+  wrap: HTMLElement,
+  view: EditorView,
+  op: TableOp,
+  at: { row: number; col: number },
+  next: { row: number; col: number; select: boolean }
+): void {
+  const t = currentTable(wrap, view)
+  if (!t) return
+  const plan = planTableOp(view.state.doc.toString(), t.blockFrom, op, at)
+  if (!plan) return
+  view.dispatch({ changes: plan.changes, userEvent: 'input.table' })
+  focusTableCell(view, t.blockFrom, next.row, next.col, next.select)
+}
+
+/** In-place cell editing: typing writes the cell's source; keys move between cells. */
+function bindTableCells(wrap: HTMLElement, view: EditorView): void {
+  const cellOf = (e: Event) => (e.target as HTMLElement | null)?.closest<HTMLElement>('th,td') ?? null
+  // Typing in a cell belongs to the cell: keep these events from reaching the
+  // editor's own handlers (its keymap, paste and input handling), which would
+  // act on the note instead. Our handlers below run first, on the wrapper.
+  for (const type of [
+    'keydown',
+    'keypress',
+    'keyup',
+    'beforeinput',
+    'input',
+    'paste',
+    'cut',
+    'copy',
+    'drop',
+    'compositionstart',
+    'compositionupdate',
+    'compositionend'
+  ]) {
+    wrap.addEventListener(type, (e) => {
+      if (cellOf(e)) e.stopPropagation()
+    })
+  }
+  wrap.addEventListener('focusin', (e) => {
+    const el = cellOf(e)
+    if (!el) return
+    if (view.state.readOnly) {
+      el.blur()
+      return
+    }
+    // Show the cell's markdown while it is being edited.
+    const { row, col } = cellPosition(el)
+    const raw = unescapeCell(cellText(currentTable(wrap, view), row, col))
+    if (el.textContent !== raw) {
+      el.textContent = raw
+      placeCaret(el, false)
+    }
+  })
+  wrap.addEventListener('focusout', (e) => {
+    const el = cellOf(e)
+    if (!el || !el.isConnected) return
+    const t = currentTable(wrap, view)
+    if (!t) return // the widget is being redrawn; its new cells render themselves
+    const { row, col } = cellPosition(el)
+    el.innerHTML = renderCellHtml(cellText(t, row, col))
+  })
+  wrap.addEventListener('input', (e) => {
+    const el = cellOf(e)
+    if (!el || view.state.readOnly) return
+    const t = currentTable(wrap, view)
+    if (!t) return
+    const { row, col } = cellPosition(el)
+    const plan = planSetCell(view.state.doc.toString(), t.blockFrom, row, col, el.textContent ?? '')
+    if (plan) view.dispatch({ changes: plan.changes, userEvent: 'input.type' })
+  })
+  wrap.addEventListener('keydown', (e) => {
+    const el = cellOf(e)
+    if (!el || e.isComposing) return
+    const t = currentTable(wrap, view)
+    if (!t) return
+    const { row, col } = cellPosition(el)
+    const cols = t.align.length
+    const last = t.rows.length
+    const mod = e.ctrlKey || e.metaKey
+    const key = e.key
+    const handled = () => {
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    if (mod && !e.altKey && !e.shiftKey && (key === 'a' || key === 'A')) {
+      // The browser's select-all would escape to the whole note; select the cell.
+      handled()
+      placeCaret(el, true)
+      return
+    }
+    if (mod && !e.altKey && (key === 'z' || key === 'Z' || key === 'y')) {
+      // Undo/redo go through the shared Yjs history, not the cell's own.
+      handled()
+      const redo = key === 'y' || e.shiftKey
+      yUndoManagerKeymap[redo ? 1 : 0].run?.(view)
+      return
+    }
+    if (mod || e.altKey) return
+    if (key === 'Tab') {
+      handled()
+      if (e.shiftKey) {
+        if (col > 0) focusTableCell(view, t.blockFrom, row, col - 1, false)
+        else if (row > 0) focusTableCell(view, t.blockFrom, row - 1, cols - 1, false)
+        else leaveTable(view, t, true)
+      } else if (col < cols - 1) focusTableCell(view, t.blockFrom, row, col + 1, false)
+      else if (row < last) focusTableCell(view, t.blockFrom, row + 1, 0, false)
+      else runCellOp(wrap, view, 'addRowEnd', { row, col }, { row: row + 1, col: 0, select: false })
+    } else if (key === 'Enter') {
+      handled()
+      if (e.shiftKey) return
+      const empty = row === last && row > 0 && (t.rows[row - 1] ?? []).every((c) => c.text === '')
+      if (empty) {
+        const plan = planTableOp(view.state.doc.toString(), t.blockFrom, 'enter', { row, col })
+        if (plan) {
+          ;(el.ownerDocument.activeElement as HTMLElement | null)?.blur()
+          view.focus()
+          view.dispatch({
+            changes: plan.changes,
+            selection: plan.selection,
+            scrollIntoView: true,
+            userEvent: 'input.table'
+          })
+        }
+      } else runCellOp(wrap, view, 'addRow', { row, col }, { row: row + 1, col, select: false })
+    } else if (key === 'Escape') {
+      handled()
+      leaveTable(view, t, false)
+    } else if (key === 'ArrowDown' && !e.shiftKey) {
+      handled()
+      if (row < last) focusTableCell(view, t.blockFrom, row + 1, col, false)
+      else leaveTable(view, t, false)
+    } else if (key === 'ArrowUp' && !e.shiftKey) {
+      handled()
+      if (row > 0) focusTableCell(view, t.blockFrom, row - 1, col, false)
+      else leaveTable(view, t, true)
+    }
+  })
+}
+
+/**
+ * A ```` ```mermaid ```` fence drawn as its diagram. A mousedown puts the caret on the first
+ * source line, which reveals the fence for editing.
+ */
+export class MermaidWidget extends WidgetType {
+  readonly block: MermaidBlock
+  constructor(block: MermaidBlock) {
+    super()
+    this.block = block
+  }
+  eq(other: MermaidWidget): boolean {
+    return other.block.source === this.block.source
+  }
+  get estimatedHeight(): number {
+    return diagramHeight(this.block.source, 'default') ?? diagramHeight(this.block.source, 'dark') ?? 200
+  }
+  toDOM(view: EditorView): HTMLElement {
+    const source = this.block.source
+    const wrap = document.createElement('div')
+    const theme = pickTheme(view.dom)
+    const hit = cachedDiagram(source, theme)
+    if (hit) {
+      fillDiagram(wrap, source, hit)
+    } else {
+      fillPending(wrap, source)
+      void renderDiagram(source, theme).then((result) => {
+        fillDiagram(wrap, source, result)
+        rememberHeight(wrap, source, theme)
+        // Only a widget still on screen needs its new height measured.
+        if (wrap.isConnected) view.requestMeasure()
+      })
+    }
+    const rel = this.block.sourceFrom - this.block.from
+    wrap.addEventListener('mousedown', (e) => {
+      e.preventDefault()
+      const start = view.posAtDOM(wrap)
+      view.dispatch({ selection: { anchor: Math.min(start + rel, view.state.doc.length) } })
+      view.focus()
+    })
+    return wrap
+  }
+  ignoreEvent(): boolean {
+    return true
+  }
+}
+
+/** Collapsed front matter: a "Properties" chip with the key count. */
+class FrontMatterWidget extends WidgetType {
+  readonly keys: number
+  readonly caret: number
+  readonly source: string
+  constructor(fm: FrontMatterBlock, source: string) {
+    super()
+    this.keys = fm.keys
+    this.caret = fm.caret
+    this.source = source
+  }
+  eq(other: FrontMatterWidget): boolean {
+    return other.source === this.source
+  }
+  toDOM(view: EditorView): HTMLElement {
+    const el = document.createElement('div')
+    el.className = 'peernotes-properties'
+    el.setAttribute('role', 'button')
+    el.tabIndex = -1
+    const label = document.createElement('span')
+    label.textContent = 'Properties'
+    const count = document.createElement('span')
+    count.className = 'peernotes-properties-count'
+    count.textContent = String(this.keys)
+    el.append(label, count)
+    el.title = 'Click to edit the properties'
+    el.addEventListener('mousedown', (e) => {
+      e.preventDefault()
+      // A caret inside the block expands it to raw text.
+      view.dispatch({ selection: { anchor: Math.min(this.caret, view.state.doc.length) } })
+      view.focus()
+    })
+    return el
+  }
+  ignoreEvent(): boolean {
+    return true
+  }
+}
+
+const hideDeco = Decoration.replace({})
+const bulletDeco = Decoration.replace({ widget: new BulletWidget() })
+const ruleDeco = Decoration.replace({ widget: new RuleWidget() })
+const strikeDeco = Decoration.mark({ class: 'peernotes-strike' })
+const linkDeco = Decoration.mark({ class: 'peernotes-link' })
+
+// ---------------------------------------------------------------------------
+// Layer 2: marker hiding + widgets
+// ---------------------------------------------------------------------------
+
+const HEADING_RE = /^ATXHeading[1-6]$/
+
+/** Front-matter end offset (0 when the note has none). */
+function frontMatterOffset(doc: Text): number {
+  const first = doc.line(1)
+  if (!FRONT_MATTER_RE.test(first.text) || doc.lines < 3) return 0
+  const end = frontMatterEnd(doc.toString(), first.to + 1)
+  return end === -1 ? 0 : end
+}
+
+interface PreviewBuild {
+  decorations: DecorationSet
+  /** The hide / replace subset: ranges the caret must skip over. */
+  atomic: DecorationSet
+}
+
+function buildPreview(view: EditorView): PreviewBuild {
+  const state = view.state
+  const webImages = state.field(webImagesField)
+  const covered = state.field(blockField).covered
+  const doc = state.doc
+  // Like Obsidian, an unfocused editor reveals nothing: a freshly opened note
+  // has its caret at 0, which would otherwise show the first heading's `#`.
+  const selection: readonly Span[] = view.hasFocus ? state.selection.ranges : []
+  const fmEnd = frontMatterOffset(doc)
+  const out: Range<Decoration>[] = []
+  const atomic: Range<Decoration>[] = []
+  const seen = new Set<string>()
+
+  const add = (key: string, range: Range<Decoration>) => {
+    if (seen.has(key)) return
+    // Inside a block widget (table / front matter) nothing else is drawn.
+    if (covered.some((c) => range.from >= c.from && range.from <= c.to)) return
+    seen.add(key)
+    out.push(range)
+    if (key.charCodeAt(0) === 104 /* h */ || key.charCodeAt(0) === 114 /* r */) atomic.push(range)
+  }
+  const touches = (from: number, to: number) => selectionTouches(selection, from, to)
+  const touchesLine = (pos: number) => {
+    const line = doc.lineAt(pos)
+    return touches(line.from, line.to)
+  }
+  const hide = (from: number, to: number) => {
+    if (to > from && from >= fmEnd) add(`h${from}:${to}`, hideDeco.range(from, to))
+  }
+  const replaceWith = (from: number, to: number, deco: Decoration, tag: string) => {
+    if (to > from && from >= fmEnd) add(`r${from}:${to}:${tag}`, deco.range(from, to))
+  }
+  const lineClass = (pos: number, cls: string) =>
+    add(`l${pos}:${cls}`, decorationFor({ type: 'line', class: cls }).range(pos))
+
+  const tree = syntaxTree(state)
+  for (const visible of view.visibleRanges) {
+    tree.iterate({
+      from: visible.from,
+      to: visible.to,
+      enter: (ref) => {
+        if (ref.to <= fmEnd) return false
+        const name = ref.name
+        const node = ref.node
+
+        if (name === 'FrontMatter') return false
+
+        if (name === 'SetextHeading1' || name === 'SetextHeading2') {
+          // Text line(s) are styled like ATX headings; the `===` / `---`
+          // underline collapses while the selection is elsewhere.
+          const mark = node.getChild('HeaderMark')
+          const level = name === 'SetextHeading1' ? 'peernotes-h1' : 'peernotes-h2'
+          const underline = mark ? doc.lineAt(mark.from) : null
+          const lastText = underline ? underline.number - 1 : doc.lineAt(ref.to).number
+          const firstText = doc.lineAt(ref.from).number
+          for (
+            let n = Math.max(firstText, doc.lineAt(visible.from).number);
+            n <= Math.min(lastText, doc.lineAt(visible.to).number);
+            n++
+          ) {
+            lineClass(doc.line(n).from, level)
+          }
+          if (mark && underline && !touches(ref.from, ref.to)) {
+            lineClass(underline.from, 'peernotes-setext-underline')
+            hide(mark.from, underline.to)
+          }
+          return // inline children (emphasis, links, ...) still get walked
+        }
+
+        if (HEADING_RE.test(name)) {
+          if (!touchesLine(ref.from)) {
+            let first = true
+            for (let child = node.firstChild; child; child = child.nextSibling) {
+              if (child.name !== 'HeaderMark') continue
+              let end = child.to
+              if (first) {
+                // The space(s) after the leading `#`s go with them.
+                while (end < doc.length && /[ \t]/.test(doc.sliceString(end, end + 1))) end++
+              }
+              first = false
+              hide(child.from, end)
+            }
+          }
+          return // keep walking: headings can hold emphasis, links, ...
+        }
+
+        switch (name) {
+          case 'Emphasis':
+          case 'StrongEmphasis':
+          case 'InlineCode':
+          case 'Strikethrough': {
+            if (name === 'Strikethrough') add(`s${ref.from}:${ref.to}`, strikeDeco.range(ref.from, ref.to))
+            if (!touches(ref.from, ref.to)) {
+              for (let c = node.firstChild; c; c = c.nextSibling) {
+                if (c.name === 'EmphasisMark' || c.name === 'StrikethroughMark' || c.name === 'CodeMark') {
+                  hide(c.from, c.to)
+                }
+              }
+            }
+            return
+          }
+
+          case 'Link': {
+            const marks = node.getChildren('LinkMark')
+            if (!node.getChild('URL') || marks.length < 2) return // `[[wiki]]` etc.: not a real link
+            if (marks[1].from > marks[0].to) add(`k${ref.from}`, linkDeco.range(marks[0].to, marks[1].from))
+            if (!touches(ref.from, ref.to)) {
+              hide(marks[0].from, marks[0].to)
+              hide(marks[1].from, ref.to)
+            }
+            return
+          }
+
+          case 'Image': {
+            const urlNode = node.getChild('URL')
+            if (!urlNode) return false
+            const url = doc.sliceString(urlNode.from, urlNode.to).replace(/^<|>$/g, '')
+            if (!isPreviewableImageUrl(url)) return false
+            const marks = node.getChildren('LinkMark')
+            const alt = marks.length >= 2 ? doc.sliceString(marks[0].to, marks[1].from) : ''
+            const blocked = isRemoteImageUrl(url) && !webImages
+            let widget: WidgetType
+            if (!touches(ref.from, ref.to)) {
+              if (isAttachmentUrl(url)) {
+                const hash = url.slice('attachment:'.length)
+                widget = new AttachmentImageWidget(
+                  hash,
+                  alt,
+                  state.field(attachmentCacheField).get(hash)?.url ?? null,
+                  'start'
+                )
+              } else {
+                widget = blocked ? new ImagePlaceholderWidget(url) : new ImageWidget(url, alt, 'start')
+              }
+              replaceWith(ref.from, ref.to, Decoration.replace({ widget }), `img:${blocked ? 'x' : ''}${url}`)
+            } else {
+              if (isAttachmentUrl(url)) {
+                const hash = url.slice('attachment:'.length)
+                widget = new AttachmentImageWidget(
+                  hash,
+                  alt,
+                  state.field(attachmentCacheField).get(hash)?.url ?? null,
+                  'end'
+                )
+              } else {
+                widget = blocked ? new ImagePlaceholderWidget(url) : new ImageWidget(url, alt, 'end')
+              }
+              // Raw syntax while editing, with the preview underneath.
+              add(`iw${ref.to}`, Decoration.widget({ widget, side: 1 }).range(ref.to))
+            }
+            return false
+          }
+
+          case 'ListMark': {
+            const item = node.parent
+            if (!item || item.parent?.name !== 'BulletList') return false
+            const task = item.getChild('Task')
+            const box = task?.getChild('TaskMarker')
+            if (box) {
+              if (!touches(ref.from, box.to)) {
+                const checked = /[xX]/.test(doc.sliceString(box.from, box.to))
+                replaceWith(
+                  ref.from,
+                  box.to,
+                  Decoration.replace({ widget: new CheckboxWidget(checked, box.from - ref.from) }),
+                  `cb${checked}`
+                )
+              }
+            } else if (!touches(ref.from, ref.to)) {
+              replaceWith(ref.from, ref.to, bulletDeco, 'bullet')
+            }
+            return false
+          }
+
+          case 'HorizontalRule': {
+            if (!touchesLine(ref.from)) replaceWith(ref.from, ref.to, ruleDeco, 'hr')
+            return false
+          }
+
+          case 'Blockquote': {
+            const head = doc.lineAt(ref.from)
+            const callout = calloutHeader(head.text)
+            const first = doc.lineAt(Math.max(ref.from, visible.from)).number
+            const last = doc.lineAt(Math.min(ref.to, visible.to)).number
+            if (callout) {
+              // Every line of the block is tinted (the first line's classes come
+              // from the scanner); the header line gets an icon off-selection.
+              const body = `peernotes-callout peernotes-callout-body peernotes-callout-${callout.type}`
+              for (let n = first; n <= last; n++) if (n !== head.number) lineClass(doc.line(n).from, body)
+              if (head.number >= first && head.number <= last && !touchesLine(head.from)) {
+                replaceWith(
+                  head.from + callout.markerFrom,
+                  head.from + callout.markerTo,
+                  Decoration.replace({
+                    widget: new CalloutHeadWidget(callout.kind, callout.title ? '' : callout.defaultTitle)
+                  }),
+                  `co:${callout.kind}:${callout.title ? 't' : callout.defaultTitle}`
+                )
+              }
+            } else {
+              for (let n = first; n <= last; n++) lineClass(doc.line(n).from, 'peernotes-quote')
+            }
+            return
+          }
+
+          case 'QuoteMark': {
+            if (!touchesLine(ref.from)) {
+              let end = ref.to
+              if (doc.sliceString(end, end + 1) === ' ') end++
+              hide(ref.from, end)
+            }
+            return false
+          }
+
+          case 'FencedCode': {
+            fencedCode(node, visible)
+            return false
+          }
+        }
+        return
+      }
+    })
+  }
+
+  /** Line boxes for a fenced block; fence lines collapse while outside it. */
+  function fencedCode(node: SyntaxNode, visible: Span): void {
+    const inside = touches(node.from, node.to)
+    const first = doc.lineAt(node.from)
+    const last = doc.lineAt(node.to)
+    const marks = node.getChildren('CodeMark')
+    const closing =
+      marks.length >= 2 &&
+      doc.lineAt(marks[marks.length - 1].from).number === last.number &&
+      last.number !== first.number
+    const from = Math.max(first.number, doc.lineAt(Math.max(node.from, visible.from)).number)
+    const to = Math.min(last.number, doc.lineAt(Math.min(node.to, visible.to)).number)
+    for (let n = from; n <= to; n++) {
+      const line = doc.line(n)
+      const isOpen = n === first.number
+      const isClose = closing && n === last.number
+      const collapsed = (isOpen || isClose) && !inside
+      let cls = 'peernotes-codeblock'
+      if (isOpen) cls += ' peernotes-codeblock-first'
+      if (n === last.number) cls += ' peernotes-codeblock-last'
+      if (collapsed) cls += ' peernotes-codefence'
+      lineClass(line.from, cls)
+      if (collapsed) {
+        const mark = isOpen ? marks[0] : marks[marks.length - 1]
+        hide(mark.from, line.to)
+      }
+    }
+  }
+
+  // Constructs outside the Lezer GFM grammar come from the scanner.
+  for (const spec of scanState(state).specs) {
+    if (spec.type !== 'mark') continue
+    const cls = spec.class
+    if (
+      cls !== livePreviewClasses.wikilink &&
+      cls !== livePreviewClasses.embed &&
+      cls !== livePreviewClasses.highlight
+    ) {
+      continue
+    }
+    if (!view.visibleRanges.some((r) => spec.from <= r.to && spec.to >= r.from)) continue
+    if (touches(spec.from, spec.to)) continue
+    const markers =
+      cls === livePreviewClasses.highlight
+        ? highlightMarkers(spec)
+        : wikilinkMarkers(doc.sliceString(spec.from, spec.to), spec.from)
+    for (const m of markers) hide(m.from, m.to)
+  }
+
+  return { decorations: Decoration.set(out, true), atomic: Decoration.set(atomic, true) }
+}
+
+function scanState(state: EditorState): ScanState {
+  return state.field(scanField)
+}
+
+class LivePreviewPlugin {
+  decorations: DecorationSet
+  atomic: DecorationSet
+  /** True while an IME composition left the decorations stale. */
+  dirty = false
+  private timer: ReturnType<typeof setTimeout> | null = null
+
+  constructor(view: EditorView) {
+    const built = buildPreview(view)
+    this.decorations = built.decorations
+    this.atomic = built.atomic
+  }
+
+  update(update: ViewUpdate): void {
+    const relevantEffect = (e: StateEffect<any>) =>
+      e.is(setWebImagesEffect) || e.is(attachmentCacheEffect) || e.is(refreshAttachmentsEffect)
+    const effectsChanged = update.transactions.some((tr) => tr.effects.some(relevantEffect))
+    if (!(
+      update.docChanged ||
+      update.selectionSet ||
+      update.focusChanged ||
+      update.viewportChanged ||
+      effectsChanged ||
+      this.dirty ||
+      syntaxTree(update.startState) !== syntaxTree(update.state)
+    )) {
+      return
+    }
+    if (update.view.compositionStarted && !update.focusChanged && !effectsChanged) {
+      // IME composition (Android keyboards re-write the composing text node):
+      // rebuilding marks/replacements now would fight the browser. Keep the
+      // old decorations, shifted over the edit, and rebuild at compositionend.
+      this.decorations = this.decorations.map(update.changes)
+      this.atomic = this.atomic.map(update.changes)
+      this.dirty = true
+      return
+    }
+    const built = buildPreview(update.view)
+    this.decorations = built.decorations
+    this.atomic = built.atomic
+    this.dirty = false
+  }
+
+  /** compositionend: rebuild once the browser/CodeMirror have settled. */
+  afterComposition(view: EditorView): void {
+    if (!this.dirty) return
+    if (this.timer !== null) clearTimeout(this.timer)
+    this.timer = setTimeout(() => {
+      this.timer = null
+      if (view.compositionStarted) this.afterComposition(view)
+      else view.dispatch({})
+    }, 60)
+  }
+
+  destroy(): void {
+    if (this.timer !== null) clearTimeout(this.timer)
+  }
+}
+
+const livePreviewPlugin = ViewPlugin.fromClass(LivePreviewPlugin, {
+  decorations: (plugin) => plugin.decorations,
+  eventHandlers: {
+    compositionend(_event, view) {
+      this.afterComposition(view)
+    }
+  }
+})
+
+// ---------------------------------------------------------------------------
+// Layer 3: Ctrl/Cmd+click opens links
+// ---------------------------------------------------------------------------
+
+const linkClicks = EditorView.domEventHandlers({
+  mousedown(event, view) {
+    if (!(event.ctrlKey || event.metaKey) || event.button !== 0) return false
+    const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
+    if (pos === null) return false
+    const line = view.state.doc.lineAt(pos)
+    const link = linkAtOffset(line.text, pos - line.from)
+    if (!link) return false
+    event.preventDefault()
+    const detail = link.kind === 'external' ? { href: link.href } : { target: link.target }
+    view.dom.dispatchEvent(
+      new CustomEvent(link.kind === 'external' ? 'peernotes:open-link' : 'peernotes:open-wikilink', {
+        detail,
+        bubbles: true
+      })
+    )
+    return true
+  }
+})
+
+export interface LivePreviewOptions {
+  /** Preview `![](http(s)://…)` images. Default false (privacy: a placeholder chip is shown). */
+  webImages?: boolean
+  /**
+   * Resolve `attachment:<hash>` references used in `![alt](attachment:<hash>)`.
+   * Returns a displayable `data:` URL, or `null` when the attachment is missing.
+   */
+  resolveAttachment?: (hash: string) => Promise<string | null>
+}
+
+/** True when `url` is an `attachment:<hash>` reference (64 hex chars). */
+export { isAttachmentUrl } from './live-preview-plan.ts'
+
+/**
+ * The live-preview extension: Obsidian-style editing. Hides syntax markers
+ * outside the selection, draws task checkboxes / bullets / rules / images,
+ * styles code blocks, quotes and callouts, and brings the proportional-font
+ * theme. Combine with `markdown()` (GFM) and the Yjs bindings, e.g.
+ * `EditorState.create({ extensions: [markdown({ base: markdownLanguage }), livePreview()] })`.
+ */
+export function livePreview(options: LivePreviewOptions = {}): Extension {
+  return [
+    webImagesInit.of(options.webImages === true),
+    webImagesField,
+    attachmentResolverFacet.of(options.resolveAttachment ?? null),
+    attachmentCacheField,
+    attachmentResolver,
+    scanField,
+    blockField,
+    livePreviewPlugin,
+    // Hidden markers and widgets are atomic: the caret skips over them.
+    EditorView.atomicRanges.of((view) => view.plugin(livePreviewPlugin)?.atomic ?? Decoration.none),
+    EditorView.focusChangeEffect.of((_state, focusing) => setFocusEffect.of(focusing)),
+    linkClicks,
+    chromeTheme,
+    liveTheme,
+    liveHighlighting,
+    EditorView.editorAttributes.of({ class: LIVE_ROOT_CLASS })
+  ]
+}

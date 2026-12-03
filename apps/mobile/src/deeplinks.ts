@@ -1,0 +1,124 @@
+// Incoming peernotes:// links: launcher shortcuts (peernotes://new, peernotes://today),
+// code links (peernotes://link?c=...), and Android
+// "Share -> PeerNotes" text (peernotes://share?text=..., produced by
+// plugins/with-share-and-shortcuts.js). Links that arrive before the backend is
+// ready are held and handled once the app has left the 'starting' / 'onboarding' routes.
+// Parsing and share planning are pure and live in deeplinkParse.ts; a share link
+// only creates a note after the user confirms (confirmShareText).
+import { useEffect, useRef } from 'react'
+import * as Linking from 'expo-linking'
+
+import { call } from './api'
+import { confirmShareText } from './confirm'
+import { parseDeepLink, planShare } from './deeplinkParse'
+import type { DeepLink } from './deeplinkParse'
+import { useNav } from './nav'
+import type { Folder, Space } from './types'
+
+export { parseDeepLink, planShare, shareNoteName, sharePreview } from './deeplinkParse'
+export type { DeepLink } from './deeplinkParse'
+
+async function captureSpace(): Promise<Space> {
+  const list = await call<Space[]>('spaces.list', {})
+  const space = list.find((s) => s.kind === 'personal' && s.writable) ?? list.find((s) => s.writable) ?? null
+  if (space === null) throw new Error('No space available')
+  return space
+}
+
+async function inboxFolder(spaceId: string): Promise<string> {
+  const folders = (await call<Folder[]>('folders.list', { spaceId })).filter((f) => !f.deleted)
+  const top = folders.filter((f) => f.parentId === null)
+  const inbox = top.find((f) => f.name.trim().toLowerCase() === 'inbox') ?? top[0] ?? folders[0]
+  if (inbox !== undefined) return inbox.folderId
+  const created = await call<{ folderId: string }>('folders.create', { spaceId, name: 'Inbox' })
+  return created.folderId
+}
+
+async function handle(link: DeepLink, push: (name: string, params?: Record<string, unknown>) => void): Promise<void> {
+  if (link.kind === 'link') {
+    push('joinSpace', { code: link.code })
+    return
+  }
+  const space = await captureSpace()
+  if (link.kind === 'today') {
+    const r = await call<{ noteId: string }>('daily.open', { spaceId: space.spaceId })
+    push('editor', { spaceId: space.spaceId, noteId: r.noteId })
+    return
+  }
+  if (link.kind === 'share') {
+    // Ask first: the note is created (and only then syncs) if the user taps Save.
+    const plan = planShare(link.text)
+    const save = async () => {
+      const folderId = await inboxFolder(space.spaceId)
+      const created = await call<{ noteId: string }>('notes.createText', {
+        spaceId: space.spaceId,
+        folderId,
+        name: plan.name,
+        text: plan.text
+      })
+      push('editor', { spaceId: space.spaceId, noteId: created.noteId })
+    }
+    confirmShareText(plan.preview, () => {
+      void save().catch(() => {})
+    })
+    return
+  }
+  const folderId = await inboxFolder(space.spaceId)
+  const created = await call<{ noteId: string }>('notes.createText', {
+    spaceId: space.spaceId,
+    folderId,
+    name: 'Untitled',
+    text: ''
+  })
+  push('editor', { spaceId: space.spaceId, noteId: created.noteId })
+}
+
+export function useDeepLinks(): void {
+  const nav = useNav()
+  const pending = useRef<DeepLink[]>([])
+  const lastUrl = useRef<string | null>(null)
+  const busy = useRef(false)
+  const route = nav.current.name
+  const ready = route !== 'starting' && route !== 'onboarding'
+  const push = useRef(nav.push)
+  push.current = nav.push
+
+  const drain = useRef<() => void>(() => {})
+  drain.current = () => {
+    if (!ready || busy.current) return
+    const link = pending.current.shift()
+    if (link === undefined) return
+    busy.current = true
+    handle(link, push.current)
+      .catch(() => {})
+      .finally(() => {
+        busy.current = false
+        drain.current()
+      })
+  }
+
+  useEffect(() => {
+    const enqueue = (url: string | null) => {
+      const link = parseDeepLink(url)
+      if (link === null || url === lastUrl.current) return
+      lastUrl.current = url
+      pending.current.push(link)
+      drain.current()
+    }
+    void Linking.getInitialURL()
+      .then(enqueue)
+      .catch(() => {})
+    const sub = Linking.addEventListener('url', (e) => {
+      // a repeated identical link (e.g. the same shortcut twice) is intentional while running
+      lastUrl.current = null
+      enqueue(e.url)
+    })
+    return () => {
+      sub.remove()
+    }
+  }, [])
+
+  useEffect(() => {
+    drain.current()
+  }, [ready])
+}

@@ -1,0 +1,54 @@
+# .dockerignore for the PeerNotes server image.
+#
+# The build context is the REPO ROOT:
+#
+#   docker build -f packages/server/Dockerfile -t peernotes-server .
+#
+# Note how Docker picks the ignore file for that command: it uses
+# <context>/.dockerignore (i.e. one at the REPO ROOT) or — with BuildKit — a
+# per-Dockerfile file named <Dockerfile-name>.dockerignore next to the
+# Dockerfile. A plain ".dockerignore" sitting next to the Dockerfile is NOT
+# consulted. To apply the rules below, either merge them into a .dockerignore
+# at the repo root or run:
+#
+#   cp packages/server/.dockerignore packages/server/Dockerfile.dockerignore
+#
+# The rules keep the context small; the Dockerfile only COPYs the root
+# package.json and package-lock.json, every workspace package.json,
+# packages/core/{index.js,lib}, packages/{mcp,shared,server}/src and
+# packages/server/bin, so nothing excluded here is needed by the build.
+
+# VCS and CI
+.git
+.github
+.gitignore
+
+# Dependency trees — the image installs its own with npm ci
+**/node_modules
+
+# Build output, logs, local secrets, editor/OS noise
+**/dist
+**/*.log
+**/*.tmp
+.env
+**/.env
+
+# Repo directories the server image does not need
+builds
+docs
+release
+scripts
+.claude
+.opencode
+
+# Workspaces not part of the server image: only their package.json is needed
+# (npm requires every declared workspace manifest to exist).
+apps/*/*
+!apps/*/package.json
+packages/editor/*
+!packages/editor/package.json
+
+# Dev-only subtrees of the packages that are copied
+packages/*/test/*
+packages/*/tsconfig.json
+packages/server/deploy

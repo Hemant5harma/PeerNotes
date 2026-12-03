@@ -1,0 +1,133 @@
+// Regression test: attachment images render in Live mode:
+// attachment images must be visible in Live mode. Builds the image widgets'
+// DOM in plain Node with test/fake-dom.mjs and checks the structure the
+// browser would render: one <img> inside the wrapper, then the resize handles.
+// Before the fix, AttachmentImageWidget.toDOM created the <img> but never
+// appended it, so Live mode showed an empty box (handles only).
+
+import assert from 'node:assert/strict'
+import { EditorState } from '@codemirror/state'
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
+import { ensureSyntaxTree } from '@codemirror/language'
+import { install, uninstall } from './fake-dom.mjs'
+import {
+  AttachmentImageWidget,
+  AttachmentResolverPlugin,
+  IMAGE_HANDLE_DIRECTIONS,
+  ImageWidget,
+  attachmentCacheField,
+  livePreview
+} from '../src/live-preview.ts'
+
+const HASH = 'b'.repeat(64)
+const URL1 = 'data:image/png;base64,AAAA'
+const URL2 = 'data:image/png;base64,BBBB'
+
+// A view whose attachment cache is filled the real way: the resolver plugin
+// looks the hash up and dispatches the cache effect.
+async function viewWithCache(cached) {
+  let state = EditorState.create({
+    doc: `![pic](attachment:${HASH})`,
+    extensions: [markdown({ base: markdownLanguage }), livePreview({ resolveAttachment: async () => cached })]
+  })
+  ensureSyntaxTree(state, state.doc.length, 5000)
+  state = state.update({}).state
+  const view = {
+    destroyed: false,
+    get state() {
+      return state
+    },
+    dom: { isConnected: true, dispatchEvent() {} },
+    visibleRanges: [{ from: 0, to: state.doc.length }],
+    dispatch(spec) {
+      state = state.update(spec).state
+    }
+  }
+  new AttachmentResolverPlugin().update({ state, view })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  return view
+}
+
+const tags = (el) => el.childNodes.map((c) => c.tagName)
+const handleCount = (el) => el.childNodes.filter((c) => c.classList.contains('peernotes-img-handle')).length
+
+const failures = []
+async function check(name, fn) {
+  try {
+    await fn()
+    console.log('ok   ' + name)
+  } catch (err) {
+    failures.push(name)
+    console.log('FAIL ' + name + '\n     ' + err.message.split('\n')[0])
+  }
+}
+
+install()
+try {
+  const emptyView = await viewWithCache(null)
+  const cachedView = await viewWithCache(URL1)
+  assert.equal(
+    cachedView.state.field(attachmentCacheField).get(HASH)?.url,
+    URL1,
+    'sanity: the resolver filled the cache'
+  )
+
+  await check('(a) resolved attachment: wrapper holds one <img> then the 8 handles', () => {
+    const dom = new AttachmentImageWidget(HASH, 'pic', URL1).toDOM(emptyView)
+    assert.ok(dom.classList.contains('peernotes-img-wrap'))
+    assert.ok(!dom.classList.contains('peernotes-attachment-placeholder'))
+    const imgs = dom.querySelectorAll('img')
+    assert.equal(imgs.length, 1, 'exactly one <img> in the wrapper')
+    assert.equal(dom.childNodes[0], imgs[0], 'the <img> comes before the handles')
+    assert.ok(imgs[0].classList.contains('peernotes-attachment-image'))
+    assert.equal(imgs[0].src, URL1)
+    assert.equal(imgs[0].alt, 'pic')
+    assert.equal(handleCount(dom), IMAGE_HANDLE_DIRECTIONS.length)
+  })
+
+  await check('(b) URL only from the attachment cache still renders the <img>', () => {
+    const dom = new AttachmentImageWidget(HASH, 'pic', null).toDOM(cachedView)
+    const img = dom.querySelector('img')
+    assert.ok(img, 'an <img> is rendered from the cached URL')
+    assert.equal(img.src, URL1)
+  })
+
+  await check('(c) missing attachment: placeholder text, no <img>', () => {
+    const dom = new AttachmentImageWidget(HASH, 'pic', null).toDOM(emptyView)
+    assert.ok(dom.classList.contains('peernotes-attachment-placeholder'))
+    assert.equal(dom.querySelector('img'), null)
+    assert.ok(dom.textContent.includes('Image not available yet'))
+    assert.equal(handleCount(dom), IMAGE_HANDLE_DIRECTIONS.length)
+  })
+
+  await check('(d) updateDOM reuses the resolved node and updates src', () => {
+    const dom = new AttachmentImageWidget(HASH, 'pic', URL1).toDOM(emptyView)
+    const reused = new AttachmentImageWidget(HASH, 'pic', URL2).updateDOM(dom, emptyView)
+    assert.equal(reused, true, 'the existing node is reused')
+    assert.equal(dom.querySelector('img').src, URL2)
+  })
+
+  await check('(e) a sized alt sets the image width', () => {
+    const dom = new AttachmentImageWidget(HASH, 'pic|200', URL1).toDOM(emptyView)
+    const img = dom.querySelector('img')
+    assert.ok(img, 'an <img> is rendered')
+    assert.equal(img.style.width, '200px')
+    assert.equal(img.alt, 'pic')
+  })
+
+  await check('(f) web image widget: one <img> before its handles', () => {
+    const dom = new ImageWidget('https://example.com/a.png', 'web').toDOM(emptyView)
+    assert.deepEqual(tags(dom).slice(0, 2), ['IMG', 'SPAN'])
+    assert.equal(dom.querySelectorAll('img').length, 1)
+    assert.ok(dom.childNodes[0].classList.contains('peernotes-image'))
+    assert.equal(handleCount(dom), IMAGE_HANDLE_DIRECTIONS.length)
+  })
+} finally {
+  uninstall()
+}
+
+if (failures.length > 0) {
+  console.error(`FAIL image-widget-dom.test.mjs: ${failures.length} failed (${failures.join('; ')})`)
+  process.exit(1)
+}
+console.log('PASS image-widget-dom.test.mjs')

@@ -1,0 +1,94 @@
+#!/usr/bin/env node
+// Build the single-file Android WebView editor bundle.
+//
+//   node packages/editor/build-html.mjs
+//
+// Bundles src/shell.ts + the CodeMirror editor + markdown renderer into one
+// self-contained dist/editor.html file and prints its byte size.
+
+import { build } from 'esbuild'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const outDir = path.join(__dirname, 'dist')
+const outHtml = path.join(outDir, 'editor.html')
+
+async function main() {
+  if (!fs.existsSync(outDir)) {
+    fs.mkdirSync(outDir, { recursive: true })
+  }
+
+  const result = await build({
+    entryPoints: [path.join(__dirname, 'src', 'shell.ts')],
+    bundle: true,
+    write: false,
+    format: 'iife',
+    target: 'es2022',
+    minify: true,
+    sourcemap: false,
+    treeShaking: true
+  })
+
+  const js = result.outputFiles[0].text
+
+  const FONT_PATH = path.join(__dirname, 'assets', 'SourceSerif4-latin.woff2')
+  const FONT_SIZE_LIMIT = 600 * 1024
+
+  let fontFace = ''
+  if (fs.existsSync(FONT_PATH)) {
+    const stat = fs.statSync(FONT_PATH)
+    if (stat.size <= FONT_SIZE_LIMIT) {
+      const base64 = fs.readFileSync(FONT_PATH).toString('base64')
+      fontFace = `@font-face { font-family: "Source Serif 4 Variable"; src: url("data:font/woff2;base64,${base64}") format("woff2"); font-display: swap; }`
+      console.log(`Inlined Source Serif 4 woff2 (${stat.size} bytes)`)
+    } else {
+      console.log(`Source Serif 4 woff2 is ${stat.size} bytes (limit ${FONT_SIZE_LIMIT}); skipping inline font`)
+    }
+  } else {
+    console.log(`Source Serif 4 woff2 not found at ${FONT_PATH}; skipping inline font`)
+  }
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>PeerNotes Editor</title>
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; background: var(--pn-background, #ffffff); color: var(--pn-foreground, #1a1a1a); }
+  #app { height: 100%; display: flex; flex-direction: column; }
+  .peernotes-toolbar { flex: 0 0 auto; min-height: 44px; background: var(--pn-surface, #f5f5f5); border-bottom: 1px solid var(--pn-border, #dddddd); }
+  .peernotes-toolbar-hidden { display: none !important; }
+  #editor-root { flex: 1 1 auto; overflow: auto; }
+  .peernotes-reading { padding: 1rem; }
+  /* Mobile editor chrome: host theming only. Layout, fonts and the live-preview
+     look come from the editor package's own theme (src/live-preview-theme.ts),
+     which reads these --pn-* variables (set via 'theme' messages). */
+  #editor-root { -webkit-tap-highlight-color: transparent; }
+  .cm-editor { height: 100%; background: transparent; color: var(--pn-foreground, #1a1a1a); }
+  .cm-cursor { border-left-color: var(--pn-foreground, #1a1a1a) !important; }
+  .cm-selectionBackground { background: var(--pn-selection, rgba(10,132,255,.25)) !important; }
+  ${fontFace}
+</style>
+</head>
+<body>
+<div id="app">
+  <div data-peernotes="toolbar" class="peernotes-toolbar peernotes-toolbar-hidden"></div>
+  <div id="editor-root"></div>
+</div>
+<script>${js}</script>
+</body>
+</html>`
+
+  fs.writeFileSync(outHtml, html, 'utf8')
+
+  const stat = fs.statSync(outHtml)
+  console.log(`Wrote ${path.relative(__dirname, outHtml)} — ${stat.size} bytes`)
+}
+
+main().catch((err) => {
+  console.error(err)
+  process.exit(1)
+})

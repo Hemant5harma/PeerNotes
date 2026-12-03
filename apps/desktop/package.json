@@ -1,0 +1,68 @@
+{
+  "name": "peernotes-desktop",
+  "productName": "PeerNotes",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Peer-to-peer plain-text notebooks",
+  "license": "Apache-2.0",
+  "author": "The PeerNotes Authors",
+  "homepage": "https://github.com/Hemant5harma/PeerNotes#readme",
+  "bugs": {
+    "url": "https://github.com/Hemant5harma/PeerNotes/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Hemant5harma/PeerNotes.git",
+    "directory": "apps/desktop"
+  },
+  "main": "main/main.js",
+  "scripts": {
+    "build:renderer": "vite build",
+    "build:mcp": "node ../../scripts/build-mcp.mjs",
+    "gen:theme": "node --experimental-strip-types --no-warnings --loader ../../packages/shared/test/ts-extension-loader.mjs ../../scripts/gen-theme-css.mjs",
+    "typecheck": "tsc --noEmit",
+    "test:startup-renderer": "electron test/startup-renderer.cjs",
+    "test": "node test/startup.test.mjs && node --experimental-transform-types --no-warnings --loader ../../packages/shared/test/ts-extension-loader.mjs test/coverage.test.mjs && node test/export-utils.test.mjs && node --experimental-transform-types --no-warnings --loader ../../packages/shared/test/ts-extension-loader.mjs test/save-queue.test.mjs && node --experimental-transform-types --no-warnings --loader ../../packages/shared/test/ts-extension-loader.mjs test/join-link.test.mjs && node --experimental-transform-types --no-warnings --loader ../../packages/shared/test/ts-extension-loader.mjs test/tabs.test.mjs && node --experimental-transform-types --no-warnings --loader ../../packages/shared/test/ts-extension-loader.mjs test/server-access.test.mjs && node --experimental-transform-types --no-warnings --loader ../../packages/shared/test/ts-extension-loader.mjs test/folder-sync.test.mjs && node --experimental-transform-types --no-warnings --loader ../../packages/shared/test/ts-extension-loader.mjs test/mode.test.mjs && node --experimental-transform-types --no-warnings --loader ../../packages/shared/test/ts-extension-loader.mjs test/tokens.test.mjs && node --experimental-transform-types --no-warnings --loader ../../packages/shared/test/ts-extension-loader.mjs test/tabs-after-list.test.mjs && node --experimental-transform-types --no-warnings --loader ../../packages/shared/test/ts-extension-loader.mjs test/dev-only-gallery.test.mjs && node --test test/mcp-retry.test.mjs && node ../../scripts/build-mcp.mjs && node --test test/mcp-approval.test.mjs && node test/spellcheck-utils.test.mjs && node --test test/packaging-metadata.test.mjs && node test/sidebar-papercuts.test.mjs && node --experimental-transform-types --no-warnings --loader ../../packages/shared/test/ts-extension-loader.mjs test/logout.test.mjs && node --experimental-transform-types --no-warnings --loader ../../packages/shared/test/ts-extension-loader.mjs test/space-selection.test.mjs",
+    "start": "npm run build:mcp && npm run build:renderer && electron .",
+    "start:b": "npm run build:mcp && npm run build:renderer && electron . --profile=b",
+    "fetch-dictionaries": "node ../../scripts/fetch-dictionaries.mjs",
+    "dist:linux": "npm run build:mcp && npm run typecheck && npm run build:renderer && npm run fetch-dictionaries && electron-builder --linux AppImage deb pacman --x64",
+    "dist:mac": "npm run build:mcp && npm run typecheck && npm run build:renderer && npm run fetch-dictionaries && electron-builder --mac zip --arm64 --x64",
+    "dist": "npm run build:mcp && npm run typecheck && npm run build:renderer && npm run fetch-dictionaries && electron-builder --win nsis --x64"
+  },
+  "dependencies": {
+    "@fontsource-variable/atkinson-hyperlegible-next": "5.3.0",
+    "@fontsource-variable/jetbrains-mono": "5.3.0",
+    "@fontsource-variable/noto-sans-devanagari": "5.3.0",
+    "@fontsource-variable/noto-serif-devanagari": "5.3.0",
+    "@fontsource-variable/source-serif-4": "5.3.1",
+    "@peernotes/core": "*",
+    "@peernotes/editor": "*",
+    "@peernotes/shared": "*",
+    "@radix-ui/react-context-menu": "2.4.1",
+    "@radix-ui/react-dialog": "1.3.1",
+    "@radix-ui/react-dropdown-menu": "2.2.1",
+    "@radix-ui/react-tooltip": "1.4.1",
+    "@scure/bip39": "1.6.0",
+    "b4a": "1.9.0",
+    "cmdk": "1.1.1",
+    "electron-updater": "6.8.11",
+    "lucide-react": "1.63.0",
+    "qrcode": "1.5.4",
+    "react-resizable-panels": "4.15.0",
+    "yjs": "13.6.33",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/qrcode": "1.5.6",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.1.2",
+    "electron": "44.9.3",
+    "electron-builder": "26.18.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "typescript": "5.9.3",
+    "vite": "8.3.5"
+  }
+}
