@@ -29,7 +29,10 @@ function diffNames(bare, a, b) {
 test('GB integration 1-3: first backup layout, incremental diff, attachments untouched', async function (t) {
   t.timeout(600000)
   const bare = initBare(await tmp(t))
-  const { core, personalId } = await openCore(t, backupOpts())
+  // This test counts commits, so only its own "Back up now" runs may commit. With the usual
+  // 50 ms test debounce, an automatic backup can start between the edits on a slow machine and
+  // commit part of them separately.
+  const { core, personalId } = await openCore(t, backupOpts({ debounceMs: 10 * 60 * 1000 }))
   const family = (await core.createSharedSpace('Family trip')).id
   const team = (await core.createSharedSpace('Team')).id
 
