@@ -35,7 +35,7 @@ dependencies.
 
 ## (BSD-3-Clause OR GPL-2.0)
 
-### node-forge@1.4.3
+### node-forge@1.4.4
 
 - Licence: (BSD-3-Clause OR GPL-2.0)
 - Repository: https://github.com/digitalbazaar/forge
@@ -523,7 +523,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ## (MPL-2.0 OR Apache-2.0)
 
-### dompurify@3.4.18
+### dompurify@3.5.1
 
 - Licence: (MPL-2.0 OR Apache-2.0)
 - Repository: git://github.com/cure53/DOMPurify.git
@@ -28603,7 +28603,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### cross-spawn@7.0.6
+### cross-spawn@7.1.2
 
 - Licence: MIT
 - Repository: git@github.com:moxystudio/node-cross-spawn.git
