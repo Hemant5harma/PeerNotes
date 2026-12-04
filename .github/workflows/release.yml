@@ -131,6 +131,10 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        # The default also asks for the legacy 'tools' package, which the SDK
+        # repository no longer serves, so sdkmanager failed the v0.1.0 release.
+        with:
+          packages: platform-tools
       - run: npm ci
       # Follow CONTRIBUTING.md: generate Bare addons and editor before prebuild.
       - run: npm run prepare:android -w peernotes-mobile

@@ -112,3 +112,14 @@ test('.prettierignore covers what nested .gitignore files ignore', () => {
   }
   assert.deepEqual(missing, [], `Add to .prettierignore: ${missing.join(', ')}`)
 })
+
+// Regression: setup-android's default packages include 'tools', which the SDK
+// repository no longer serves; sdkmanager exited 1 and failed the release.
+test('setup-android does not request the removed SDK tools package', () => {
+  const release = workflows.find((w) => w.name === 'release.yml').text
+  const step = release.match(/- uses: android-actions\/setup-android@.*\n((?: {8}.*\n)*)/)
+  assert.ok(step, 'release.yml must set up the Android SDK')
+  const packages = step[1].match(/^ {10}packages: (.+)$/m)
+  assert.ok(packages, 'setup-android must set packages explicitly (its default includes the removed tools package)')
+  assert.ok(!packages[1].split(/\s+/).includes('tools'), 'setup-android must not request the tools package')
+})
