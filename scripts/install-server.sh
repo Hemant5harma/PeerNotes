@@ -180,7 +180,9 @@ function confirm() {
 }
 
 function install_packages() {
-  local mgr="$(detect_pkg_mgr)"
+  local mgr
+  # Assigned separately so shellcheck sees the exit status; an unknown system still gets "".
+  mgr="$(detect_pkg_mgr)" || mgr=""
   case "$mgr" in
     apt)
       apt-get update -qq
