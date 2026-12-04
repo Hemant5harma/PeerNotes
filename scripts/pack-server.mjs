@@ -56,6 +56,9 @@ function main() {
   // Put the staging dir under OUT_DIR so tar can use relative paths on Windows
   // (an absolute "C:\..." path is misread by tar/cygwin as a remote host).
   const staging = fs.mkdtempSync(path.join(OUT_DIR, 'staging-'))
+  // mkdtemp creates 0700 and tar records it as the bundle root, so the
+  // installer's /opt/peernotes/app became unreadable by the peernotes user.
+  fs.chmodSync(staging, 0o755)
   const stagingRel = path.relative(ROOT, staging).replace(/\\/g, '/')
   try {
     for (const name of PACKAGES) {
