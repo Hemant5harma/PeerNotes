@@ -29,7 +29,9 @@ function forEachNonFenceLine(md: string, fn: (line: string, lineNumber: number) 
   }
 }
 
-const HEADING_RE = /^\s{0,3}(#{1,6})(?:\s+|$)(.*?)(?:\s+#+\s*)?$/
+// One \s before the closing hashes, not \s+: \s+ backtracks quadratically on a long
+// run of spaces (a shared note froze the panel). The heading text is trimmed anyway.
+const HEADING_RE = /^\s{0,3}(#{1,6})(?:\s+|$)(.*?)(?:\s#+\s*)?$/
 
 /**
  * Extract ATX headings, ignoring headings inside fenced code blocks.
@@ -112,7 +114,7 @@ function stripInline(s: string): string {
 function stripBlock(line: string): string {
   return line
     .replace(/^\s{0,3}#{1,6}(?:\s+|$)/, ' ')
-    .replace(/\s+#+\s*$/, ' ')
+    .replace(/\s#+\s*$/, ' ')
     .replace(/^\s*(?:>\s?)+/, ' ')
     .replace(/^\s*(?:[-*+]|\d{1,9}[.)])\s+/, ' ')
     .replace(/^\s*\[[ xX]\]\s*/, ' ')
