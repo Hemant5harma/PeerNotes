@@ -6,20 +6,7 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
-### Fixed
-
-- Git backup: "Back up now" clicked while an automatic backup is running now backs up
-  again once that run ends, so it includes edits made after the running backup started.
-  Before, it returned the running backup's result and those edits waited for the next
-  automatic run.
-
-### Security
-
-- Updated dompurify to 3.5.1 (used by diagrams in the editor), cross-spawn to 7.1.2
-  (used by the MCP server library) and node-forge to 1.4.4 (Android build tooling) for
-  published security advisories.
-
-## [0.1.0]
+## [0.1.0] - 2026-12-04
 
 First public release. PeerNotes is a local-first, peer-to-peer Markdown notes app for
 the desktop (Windows, Linux, macOS) and Android, with an optional always-on server
@@ -87,3 +74,22 @@ you run yourself. There is no PeerNotes cloud and no PeerNotes account.
   downloads on every platform. On macOS, run the installer again to upgrade.
 - Tagged release builds with a signed release manifest.
 - Apache-2.0 licence, third-party notices and a dependency licence check.
+
+### Fixed
+
+- Git backup: "Back up now" clicked while an automatic backup is running now backs up
+  again once that run ends, so it includes edits made after the running backup started.
+  Before, it returned the running backup's result and those edits waited for the next
+  automatic run.
+- Linux packages: the pacman package no longer depends on http-parser, which Arch no
+  longer ships, so it installs on Arch. The deb package now depends on libgbm1 and on
+  the real ALSA library (libasound2t64 on Ubuntu 24.04), so the app starts on minimal
+  Ubuntu 22.04 and 24.04 installs.
+- Server: the server bundle is readable by the peernotes service user, so
+  install-server.sh no longer fails at init with "Cannot find module".
+
+### Security
+
+- Updated dompurify to 3.5.1 (used by diagrams in the editor), cross-spawn to 7.1.2
+  (used by the MCP server library) and node-forge to 1.4.4 (Android build tooling) for
+  published security advisories.
