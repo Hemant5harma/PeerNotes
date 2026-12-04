@@ -115,7 +115,48 @@ if (bashCmd === null) {
   } finally {
     fs.rmSync(temp, { recursive: true, force: true })
   }
+
+  // install_caddy with a stubbed download: the Caddyfile sends a loopback Host
+  // (the MCP server rejects others) and the shared WORK_TMP survives the call.
+  const caddyTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'installer-caddy-'))
+  try {
+    const p = (...parts) => path.join(caddyTemp, ...parts).replace(/\\/g, '/')
+    fs.mkdirSync(path.join(caddyTemp, 'fixture'))
+    fs.mkdirSync(path.join(caddyTemp, 'work'))
+    fs.writeFileSync(path.join(caddyTemp, 'fixture', 'caddy'), '')
+    const program =
+      definitions +
+      `
+CADDY_DIR="${p('caddy')}"
+CADDYFILE="${p('Caddyfile')}"
+ARG_MCP_DOMAIN=notes.example.com
+HAS_SYSTEMD=1
+WORK_TMP="${p('work')}"
+function info() { :; }
+function detect_arch_caddy() { echo amd64; }
+function download() {
+  case "$2" in
+    *.tar.gz) tar -czf "$2" -C "${p('fixture')}" caddy ;;
+    *) echo "$(sha256sum "$tarball" | awk '{print $1}')  $filename" > "$2" ;;
+  esac
 }
+install_caddy
+[[ -n "$WORK_TMP" && -d "$WORK_TMP" ]] || { echo "WORK_TMP was removed by install_caddy" >&2; exit 1; }
+`
+    const result = spawnSync(bashCmd, ['-s'], { input: program, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(
+      fs.readFileSync(path.join(caddyTemp, 'Caddyfile'), 'utf8'),
+      'notes.example.com {\n    reverse_proxy 127.0.0.1:9876 {\n        header_up Host 127.0.0.1:9876\n    }\n}\n'
+    )
+    console.log('install_caddy keeps WORK_TMP and sends a loopback Host: OK')
+  } finally {
+    fs.rmSync(caddyTemp, { recursive: true, force: true })
+  }
+}
+
+// A RETURN trap must not delete the shared work area: ensure_bundle still needs it.
+assert.doesNotMatch(source, /trap [^\n]*cleanup_work_tmp[^\n]*RETURN/, 'RETURN trap removes WORK_TMP')
 
 const shellcheck = spawnSync('shellcheck', ['-S', 'warning', SCRIPT], { encoding: 'utf8' })
 if (shellcheck.error) {
