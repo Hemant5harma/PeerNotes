@@ -127,7 +127,8 @@ updating and need a manual install from the releases page.
 - [ ] Add the Android secrets: `ANDROID_KEYSTORE_B64` (the base64 keystore)
       and `ANDROID_KEYSTORE_PROPERTIES` (passwords and alias).
 - [ ] Set the version line: the root `package.json` and every workspace carry
-      the same version, and `npm run check-versions` passes.
+      the same version, and `npm run check-versions` passes. Also raise
+      `expo.android.versionCode` in `apps/mobile/app.json` by one.
 - [ ] Update [CHANGELOG.md](../../CHANGELOG.md): move the `[Unreleased]`
       entries under the new version.
 - [ ] `npm test` passes at the repo root.

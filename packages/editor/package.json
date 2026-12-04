@@ -1,6 +1,6 @@
 {
   "name": "@peernotes/editor",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "CodeMirror 6 editor + reading renderer. Builds an ESM library for desktop and a single-file editor.html bundle for the Android WebView.",
   "license": "Apache-2.0",
