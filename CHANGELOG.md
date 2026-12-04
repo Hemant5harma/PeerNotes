@@ -6,6 +6,26 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-04
+
+### Security
+
+- Linking a device by code: a peer that received this device's confirmation and then
+  disconnected without answering no longer escapes the attempt limit, so a code can
+  no longer be guessed by trying it and hanging up.
+- Restore from backup: the saved GitHub token is only sent to https://github.com
+  repositories, and a token typed for a restore no longer replaces the token that
+  scheduled backups use.
+- A shared note with one very long line, or a long run of spaces, no longer freezes
+  the desktop note list or the note info panel on desktop and Android.
+
+### Fixed
+
+- Server installer: the default install no longer leaves the server bundle in `/`, and
+  `--mcp-domain` sets up a Caddy proxy that AI tools can actually reach (before, every
+  MCP request through it was rejected with 403).
+- Android: the APK carries version code 2; 0.1.0 shipped with Expo's default of 1.
+
 ## [0.1.0] - 2026-12-04
 
 First public release. PeerNotes is a local-first, peer-to-peer Markdown notes app for
