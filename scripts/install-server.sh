@@ -312,7 +312,7 @@ function install_private_node() {
 
   tmpdir="$(mktemp -d)"
   # shellcheck disable=SC2064
-  trap "rm -rf '$tmpdir'; cleanup_work_tmp" RETURN
+  trap "rm -rf '$tmpdir'" RETURN
 
   info "Downloading Node 24 release index..."
   download "${NODE_DIST_URL}/SHASUMS256.txt" "${tmpdir}/SHASUMS256.txt"
@@ -702,7 +702,7 @@ function install_caddy() {
 
   tmpdir="$(mktemp -d)"
   # shellcheck disable=SC2064
-  trap "rm -rf '$tmpdir'; cleanup_work_tmp" RETURN
+  trap "rm -rf '$tmpdir'" RETURN
 
   tarball="${tmpdir}/${filename}"
   sums="${tmpdir}/caddy_${CADDY_VERSION}_checksums.txt"
@@ -726,7 +726,9 @@ function install_caddy() {
 
   cat > "$CADDYFILE" <<EOF
 ${ARG_MCP_DOMAIN} {
-    reverse_proxy 127.0.0.1:9876
+    reverse_proxy 127.0.0.1:9876 {
+        header_up Host 127.0.0.1:9876
+    }
 }
 EOF
   chmod 0644 "$CADDYFILE"
@@ -830,6 +832,7 @@ function do_install() {
   VERSION="${ARG_VERSION:-$VERSION}"
   HAS_SYSTEMD="$(has_systemd)"
   WORK_TMP="$(mktemp -d)"
+  trap cleanup_work_tmp EXIT
 
   ensure_base_tools
 
