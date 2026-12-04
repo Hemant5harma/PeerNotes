@@ -86,6 +86,17 @@ test('linux maintainer is a real contact address', () => {
   )
 })
 
+// Regression: electron-builder's pacman defaults require http-parser (gone from
+// Arch, so pacman -U failed) and its deb defaults omit ALSA and libgbm.
+test('Linux packages declare installable dependencies', () => {
+  const deb = config.deb?.depends ?? []
+  const pacman = config.pacman?.depends ?? []
+  assert.ok(deb.includes('libasound2t64 | libasound2'), 'deb must prefer the real libasound2t64 over the OSS shim')
+  assert.ok(deb.includes('libgbm1'), 'deb must depend on libgbm1 (Electron links it)')
+  for (const name of ['gtk3', 'nss', 'alsa-lib']) assert.ok(pacman.includes(name), `pacman must depend on ${name}`)
+  assert.ok(!pacman.includes('http-parser'), 'pacman must not depend on http-parser (removed from Arch)')
+})
+
 test('packaged files match configuration', () => {
   assert.equal(config.asar, false, 'asar must be disabled')
   assert.equal(config.directories?.output, 'release', 'output must land in release/')
