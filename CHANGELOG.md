@@ -6,6 +6,12 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Updated dompurify to 3.5.1 (used by diagrams in the editor), cross-spawn to 7.1.2
+  (used by the MCP server library) and node-forge to 1.4.4 (Android build tooling) for
+  published security advisories.
+
 ## [0.1.0]
 
 First public release. PeerNotes is a local-first, peer-to-peer Markdown notes app for
