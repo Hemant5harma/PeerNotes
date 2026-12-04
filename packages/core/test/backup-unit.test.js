@@ -403,3 +403,48 @@ test('backup.* param validation', function (t) {
   t.exception(() => validateParams('backup.pause', { paused: 1 }))
   t.exception(() => validateParams('backup.takeOver', { newBranch: 'x' }))
 })
+
+function previewMgr(t, calls) {
+  const os = require('os')
+  const fs = require('fs')
+  const path = require('path')
+  const { BackupManager } = require('../lib/backup')
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-restore-'))
+  t.teardown(() => fs.rmSync(baseDir, { recursive: true, force: true }))
+  return new BackupManager(
+    {},
+    {
+      baseDir,
+      gitFactory: (o) => {
+        calls.push(o)
+        return {
+          clone: async () => {
+            throw new Error('offline')
+          }
+        }
+      }
+    }
+  )
+}
+
+test('restorePreview: the stored token is only sent to https github.com URLs', async function (t) {
+  const calls = []
+  const mgr = previewMgr(t, calls)
+  mgr.setToken('stored')
+  for (const repoUrl of ['http://evil.example/x.git', 'https://evil.example/x.git', 'http://github.com/me/notes']) {
+    await t.exception(mgr.restorePreview({ repoUrl }), /github/i, 'stored token refused for ' + repoUrl)
+  }
+  await t.exception(mgr.restorePreview({ repoUrl: '-uhttps://github.com/a/b', token: 'typed' }), /invalid/)
+  await t.exception(mgr.restorePreview({ repoUrl: 'https://u:p@github.com/a/b', token: 'typed' }), /credentials/)
+  t.is(calls.length, 0, 'no clone attempted')
+})
+
+test('restorePreview: a restore token does not replace the scheduled-backup token', async function (t) {
+  const calls = []
+  const mgr = previewMgr(t, calls)
+  mgr.setToken('stored')
+  await t.exception(mgr.restorePreview({ repoUrl: 'https://github.com/me/old-backup', token: 'restore-only' }))
+  t.is(calls.length, 1)
+  t.is(calls[0].auth.token, 'restore-only', 'preview clones with the typed token')
+  t.is(mgr.token, 'stored', 'stored token unchanged')
+})
