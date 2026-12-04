@@ -519,8 +519,16 @@ class BackupManager {
   }
 
   // ---- restore (GB5) ----
+  // A restore token is used for this clone only (restore.js reads p.token); it never
+  // replaces the scheduled-backup token. The stored token only goes to GitHub over https.
   async restorePreview(p) {
-    if (p.token) this.setToken(p.token)
+    validateRepoUrl(p.repoUrl)
+    if (
+      (p.authKind || 'token') === 'token' &&
+      !p.token &&
+      !(/^https:\/\//i.test(p.repoUrl) && parseGithubUrl(p.repoUrl))
+    )
+      throw invalid('The saved token works only with https://github.com repositories. Paste a token for this one.')
     return restoreMod.preview(this, p)
   }
 
