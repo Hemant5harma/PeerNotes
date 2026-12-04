@@ -54,8 +54,6 @@ Each of these has failed only under heavy machine load during a full root `npm t
 and passes when run alone. Re-run the file once before treating it as a failure; if
 it fails again, investigate.
 
-- **`packages/core/test/backup-git.test.js`**: the third backup in "GB integration
-  1-3" can report a change (`noop: false`) and make one extra commit.
 - **`packages/core/test/remote-update.test.js`**: "note.remoteUpdate: emitted for
   remote note updates only" can read the remote note text before it has synced.
 - **`packages/core/test/account.test.js`**: "a writable timeout rolls back a paired

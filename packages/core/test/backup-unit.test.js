@@ -341,6 +341,36 @@ test('scheduler: debounce collapses edits, retry backs off, manual runs share', 
   s.stop()
 })
 
+test('scheduler: "Back up now" after edits during a running backup backs up again', async function (t) {
+  t.timeout(10000)
+  let runs = 0
+  let release = null
+  const s = new BackupScheduler({
+    debounceMs: 60000,
+    run: async () => {
+      const n = ++runs
+      if (n === 1) await new Promise((r) => (release = r))
+      return { ok: true, n }
+    }
+  })
+  s.start()
+
+  // An automatic run is in progress and has taken its snapshot.
+  const background = s.runNow()
+  t.is(s.runNow({ manual: true }), background, 'no edits since it started: a manual request shares it')
+
+  // The user edits, then clicks "Back up now" while that run is still going.
+  s.notifyChange()
+  const manual = s.runNow({ manual: true })
+  t.not(manual, background, 'the manual request does not reuse the older snapshot')
+  t.is(s.runNow({ manual: true }), manual, 'further clicks share the same follow-up run')
+  release()
+  t.is((await background).n, 1)
+  t.is((await manual).n, 2, '"Back up now" resolves with a run that started after the edits')
+  t.is(runs, 2, 'exactly one extra run')
+  s.stop()
+})
+
 test('scheduler: daily time computation', function (t) {
   const now = new Date(2026, 9, 29, 10, 0, 0)
   t.is(msUntilDaily(now, '11:30'), 90 * 60 * 1000)

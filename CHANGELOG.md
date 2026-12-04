@@ -6,6 +6,13 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Git backup: "Back up now" clicked while an automatic backup is running now backs up
+  again once that run ends, so it includes edits made after the running backup started.
+  Before, it returned the running backup's result and those edits waited for the next
+  automatic run.
+
 ### Security
 
 - Updated dompurify to 3.5.1 (used by diagrams in the editor), cross-spawn to 7.1.2
