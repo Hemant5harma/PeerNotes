@@ -34,6 +34,7 @@ class BackupScheduler {
     this._daily = null
     this._retry = null
     this._running = null
+    this._followUp = null
     this._dirty = false
     this._failures = 0
     this.started = false
@@ -109,10 +110,21 @@ class BackupScheduler {
     this.nextRunAt = this._now().getTime() + this.debounceMs
   }
 
-  // Run now (manual "Back up now", daily, debounce expiry, retry). Concurrent calls share one run.
+  // Run now (manual "Back up now", daily, debounce expiry, retry). Concurrent calls share one run,
+  // except that a manual request made after edits landed during a run waits for that run and
+  // then backs up again: the running backup took its snapshot before those edits.
   runNow({ manual = false } = {}) {
     if (this.paused && !manual) return Promise.resolve({ ok: true, skipped: 'paused' })
-    if (this._running) return this._running
+    if (this._running) {
+      if (!manual || !this._dirty) return this._running
+      if (!this._followUp) {
+        this._followUp = this._running.then(() => {
+          this._followUp = null
+          return this.runNow({ manual: true })
+        })
+      }
+      return this._followUp
+    }
     this._clearPending()
     this._dirty = false
     const p = (async () => {
