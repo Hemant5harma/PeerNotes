@@ -1669,6 +1669,8 @@ class SpacesCore extends EventEmitter {
           clearTimeout(channel._helloTimer)
           channel._helloTimer = null
         }
+        // they got our confirm tag (enough to test a guess offline): leaving now still costs an attempt
+        if (channel._cp && channel._cp.state === 'pake-recv' && !link.approved) this._recordLinkFailure(link, channel)
       }
     })
     if (channel === null) return

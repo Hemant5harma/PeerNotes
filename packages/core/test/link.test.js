@@ -230,7 +230,8 @@ test('link topic: bucket of the first 3 digits only', function (t) {
 
 // A raw Hyperswarm peer on a code topic that speaks (parts of) the code protocol.
 // `pakeCode` is the code it runs the key exchange with (null: no exchange at all).
-async function fakePeer(t, tn, { topicCode, pakeCode, server, onMessage, onOpen }) {
+// `closeAfterTag`: never send our confirm; close the channel once the other side's tag arrives.
+async function fakePeer(t, tn, { topicCode, pakeCode, server, onMessage, onOpen, closeAfterTag }) {
   const topic = linkHelpers.codeTopic(topicCode)
   const swarm = new Hyperswarm({ bootstrap: tn.bootstrap })
   const peer = { received: [], confirmed: false, closed: false, send: null }
@@ -260,8 +261,10 @@ async function fakePeer(t, tn, { topicCode, pakeCode, server, onMessage, onOpen 
         peer.received.push(m)
         if (pakeCode && m.t === 'pake' && p) {
           fin = p.finish(pake.decodeShare(m.y))
-          msg.send({ v: 2, t: 'confirm', tag: pake.encodeShare(fin.tag) })
+          if (!closeAfterTag) msg.send({ v: 2, t: 'confirm', tag: pake.encodeShare(fin.tag) })
         } else if (pakeCode && m.t === 'confirm' && fin) {
+          peer.tagReceived = true
+          if (closeAfterTag) return channel.close()
           peer.confirmed = fin.verify(pake.decodeShare(m.tag))
         } else if (onMessage) {
           onMessage(peer, m)
@@ -493,6 +496,32 @@ test('secure pairing: more than linkMaxHellos wrong-code peers end the link', as
 
   t.ok(await settle(() => ended.length > 0), 'link ended')
   t.is(ended[0].reason, 'too-many-attempts')
+  t.is(requests.length, 0, 'no approval request was raised')
+})
+
+test('secure pairing: peers that take the confirm tag and leave without confirming still end the link', async function (t) {
+  t.timeout(120000)
+  const tn = await testnet(t)
+  const a = await makeSpaces(t, tn, { linkMaxHellos: 2 })
+  const shared = await a.createSharedSpace('Offline guess')
+  const lnk = await a.linkCreate({ spaceId: shared.id, role: 'editor' })
+  const code = lnk.code.replace(' ', '')
+  const wrong = code.slice(0, 3) + String((Number(code[3]) + 1) % 10) + code.slice(4)
+
+  const requests = collectEvents(a, 'link.request')
+  const ended = collectEvents(a, 'link.ended')
+
+  for (let i = 0; i < 3; i++) {
+    const peer = await fakePeer(t, tn, { topicCode: code, pakeCode: wrong, server: false, closeAfterTag: true })
+    t.ok(
+      await settle(() => (peer.tagReceived && peer.closed) || ended.length > 0),
+      'peer ' + i + ' took the tag and left'
+    )
+    t.absent(peer.confirmed, 'wrong-code peer never confirmed')
+  }
+
+  t.ok(await settle(() => ended.length > 0), 'link ended')
+  t.is(ended[0] && ended[0].reason, 'too-many-attempts')
   t.is(requests.length, 0, 'no approval request was raised')
 })
 
