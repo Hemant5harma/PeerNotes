@@ -14,12 +14,17 @@ export function stripMarkdownLine(line: string): string {
     .trim()
 }
 
+const LINE_CAP = 2000
+
 /**
  * First non-empty text of `body` as a short preview. Lines equal to the title
  * (the usual "# Title" first line) are skipped, as are rules, fences and
  * front matter. Returns '' when the note has no text.
  */
 export function notePreview(body: string, title: string, maxChars = 160): string {
+  // The link regexes are quadratic on an unclosed "[[" run and notes can come from
+  // other members, so only the start of each line is stripped (the preview is short).
+  const strip = (line: string) => stripMarkdownLine(line.slice(0, LINE_CAP))
   const wanted = title.trim().toLowerCase()
   let inFence = false
   let inFront = false
@@ -39,12 +44,12 @@ export function notePreview(body: string, title: string, maxChars = 160): string
       continue
     }
     if (inFence || /^\s*([-*_])(\s*\1){2,}\s*$/.test(raw)) continue
-    const text = stripMarkdownLine(raw)
+    const text = strip(raw)
     if (!text || text.toLowerCase() === wanted) continue
     const out: string[] = [text]
     let len = text.length
     for (let j = i + 1; j < lines.length && len < maxChars; j++) {
-      const next = stripMarkdownLine(lines[j])
+      const next = strip(lines[j])
       if (!next || /^\s*(```|~~~)/.test(lines[j])) break
       out.push(next)
       len += next.length + 1
