@@ -55,4 +55,19 @@ const assert = (cond, msg) => {
   assert(wordCount('Café résumé naïve') === 3, 'unicode words')
 }
 
+// Regression: `\s+#+` backtracked over long runs of spaces, so a shared note
+// with "# a" + 100k spaces froze the note-info panel (75 s in Node).
+{
+  const evil = '# a' + ' '.repeat(100000) + 'b\n' + 'x' + ' '.repeat(100000) + 'y\n'
+  const started = Date.now()
+  const headings = extractHeadings(evil)
+  const words = wordCount(evil)
+  const ms = Date.now() - started
+  assert(ms < 1000, `long space runs must stay fast, took ${ms} ms`)
+  assert(headings.length === 1 && headings[0].text.endsWith('b'), 'long-space heading text kept')
+  assert(words === 4, `long-space word count, got ${words}`)
+  const closed = extractHeadings('## Closed   ###   \n')
+  assert(closed.length === 1 && closed[0].text === 'Closed', 'closing hashes after several spaces still stripped')
+  assert(wordCount('## Closed   ###\n') === 1, 'closing hashes not counted as words')
+}
 console.log('note-info tests OK')
