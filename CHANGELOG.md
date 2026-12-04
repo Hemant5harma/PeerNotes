@@ -6,6 +6,13 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Git backup: "Back up now" clicked while an automatic backup is running now backs up
+  again once that run ends, so it includes edits made after the running backup started.
+  Before, it returned the running backup's result and those edits waited for the next
+  automatic run.
+
 ## [0.1.0]
 
 First public release. PeerNotes is a local-first, peer-to-peer Markdown notes app for
