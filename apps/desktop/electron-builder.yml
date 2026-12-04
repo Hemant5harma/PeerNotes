@@ -104,10 +104,40 @@ appImage:
   executableArgs:
     - --no-sandbox
     - --ozone-platform-hint=auto
+# Explicit depends: electron-builder's defaults leave out ALSA and libgbm on deb and, on
+# pacman, require http-parser, which Arch no longer ships, so pacman -U fails.
+# Electron bundles ffmpeg, libvpx, re2 and the rest, so only system libraries
+# the binary links against are listed.
 deb:
   artifactName: peernotes_${version}_amd64.deb
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+    - libgbm1
+    # Renamed libasound2t64 on Ubuntu 24.04 and Debian 13. t64 must come first:
+    # on 24.04 the bare libasound2 name is also provided by an OSS shim that
+    # lacks symbols Electron needs, and apt would pick it.
+    - libasound2t64 | libasound2
 pacman:
   artifactName: peernotes-${version}-x86_64.pacman
+  depends:
+    - gtk3
+    - libnotify
+    - nss
+    - libxss
+    - libxtst
+    - xdg-utils
+    - at-spi2-core
+    - util-linux-libs
+    - libsecret
+    - alsa-lib
 # build/icon-1024.png is the .icns source (scripts/gen-brand-assets.mjs).
 mac:
   artifactName: PeerNotes-${version}-mac-${arch}.zip

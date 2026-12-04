@@ -114,7 +114,9 @@ jobs:
   build-android:
     needs: check
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # A full Gradle release build (829 tasks) took
+    # 75 min on a busy 4-core machine; 60 risked cancelling the whole release.
+    timeout-minutes: 120
     env:
       VERSION: ${{ needs.check.outputs.version }}
       CI: '1'
