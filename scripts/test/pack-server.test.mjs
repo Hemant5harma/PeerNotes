@@ -37,6 +37,15 @@ const entries = listed.stdout
   .map((line) => line.trim().replace(/^\.\//, ''))
   .filter(Boolean)
 const files = new Set(entries.filter((entry) => !entry.endsWith('/')))
+
+// Regression: the root entry was 0700 (mkdtemp), so extracting as root left
+// /opt/peernotes/app unreadable by the service user. Windows has no modes.
+if (process.platform !== 'win32') {
+  const verbose = spawnSync('tar', ['-tvzf', tarName], { cwd: OUT_DIR, encoding: 'utf8' })
+  const root = verbose.stdout.split(/\r?\n/).find((line) => /\s\.\/?$/.test(line))
+  assert.ok(root, 'archive has no root entry')
+  assert.match(root, /^drwxr-xr-x/, `bundle root must be 0755 so the service user can read it: ${root}`)
+}
 assert.ok(files.size > 0, 'archive is empty')
 
 // 4. Required contents: the CLI entry point, the root manifest and lockfile, every
