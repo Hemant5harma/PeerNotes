@@ -98,11 +98,15 @@ function fixture(options = {}) {
       progress(42)
       return 'file:///data/user/0/app/cache/PeerNotes-0.9.0.apk'
     },
+    verifyFeed: async () => {
+      if (options.unverifiedFeed) throw new Error('UPDATE_UNVERIFIED')
+    },
     verify: async (params) => {
       calls.push(['verify', params])
       if (options.unverified) throw new Error('UPDATE_UNVERIFIED')
       return { verified: true }
     },
+    listDownloads: async () => [],
     remove: async (uri) => {
       calls.push(['remove', uri])
     },
@@ -195,6 +199,58 @@ function fixture(options = {}) {
   const { store, calls } = fixture({ prefs: { 'updates.channel': 'beta' }, feed: { channel: 'beta' } })
   await store.check()
   assert.ok(calls.find(([method, url]) => method === 'fetch' && url.endsWith('/feed/beta.json')))
+}
+{
+  // Verified feed history is recorded even when the network policy prevents an APK download.
+  const first = fixture({ wifi: false })
+  await first.store.check()
+  assert.equal(first.prefs['updates.seenStable'], '0.9.0', 'verified feeds are remembered without an APK download')
+  assert.equal(
+    first.calls.some(([method]) => method === 'download'),
+    false
+  )
+  const replay = fixture({ prefs: first.prefs, deps: { version: '0.9.0' }, feed: { version: '0.8.0' } })
+  await replay.store.check()
+  assert.deepEqual(replay.store.getSnapshot().status, { state: 'failed', reason: 'stale' })
+  assert.equal(replay.calls.filter(([method]) => method === 'download').length, 0)
+  const unverified = fixture({ unverifiedFeed: true, prefs: first.prefs, feed: { version: '9.0.0' } })
+  await unverified.store.check()
+  assert.deepEqual(unverified.store.getSnapshot().status, { state: 'failed', reason: 'unverified' })
+  assert.equal(
+    unverified.prefs['updates.seenStable'],
+    '0.9.0',
+    'an unverified feed cannot raise the remembered version'
+  )
+  const leftBeta = fixture({
+    prefs: { 'updates.seenBeta': '1.0.0-beta.1' },
+    deps: { version: '1.0.0-beta.1' },
+    feed: { version: '0.9.0' }
+  })
+  await leftBeta.store.check()
+  assert.equal(leftBeta.store.getSnapshot().status.state, 'up-to-date', 'leaving Beta is not a rollback')
+  const mirrored = fixture({ prefs: { 'updates.channel': 'beta' }, deps: { version: '0.9.0' } })
+  await mirrored.store.check()
+  assert.equal(mirrored.store.getSnapshot().status.state, 'up-to-date', 'Beta may mirror a stable release')
+  assert.equal(mirrored.prefs['updates.seenBeta'], '0.9.0')
+}
+{
+  // Start-up deletes cached update APKs for the installed or an older version.
+  const cache = 'file:///data/user/0/app/cache/'
+  const names = [
+    'PeerNotes-0.8.0.apk',
+    'PeerNotes-0.9.0.apk',
+    'PeerNotes-1.0.0.apk',
+    'PeerNotes-x.apk',
+    'peernotes-image-1.jpg'
+  ]
+  const { store, calls } = fixture({
+    deps: { version: '0.9.0', listDownloads: async () => names.map((name) => cache + name) }
+  })
+  await store.load()
+  assert.deepEqual(
+    calls.filter(([method]) => method === 'remove').map(([, uri]) => uri),
+    [cache + 'PeerNotes-0.8.0.apk', cache + 'PeerNotes-0.9.0.apk']
+  )
 }
 for (const url of ['https://evil.example/update.apk', releases + 'download/v0.9.0/../../evil.apk?redirect=1']) {
   const { store, calls } = fixture({ feed: { artifacts: [{ platform: 'android-apk', url }] } })
@@ -348,7 +404,9 @@ function runtime(extra = {}, request) {
         }
       }
     },
+    writeAsStringAsync: async (uri, value) => calls.push(['write', uri, value]),
     deleteAsync: async (uri) => calls.push(['delete', uri]),
+    readDirectoryAsync: async () => ['PeerNotes-0.1.0.apk'],
     getContentUriAsync: async (uri) => {
       calls.push(['contentUri', uri])
       return 'content://app/cache/update.apk'
@@ -398,6 +456,7 @@ function runtime(extra = {}, request) {
         captured = deps
         return createUpdateStore(deps)
       },
+      nativeFilePath,
       CHECK_PERIOD
     },
     '../labels': { errorMessages: { UPDATE_UNVERIFIED: 'The update could not be verified' } }
@@ -440,6 +499,16 @@ function runtime(extra = {}, request) {
   assert.equal(request[2].headers['User-Agent'], 'PeerNotes/0.1.0')
   assert.equal(request[2].credentials, 'omit')
   assert.equal(r.timers[0].ms, 30000)
+  assert.deepEqual(await r.deps.listDownloads(), ['file:///data/user/0/app/cache/PeerNotes-0.1.0.apk'])
+  const manifest = '{"v":1}'
+  const sig = 'a'.repeat(128)
+  const manifestPath = '/data/user/0/app/cache/PeerNotes-update-manifest.json'
+  await r.deps.verifyFeed(manifest, sig)
+  assert.deepEqual(r.calls.slice(-3), [
+    ['write', 'file://' + manifestPath, manifest],
+    ['rpc', 'updates.verifyFile', { path: manifestPath, manifest, sig, platform: 'manifest-json' }],
+    ['delete', 'file://' + manifestPath]
+  ])
   assert.equal(await r.deps.canDownload(), true)
   r.network({ type: 'cellular', isConnected: true })
   assert.equal(await r.deps.canDownload(), false)

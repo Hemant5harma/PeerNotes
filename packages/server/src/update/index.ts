@@ -21,12 +21,14 @@ export interface Manifest {
   channel: 'stable' | 'beta'
   artifacts: Artifact[]
 }
-const { verifyManifest, pickArtifact, isNewer, verifyFile } = require('@peernotes/core/lib/updates.js') as {
-  verifyManifest(json: string, sig: string, keys: string[]): Manifest
-  pickArtifact(manifest: Manifest, platform: string): Artifact | null
-  isNewer(installed: string, candidate: string): boolean
-  verifyFile(file: string, artifact: Artifact): Promise<boolean>
-}
+const { verifyManifest, pickArtifact, isNewer, isFeedRollback, verifyFile } =
+  require('@peernotes/core/lib/updates.js') as {
+    verifyManifest(json: string, sig: string, keys: string[]): Manifest
+    pickArtifact(manifest: Manifest, platform: string): Artifact | null
+    isNewer(installed: string, candidate: string): boolean
+    isFeedRollback(seen: unknown, feedVersion: string): boolean
+    verifyFile(file: string, artifact: Artifact): Promise<boolean>
+  }
 const { RELEASE_PUBLIC_KEYS } = require('@peernotes/core/lib/release-keys.js') as { RELEASE_PUBLIC_KEYS: string[] }
 
 export interface UpdateConfig {
@@ -93,7 +95,24 @@ export interface UpdateState {
   checkedAt?: string
   last?: UpdateResult
   failed?: string[]
+  // Newest verified feed version per channel, to detect a replayed older feed.
+  seen?: Partial<Record<'stable' | 'beta', string>>
 }
+type FeedHistory = NonNullable<UpdateState['seen']>
+type CheckResult = { available: string | null; checkedAt: string }
+const channels = ['stable', 'beta'] as const
+const serviceUnit = 'peernotes-server.service'
+
+function mergeFeedHistory(current: FeedHistory | undefined, observed: FeedHistory | undefined): FeedHistory {
+  const seen = { ...current }
+  for (const channel of channels) {
+    const candidate = observed?.[channel]
+    const previous = seen[channel]
+    if (typeof candidate === 'string' && (!previous || isFeedRollback(candidate, previous))) seen[channel] = candidate
+  }
+  return seen
+}
+
 export interface UpdateOps {
   fs: typeof fs
   fetch: typeof globalThis.fetch
@@ -102,6 +121,7 @@ export interface UpdateOps {
   sleep(ms: number): Promise<void>
   health(data: string): Promise<unknown>
   log(message: string): void
+  systemdUnitPath(): string | null
 }
 
 export const defaultOps: UpdateOps = {
@@ -120,7 +140,8 @@ export const defaultOps: UpdateOps = {
   now: () => new Date(),
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   health: (data) => request(paths(data).controlSock, 'status', 2000),
-  log: (message) => console.log(`update: ${message}`)
+  log: (message) => console.log(`update: ${message}`),
+  systemdUnitPath: () => (process.geteuid?.() === 0 ? `/etc/systemd/system/${serviceUnit}` : null)
 }
 
 export function healthy(value: unknown): boolean {
@@ -139,28 +160,62 @@ export function createUpdater(
   const app = path.join(config.root, 'app')
   const prev = path.join(config.root, 'app.prev')
   const staged = path.join(config.root, 'app.new')
-  let cachedCheck: { available: string | null; checkedAt: string } | null = null
+  const reportOnly = options.persistChecks === false
+  // The service owns this file. The installer reads it and mirrors the newest
+  // observations in its own state, which survives a data restore.
+  const feedStateFile = path.join(config.data, 'update-feed-state.json')
+  let cachedCheck: CheckResult | null = null
 
-  function readState(): UpdateState {
+  function readState(file = config.state): UpdateState {
     try {
-      return JSON.parse(f.readFileSync(config.state, 'utf8')) as UpdateState
+      return JSON.parse(f.readFileSync(file, 'utf8')) as UpdateState
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {}
-      throw new Error('cannot read update state; refusing to forget failed versions')
+      throw new Error('cannot read update state; refusing to forget update history')
     }
   }
-  function writeState(patch: Partial<UpdateState>) {
-    f.mkdirSync(path.dirname(config.state), { recursive: true, mode: 0o750 })
+  function readServiceHistory(): FeedHistory | undefined {
+    let fd: number
+    try {
+      fd = f.openSync(
+        feedStateFile,
+        f.constants.O_RDONLY | (f.constants.O_NOFOLLOW ?? 0) | (f.constants.O_NONBLOCK ?? 0)
+      )
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw err
+    }
+    try {
+      // This directory is writable by the service account. Accept only a small,
+      // regular file and read it through the checked descriptor.
+      if (!f.fstatSync(fd).isFile()) throw new Error('invalid service update history')
+      const bytes = Buffer.alloc(4096)
+      const count = f.readSync(fd, bytes, 0, bytes.length, null)
+      if (count === bytes.length) throw new Error('invalid service update history')
+      return (JSON.parse(bytes.toString('utf8', 0, count)) as UpdateState).seen
+    } finally {
+      f.closeSync(fd)
+    }
+  }
+  function writeState(
+    update: Partial<UpdateState> | ((state: UpdateState) => Partial<UpdateState> | null),
+    file = config.state
+  ): boolean {
+    const directory = path.dirname(file)
+    f.mkdirSync(directory, { recursive: true, mode: 0o750 })
     // A concurrent --check must not overwrite a newly recorded failure with
     // its earlier snapshot. Refuse overlapping writers and merge under lock.
-    const privateDir = path.join(path.dirname(config.state), '.state-lock')
+    const privateDir = path.join(directory, file === config.state ? '.state-lock' : '.update-feed-lock')
     f.mkdirSync(privateDir, { mode: 0o700 })
     try {
-      const state = { ...readState(), ...patch }
+      const state = readState(file)
+      const patch = typeof update === 'function' ? update(state) : update
+      if (!patch) return false
       const temp = path.join(privateDir, 'state.json')
-      f.writeFileSync(temp, JSON.stringify(state) + '\n', { mode: 0o640, flag: 'wx' })
+      f.writeFileSync(temp, JSON.stringify({ ...state, ...patch }) + '\n', { mode: 0o640, flag: 'wx' })
       f.chmodSync(temp, 0o640)
-      f.renameSync(temp, config.state)
+      f.renameSync(temp, file)
+      return true
     } finally {
       f.rmSync(path.join(privateDir, 'state.json'), { force: true })
       f.rmdirSync(privateDir)
@@ -175,6 +230,24 @@ export function createUpdater(
       ...(result !== 'disk-full' ? { available: null } : {})
     })
     ops.log(`${candidate}: ${result}`)
+  }
+  function staleFeed(seen: FeedHistory, candidate: string) {
+    if (!isFeedRollback(seen[config.channel], candidate)) return false
+    ops.log(`${config.channel} feed offers ${candidate}, older than one seen before; it looks stale or rolled back`)
+    return true
+  }
+  function syncInstallerHistory(candidate?: string, checked?: CheckResult): boolean {
+    let stale = false
+    writeState((state) => {
+      const seen = mergeFeedHistory(state.seen, readServiceHistory())
+      stale = candidate !== undefined && staleFeed(seen, candidate)
+      if (checked && candidate !== undefined && !stale)
+        return { ...checked, seen: { ...seen, [config.channel]: candidate } }
+      if (stale && state.available === candidate) return { available: null, seen }
+      if (channels.some((channel) => seen[channel] !== state.seen?.[channel])) return { seen }
+      return null
+    })
+    return stale
   }
   function canInstall() {
     return !f.existsSync('/.dockerenv') && f.existsSync(app)
@@ -202,8 +275,18 @@ export function createUpdater(
       if (state.last?.result === 'failed') failed.push(state.last.version)
       const available = isNewer(version, manifest.version) && !failed.includes(manifest.version) ? manifest : null
       const checked = { available: available?.version ?? null, checkedAt: ops.now().toISOString() }
-      if (options.persistChecks === false) cachedCheck = checked
-      else writeState(checked)
+      const stale = reportOnly
+        ? !writeState((feedState) => {
+            const seen = mergeFeedHistory(state.seen, feedState.seen)
+            if (staleFeed(seen, manifest.version)) return null
+            return { seen: { ...seen, [config.channel]: manifest.version } }
+          }, feedStateFile)
+        : syncInstallerHistory(manifest.version, checked)
+      if (stale) {
+        if (reportOnly) cachedCheck = { ...checked, available: null }
+        return null
+      }
+      if (reportOnly) cachedCheck = checked
       ops.log(available ? `${available.version} available` : 'no update available')
       return available
     } catch {
@@ -271,7 +354,40 @@ export function createUpdater(
     return false
   }
   async function service(action: 'start' | 'stop') {
-    await ops.exec('systemctl', [action, 'peernotes-server.service'])
+    await ops.exec('systemctl', [action, serviceUnit])
+  }
+  async function refreshServiceUnit(previousApp: string) {
+    const unit = ops.systemdUnitPath()
+    if (!unit) return
+    try {
+      if (!f.existsSync(unit) || !f.lstatSync(unit).isFile()) return
+      const installed = f.readFileSync(unit, 'utf8')
+      // Match install-server.sh's substitutions, retaining its selected Node path.
+      const execStart = installed.match(
+        /^ExecStart=\/[^\r\n]+\/node \/opt\/peernotes\/app\/packages\/server\/bin\/peernotes-server\.mjs run$/m
+      )?.[0]
+      if (!execStart) return
+      const renderUnit = (dir: string) =>
+        f
+          .readFileSync(path.join(dir, 'packages/server/deploy', serviceUnit), 'utf8')
+          .replace(/^ExecStart=.*$/m, () => execStart)
+          .replace(/^WorkingDirectory=.*$/m, 'WorkingDirectory=/opt/peernotes/app')
+      if (installed !== renderUnit(previousApp)) return
+      const next = renderUnit(app)
+      if (installed === next) return
+      const temporaryDirectory = f.mkdtempSync(path.join(path.dirname(unit), '.peernotes-unit-'))
+      try {
+        const temp = path.join(temporaryDirectory, serviceUnit)
+        f.writeFileSync(temp, next, { mode: 0o644, flag: 'wx' })
+        f.chmodSync(temp, 0o644)
+        f.renameSync(temp, unit)
+        await ops.exec('systemctl', ['daemon-reload'])
+      } finally {
+        f.rmSync(temporaryDirectory, { recursive: true, force: true })
+      }
+    } catch {
+      ops.log('could not refresh or reload the systemd service unit')
+    }
   }
   function appVersion(dir: string) {
     const value = JSON.parse(f.readFileSync(path.join(dir, 'packages/server/package.json'), 'utf8')) as {
@@ -328,6 +444,12 @@ export function createUpdater(
     try {
       ops.log('backing up data')
       saved = await backup(appVersion(app))
+      // A check may finish during staging, shutdown or the backup.
+      if (syncInstallerHistory(restoreFrom ? undefined : candidate)) {
+        await service('start')
+        f.rmSync(saved, { recursive: true })
+        return 'ok'
+      }
       if (source !== prev && f.existsSync(prev)) {
         f.renameSync(prev, older)
         oldPrev = true
@@ -371,6 +493,7 @@ export function createUpdater(
     if (oldPrev) f.rmSync(older, { recursive: true })
     if (aside) f.rmSync(aside, { recursive: true })
     record(candidate, 'ok')
+    await refreshServiceUnit(prev)
     prune()
     return 'ok'
   }
@@ -381,6 +504,7 @@ export function createUpdater(
       return 'available'
     }
     return locked(async () => {
+      if (syncInstallerHistory(manifest.version)) return 'ok'
       const state = readState()
       if (
         state.failed?.includes(manifest.version) ||
@@ -425,6 +549,7 @@ export function createUpdater(
             [npm, 'ci', '--omit=dev', '-w', 'packages/server', '--include-workspace-root=false'],
             staged
           )
+        if (syncInstallerHistory(manifest.version)) return 'ok'
         // Check the backup filesystem (which can differ from /opt or data).
         f.mkdirSync(config.backups, { recursive: true, mode: 0o700 })
         const disk = f.statfsSync(config.backups)
@@ -461,8 +586,8 @@ export function createUpdater(
   }
   function statusState(): UpdateState {
     const state = readState()
-    // Runtime checks cache availability in memory. Only the root command writes
-    // durable state, so the service cannot rewrite the installer's failure list.
+    // Runtime checks cache availability in memory. Only the installer writes
+    // its durable state, including the failed-version list.
     if (
       cachedCheck &&
       cachedCheck.checkedAt > (state.checkedAt ?? '') &&

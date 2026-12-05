@@ -6,7 +6,7 @@ import * as FileSystem from 'expo-file-system/legacy'
 import * as IntentLauncher from 'expo-intent-launcher'
 import { call } from '../api'
 import { getSetting, initializeSettings, setSetting, watchSetting } from '../settings'
-import { createUpdateStore, CHECK_PERIOD, type UpdateState } from './store'
+import { createUpdateStore, nativeFilePath, CHECK_PERIOD, type UpdateState } from './store'
 import { errorMessages } from '../labels'
 
 export const installedVersion = Constants.expoConfig?.version ?? '0.0.0'
@@ -99,6 +99,21 @@ export const updates = createUpdateStore({
     }
   },
   remove: (uri) => FileSystem.deleteAsync(uri, { idempotent: true }),
+  async listDownloads() {
+    const dir = FileSystem.cacheDirectory
+    return dir ? (await FileSystem.readDirectoryAsync(dir)).map((name) => dir + name) : []
+  },
+  async verifyFeed(manifest, sig) {
+    const dir = FileSystem.cacheDirectory
+    if (!dir) throw new Error('Cache unavailable')
+    const uri = dir + 'PeerNotes-update-manifest.json'
+    try {
+      await FileSystem.writeAsStringAsync(uri, manifest)
+      await call('updates.verifyFile', { path: nativeFilePath(uri), manifest, sig, platform: 'manifest-json' })
+    } finally {
+      await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {})
+    }
+  },
   verify: (params) => call<unknown>('updates.verifyFile', params, { timeoutMs: 120000 }),
   async install(uri) {
     // Expo exposes no canRequestPackageInstalls query. Guide once per app run;
@@ -197,6 +212,7 @@ export function updateResult(status: UpdateState): string {
     case 'ready':
       return 'Update ready'
     case 'failed':
+      if (status.reason === 'stale') return 'The update feed looks stale or rolled back'
       return status.reason === 'unverified' ? errorMessages.UPDATE_UNVERIFIED : errorMessages.UPDATE_FAILED
     default:
       return ''

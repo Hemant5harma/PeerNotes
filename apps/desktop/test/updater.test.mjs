@@ -200,6 +200,27 @@ for (const [installed, version] of [
   })
 }
 
+test('a replayed older signed feed reports stale, not up to date; channels remember separately', async (t) => {
+  const prefs = {}
+  const first = fixture(t, { installed: '0.9.0', version: '0.9.0', prefs })
+  assert.equal((await first.updater.check()).state, 'up-to-date', 'first run with nothing remembered')
+  assert.equal(prefs['updates.seenStable'], '0.9.0')
+  const replay = fixture(t, { installed: '0.9.0', version: '0.8.0', prefs })
+  const status = await replay.updater.check()
+  assert.deepEqual([status.state, status.reason], ['failed', 'stale'])
+  assert.equal(replay.downloads, 0)
+  assert.equal(prefs['updates.seenStable'], '0.9.0', 'a stale feed never lowers what was seen')
+  prefs['updates.channel'] = 'beta'
+  const beta = fixture(t, { installed: '1.0.0-beta.1', version: '1.0.0-beta.1', channel: 'beta', prefs })
+  assert.equal((await beta.updater.check()).state, 'up-to-date')
+  const mirrored = fixture(t, { installed: '1.0.0', version: '1.0.0', prefs })
+  assert.equal((await mirrored.updater.check()).state, 'up-to-date', 'Beta may mirror a stable release')
+  prefs['updates.channel'] = 'stable'
+  const back = fixture(t, { installed: '1.0.0-beta.1', version: '0.9.0', prefs })
+  assert.equal((await back.updater.check()).state, 'up-to-date', 'leaving Beta: a lower stable feed is not stale')
+  assert.deepEqual([prefs['updates.seenStable'], prefs['updates.seenBeta']], ['0.9.0', '1.0.0'])
+})
+
 test('disabled automatic checks send no request; manual check works; schedule has jitter', async (t) => {
   const f = fixture(t, { prefs: { 'updates.autoCheck': false } })
   f.updater.start()

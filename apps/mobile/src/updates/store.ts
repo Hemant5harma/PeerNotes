@@ -7,7 +7,7 @@ export type UpdateState =
   | { state: 'idle' | 'checking' | 'up-to-date' }
   | { state: 'downloading'; percent: number }
   | ({ state: 'ready' } & Release)
-  | { state: 'failed'; reason: 'network' | 'download' | 'unverified' }
+  | { state: 'failed'; reason: 'network' | 'download' | 'unverified' | 'stale' }
 export type Snapshot = {
   status: UpdateState
   available: Release | null
@@ -26,6 +26,8 @@ export type UpdateDependencies = {
   canDownload: () => Promise<boolean>
   download: (url: string, filename: string, progress: (percent: number) => void) => Promise<string>
   remove: (uri: string) => Promise<void>
+  listDownloads: () => Promise<string[]>
+  verifyFeed: (manifest: string, sig: string) => Promise<void>
   verify: (params: { path: string; manifest: string; sig: string; platform: 'android-apk' }) => Promise<unknown>
   install: (uri: string) => Promise<void>
   now: () => number
@@ -34,6 +36,16 @@ export type UpdateDependencies = {
 export function nativeFilePath(uri: string): string {
   if (!uri.startsWith('file:///')) throw new Error('Expected a native file URI')
   return decodeURIComponent(uri.slice('file://'.length))
+}
+
+// The newest verified feed version per channel: leaving Beta legitimately lowers it.
+const seenKey = (channel: string) => (channel === 'beta' ? 'updates.seenBeta' : 'updates.seenStable')
+function isFeedRollback(seen: unknown, version: string): boolean {
+  try {
+    return compareVersions(version, seen as string) < 0
+  } catch {
+    return false
+  }
 }
 
 export function createUpdateStore(deps: UpdateDependencies) {
@@ -104,17 +116,34 @@ export function createUpdateStore(deps: UpdateDependencies) {
       const channel = deps.get<string>('updates.channel', 'stable') === 'beta' ? 'beta' : 'stable'
       const url = RELEASES + 'download/feed/' + channel + '.json'
       const [manifest, signature] = await Promise.all([deps.fetchText(url), deps.fetchText(url + '.sig')])
+      try {
+        await deps.verifyFeed(manifest, signature.trim())
+      } catch {
+        fail('unverified')
+        return
+      }
       const feed = JSON.parse(manifest) as Feed
-      if (feed.channel !== channel || !Array.isArray(feed.artifacts) || !/^[0-9a-f]{128}$/i.test(signature.trim()))
+      if (
+        (feed.channel !== 'stable' && (channel !== 'beta' || feed.channel !== 'beta')) ||
+        !Array.isArray(feed.artifacts) ||
+        !/^[0-9a-f]{128}$/i.test(signature.trim())
+      )
         throw new Error('Invalid feed')
+      // A replayed older signed feed must not look like "up to date".
+      if (isFeedRollback(deps.get<unknown>(seenKey(channel), null), feed.version)) {
+        fail('stale')
+        return
+      }
+      if (deps.get<unknown>(seenKey(channel), null) !== feed.version) {
+        await deps.set(seenKey(channel), feed.version).catch(() => {})
+      }
       if (compareVersions(deps.version, feed.version) >= 0) {
         publish({ status: { state: 'up-to-date' } })
         return
       }
       const artifacts = feed.artifacts.filter((artifact) => artifact?.platform === 'android-apk')
       if (artifacts.length !== 1) throw new Error('Missing APK')
-      // Feed metadata is untrusted until the backend verifies the downloaded file.
-      // Restrict downloads to our release origin; never open feed-supplied links.
+      // Restrict downloads to our release origin even for signed feeds.
       const artifactUrl = artifacts[0].url
       if (
         typeof artifactUrl !== 'string' ||
@@ -148,6 +177,19 @@ export function createUpdateStore(deps: UpdateDependencies) {
       if (!deps.enabled) return
       await deps.initialize()
       publish({ lastCheck: deps.get<number | null>('updates.lastCheck', null) })
+      // Downloaded APKs are only deleted on failure; drop the installed or older ones.
+      try {
+        for (const uri of await deps.listDownloads()) {
+          const version = /\/PeerNotes-([^/]+)\.apk$/.exec(uri)?.[1]
+          try {
+            if (version && compareVersions(version, deps.version) <= 0) await deps.remove(uri)
+          } catch {
+            /* Not one of ours, or already gone. */
+          }
+        }
+      } catch {
+        /* The cache is retried on the next start. */
+      }
     },
     async install() {
       if (!deps.enabled || !verifiedUri || snapshot.status.state !== 'ready' || installing) return

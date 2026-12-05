@@ -7,6 +7,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { createRequire } from 'node:module'
 import { execFileSync } from 'node:child_process'
+import { test } from 'node:test'
 import {
   createUpdater,
   loadUpdateConfig,
@@ -23,6 +24,13 @@ const { keyPair } = require('hypercore-crypto')
 const pair = keyPair()
 const keys = [pair.publicKey.toString('hex')]
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'server-update-'))
+const unitTemplate = fs.readFileSync(new URL('../deploy/peernotes-server.service', import.meta.url), 'utf8')
+const olderUnitTemplate = unitTemplate
+  .replace(
+    /^(# Enrol BEFORE the first start).*\n# \(RestartPreventExitStatus.*\n/m,
+    '$1 — `run` exits non-zero until the account is\n# linked, and Restart=always would otherwise crash-loop:\n'
+  )
+  .replace(/^# Exit 78:.*\n# device\).*\nRestartPreventExitStatus=78\n/m, '')
 let count = 0
 
 function writeApp(dir, version) {
@@ -104,9 +112,10 @@ function fixture(settings = {}) {
         )
     }
   }
-  function release(version = '0.9.0') {
+  function release(version = '0.9.0', unit) {
     const bundle = path.join(base, `bundle-${version}`)
     writeApp(bundle, version)
+    if (unit) writeUnitTemplate(bundle, unit)
     fs.writeFileSync(path.join(bundle, 'package-lock.json'), '{}')
     const tarball = path.join(base, 'bundle.tar.gz')
     execFileSync('tar', ['-czf', 'bundle.tar.gz', '-C', path.basename(bundle), '.'], { cwd: base })
@@ -165,6 +174,21 @@ function fixture(settings = {}) {
     },
     state: () => JSON.parse(fs.readFileSync(config.state, 'utf8'))
   }
+}
+
+function writeUnitTemplate(app, unit) {
+  const directory = path.join(app, 'packages/server/deploy')
+  fs.mkdirSync(directory, { recursive: true })
+  fs.writeFileSync(path.join(directory, 'peernotes-server.service'), unit)
+}
+
+function installerUnit(template) {
+  return template
+    .replace(/^WorkingDirectory=.*$/m, 'WorkingDirectory=/opt/peernotes/app')
+    .replace(
+      /^ExecStart=.*$/m,
+      'ExecStart=/opt/peernotes/node/bin/node /opt/peernotes/app/packages/server/bin/peernotes-server.mjs run'
+    )
 }
 
 try {
@@ -330,11 +354,15 @@ try {
     const beforeInstall = tree(t.config.root)
     const beforeData = tree(t.config.data)
     assert.equal(await run({}, { env: t.env, ...t.options }), 0)
-    assert.equal(fs.existsSync(t.config.state), false, 'report-only mode does not write state')
+    assert.equal(fs.existsSync(t.config.state), false, 'report-only mode keeps the installer state read-only')
     assert.ok(t.logs.some((line) => line.includes('0.9.0 available')))
     assert.equal(t.calls.length, 0)
     assert.deepEqual(tree(t.config.root), beforeInstall)
-    assert.deepEqual(tree(t.config.data), beforeData)
+    const afterData = tree(t.config.data)
+    const history = afterData['update-feed-state.json']
+    assert.deepEqual(JSON.parse(Buffer.from(history, 'hex').toString()), { seen: { stable: '0.9.0' } })
+    delete afterData['update-feed-state.json']
+    assert.deepEqual(afterData, beforeData)
   }
 
   // --auto respects both switches and quiet hours; --check is always explicit.
@@ -431,6 +459,30 @@ try {
     await t.updater().check()
     assert.equal(checker.readState().available, '1.0.0', 'newer root check supersedes cached availability')
   }
+  // A replayed older signed feed is reported stale, not "no update"; the newest
+  // seen version is kept per channel, so leaving beta is not a rollback.
+  {
+    const t = fixture({ PEERNOTES_UPDATE_CHANNEL: 'beta' })
+    t.release('1.0.0')
+    assert.equal((await t.updater().check()).version, '1.0.0', 'first run with no state')
+    const checkedAt = t.state().checkedAt
+    t.advance(1000)
+    t.release('0.9.0')
+    assert.equal(await t.updater().check(), null)
+    assert.match(t.logs.at(-1), /beta feed offers 0\.9\.0.*stale or rolled back/)
+    assert.equal(t.state().checkedAt, checkedAt, 'a stale feed is not a successful check')
+    assert.deepEqual(t.state().seen, { beta: '1.0.0' })
+    const stable = createUpdater({ ...t.config, channel: 'stable' }, t.options)
+    assert.equal((await stable.check()).version, '0.9.0', 'a lower stable feed after beta is not stale')
+    assert.deepEqual(t.state().seen, { beta: '1.0.0', stable: '0.9.0' })
+    const runtime = fixture()
+    const checker = () => createUpdater(runtime.config, { ...runtime.options, persistChecks: false })
+    runtime.release('1.0.0')
+    assert.equal((await checker().check()).version, '1.0.0')
+    runtime.release('0.9.0')
+    assert.equal(await checker().check(), null, 'a restarted server remembers the verified feed')
+    assert.equal(fs.existsSync(runtime.config.state), false)
+  }
   {
     let tick
     let period
@@ -524,6 +576,66 @@ try {
     assert.equal(activeSignal.aborted, true, 'shutdown cancels an in-flight check before closing the core')
   }
   assert.match(INSTALLED_VERSION, /^\d+\.\d+\.\d+/)
+
+  await test('the installer rejects an older signed feed after the service saw a newer one', async () => {
+    const t = fixture()
+    const checker = createUpdater(t.config, { ...t.options, persistChecks: false })
+    t.release('0.1.3')
+    assert.equal((await checker.check()).version, '0.1.3')
+    t.release('0.1.2')
+    assert.equal(await run({ auto: true }, { env: t.env, ...t.options }), 0)
+    assert.equal(fs.readFileSync(path.join(t.config.root, 'app/app-bytes'), 'utf8'), 'app 0.1.0')
+    assert.equal(t.calls.length, 0)
+    assert.deepEqual(t.state().seen, { stable: '0.1.3' })
+  })
+
+  await test('the installer checks fresh service history after staging and before activation', async () => {
+    for (const during of ['npm', 'cp']) {
+      const t = fixture()
+      t.release('0.1.2')
+      const updater = t.updater()
+      const candidate = await updater.check()
+      const checker = createUpdater(t.config, { ...t.options, persistChecks: false })
+      t.setHook(async (command) => {
+        if (command !== during) return
+        t.release('0.1.3')
+        assert.equal((await checker.check()).version, '0.1.3')
+      })
+      assert.equal(await updater.apply(candidate), 'ok')
+      assert.equal(fs.readFileSync(path.join(t.config.root, 'app/app-bytes'), 'utf8'), 'app 0.1.0')
+      assert.ok(t.calls.some(({ command }) => command === during))
+      const actions = t.calls.filter(({ command }) => command === 'systemctl').map(({ args }) => args[0])
+      assert.deepEqual(actions, during === 'npm' ? [] : ['stop', 'start'])
+      if (during === 'cp') assert.deepEqual(fs.readdirSync(t.config.backups), [])
+      assert.deepEqual(t.state().seen, { stable: '0.1.3' })
+      assert.equal(t.state().available, null)
+    }
+  })
+
+  await test('activation refreshes the installer-managed systemd unit and reloads it best effort', async () => {
+    for (const scenario of ['managed', 'custom', 'reload failure']) {
+      const t = fixture()
+      const unit = path.join(path.dirname(t.config.root), 'peernotes-server.service')
+      const oldUnit = installerUnit(olderUnitTemplate)
+      const installed = scenario === 'custom' ? oldUnit.replace('RestartSec=5s', 'RestartSec=20s') : oldUnit
+      fs.writeFileSync(unit, installed)
+      writeUnitTemplate(path.join(t.config.root, 'app'), olderUnitTemplate)
+      t.release('0.1.1', unitTemplate)
+      t.ops.systemdUnitPath = () => unit
+      t.setHook((command, args) => {
+        if (command === 'systemctl' && args[0] === 'daemon-reload' && scenario === 'reload failure') {
+          throw new Error('injected daemon-reload failure')
+        }
+      })
+      const updater = t.updater()
+      assert.equal(await updater.apply(await updater.check()), 'ok')
+      assert.equal(t.state().last.result, 'ok')
+      assert.equal(fs.readFileSync(unit, 'utf8'), scenario === 'custom' ? installed : installerUnit(unitTemplate))
+      const actions = t.calls.filter(({ command }) => command === 'systemctl').map(({ args }) => args[0])
+      assert.deepEqual(actions, scenario === 'custom' ? ['stop', 'start'] : ['stop', 'start', 'daemon-reload'])
+    }
+  })
+
   console.log('update tests passed (signed feeds, backups, recovery, disk, rollback, Docker, windows, daily checks)')
 } finally {
   fs.rmSync(root, { recursive: true, force: true })

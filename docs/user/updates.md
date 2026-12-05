@@ -61,6 +61,14 @@ installed, and you see "The update could not be verified".
 On Android the system adds its own check: it refuses an update that is not
 signed with the same key as the installed app.
 
+Each device remembers the newest verified version on each channel. A feed
+that offers an older version on the same channel triggers a stale-feed
+warning and blocks installation. Stable and Beta have independent histories,
+so switching back to Stable uses the device's previous Stable checks.
+
+On startup, Android removes cached APKs for the installed version and older
+versions.
+
 ## When another device falls behind
 
 Devices tell each other their app version when they connect, and the Devices

@@ -1,6 +1,6 @@
 const fs = require('fs')
 const path = require('path')
-const { verifyManifest, isNewer, pickArtifact, verifyFile } = require('@peernotes/core/lib/updates')
+const { verifyManifest, isNewer, isFeedRollback, pickArtifact, verifyFile } = require('@peernotes/core/lib/updates')
 const { RELEASE_PUBLIC_KEYS } = require('@peernotes/core/lib/release-keys')
 
 const FEED = 'https://github.com/Hemant5harma/PeerNotes/releases/download/feed/'
@@ -89,7 +89,7 @@ function createUpdater({
   }
   function fail(reason) {
     autoUpdater.autoInstallOnAppQuit = false
-    if (reason === 'unverified') console.warn('[updates] update-unverified')
+    if (reason === 'unverified' || reason === 'stale') console.warn('[updates] update-' + reason)
     setState({ state: 'failed', reason })
   }
   autoUpdater.on('error', () => {
@@ -126,6 +126,7 @@ function createUpdater({
   })
 
   async function runCheck() {
+    const { channel } = status()
     autoUpdater.autoInstallOnAppQuit = false
     artifact = null
     verification = null
@@ -136,7 +137,7 @@ function createUpdater({
     const timeout = setTimer(() => controller.abort(), 30000)
     let manifest
     try {
-      const url = FEED + status().channel + '.json'
+      const url = FEED + channel + '.json'
       const options = {
         headers: { 'User-Agent': 'PeerNotes/' + app.getVersion() },
         signal: controller.signal,
@@ -150,7 +151,7 @@ function createUpdater({
         })
       )
       manifest = verifyManifest(json, sig.trim(), keys)
-      if (manifest.channel !== status().channel) {
+      if (channel === 'stable' && manifest.channel !== 'stable') {
         fail('unverified')
         return status()
       }
@@ -161,6 +162,20 @@ function createUpdater({
       // If one request failed, also stop its still-pending companion request.
       controller.abort()
       clearTimer(timeout)
+    }
+    // Remember the newest verified feed per channel: leaving Beta legitimately lowers the version.
+    const seenKey = channel === 'beta' ? 'updates.seenBeta' : 'updates.seenStable'
+    if (isFeedRollback(prefs[seenKey], manifest.version)) {
+      fail('stale')
+      return status()
+    }
+    if (prefs[seenKey] !== manifest.version) {
+      prefs[seenKey] = manifest.version
+      save()
+    }
+    if (status().channel !== channel) {
+      setState({ state: 'idle' })
+      return status()
     }
     if (!isNewer(app.getVersion(), manifest.version)) {
       setState({ state: 'up-to-date' })
