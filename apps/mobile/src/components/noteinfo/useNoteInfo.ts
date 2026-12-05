@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Share } from 'react-native'
 import * as Sharing from 'expo-sharing'
-import { File, Paths } from 'expo-file-system'
+import { Directory, File, Paths } from 'expo-file-system'
 import * as b4a from 'b4a'
 
 import { call, onEvent } from '../../api'
@@ -16,6 +16,7 @@ import {
   type HeadingInfo
 } from '@peernotes/shared/note-info'
 import type { Folder, Note, NoteSummary, NoteVersion, Space } from '../../types'
+import { attachmentFileName } from './attachmentFileName'
 import { isNoteInfoEvent } from './noteInfoEvents'
 
 // C10: the panel is event-driven — a relevant backend event reloads it after
@@ -82,14 +83,6 @@ function folderPath(folders: Folder[], folderId: string | null): string {
     current = current.parentId ? byId.get(current.parentId) : undefined
   }
   return parts.length > 0 ? parts.join(' / ') : 'Top level'
-}
-
-function extFor(mime: string): string {
-  if (mime === 'image/png') return 'png'
-  if (mime === 'image/webp') return 'webp'
-  if (mime === 'image/gif') return 'gif'
-  if (mime === 'text/markdown') return 'md'
-  return 'jpg'
 }
 
 export interface UseNoteInfoOptions {
@@ -303,8 +296,9 @@ export function useNoteInfo(options: UseNoteInfoOptions) {
               { spaceId, hash: info.hash },
               { timeoutMs: 60000 }
             )
-            const extension = extFor(a.mime)
-            const file = new File(Paths.cache, `attach-${info.hash.slice(0, 8)}.${extension}`)
+            const cache = new Directory(Paths.cache, `attach-${info.hash}`)
+            cache.create({ idempotent: true })
+            const file = new File(cache, attachmentFileName(a.name, a.mime, info.hash))
             await file.write(b4a.from(a.data, 'base64'))
             await Sharing.shareAsync(file.uri, { mimeType: a.mime, dialogTitle: a.name })
           } catch (e) {

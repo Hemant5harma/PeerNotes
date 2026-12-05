@@ -5,7 +5,6 @@
 // confirm (spaces use confirmLeaveSpace / DeleteSpaceModal, which ignore the setting).
 
 import { Alert } from 'react-native'
-import { sharePreview } from './deeplinkParse'
 import { getSetting } from './settings'
 
 /**
@@ -42,9 +41,21 @@ export function confirmLeaveSpace(spaceName: string, onConfirm: () => void): voi
  * deep link) before any note is created. `onSave` runs only when the user taps
  * Save; cancelling creates nothing. The message shows the start of the text.
  */
-export function confirmShareText(text: string, onSave: () => void): void {
-  Alert.alert('Save shared text?', sharePreview(text), [
+export function confirmShareText(preview: string, onSave: () => void): void {
+  Alert.alert('Save shared text?', preview, [
     { text: 'Cancel', style: 'cancel' },
     { text: 'Save', onPress: onSave }
+  ])
+}
+
+/**
+ * Confirm a peernotes://new or peernotes://today link. `onOk` runs only when the
+ * user agrees; cancelling creates nothing.
+ */
+export function confirmLinkNote(kind: 'new' | 'today', onOk: () => void): void {
+  const [title, button] = kind === 'new' ? ['Create a new note?', 'Create'] : ['Open today’s note?', 'Open']
+  Alert.alert(title, 'A link opened PeerNotes and asked for this.', [
+    { text: 'Cancel', style: 'cancel' },
+    { text: button, onPress: onOk }
   ])
 }

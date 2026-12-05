@@ -12,16 +12,24 @@ export type IpcMessage = Record<string, any>
  * emits one parsed message per non-empty, valid JSON line.
  */
 export function createDecoder(onMessage: (msg: IpcMessage) => void): (chunk: Uint8Array) => void {
-  let buf: Uint8Array = b4a.alloc(0)
+  // bytes of the unfinished line; concatenated once, when its '\n' arrives
+  let pending: Uint8Array[] = []
+  let carry: Uint8Array | null = null // unscanned rest of a chunk whose onMessage threw
 
   return function push(chunk: Uint8Array): void {
-    buf = b4a.concat([buf, chunk])
+    if (carry !== null) {
+      chunk = b4a.concat([carry, chunk])
+      carry = null
+    }
 
+    let start = 0
     let i: number
-    while ((i = b4a.indexOf(buf, 10)) !== -1) {
+    while ((i = b4a.indexOf(chunk, 10, start)) !== -1) {
       // 10 = '\n'
-      const line = b4a.toString(buf.subarray(0, i), 'utf-8')
-      buf = buf.subarray(i + 1)
+      pending.push(chunk.subarray(start, i))
+      const line = b4a.toString(pending.length === 1 ? pending[0] : b4a.concat(pending), 'utf-8')
+      pending = []
+      start = i + 1
       if (line.trim() === '') continue
 
       let msg: IpcMessage
@@ -30,8 +38,15 @@ export function createDecoder(onMessage: (msg: IpcMessage) => void): (chunk: Uin
       } catch {
         continue
       }
-      onMessage(msg)
+      try {
+        onMessage(msg)
+      } catch (err) {
+        // like before: the rest of this chunk is decoded on the next push
+        carry = b4a.from(chunk.subarray(start))
+        throw err
+      }
     }
+    if (start < chunk.byteLength) pending.push(b4a.from(chunk.subarray(start))) // copy: the caller may reuse chunk
   }
 }
 

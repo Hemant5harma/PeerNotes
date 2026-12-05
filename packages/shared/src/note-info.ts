@@ -29,9 +29,9 @@ function forEachNonFenceLine(md: string, fn: (line: string, lineNumber: number) 
   }
 }
 
-// One \s before the closing hashes, not \s+: \s+ backtracks quadratically on a long
-// run of spaces (a shared note froze the panel). The heading text is trimmed anyway.
-const HEADING_RE = /^\s{0,3}(#{1,6})(?:\s+|$)(.*?)(?:\s#+\s*)?$/
+const HEADING_PREFIX_RE = /^\s{0,3}(#{1,6})(?:\s+|$)/
+const CLOSING_HASHES_RE = /\s#+\s*$/
+const LINE_TERMINATOR_RE = /[\r\n\u2028\u2029]/
 
 /**
  * Extract ATX headings, ignoring headings inside fenced code blocks.
@@ -40,9 +40,12 @@ const HEADING_RE = /^\s{0,3}(#{1,6})(?:\s+|$)(.*?)(?:\s#+\s*)?$/
 export function extractHeadings(md: string): HeadingInfo[] {
   const headings: HeadingInfo[] = []
   forEachNonFenceLine(md, (line, lineNumber) => {
-    const m = HEADING_RE.exec(line)
+    // Scan the prefix separately so invalid heading text cannot make it backtrack.
+    const m = HEADING_PREFIX_RE.exec(line)
     if (!m) return
-    const text = m[2].trim()
+    const content = line.slice(m[0].length).replace(CLOSING_HASHES_RE, '')
+    if (LINE_TERMINATOR_RE.test(content)) return
+    const text = content.trim()
     if (text === '') return
     headings.push({
       level: m[1].length as HeadingInfo['level'],
@@ -92,14 +95,55 @@ export function extractAttachmentRefs(md: string): string[] {
   return out
 }
 
+function replaceBracketMarkup(
+  text: string,
+  opening: string,
+  suffix: '(' | '[' | ']',
+  replacement: (label: string) => string | undefined
+): string {
+  const parts: string[] = []
+  const endDelimiter = suffix === '(' ? ')' : ']'
+  let searchFrom = 0
+  let copiedThrough = 0
+  while (true) {
+    const start = text.indexOf(opening, searchFrom)
+    if (start === -1) break
+    const labelStart = start + opening.length
+    const labelEnd = text.indexOf(']', labelStart)
+    if (labelEnd === -1) break
+
+    // All openers within this label share its closing bracket. Skip them if the match fails.
+    const afterLabel = labelEnd + 1
+    searchFrom = afterLabel
+    if (text[afterLabel] !== suffix) continue
+    const value = replacement(text.slice(labelStart, labelEnd))
+    if (value === undefined) continue
+
+    const end = suffix === ']' ? afterLabel : text.indexOf(endDelimiter, afterLabel + 1)
+    if (end === -1) break
+    parts.push(text.slice(copiedThrough, start), value)
+    copiedThrough = end + 1
+    searchFrom = copiedThrough
+  }
+  if (copiedThrough === 0) return text
+  parts.push(text.slice(copiedThrough))
+  return parts.join('')
+}
+
 function stripInline(s: string): string {
-  return s
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
-    .replace(/!\[\[[^\]]*\]\]/g, ' ')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1')
-    .replace(/\[\[([^\]|]*)\|([^\]]*)\]\]/g, '$2')
-    .replace(/\[\[[^\]]*\]\]/g, '$1')
+  const omitImage = () => ' '
+  const keepLabel = (label: string) => label || undefined
+  let text = replaceBracketMarkup(s, '![', '(', omitImage)
+  text = replaceBracketMarkup(text, '![[', ']', omitImage)
+  text = replaceBracketMarkup(text, '[', '(', keepLabel)
+  text = replaceBracketMarkup(text, '[', '[', keepLabel)
+  text = replaceBracketMarkup(text, '[[', ']', (label) => {
+    const pipe = label.indexOf('|')
+    if (pipe !== -1) return label.slice(pipe + 1)
+  })
+  // Keep counting each plain wikilink as one word.
+  text = replaceBracketMarkup(text, '[[', ']', () => '$1')
+  return text
     .replace(/<((?:https?|mailto):[^>\s]+)>/g, '$1')
     .replace(/<\/?[a-zA-Z][^>]*>/g, ' ')
     .replace(/`+([^`]*)`+/g, '$1')
@@ -113,8 +157,8 @@ function stripInline(s: string): string {
 
 function stripBlock(line: string): string {
   return line
-    .replace(/^\s{0,3}#{1,6}(?:\s+|$)/, ' ')
-    .replace(/\s#+\s*$/, ' ')
+    .replace(HEADING_PREFIX_RE, ' ')
+    .replace(CLOSING_HASHES_RE, ' ')
     .replace(/^\s*(?:>\s?)+/, ' ')
     .replace(/^\s*(?:[-*+]|\d{1,9}[.)])\s+/, ' ')
     .replace(/^\s*\[[ xX]\]\s*/, ' ')

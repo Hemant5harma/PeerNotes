@@ -1,3 +1,5 @@
+import assertStrict from 'node:assert/strict'
+import test from 'node:test'
 import { extractHeadings, extractWikilinks, extractAttachmentRefs, wordCount } from '../src/note-info.ts'
 
 const assert = (cond, msg) => {
@@ -70,4 +72,22 @@ const assert = (cond, msg) => {
   assert(closed.length === 1 && closed[0].text === 'Closed', 'closing hashes after several spaces still stripped')
   assert(wordCount('## Closed   ###\n') === 1, 'closing hashes not counted as words')
 }
+test('a heading with a long prefix and a lone carriage return stays fast', () => {
+  const line = '# ' + ' '.repeat(20000) + 'first\r' + 'a'.repeat(80000)
+  const started = performance.now()
+  const headings = extractHeadings(line)
+  const ms = performance.now() - started
+  assertStrict.ok(ms < 1000, `heading processing took ${ms.toFixed(1)} ms`)
+  assertStrict.deepEqual(headings, [])
+})
+
+test('word count stays fast on a long run of unclosed brackets', () => {
+  const line = '['.repeat(100000) + 'two words'
+  const started = performance.now()
+  const words = wordCount(line)
+  const ms = performance.now() - started
+  assertStrict.ok(ms < 1000, `word count took ${ms.toFixed(1)} ms`)
+  assertStrict.equal(words, 2)
+})
+
 console.log('note-info tests OK')

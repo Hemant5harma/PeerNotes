@@ -3,7 +3,9 @@
 // they are what the share confirmation (confirm.ts) and the note-creation path build on.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { parseDeepLink, planShare, shareNoteName } from '../src/deeplinkParse.ts'
+import { stripTypeScriptTypes } from 'node:module'
+import { compileFunction } from 'node:vm'
+import { linkNeedsConfirm, parseDeepLink, planShare, shareNoteName, sharePreview } from '../src/deeplinkParse.ts'
 
 // Only code links start a join; other peernotes:// hosts are unknown.
 for (const url of ['peernotes://join?i=ybndrfg8ejkmcpqx', 'peernotes://join']) {
@@ -58,6 +60,73 @@ assert.equal(long.preview, 'c'.repeat(120) + '…')
 assert.equal(long.preview.length, 121)
 assert.equal(long.name, 'c'.repeat(60))
 assert.equal(long.text, 'c'.repeat(500)) // the note keeps the full text
+
+// Audit 0.1.1: share text cut to 20,000 characters is flagged (&truncated=1) and the
+// confirm dialog says so; an uncut share says nothing extra.
+assert.deepEqual(parseDeepLink('peernotes://share?text=abc&truncated=1'), {
+  kind: 'share',
+  text: 'abc',
+  truncated: true
+})
+assert.deepEqual(parseDeepLink('peernotes://share?text=abc&truncated=0'), { kind: 'share', text: 'abc' })
+assert.equal(planShare('abc', true).preview, 'abc\n\nOnly the first 20,000 characters will be saved.')
+assert.equal(planShare('abc', true).text, 'abc')
+assert.equal(planShare('abc').preview, 'abc')
+{
+  const clipped = 'a'.repeat(20000)
+  const link = parseDeepLink('peernotes://share?text=' + clipped + '&truncated=1')
+  assert.equal(link.text, clipped)
+
+  // Invoke the real confirmation helper against a fake native Alert.
+  const src = readFileSync(new URL('../src/confirm.ts', import.meta.url), 'utf8')
+  const confirm = /^export (function confirmShareText\([\s\S]*?^})/m.exec(src)?.[1]
+  assert.ok(confirm)
+  let message
+  const Alert = {
+    alert: (_title, text) => {
+      message = text
+    }
+  }
+  const run = compileFunction(stripTypeScriptTypes(confirm + '\nconfirmShareText(preview, () => {})'), [
+    'Alert',
+    'preview',
+    'sharePreview'
+  ])
+  run(Alert, planShare(link.text, link.truncated).preview, sharePreview)
+  assert.equal(
+    message,
+    'a'.repeat(120) + '…\n\nOnly the first 20,000 characters will be saved.',
+    'the dialog shows the truncation warning'
+  )
+}
+
+// Requests from outside the app always ask, even if a caller supplies a shortcut marker.
+for (const kind of ['new', 'today']) {
+  for (const query of ['', '?shortcut=1']) {
+    const link = parseDeepLink('peernotes://' + kind + query)
+    assert.equal(linkNeedsConfirm(link), true, kind + query + ' requires confirmation')
+    assert.deepEqual(link, { kind })
+  }
+}
+assert.equal(linkNeedsConfirm(parseDeepLink('peernotes://link?c=12345678')), false) // only fills the Join field
+{
+  // The native side: Kotlin in the config plugin, so this is a source check.
+  const plugin = readFileSync(new URL('../plugins/with-share-and-shortcuts.js', import.meta.url), 'utf8')
+  assert.match(
+    plugin,
+    /if \(clipped\.length < text\.length\) "&truncated=1" else ""/,
+    'MainActivity flags cut share text'
+  )
+  assert.match(plugin, /Uri\.encode\(clipped\) \+ truncated/, 'the share URL includes the flag')
+  const handler = readFileSync(new URL('../src/deeplinks.ts', import.meta.url), 'utf8')
+  assert.match(
+    handler,
+    /if \(!confirmed && linkNeedsConfirm\(link\)\) \{\s+confirmLinkNote\(/,
+    'deeplinks.ts asks before new / today'
+  )
+  assert.match(handler, /planShare\(link\.text, link\.truncated === true\)/)
+  assert.match(handler, /confirmShareText\(plan\.preview,/, 'the dialog receives the full preview')
+}
 
 // JoinSpace (harden-untrusted-input 2.1): a prefilled code from a link or QR only fills
 // the field; joining starts from the "Join space" button, never from an effect on mount.
