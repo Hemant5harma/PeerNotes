@@ -4,13 +4,17 @@
 // for the app run: the last search query, each note's editor mode (bounded,
 // oldest evicted), and a once-per-app-run mark for the editor's scrollTo jump.
 import assert from 'node:assert/strict'
+import { component, find, flush, nodes, text } from './component-harness.mjs'
 import {
   __resetScreenMemory,
   getEditorMode,
   getLastSearchQuery,
+  getTodayDate,
   markScrollApplied,
+  resetScrollApplied,
   setEditorMode,
-  setLastSearchQuery
+  setLastSearchQuery,
+  setTodayDate
 } from '../src/screenMemory.ts'
 
 __resetScreenMemory()
@@ -49,6 +53,9 @@ assert.equal(markScrollApplied('s1:n1:42'), true)
 assert.equal(markScrollApplied('s1:n1:42'), false)
 assert.equal(markScrollApplied('s1:n1:43'), true)
 assert.equal(markScrollApplied('s1:n2:42'), true)
+resetScrollApplied('s1', 'n1', 42)
+assert.equal(markScrollApplied('s1:n1:42'), true, 'opening the same result again can request a fresh jump')
+assert.equal(markScrollApplied('s1:n1:43'), false)
 
 // __resetScreenMemory clears everything, like a fresh app run.
 setLastSearchQuery('leftover')
@@ -58,5 +65,66 @@ __resetScreenMemory()
 assert.equal(getLastSearchQuery(), '')
 assert.equal(getEditorMode('s', 'n'), undefined)
 assert.equal(markScrollApplied('k'), true)
+
+const todayRoute = { name: 'today' }
+const opened = []
+const calls = []
+const dailyNote = { noteId: 'note', name: '2026-01-01', excerpt: 'A daily note', folderId: 'daily' }
+const screen = (writable, notes) =>
+  component('../src/screens/Today.tsx', {
+    'react-native': {
+      ActivityIndicator: 'ActivityIndicator',
+      ScrollView: 'ScrollView',
+      Text: 'Text',
+      TouchableOpacity: 'TouchableOpacity',
+      View: 'View',
+      StyleSheet: { create: (style) => style },
+      Alert: { alert: (...args) => assert.fail(args.join(' ')) }
+    },
+    'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
+    'lucide-react-native': {},
+    '../api': {
+      call: async (method, params) => {
+        calls.push([method, params])
+        if (method === 'spaces.list') return [{ spaceId: 'space', name: 'My space', kind: 'personal', writable }]
+        if (method === 'folders.list') return [{ folderId: 'daily', name: 'Daily', parentId: null }]
+        if (method === 'notes.list') return notes
+        if (method === 'daily.open') return { noteId: 'note' }
+        assert.fail(`Unexpected RPC: ${method}`)
+      }
+    },
+    '../labels': { userMessage: String },
+    '../nav': {
+      useNav: () => ({ current: todayRoute, push: (...args) => opened.push(args) }),
+      useBackHandler() {}
+    },
+    '../screenMemory': { getTodayDate, setTodayDate },
+    '../theme': { useTheme: () => ({ colors: {} }) }
+  })
+
+setTodayDate(todayRoute, new Date(2026, 0, 2))
+const today = screen(true, [dailyNote])
+today.render()
+today.effects()
+await flush()
+find(today.render(), (node) => node.props?.accessibilityLabel === 'Previous day').props.onPress()
+find(today.render(), (node) => node.props?.accessibilityLabel === 'Open daily note').props.onPress()
+await flush()
+assert.deepEqual(calls.at(-1), ['daily.open', { spaceId: 'space', date: '2026-01-01' }])
+assert.deepEqual(opened, [['editor', { spaceId: 'space', noteId: 'note' }]])
+const backToToday = screen(false, [dailyNote])
+backToToday.render()
+backToToday.effects()
+await flush()
+assert.match(text(backToToday.render()), /A daily note/)
+find(backToToday.render(), (node) => node.props?.accessibilityLabel === 'Open daily note').props.onPress()
+await flush()
+assert.equal(opened.length, 2, 'an existing read-only note can still be opened')
+find(backToToday.render(), (node) => node.props?.accessibilityLabel === 'Next day').props.onPress()
+const missing = backToToday.render()
+assert.match(text(missing), /No daily note in this read-only space/)
+assert.doesNotMatch(text(missing), /Start writing/)
+assert.ok(!nodes(missing).some((node) => /Open .*note/.test(node.props?.accessibilityLabel ?? '')))
+assert.equal(getTodayDate({ name: 'today' }).toDateString(), new Date().toDateString())
 
 console.log('screen-memory.test: ok')

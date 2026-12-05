@@ -1,11 +1,10 @@
-import React, { useMemo, useState } from 'react'
+import React, { useState } from 'react'
 import { Alert, StyleSheet, Text, TextInput, TouchableOpacity, View, type LayoutChangeEvent } from 'react-native'
 import { ArrowLeft, ChevronRight, CircleUserRound, KeyRound, LogOut, Pencil, UserPlus } from 'lucide-react-native'
 
 import { call } from '../api'
-import { lastSeenText, unnamedLabel, type AccountStatus } from '../account'
+import type { AccountStatus } from '../account'
 import { PhraseReminder } from '../account/Reminder'
-import { DeviceKindIcon } from '../components/DeviceKindIcon'
 import { Button, Notice } from '../account/ui'
 import { userMessage } from '../labels'
 import { useNav } from '../nav'
@@ -130,19 +129,6 @@ export default function AccountSection({ status, refresh, target, onTargetLayout
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const iconColor = theme.colors.textMuted
-  const devices = status?.devices
-  const deviceRows = useMemo(
-    () =>
-      devices?.map((device) => (
-        <SettingsRow
-          key={device.deviceId}
-          icon={<DeviceKindIcon kind={device.kind} color={iconColor} />}
-          label={device.name.trim() || unnamedLabel(device.deviceId)}
-          detail={lastSeenText(device)}
-        />
-      )),
-    [devices, iconColor]
-  )
 
   if (status === null) return null
 
@@ -244,10 +230,10 @@ export default function AccountSection({ status, refresh, target, onTargetLayout
       </View>
 
       <SettingsHeading count={status.devices.length}>Your devices</SettingsHeading>
-      {deviceRows}
       <SettingsRow
         icon={<Pencil size={20} color={iconColor} strokeWidth={1.75} />}
         label={rename.label}
+        detail="Linked devices and background sync"
         {...anchor(rename.id)}
         onPress={() => {
           nav.push('devices')

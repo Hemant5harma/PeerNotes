@@ -5,6 +5,8 @@ import assert from 'node:assert/strict'
 import { deviceColorIds } from '../../../packages/shared/src/palette.ts'
 import { buildFolderPaths, buildHomeList } from '../src/homeList.ts'
 import { resolveCurrentSpace } from '../src/currentSpace.ts'
+import { folderTrail, indexFolderTree } from '../src/folderTree.ts'
+import * as styleTokens from '../src/theme/tokens.ts'
 import { component, compile, find, flush, nodes, read, text } from './component-harness.mjs'
 
 const note = (noteId, pinned, updatedAt, deleted = false) => ({
@@ -81,17 +83,19 @@ assert.deepEqual(
 {
   const calls = []
   const personal = { spaceId: 'personal', kind: 'personal', name: 'Personal', writable: true }
-  const team = { spaceId: 'team', kind: 'shared', name: 'Team', writable: true, person: 'owner' }
+  const team = { spaceId: 'team', kind: 'shared', name: 'Team', writable: true, role: 'editor', person: 'owner' }
   let spaces = [team, personal]
   let teamNotes = [{ ...note('team-note', false, 1), excerpt: 'Team excerpt' }]
   let syncStates = [{ spaceId: 'personal', state: 'up-to-date' }]
   let syncPoll
   let account = null
   let selected = 'missing'
-  let drawerOpen = false
+  let scrollRequest = 0
+  const scrolls = []
   let reportedSpace
   let back
   const alerts = []
+  const leaveConfirmations = []
   const routes = []
   let collectionRefresh
   let liveRefresh
@@ -99,6 +103,9 @@ assert.deepEqual(
   let timer
   let pendingNotes
   let finishNotes
+  const noteWrites = []
+  let expireUndo
+  let undoDelay
   const summaries = Array.from({ length: 100 }, (_, i) => ({
     ...note(`n${i}`, false, i),
     excerpt: i < 2 ? '' : `Excerpt ${i}`,
@@ -127,6 +134,20 @@ assert.deepEqual(
         ]
       }
     if (method === 'notes.get') return { body: 'Full note body' }
+    if (['notes.move', 'notes.pin', 'notes.delete', 'notes.restore'].includes(method)) {
+      assert.equal(noteActionsProps().note, undefined, 'The sheet closes before writing')
+      noteWrites.push([method, params])
+      const index = summaries.findIndex(({ noteId }) => noteId === params.noteId)
+      assert.notEqual(index, -1)
+      const changes =
+        method === 'notes.move'
+          ? { folderId: params.folderId }
+          : method === 'notes.pin'
+            ? { pinned: params.pinned }
+            : { deleted: method === 'notes.delete' }
+      summaries[index] = { ...summaries[index], ...changes }
+      return
+    }
     assert.fail(`Unexpected RPC ${method}`)
   }
   const native = {
@@ -134,7 +155,9 @@ assert.deepEqual(
     AppState: { currentState: 'active' },
     FlatList: 'FlatList',
     Modal: 'Modal',
-    StyleSheet: { create: (s) => s, hairlineWidth: 1 },
+    Pressable: 'Pressable',
+    ScrollView: 'ScrollView',
+    StyleSheet: { create: (s) => s, hairlineWidth: 1, absoluteFill: {} },
     Text: 'Text',
     TouchableOpacity: 'TouchableOpacity',
     View: 'View',
@@ -154,7 +177,7 @@ assert.deepEqual(
   }
   const common = {
     'react-native': native,
-    'lucide-react-native': { CheckCheck: 'CheckCheck', CircleAlert: 'CircleAlert' },
+    'lucide-react-native': new Proxy({}, { get: (_, name) => name }),
     '../theme': { useTheme: () => theme },
     '../api': { call, onEvent: () => () => {} }
   }
@@ -169,19 +192,43 @@ assert.deepEqual(
   )
   const nav = { current: { name: 'home' }, push: (...params) => routes.push(params) }
   const props = {
-    onDrawerOpenChange: (open) => {
-      drawerOpen = open
-    },
     onCurrentSpaceChange: (space) => {
       reportedSpace = space
     }
   }
+  const confirm = {}
+  const confirmMocks = {
+    'react-native': native,
+    './api': { call },
+    './deeplinkParse': {},
+    './labels': { userMessage: String },
+    './settings': { getSetting: () => true }
+  }
+  new Function('require', 'exports', compile(read('../src/confirm.ts')))((id) => {
+    assert.ok(id in confirmMocks, 'Missing mock for ' + id)
+    return confirmMocks[id]
+  }, confirm)
+  const drawerExports = {}
+  const drawerImports = {
+    ...common,
+    react: {},
+    'react-native-safe-area-context': {},
+    '../confirm': { confirmLeaveSpace: (name, accept) => leaveConfirmations.push({ name, accept }) },
+    '../folderTree': {},
+    '../nav': {},
+    '../theme/tokens': styleTokens,
+    './DeleteSpaceModal': {}
+  }
+  new Function('require', 'exports', compile(read('../src/components/Drawer.tsx')))((id) => {
+    assert.ok(id in drawerImports, `Missing Drawer mock for ${id}`)
+    return drawerImports[id]
+  }, drawerExports)
   const homeMocks = {
     ...common,
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
     '../account': { useAccountStatus: () => ({ status: account }) },
-    '../account/Reminder': {},
-    '../confirm': {},
+    '../account/Reminder': { PhraseReminder: 'PhraseReminder' },
+    '../confirm': confirm,
     '../updates/UpdateCard': {},
     '../updates/UpdateRequired': { default: 'UpdateRequired', __esModule: true },
     '../labels': {
@@ -197,9 +244,11 @@ assert.deepEqual(
       }
     },
     '../spaceActions': {},
-    '../components/Drawer': { Drawer: 'Drawer' },
+    '../components/Drawer': { ...drawerExports, Drawer: 'Drawer' },
     '../components/DeleteSpaceModal': { DeleteSpaceModal: 'DeleteSpaceModal' },
+    '../components/NoteActionsSheet': { NoteActionsSheet: 'NoteActionsSheet' },
     '../components/NoteRow': { NoteRow: 'NoteRow' },
+    '../components/SpaceSwitcher': { SpaceSwitcher: 'SpaceSwitcher' },
     '../homeList': { buildFolderPaths, buildHomeList },
     '../currentSpace': { resolveCurrentSpace },
     '../selectedSpace': {
@@ -222,9 +271,51 @@ assert.deepEqual(
     },
     setInterval: (callback) => {
       syncPoll = callback
+    },
+    setTimeout: (callback, delay) => {
+      expireUndo = callback
+      undoDelay = delay
+      return 1
     }
   }
   const screen = component('../src/screens/Home.tsx', homeMocks)
+  let sheetBack
+  const sheetMocks = {
+    ...common,
+    'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 24 }) },
+    '../confirm': confirm,
+    '../folderTree': { folderTrail, indexFolderTree },
+    '../labels': { userMessage: String },
+    '../nav': {
+      useNav: () => nav,
+      useBackHandler: (handler) => {
+        sheetBack = handler
+      }
+    },
+    '../noteActions': {
+      setNotePinned: (spaceId, note) => call('notes.pin', { spaceId, noteId: note.noteId, pinned: !note.pinned })
+    },
+    './NoteSheet': { NoteSheet: 'NoteSheet' }
+  }
+  const noteActionsFile = '../src/components/NoteActionsSheet.tsx'
+  const noteActions = component(noteActionsFile, sheetMocks, 'NoteActionsSheet')
+  const actionPanel = component(noteActionsFile, sheetMocks, 'ActionPanel')
+  const pickFolder = component(noteActionsFile, sheetMocks, 'MoveNotePicker', true)
+  const switcherScreen = component(
+    '../src/components/SpaceSwitcher.tsx',
+    {
+      ...common,
+      'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 24, bottom: 24, left: 0, right: 0 }) },
+      '../nav': { useNav: () => nav },
+      './Drawer': {
+        spaceSubtitle: drawerExports.spaceSubtitle,
+        useOverlayTransition: (open) => ({ visible: open, reduceMotion: true })
+      }
+    },
+    'SpaceSwitcher'
+  )
+  const optionsScreen = component('../src/screens/Home.tsx', homeMocks, 'SpaceOptions', true)
+  const sheetScreen = component('../src/screens/Home.tsx', homeMocks, 'HomeActionSheet', true)
   const live = {}
   const react = { useRef: (current) => ({ current }), useEffect: (effect) => effect() }
   const api = {
@@ -254,8 +345,14 @@ assert.deepEqual(
     callback?.()
     await flush()
   }
-  const renderHome = () => screen.render({ ...props, drawerOpen })
+  const renderHome = () => screen.render({ ...props, scrollRequest })
+  const noteActionsProps = () => find(renderHome(), (n) => n.type === 'NoteActionsSheet').props
   const renderList = () => find(renderHome(), (n) => n.type === 'FlatList').props
+  const drawer = () => find(renderHome(), (n) => n.type === 'Drawer').props
+  const switcherProps = () => find(renderHome(), (n) => n.type === 'SpaceSwitcher').props
+  const switcher = () => switcherScreen.render(switcherProps())
+  const optionsNode = () => nodes(renderHome()).find((n) => n.type?.name === 'SpaceOptions')
+  const options = () => sheetScreen.render(optionsScreen.render(optionsNode().props).props)
   renderList()
   const mountCleanup = screen.effects()
   await flush()
@@ -275,16 +372,17 @@ assert.deepEqual(
   ])
   const home = renderHome()
   assert.match(text(home), /Synced/)
-  assert.equal(
-    nodes(home).some((n) => n.props.accessibilityLabel === 'Space options'),
-    false
-  )
-  control(home, 'Open Library, Personal').props.onPress()
-  assert.equal(find(renderHome(), (n) => n.type === 'Drawer').props.open, true)
+  const hamburger = control(home, 'Open Library')
+  assert.equal(hamburger.props.style.minWidth, 48)
+  assert.equal(hamburger.props.style.minHeight, 48)
+  hamburger.props.onPress()
+  assert.equal(drawer().open, true)
+  assert.equal(switcher(), null)
+  assert.equal(optionsNode(), undefined)
+  assert.deepEqual(routes, [])
   assert.equal(back(), true)
-  assert.equal(drawerOpen, false)
+  assert.equal(drawer().open, false)
   const libraryRoute = { name: 'home', params: { openLibrary: true } }
-  const drawer = () => find(renderHome(), (n) => n.type === 'Drawer').props
   const navigate = (route) => {
     nav.current = route
     renderHome()
@@ -300,10 +398,95 @@ assert.deepEqual(
   drawer().onClose()
   navigate(libraryRoute)
   assert.equal(drawer().open, false)
+
+  renderList().ref.current = { scrollToOffset: (request) => scrolls.push(request) }
+  assert.deepEqual(scrolls, [])
+  scrollRequest++
+  navigate(libraryRoute)
+  assert.deepEqual(scrolls, [{ offset: 0, animated: true }])
+  assert.equal(drawer().open, false)
+  assert.equal(switcher(), null)
+  assert.equal(optionsNode(), undefined)
+
   control(list.ListHeaderComponent, 'Browse folders').props.onPress()
-  assert.equal(drawerOpen, true)
+  assert.deepEqual(routes.splice(0), [['folders', { spaceId: 'personal', spaceName: 'Personal' }]])
+  assert.equal(drawer().open, false)
+  assert.equal(switcher(), null)
+  assert.equal(optionsNode(), undefined)
+
+  find(renderHome(), (n) => n.props.onLayout).props.onLayout({ nativeEvent: { layout: { height: 64 } } })
+  control(renderHome(), 'Switch space, Personal').props.onPress()
+  assert.equal(drawer().open, false)
+  assert.equal(optionsNode(), undefined)
+  const dropdown = switcher()
+  const menu = control(dropdown, 'Switch space')
+  const anchor = find(dropdown, (n) => n.props.pointerEvents === 'box-none')
+  const items = nodes(menu).filter((n) => n.props.accessibilityRole === 'menuitem')
+  assert.equal(anchor.props.style[1].top, 92, 'popover clears the status inset and measured header')
+  assert.equal(menu.props.accessibilityRole, 'menu')
+  assert.equal(menu.props.style[0].borderRadius, 10)
+  assert.deepEqual(
+    items.map((n) => n.props.accessibilityLabel),
+    ['Personal, Only you', 'Team, Editor', 'New space', 'Join a space']
+  )
+  assert.equal(items[0].props.style[0].minHeight, 56)
+  assert.equal(items[0].props.accessibilityState.selected, true)
+  assert.equal(items[1].props.accessibilityState.selected, false)
+  assert.ok(nodes(items[0]).some((n) => n.type === 'LockKeyhole'))
+  assert.ok(nodes(items[0]).some((n) => n.type === 'Check'))
+  assert.ok(nodes(items[1]).some((n) => n.type === 'UsersRound'))
+  assert.equal(items[0].props.onLongPress, undefined)
+  items[1].props.onLongPress()
+  assert.deepEqual(
+    alerts.pop()[2].map(({ text }) => text),
+    ['Share & members', 'Cancel']
+  )
+  assert.equal(selected, 'personal')
+  items[1].props.onPress()
   renderHome()
-  back()
+  screen.effects()
+  assert.equal(selected, 'team')
+  assert.equal(reportedSpace, team)
+  assert.equal(switcher(), null)
+  assert.deepEqual(routes, [])
+  assert.equal(drawer().open, false)
+
+  const openSwitcher = (name = 'Team') => control(renderHome(), `Switch space, ${name}`).props.onPress()
+  openSwitcher()
+  assert.equal(control(switcher(), 'Team, Editor').props.accessibilityState.selected, true)
+  control(switcher(), 'Dismiss space switcher').props.onPress()
+  assert.equal(switcher(), null)
+  openSwitcher()
+  switcher().props.onRequestClose()
+  assert.equal(switcher(), null)
+  for (const [label, route] of [
+    ['New space', 'createSpace'],
+    ['Join a space', 'joinSpace']
+  ]) {
+    openSwitcher()
+    control(switcher(), label).props.onPress()
+    assert.equal(switcher(), null)
+    assert.deepEqual(routes.splice(0), [[route]])
+  }
+  openSwitcher()
+  control(switcher(), 'Personal, Only you').props.onPress()
+  renderHome()
+  screen.effects()
+  await flush()
+  assert.equal(selected, 'personal')
+
+  control(renderHome(), 'Space options').props.onPress()
+  const personalOptions = options()
+  assert.match(text(personalOptions), /Personal/)
+  assert.deepEqual(
+    nodes(personalOptions)
+      .filter((n) => n.props.accessibilityRole === 'menuitem')
+      .map((n) => n.props.accessibilityLabel),
+    ['New folder', 'Manage folders']
+  )
+  control(personalOptions, 'Manage folders').props.onPress()
+  assert.deepEqual(routes.splice(0), [['folders', { spaceId: 'personal', spaceName: 'Personal' }]])
+
   control(list.renderItem({ item: list.data[0] }), 'Recent, 100 notes')
   assert.deepEqual(labels(list.data), ['Recent', ...[...summaries].reverse().map((n) => n.noteId)])
   for (const item of list.data.slice(1)) {
@@ -347,21 +530,80 @@ assert.deepEqual(
     gesture.onPanResponderRelease()
     assert.deepEqual(routes.pop(), [action, 'n99'])
   }
-  rowProps.onLongPress(rowProps.note)
-  assert.equal(find(renderHome(), (n) => n.props.note?.noteId === 'n99').props.note, rowProps.note)
-  find(renderHome(), (n) => n.props.onClose && n.props.note?.noteId === 'n99').props.onClose()
-  const actionScreen = component('../src/screens/Home.tsx', homeMocks, 'NoteActions', true)
-  const actionCalls = []
-  const sheet = actionScreen.render({
-    note: rowProps.note,
-    onClose: () => actionCalls.push('close'),
-    onMove: () => actionCalls.push('move'),
-    onPin: () => actionCalls.push('pin'),
-    onDelete: () => actionCalls.push('delete')
-  })
-  for (const label of ['Move', 'Pin', 'Delete']) control(sheet, label).props.onPress()
-  sheet.props.onRequestClose()
-  assert.deepEqual(actionCalls, ['close', 'move', 'close', 'pin', 'close', 'delete', 'close'])
+  const activeNote = () => renderList().data.find((item) => item.note?.noteId === 'n99')?.note
+  const renderActions = () => noteActions.render(noteActionsProps())
+  const openActions = () => {
+    rowProps.onLongPress(activeNote())
+    assert.equal(noteActionsProps().note, activeNote())
+    assert.equal(noteActionsProps().spaceId, 'personal')
+    assert.equal(noteActionsProps().writable, true)
+    const action = find(renderActions(), (n) => n.type?.name === 'OpenNoteActions')
+    const menu = component(noteActionsFile, sheetMocks, 'OpenNoteActions', true)
+    return { menu, props: action.props, panel: menu.render(action.props) }
+  }
+  const pressAction = (panel, label) => find(panel, (n) => n.props.label === label).props.onPress()
+
+  actionPanel.render(openActions().panel.props)
+  assert.equal(sheetBack(), true)
+  assert.equal(noteActionsProps().note, undefined)
+  assert.deepEqual(noteWrites, [])
+
+  pressAction(openActions().panel, 'Details')
+  assert.equal(noteActionsProps().note, undefined)
+  const details = find(renderActions(), (n) => n.type === 'NoteSheet')
+  assert.equal(details.props.open, true)
+  assert.equal(details.props.spaceId, 'personal')
+  assert.equal(details.props.noteId, 'n99')
+  details.props.onClose()
+  assert.equal(
+    nodes(renderActions()).some((n) => n.type === 'NoteSheet'),
+    false
+  )
+
+  const moving = openActions()
+  pressAction(moving.panel, 'Move')
+  const picker = moving.menu.render(moving.props)
+  assert.equal(picker.type.name, 'MoveNotePicker')
+  pickFolder.render(picker.props)
+  pickFolder.effects()
+  await flush()
+  pressAction(pickFolder.render(picker.props), 'Travel')
+  await flush()
+  assert.deepEqual(noteWrites.shift(), ['notes.move', { spaceId: 'personal', noteId: 'n99', folderId: 'root' }])
+  assert.equal(activeNote().folderId, 'root')
+  pressAction(openActions().panel, 'Pin')
+  await flush()
+  assert.deepEqual(noteWrites.shift(), ['notes.pin', { spaceId: 'personal', noteId: 'n99', pinned: true }])
+  assert.equal(activeNote().pinned, true)
+
+  pressAction(openActions().panel, 'Delete')
+  assert.equal(noteActionsProps().note, undefined)
+  assert.equal(alerts.at(-1)[0], 'Delete note')
+  assert.deepEqual(noteWrites, [])
+  alerts
+    .at(-1)[2]
+    .find((button) => button.text === 'Delete')
+    .onPress()
+  await flush()
+  assert.deepEqual(noteWrites.shift(), ['notes.delete', { spaceId: 'personal', noteId: 'n99' }])
+  assert.equal(activeNote(), undefined)
+  assert.equal(undoDelay, 5000)
+  control(renderHome(), 'Undo').props.onPress()
+  await flush()
+  assert.deepEqual(noteWrites.shift(), ['notes.restore', { spaceId: 'personal', noteId: 'n99' }])
+  assert.equal(activeNote().noteId, 'n99')
+  pressAction(openActions().panel, 'Delete')
+  alerts
+    .at(-1)[2]
+    .find((button) => button.text === 'Delete')
+    .onPress()
+  await flush()
+  assert.ok(control(renderHome(), 'Undo'))
+  expireUndo()
+  assert.equal(
+    nodes(renderHome()).some((n) => n.props.accessibilityLabel === 'Undo'),
+    false
+  )
   assert.equal(calls.filter(([method]) => method === 'notes.get').length, 0)
 
   syncStates = [{ spaceId: 'personal', state: 'update-required' }]
@@ -369,6 +611,11 @@ assert.deepEqual(
   await flush()
   assert.match(text(renderHome()), /Update required/)
   find(renderList().ListHeaderComponent, (n) => n.type === 'UpdateRequired')
+  const previousAccount = account
+  account = { phraseSaved: false }
+  find(renderList().ListHeaderComponent, (n) => n.type === 'PhraseReminder').props.onSave()
+  assert.deepEqual(routes.pop(), ['phrase'])
+  account = previousAccount
 
   live.useLiveRefresh(...liveRefresh)
   calls.length = 0
@@ -400,21 +647,86 @@ assert.deepEqual(
   assert.deepEqual(labels(list.data), ['Recent', 'team-note'])
   assert.equal(selected, 'team')
   assert.doesNotMatch(text(renderHome()), /Update required/)
-  control(renderHome(), 'Space options').props.onPress()
+  const openOptions = () => control(renderHome(), 'Space options').props.onPress()
+  openOptions()
+  assert.equal(drawer().open, false)
+  assert.equal(switcher(), null)
+  assert.equal(optionsNode().props.space, team)
   assert.deepEqual(
-    alerts.at(-1)[2].map(({ text }) => text),
-    ['Cancel', 'Share & members']
+    nodes(options())
+      .filter((n) => n.props.accessibilityRole === 'menuitem')
+      .map((n) => n.props.accessibilityLabel),
+    ['Share & members', 'New folder', 'Manage folders']
   )
-  alerts.at(-1)[2][1].onPress()
+  control(options(), 'Share & members').props.onPress()
   assert.deepEqual(routes.pop(), ['members', { spaceId: 'team', spaceName: 'Team' }])
+  assert.equal(optionsNode(), undefined)
+  openOptions()
+  control(options(), 'New folder').props.onPress()
+  assert.deepEqual(routes.pop(), ['createFolder', { spaceId: 'team' }])
+  openOptions()
+  control(options(), 'Manage folders').props.onPress()
+  assert.deepEqual(routes.pop(), ['folders', { spaceId: 'team', spaceName: 'Team' }])
+  control(list.ListHeaderComponent, 'Browse folders').props.onPress()
+  assert.deepEqual(routes.pop(), ['folders', { spaceId: 'team', spaceName: 'Team' }])
+  assert.equal(drawer().open, false)
+
   account = { personId: 'another-person' }
-  control(renderHome(), 'Space options').props.onPress()
-  assert.equal(alerts.at(-1)[2][2].text, 'Leave space')
+  openOptions()
+  control(options(), 'Leave space').props.onPress()
+  assert.equal(leaveConfirmations.pop().name, 'Team')
+  assert.equal(
+    nodes(options()).some((n) => n.props.accessibilityLabel === 'Delete space'),
+    false
+  )
+  control(options(), 'Dismiss space options').props.onPress()
+  assert.equal(optionsNode(), undefined)
   account = { personId: 'owner' }
-  control(renderHome(), 'Space options').props.onPress()
-  assert.equal(alerts.at(-1)[2][2].text, 'Delete space')
-  alerts.at(-1)[2][2].onPress()
-  find(renderHome(), (n) => n.type === 'DeleteSpaceModal')
+  openOptions()
+  control(options(), 'Delete space').props.onPress()
+  const deleteModal = find(options(), (n) => n.type === 'DeleteSpaceModal')
+  assert.equal(deleteModal.props.spaceName, 'Team')
+  deleteModal.props.onCancel()
+  options().props.onRequestClose()
+  assert.equal(optionsNode(), undefined)
+  openSwitcher()
+  control(switcher(), 'Team, Editor').props.onLongPress()
+  const ownerActions = alerts.pop()[2]
+  assert.deepEqual(
+    ownerActions.map(({ text }) => text),
+    ['Share & members', 'Delete space', 'Cancel']
+  )
+  ownerActions[1].onPress()
+  const switcherDelete = find(switcher(), (n) => n.type === 'DeleteSpaceModal')
+  assert.equal(switcherDelete.props.spaceName, 'Team')
+  switcherDelete.props.onCancel()
+  switcher().props.onRequestClose()
+  assert.equal(drawer().open, false)
+
+  for (const restriction of [{ writable: false }, { role: 'viewer' }]) {
+    spaces = [{ ...team, ...restriction }]
+    await emit('spaces.changed')
+    if (restriction.writable === false) {
+      const readonly = renderList()
+      const readonlyRow = readonly.renderItem({ item: readonly.data.find((item) => item.kind === 'note') })
+      assert.equal(readonlyRow.props.interactive, false)
+      assert.equal(
+        find(row.render(readonlyRow.props), (n) => n.props.accessibilityRole === 'button').props.onLongPress,
+        undefined
+      )
+      assert.equal(noteActionsProps().writable, false)
+      assert.equal(noteActionsProps().note, undefined)
+    }
+    openOptions()
+    assert.equal(
+      nodes(options()).some((n) => n.props.accessibilityLabel === 'New folder'),
+      false
+    )
+    control(options(), 'Manage folders').props.onPress()
+    assert.deepEqual(routes.pop(), ['folders', { spaceId: 'team', spaceName: 'Team' }])
+  }
+  spaces = [team]
+  await emit('spaces.changed')
 
   const previousTeamNotes = teamNotes
   teamNotes = []
@@ -474,7 +786,7 @@ assert.deepEqual(
   const nav = { current: { name: 'home' } }
   const routes = []
   const alerts = []
-  const library = []
+  let homeReselects = 0
   nav.push = async (...args) => routes.push(args)
   nav.reset = async (...args) => routes.push(args)
   let spaceEvents
@@ -552,17 +864,17 @@ assert.deepEqual(
   for (const route of ['home', 'search', 'today', 'folderNotes']) assert.equal(visibility.render(route), true)
   for (const route of ['editor', 'settings', 'folders']) assert.equal(visibility.render(route), false)
   let homeSpace = personal
-  const render = () => bar.render({ homeSpace, onLibraryChange: (open) => library.push(open), bottomInset: 24 })
+  const render = () => bar.render({ homeSpace, onHomeReselect: () => homeReselects++, bottomInset: 24 })
   const newButton = () => control(render(), 'New note').props
   assert.equal(render().props.style[1].minHeight, 88)
   assert.equal(control(render(), 'Spaces').props.accessibilityState.selected, true)
   assert.ok(nodes(control(render(), 'Spaces')).some((n) => n.props.style?.[1]?.backgroundColor === 'selected'))
   control(render(), 'Spaces').props.onPress()
-  assert.deepEqual(library.splice(0), [true])
+  assert.equal(homeReselects, 1)
   assert.deepEqual(routes, [])
   control(render(), 'Spaces').props.onLongPress()
   assert.deepEqual(routes.pop(), ['home'])
-  assert.deepEqual(library.splice(0), [false])
+  assert.equal(homeReselects, 1)
   control(render(), 'Today').props.onPress()
   assert.deepEqual(routes.pop(), ['today'])
 
@@ -585,7 +897,7 @@ assert.deepEqual(
   control(render(), 'Spaces').props.onPress()
   await flush()
   assert.deepEqual(routes.pop(), ['home'])
-  assert.equal(library.at(-1), true)
+  assert.equal(homeReselects, 1)
   let finishCreate
   pendingCreate = new Promise((resolve) => {
     finishCreate = resolve

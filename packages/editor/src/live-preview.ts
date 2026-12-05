@@ -417,7 +417,7 @@ const blockField = StateField.define<BlockState>({
 // ---------------------------------------------------------------------------
 
 /** Clickable task checkbox replacing `- [ ]` / `- [x]`. */
-class CheckboxWidget extends WidgetType {
+export class CheckboxWidget extends WidgetType {
   /** `boxOffset` = distance from the replaced range start to the `[`. */
   readonly checked: boolean
   readonly boxOffset: number
@@ -433,31 +433,35 @@ class CheckboxWidget extends WidgetType {
     const el = document.createElement('span')
     el.className = 'peernotes-checkbox' + (this.checked ? ' peernotes-checkbox-checked' : '')
     const mobile = view.dom.parentElement?.classList.contains('pn-mobile-editor')
-    el.setAttribute('role', 'checkbox')
-    el.setAttribute('aria-checked', String(this.checked))
+    const target = mobile ? document.createElement('span') : el
+    target.setAttribute('role', 'checkbox')
+    target.setAttribute('aria-checked', String(this.checked))
     if (mobile) {
-      el.tabIndex = 0
-      el.setAttribute('aria-label', this.checked ? 'Mark task incomplete' : 'Mark task complete')
-      el.addEventListener('keydown', (event) => {
+      target.className = 'peernotes-checkbox-target'
+      target.tabIndex = 0
+      target.setAttribute('aria-label', this.checked ? 'Mark task incomplete' : 'Mark task complete')
+      el.setAttribute('aria-hidden', 'true')
+      target.appendChild(el)
+      target.addEventListener('keydown', (event) => {
         if (event.key === ' ' || event.key === 'Enter') {
           event.preventDefault()
           event.stopPropagation()
-          el.click()
+          if (!event.repeat) target.click()
         }
       })
     }
     if (this.checked) el.textContent = '✓'
     // Keep the caret where it is (no jump into the raw syntax).
-    el.addEventListener('mousedown', (e) => e.preventDefault())
-    el.addEventListener('click', (e) => {
+    target.addEventListener('mousedown', (e) => e.preventDefault())
+    target.addEventListener('click', (e) => {
       e.preventDefault()
       if (mobile && view.state.readOnly) return
-      const pos = view.posAtDOM(el) + this.boxOffset
+      const pos = view.posAtDOM(target) + this.boxOffset
       const box = view.state.doc.sliceString(pos, pos + 3)
       const next = toggledTaskBox(box)
       if (next) view.dispatch({ changes: { from: pos, to: pos + 3, insert: next } })
     })
-    return el
+    return target
   }
 }
 
@@ -1007,6 +1011,7 @@ class TableWidget extends WidgetType {
     const t = this.table
     const wrap = document.createElement('div')
     wrap.className = 'peernotes-table-wrap'
+    wrap.classList.toggle('pn-mobile-table', view.dom.parentElement?.classList.contains('pn-mobile-editor') === true)
     const table = document.createElement('table')
     table.className = 'peernotes-table'
     const cols = t.align.length
@@ -1026,8 +1031,8 @@ class TableWidget extends WidgetType {
     fill(thead, t.header, 'th')
     const tbody = table.createTBody()
     for (const row of t.rows) fill(tbody.insertRow(), row, 'td')
-    applyTableSizing(table, t.meta, cols)
     wrap.appendChild(table)
+    applyTableSizing(table, t.meta, cols)
     const overlay = document.createElement('div')
     overlay.className = 'peernotes-table-overlay'
     wrap.appendChild(overlay)
@@ -1103,7 +1108,11 @@ function applyTableSizing(table: HTMLTableElement, meta: TableMeta, cols: number
   }
   while (group.children.length > cols) group.lastElementChild!.remove()
   while (group.children.length < cols) group.appendChild(document.createElement('col'))
-  const widths = Array.from({ length: cols }, (_, c) => meta.widths[c] ?? null)
+  const mobile = table.parentElement?.classList.contains('pn-mobile-table')
+  const widths = Array.from({ length: cols }, (_, c) => {
+    const width = meta.widths[c]
+    return width != null && mobile ? Math.max(TABLE_TOUCH_SIZE, width) : (width ?? null)
+  })
   widths.forEach((w, c) => {
     ;(group!.children[c] as HTMLElement).style.width = w === null ? '' : `${w}px`
   })
@@ -1114,6 +1123,8 @@ function applyTableSizing(table: HTMLTableElement, meta: TableMeta, cols: number
 }
 
 const tableObservers = new WeakMap<HTMLElement, ResizeObserver>()
+const TABLE_TOUCH_SIZE = 48
+const TABLE_RESIZE_STEP = 8
 
 /** Keep the grips and handles on the column and row borders as the table changes size. */
 function watchTableLayout(wrap: HTMLElement): void {
@@ -1131,7 +1142,7 @@ function watchTableLayout(wrap: HTMLElement): void {
  * Place the grips and handles on the column and row borders. Existing
  * elements are moved, not replaced, so one being dragged keeps its pointer.
  */
-function layoutTableOverlay(wrap: HTMLElement): void {
+export function layoutTableOverlay(wrap: HTMLElement): void {
   const table = wrap.querySelector('table')
   const overlay = wrap.querySelector<HTMLElement>('.peernotes-table-overlay')
   if (!table || !overlay || !table.isConnected) return
@@ -1139,11 +1150,13 @@ function layoutTableOverlay(wrap: HTMLElement): void {
   if (!header) return
   const tx = table.offsetLeft
   const ty = table.offsetTop
+  const mobile = wrap.classList.contains('pn-mobile-table')
   let n = 0
   const box = (
     className: string,
     key: 'col' | 'row',
     index: number,
+    label: string,
     title: string,
     left: number,
     top: number,
@@ -1152,14 +1165,18 @@ function layoutTableOverlay(wrap: HTMLElement): void {
   ) => {
     let el = overlay.children[n] as HTMLElement | undefined
     if (!el || el.className !== className) {
-      const fresh = document.createElement('div')
+      const fresh = document.createElement('button')
+      fresh.type = 'button'
       fresh.className = className
+      fresh.setAttribute('aria-haspopup', 'menu')
+      if (className === 'peernotes-col-resize') fresh.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight')
       if (el) overlay.replaceChild(fresh, el)
       else overlay.appendChild(fresh)
       el = fresh
     }
     n++
     el.dataset[key] = String(index)
+    el.setAttribute('aria-label', label)
     el.title = title
     el.style.left = `${left}px`
     el.style.top = `${top}px`
@@ -1174,21 +1191,23 @@ function layoutTableOverlay(wrap: HTMLElement): void {
       'peernotes-col-resize',
       'col',
       c,
-      'Drag to resize the column. Double-click to reset widths.',
-      tx + th.offsetLeft + th.offsetWidth - (last ? 8 : 4),
-      ty,
-      8,
-      table.offsetHeight
+      `Resize column ${c + 1}`,
+      'Drag or use arrow keys to resize. Double-click to reset widths. Enter for options.',
+      tx + th.offsetLeft + th.offsetWidth - (mobile ? TABLE_TOUCH_SIZE : last ? 8 : 4),
+      mobile ? ty - TABLE_TOUCH_SIZE : ty,
+      mobile ? TABLE_TOUCH_SIZE : 8,
+      mobile ? TABLE_TOUCH_SIZE : table.offsetHeight
     )
     box(
       'peernotes-col-handle',
       'col',
       c,
+      `Column ${c + 1} options`,
       'Drag to move the column. Click for options.',
-      tx + th.offsetLeft + th.offsetWidth / 2 - 12,
-      ty - 11,
-      24,
-      9
+      tx + th.offsetLeft + (th.offsetWidth - (mobile ? TABLE_TOUCH_SIZE : 24)) / 2,
+      ty - (mobile ? 2 * TABLE_TOUCH_SIZE : 11),
+      mobile ? TABLE_TOUCH_SIZE : 24,
+      mobile ? TABLE_TOUCH_SIZE : 9
     )
   }
   for (let r = 1; r < table.rows.length; r++) {
@@ -1197,11 +1216,12 @@ function layoutTableOverlay(wrap: HTMLElement): void {
       'peernotes-row-handle',
       'row',
       r,
+      `Row ${r} options`,
       'Drag to move the row. Click for options.',
-      tx - 12,
-      ty + tr.offsetTop + tr.offsetHeight / 2 - 12,
-      9,
-      24
+      tx - (mobile ? TABLE_TOUCH_SIZE : 12),
+      ty + tr.offsetTop + (tr.offsetHeight - (mobile ? TABLE_TOUCH_SIZE : 24)) / 2,
+      mobile ? TABLE_TOUCH_SIZE : 9,
+      mobile ? TABLE_TOUCH_SIZE : 24
     )
   }
   while (overlay.children.length > n) overlay.lastElementChild!.remove()
@@ -1220,7 +1240,7 @@ function dispatchTablePlan(
 }
 
 /** Resize grips, row/column drag handles, the cell menu and the action buttons. */
-function bindTableChrome(wrap: HTMLElement, view: EditorView): void {
+export function bindTableChrome(wrap: HTMLElement, view: EditorView): void {
   wrap.addEventListener('mousedown', (e) => {
     const target = e.target as HTMLElement | null
     if (target?.closest('a') && (e.ctrlKey || e.metaKey)) return
@@ -1248,6 +1268,25 @@ function bindTableChrome(wrap: HTMLElement, view: EditorView): void {
         select: true
       })
     } else dispatchTablePlan(view, t.blockFrom, planTableOp(doc, t.blockFrom, op, { row: 0, col: 0 }))
+  })
+
+  // Pointer gestures are handled below. Native buttons also send a click with
+  // detail 0 for keyboard and assistive technology activation.
+  wrap.addEventListener('click', (e) => {
+    if (e.detail !== 0 || view.state.readOnly) return
+    const handle = e.target as HTMLElement
+    if (handle.classList.contains('peernotes-col-resize')) openGripMenu(view, wrap, handle, 'resize')
+    else if (handle.classList.contains('peernotes-col-handle')) openGripMenu(view, wrap, handle, 'col')
+    else if (handle.classList.contains('peernotes-row-handle')) openGripMenu(view, wrap, handle, 'row')
+  })
+
+  wrap.addEventListener('keydown', (e) => {
+    const handle = e.target as HTMLElement
+    if (view.state.readOnly || !handle.classList.contains('peernotes-col-resize')) return
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+    e.preventDefault()
+    e.stopPropagation()
+    resizeTableColumn(wrap, view, Number(handle.dataset.col), e.key === 'ArrowLeft' ? -1 : 1)
   })
 
   wrap.addEventListener('dblclick', (e) => {
@@ -1281,6 +1320,16 @@ function bindTableChrome(wrap: HTMLElement, view: EditorView): void {
   })
 }
 
+function resizeTableColumn(wrap: HTMLElement, view: EditorView, col: number, direction: number): void {
+  const t = currentTable(wrap, view)
+  const header = wrap.querySelector('table')?.rows[0]
+  if (!t || !header?.cells[col]) return
+  const widths = Array.from(header.cells, (th) => th.getBoundingClientRect().width)
+  const min = wrap.classList.contains('pn-mobile-table') ? TABLE_TOUCH_SIZE : MIN_COLUMN_WIDTH
+  widths[col] = Math.max(min, widths[col] + direction * TABLE_RESIZE_STEP)
+  dispatchTablePlan(view, t.blockFrom, planSetWidths(view.state.doc.toString(), t.blockFrom, widths))
+}
+
 function startColumnResize(e: PointerEvent, wrap: HTMLElement, view: EditorView, col: number): void {
   const table = wrap.querySelector('table')
   const t = currentTable(wrap, view)
@@ -1291,28 +1340,42 @@ function startColumnResize(e: PointerEvent, wrap: HTMLElement, view: EditorView,
   const header = table.rows[0]
   const start = Array.from(header.cells, (th) => th.getBoundingClientRect().width)
   const startX = e.clientX
+  const mobile = wrap.classList.contains('pn-mobile-table')
+  const min = mobile ? TABLE_TOUCH_SIZE : MIN_COLUMN_WIDTH
+  let dragging = false
   let widths = start.slice()
   wrap.classList.add('peernotes-table-resizing')
   const move = (ev: PointerEvent) => {
+    if (mobile && !dragging && Math.abs(ev.clientX - startX) < 5) return
+    dragging = true
     widths = start.slice()
-    widths[col] = Math.max(MIN_COLUMN_WIDTH, start[col] + ev.clientX - startX)
+    widths[col] = Math.max(min, start[col] + ev.clientX - startX)
     applyTableSizing(table, { widths, full: t.meta.full }, start.length)
     layoutTableOverlay(wrap)
   }
-  const up = () => {
+  const finish = (ev: PointerEvent) => {
     grip.removeEventListener('pointermove', move)
-    grip.removeEventListener('pointerup', up)
-    grip.removeEventListener('pointercancel', up)
+    grip.removeEventListener('pointerup', finish)
+    grip.removeEventListener('pointercancel', finish)
     wrap.classList.remove('peernotes-table-resizing')
     const now = currentTable(wrap, view)
     if (!now) return
+    if (mobile && !dragging && ev.type === 'pointerup') {
+      openGripMenu(view, wrap, grip, 'resize')
+      return
+    }
+    if (mobile && (ev.type === 'pointercancel' || view.state.readOnly)) {
+      applyTableSizing(table, now.meta, now.align.length)
+      layoutTableOverlay(wrap)
+      return
+    }
     const plan = planSetWidths(view.state.doc.toString(), now.blockFrom, widths)
     if (plan) dispatchTablePlan(view, now.blockFrom, plan)
     else applyTableSizing(table, now.meta, now.align.length)
   }
   grip.addEventListener('pointermove', move)
-  grip.addEventListener('pointerup', up)
-  grip.addEventListener('pointercancel', up)
+  grip.addEventListener('pointerup', finish)
+  grip.addEventListener('pointercancel', finish)
 }
 
 /**
@@ -1384,13 +1447,13 @@ function startHandleDrag(
     handle.removeEventListener('pointercancel', cancel)
     wrap.classList.remove('peernotes-table-dragging')
     marker.remove()
-    const t = currentTable(wrap, view)
-    if (!t) return
+    if (view.state.readOnly) return
     if (!dragging) {
-      const rect = handle.getBoundingClientRect()
-      openTableMenu(view, wrap, kind === 'row' ? index : 0, kind === 'col' ? index : 0, rect.right, rect.bottom, kind)
+      openGripMenu(view, wrap, handle, kind)
       return
     }
+    const t = currentTable(wrap, view)
+    if (!t) return
     target = pick(ev)
     const doc = view.state.doc.toString()
     if (kind === 'col') dispatchTablePlan(view, t.blockFrom, planMoveColumn(doc, t.blockFrom, index, target))
@@ -1410,6 +1473,13 @@ function startHandleDrag(
 
 let openMenu: { el: HTMLElement; close: () => void } | null = null
 
+function openGripMenu(view: EditorView, wrap: HTMLElement, handle: HTMLElement, kind: 'row' | 'col' | 'resize'): void {
+  const rect = handle.getBoundingClientRect()
+  const row = kind === 'row' ? Number(handle.dataset.row) : 0
+  const col = kind === 'row' ? 0 : Number(handle.dataset.col)
+  openTableMenu(view, wrap, row, col, rect.right, rect.bottom, kind, handle)
+}
+
 /**
  * The table menu for cell (`row`, `col`), at client point (`x`, `y`).
  * `focus` limits it to the row or column items when opened from a handle.
@@ -1421,8 +1491,10 @@ function openTableMenu(
   col: number,
   x: number,
   y: number,
-  focus?: 'row' | 'col'
+  focus?: 'row' | 'col' | 'resize',
+  trigger?: HTMLElement
 ): void {
+  if (view.state.readOnly) return
   openMenu?.close()
   const t = currentTable(wrap, view)
   if (!t) return
@@ -1431,9 +1503,18 @@ function openTableMenu(
   const menu = document.createElement('div')
   menu.className = 'peernotes-table-menu'
   menu.setAttribute('role', 'menu')
-  type Item = { label: string; op: TableOp; focus?: { row: number; col: number }; danger?: boolean; checked?: boolean }
+  type Item = { label: string; danger?: boolean; checked?: boolean } & (
+    { op: TableOp; focus?: { row: number; col: number } } | { resize: number }
+  )
   const groups: Item[][] = []
-  if (focus !== 'col') {
+  if (focus === 'resize') {
+    groups.push([
+      { label: 'Narrow column', resize: -1 },
+      { label: 'Widen column', resize: 1 },
+      { label: 'Reset column widths', op: 'resetWidths' }
+    ])
+  }
+  if (focus !== 'col' && focus !== 'resize') {
     const rowItems: Item[] = [
       { label: 'Insert row above', op: 'insertRowAbove', focus: { row: body ? row : 1, col } },
       { label: 'Insert row below', op: 'addRow', focus: { row: row + 1, col } }
@@ -1442,7 +1523,7 @@ function openTableMenu(
     if (body && row < t.rows.length) rowItems.push({ label: 'Move row down', op: 'moveRowDown' })
     groups.push(rowItems)
   }
-  if (focus !== 'row') {
+  if (focus !== 'row' && focus !== 'resize') {
     const colItems: Item[] = [
       { label: 'Insert column left', op: 'insertColumnLeft', focus: { row: 0, col } },
       { label: 'Insert column right', op: 'addColumn', focus: { row: 0, col: col + 1 } }
@@ -1457,13 +1538,15 @@ function openTableMenu(
       { label: 'Align right', op: align === 'right' ? 'alignNone' : 'alignRight', checked: align === 'right' }
     ])
   }
-  const tableItems: Item[] = [{ label: 'Full width', op: 'toggleFull', checked: t.meta.full }]
-  if (t.meta.widths.some((w) => w !== null)) tableItems.push({ label: 'Reset column widths', op: 'resetWidths' })
-  groups.push(tableItems)
-  const deletes: Item[] = []
-  if (body && focus !== 'col') deletes.push({ label: 'Delete row', op: 'deleteRow', danger: true })
-  if (cols > 1 && focus !== 'row') deletes.push({ label: 'Delete column', op: 'deleteColumn', danger: true })
-  if (deletes.length) groups.push(deletes)
+  if (focus !== 'resize') {
+    const tableItems: Item[] = [{ label: 'Full width', op: 'toggleFull', checked: t.meta.full }]
+    if (t.meta.widths.some((w) => w !== null)) tableItems.push({ label: 'Reset column widths', op: 'resetWidths' })
+    groups.push(tableItems)
+    const deletes: Item[] = []
+    if (body && focus !== 'col') deletes.push({ label: 'Delete row', op: 'deleteRow', danger: true })
+    if (cols > 1 && focus !== 'row') deletes.push({ label: 'Delete column', op: 'deleteColumn', danger: true })
+    if (deletes.length) groups.push(deletes)
+  }
 
   groups.forEach((items, g) => {
     if (g > 0) menu.appendChild(document.createElement('hr'))
@@ -1477,10 +1560,17 @@ function openTableMenu(
       btn.addEventListener('mousedown', (ev) => ev.preventDefault())
       btn.addEventListener('click', () => {
         close()
+        if (view.state.readOnly) return
+        if ('resize' in item) {
+          resizeTableColumn(wrap, view, col, item.resize)
+          trigger?.focus({ preventScroll: true })
+          return
+        }
         const now = currentTable(wrap, view)
         if (!now) return
         const plan = planTableOp(view.state.doc.toString(), now.blockFrom, item.op, { row, col })
         dispatchTablePlan(view, now.blockFrom, plan, item.focus)
+        if (!item.focus) trigger?.focus({ preventScroll: true })
       })
       menu.appendChild(btn)
     }
@@ -1502,6 +1592,7 @@ function openTableMenu(
     if (ev.key === 'Escape') {
       ev.preventDefault()
       close()
+      trigger?.focus({ preventScroll: true })
       return
     }
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {

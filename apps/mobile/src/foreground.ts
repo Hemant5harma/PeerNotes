@@ -97,6 +97,14 @@ async function handleSyncEvent(event: Event): Promise<void> {
   await setBackgroundSyncEnabled(false)
 }
 
+// Notifee expects its background handler at startup (it warns otherwise), so
+// register it when this module loads; it only acts on the sync "Pause" action.
+if (Platform.OS === 'android') {
+  notifee.onBackgroundEvent(async (event) => {
+    handleSyncEvent(event)
+  })
+}
+
 /**
  * Notifee requires a registered long-running task before any notification
  * with `asForegroundService` is displayed. The runner resolves only when the
@@ -114,7 +122,6 @@ function ensureForegroundRunner(): void {
       if (pauseWired) return
       pauseWired = true
       notifee.onForegroundEvent(handleSyncEvent)
-      notifee.onBackgroundEvent(handleSyncEvent)
     })
   })
 }

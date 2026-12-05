@@ -21,9 +21,7 @@ export interface NoteSheetProps {
   spaceId: string
   noteId: string
   onClose: () => void
-  onAfterDelete?: () => void
   onJumpToLine?: (line: number) => void
-  openMode?: 'push' | 'replace'
 }
 
 const SLIDE_MS = 220
@@ -33,14 +31,7 @@ export function NoteSheet({ open, ...props }: NoteSheetProps) {
   return <OpenDetails key={`${props.spaceId}:${props.noteId}`} {...props} />
 }
 
-function OpenDetails({
-  spaceId,
-  noteId,
-  onClose,
-  onAfterDelete,
-  onJumpToLine,
-  openMode = 'push'
-}: Omit<NoteSheetProps, 'open'>) {
+function OpenDetails({ spaceId, noteId, onClose, onJumpToLine }: Omit<NoteSheetProps, 'open'>) {
   const theme = useTheme()
   const insets = useSafeAreaInsets()
   const window = useWindowDimensions()
@@ -168,7 +159,7 @@ function OpenDetails({
           activeOpacity={1}
           onPress={close}
           accessibilityRole="button"
-          accessibilityLabel="Close note info"
+          accessibilityLabel="Close details sheet"
         />
       )}
       <Animated.View
@@ -187,10 +178,8 @@ function OpenDetails({
           noteId={noteId}
           edges={pane ? ['right'] : ['left', 'right']}
           pane={pane}
-          openMode={openMode}
           onClose={close}
           onJumpToLine={jumpToLine}
-          onAfterDelete={onAfterDelete}
           dragHandlers={pane ? undefined : verticalDrag.panHandlers}
           expanded={expanded}
           onToggleExpand={!pane && expandedHeight > compactHeight ? () => setExpanded((value) => !value) : undefined}

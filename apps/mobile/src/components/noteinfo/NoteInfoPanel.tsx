@@ -2,7 +2,7 @@ import React, { useCallback, useMemo, useState } from 'react'
 import { ScrollView, Text, TouchableOpacity, View } from 'react-native'
 import type { PanResponderInstance } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
-import { ChevronRight, ChevronsDown, ChevronsUp, Folder as FolderIcon, X } from 'lucide-react-native'
+import { ChevronsDown, ChevronsUp, X } from 'lucide-react-native'
 
 import { DETAILS_INITIAL_TAB, NOTE_INFO_TAB_LABELS, NOTE_INFO_TABS, type NoteInfoTab } from '../../sheetState'
 import { useTheme } from '../../theme'
@@ -12,9 +12,7 @@ import {
   AttachmentRow,
   DetailRow,
   Empty,
-  FolderPicker,
   HistoryRow,
-  InfoActions,
   LinkRow,
   OutlineRow,
   SectionTitle,
@@ -26,9 +24,7 @@ export interface NoteInfoPanelProps {
   spaceId: string
   noteId: string
   onClose?: () => void
-  onAfterDelete?: () => void
   edges?: ('top' | 'right' | 'bottom' | 'left')[]
-  openMode?: 'push' | 'replace'
   onJumpToLine?: (line: number) => void
   closeLabel?: string
   initialTab?: NoteInfoTab
@@ -44,9 +40,7 @@ export function NoteInfoPanel({
   spaceId,
   noteId,
   onClose,
-  onAfterDelete,
   edges = ['top', 'left', 'right'],
-  openMode,
   onJumpToLine,
   closeLabel = 'Close details',
   initialTab = DETAILS_INITIAL_TAB,
@@ -62,10 +56,8 @@ export function NoteInfoPanel({
   const [internalTab, setInternalTab] = useState(initialTab)
   const activeTab = controlledTab ?? internalTab
   const {
-    note,
     space,
     writable,
-    folders,
     error,
     headings,
     linkedNotes,
@@ -73,8 +65,6 @@ export function NoteInfoPanel({
     history,
     members,
     showMembers,
-    moveFoldersOpen,
-    setMoveFoldersOpen,
     wordCountValue,
     createdText,
     lastEdit,
@@ -82,13 +72,8 @@ export function NoteInfoPanel({
     folderPath,
     openWikilink,
     openAttachment,
-    removeAttachment,
-    startFolderPicker,
-    moveNote,
-    exportNote,
-    shareNote,
-    deleteNote
-  } = useNoteInfo({ spaceId, noteId, openMode })
+    removeAttachment
+  } = useNoteInfo({ spaceId, noteId })
 
   const outgoing = useMemo(() => linkedNotes.filter((item) => item.direction === 'out'), [linkedNotes])
   const incoming = useMemo(() => linkedNotes.filter((item) => item.direction === 'in'), [linkedNotes])
@@ -99,7 +84,7 @@ export function NoteInfoPanel({
   const jump = useCallback(
     (line: number) => {
       if (onJumpToLine) onJumpToLine(line)
-      else nav.replace('editor', { spaceId, noteId, scrollTo: line })
+      else void nav.push('editor', { spaceId, noteId, scrollTo: line })
     },
     [nav, noteId, onJumpToLine, spaceId]
   )
@@ -109,6 +94,10 @@ export function NoteInfoPanel({
     },
     [nav, noteId, spaceId]
   )
+
+  const openLink = async (item: (typeof linkedNotes)[number]) => {
+    if (await openWikilink(item)) onClose?.()
+  }
 
   const ExpandIcon = expanded ? ChevronsDown : ChevronsUp
 
@@ -202,7 +191,7 @@ export function NoteInfoPanel({
               <>
                 <SectionTitle count={outgoing.length}>Links from this note</SectionTitle>
                 {outgoing.map((item) => (
-                  <LinkRow key={item.name} item={item} onPress={openWikilink} />
+                  <LinkRow key={item.target} item={item} onPress={openLink} />
                 ))}
               </>
             ) : null}
@@ -210,7 +199,7 @@ export function NoteInfoPanel({
               <>
                 <SectionTitle count={incoming.length}>Mentioned in</SectionTitle>
                 {incoming.map((item) => (
-                  <LinkRow key={item.noteId ?? item.name} item={item} onPress={openWikilink} />
+                  <LinkRow key={item.noteId ?? item.name} item={item} onPress={openLink} />
                 ))}
               </>
             ) : null}
@@ -240,23 +229,12 @@ export function NoteInfoPanel({
               <TextButton label="See all" onPress={() => nav.push('history', { spaceId, noteId })} />
             </>
           ) : (
-            <Empty>No history yet.</Empty>
+            <Empty>No versions yet.</Empty>
           )
         ) : null}
         {activeTab === 'info' ? (
           <>
-            <TouchableOpacity
-              style={styles.row}
-              disabled={!writable}
-              accessibilityRole="button"
-              accessibilityLabel={`Move note. Folder: ${folderPath}`}
-              accessibilityState={{ disabled: !writable }}
-              onPress={startFolderPicker}
-            >
-              <FolderIcon size={20} color={colors.textMuted} />
-              <Text style={[styles.body, styles.grow, { color: colors.text }]}>{folderPath}</Text>
-              {writable ? <ChevronRight size={16} color={colors.textMuted} /> : null}
-            </TouchableOpacity>
+            <DetailRow label="Folder" value={folderPath} />
             <DetailRow label="Words" value={wordCountValue} />
             <DetailRow label="Created" value={createdText} />
             <DetailRow label="Edited" value={lastEdit} />
@@ -295,27 +273,9 @@ export function NoteInfoPanel({
                 ))}
               </>
             ) : null}
-            <InfoActions
-              writable={writable}
-              onShare={shareNote}
-              onMove={startFolderPicker}
-              onExport={exportNote}
-              onDelete={() => deleteNote(onAfterDelete)}
-            />
           </>
         ) : null}
       </ScrollView>
-
-      {note && moveFoldersOpen ? (
-        <FolderPicker
-          folders={folders.filter((folder) => folder.folderId !== note.folderId)}
-          onSelect={(folderId) => {
-            void moveNote(folderId)
-            setMoveFoldersOpen(false)
-          }}
-          onClose={() => setMoveFoldersOpen(false)}
-        />
-      ) : null}
     </SafeAreaView>
   )
 }

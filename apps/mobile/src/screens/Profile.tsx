@@ -4,9 +4,8 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 import { CircleUserRound, KeyRound, Laptop, LockKeyhole, UsersRound } from 'lucide-react-native'
 
 import { call } from '../api'
-import { lastSeenText, unnamedLabel, useAccountStatus } from '../account'
+import { useAccountStatus } from '../account'
 import { Button } from '../account/ui'
-import { DeviceKindIcon } from '../components/DeviceKindIcon'
 import { useBackendEvent } from '../hooks/useBackendEvent'
 import { userMessage } from '../labels'
 import { useNav, useBackHandler } from '../nav'
@@ -132,23 +131,6 @@ export default function Profile() {
   const [busy, setBusy] = useState(false)
   const [saveError, setSaveError] = useState('')
   const devices = status?.devices
-  const deviceRows = useMemo(
-    () =>
-      devices?.map((device) => (
-        <SettingsRow
-          key={device.deviceId}
-          icon={
-            <DeviceKindIcon
-              kind={device.kind ?? (device.platform === 'android' || device.platform === 'ios' ? 'phone' : 'desktop')}
-              color={colors.textMuted}
-            />
-          }
-          label={device.name.trim() || unnamedLabel(device.deviceId)}
-          detail={device.thisDevice ? 'This device' : lastSeenText(device)}
-        />
-      )),
-    [devices, colors.textMuted]
-  )
 
   const back = () => {
     if (!editing) return false
@@ -256,11 +238,6 @@ export default function Profile() {
 
         <View style={[s.section, { borderBottomColor: colors.border }]}>
           <SettingsHeading count={devices?.length}>Your devices</SettingsHeading>
-          {!status && !error ? (
-            <ActivityIndicator accessibilityLabel="Loading your devices" color={colors.accent} style={s.spinner} />
-          ) : (
-            deviceRows
-          )}
           <SettingsRow
             icon={<Laptop size={20} color={colors.textMuted} strokeWidth={1.75} />}
             label="Account & devices"

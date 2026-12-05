@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { component, find, flush, text } from './component-harness.mjs'
 import { folderTrail, indexFolderTree } from '../src/folderTree.ts'
 
-const theme = { colors: {}, sync: { red: '#f00' } }
+const theme = { colors: { onAccent: 'on-accent' }, sync: { red: '#f00' } }
 const common = {
   'react-native': {
     ActivityIndicator: 'ActivityIndicator',
@@ -36,7 +36,7 @@ function searchScreen(spaceIds, folders = {}) {
       },
       useNav: () => ({ current: { name: 'search' }, push: (...args) => routes.push(args) })
     },
-    '../screenMemory': { getLastSearchQuery: () => '', setLastSearchQuery: () => {} },
+    '../screenMemory': { getLastSearchQuery: () => '', setLastSearchQuery: () => {}, resetScrollApplied() {} },
     '../api': {
       call: async (method, params) => {
         calls.push([method, params])
@@ -78,6 +78,7 @@ function searchScreen(spaceIds, folders = {}) {
       return response
     },
     results: () => find(screen.render(), (node) => node.type === 'FlatList').props.data,
+    listProps: () => find(screen.render(), (node) => node.type === 'FlatList').props,
     unmount: () => cleanups.forEach((cleanup) => cleanup())
   }
 }
@@ -114,6 +115,7 @@ test('search queries spaces concurrently and lists summaries once per space with
       note('unmatched', 'Unmatched', 50)
     ])
   await flush()
+  assert.match(text(search.listProps().ListHeaderComponent), /Couldn’t search D/)
   assert.deepEqual(
     search.results().map(({ spaceId, noteId, name }) => [spaceId, noteId, name]),
     [
@@ -122,6 +124,43 @@ test('search queries spaces concurrently and lists summaries once per space with
       ['B', 'same-id', 'In B']
     ]
   )
+})
+
+test('a failed query shows Retry and a successful empty retry shows zero results', async () => {
+  const search = searchScreen(['A'])
+  await flush()
+  search.changeQuery('ferry')
+  search.runDebounce()
+  search.response('search.query', 'A', 'ferry').reject(new Error('Search unavailable'))
+  await flush()
+  const { ListHeaderComponent, ListEmptyComponent } = search.listProps()
+  assert.match(text(ListHeaderComponent), /Couldn’t search A/)
+  assert.equal(ListEmptyComponent, undefined)
+  const retry = find(ListHeaderComponent, (node) => node.props?.accessibilityLabel === 'Retry search')
+  assert.ok(retry.props.style.minHeight >= 48 && retry.props.style.minWidth >= 48)
+  retry.props.onPress()
+  search.runDebounce()
+  search.response('search.query', 'A', 'ferry').resolve({ noteIds: [] })
+  await flush()
+  assert.match(text(search.listProps().ListHeaderComponent), /0 results/)
+  assert.match(text(search.listProps().ListEmptyComponent), /No notes match/)
+})
+
+test('This space clears a folder from another space', async () => {
+  const search = searchScreen(['A', 'B'], {
+    B: [{ folderId: 'travel', name: 'Travel', parentId: null, deleted: false }]
+  })
+  await flush()
+  search.press('Folder')
+  search.commit()
+  await flush()
+  search.press('B › Travel')
+  assert.match(text(search.render()), /B › Travel/)
+  search.press('Search scope, All spaces')
+  search.press('This space')
+  const folder = find(search.render(), (node) => node.props?.accessibilityLabel === 'Folder')
+  assert.equal(folder.props.accessibilityState.selected, false)
+  assert.doesNotMatch(text(search.render()), /B › Travel/)
 })
 
 test('typing stops stale follow-up RPCs and late summaries cannot replace newer results', async () => {
@@ -246,7 +285,13 @@ test('search intersects folder, pinned, recent and current space filters using b
     'Ferry'
   )
   control.props.onPress()
-  assert.deepEqual(search.routes, [['editor', { spaceId: 'A', noteId: 'hit' }]])
+  search.response('notes.get', 'A').resolve({ body: '# Timetable\r\n\r\nFirst FERRY\nNext ferry' })
+  await flush()
+  assert.deepEqual(search.routes, [['editor', { spaceId: 'A', noteId: 'hit', scrollTo: 3 }]])
+  control.props.onPress()
+  search.response('notes.get', 'A').resolve({ body: 'The note body has no literal match.' })
+  await flush()
+  assert.deepEqual(search.routes.at(-1), ['editor', { spaceId: 'A', noteId: 'hit' }])
   search.press('Clear search')
   assert.match(text(search.render()), /Recent searches.*ferry/)
   search.press('Search for ferry')
@@ -254,6 +299,18 @@ test('search intersects folder, pinned, recent and current space filters using b
 })
 
 const ready = { account: { state: 'ready' }, displayName: '' }
+
+test('startup restart uses the theme foreground for its accent button', async () => {
+  const screen = startingScreen({
+    start: async () => {
+      throw new Error('Backend failed')
+    }
+  })
+  await flush()
+  const restart = find(screen.render(), (node) => node.props?.accessibilityLabel === 'Restart')
+  assert.ok(restart.props.style[0].minHeight >= 48 && restart.props.style[0].minWidth >= 48)
+  assert.equal(find(restart, (node) => node.type === 'Text').props.style.color, theme.colors.onAccent)
+})
 
 function startingScreen({
   start = async () => {},

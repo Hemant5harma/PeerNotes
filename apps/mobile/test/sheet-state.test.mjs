@@ -130,6 +130,44 @@ function sheet(width) {
   assert.deepEqual(closeEvents, ['close'])
 }
 
+// A long-press sheet can be dismissed from its backdrop, Android Back, or VoiceOver escape.
+{
+  let back
+  let closed = 0
+  const mocks = {
+    'react-native': {
+      Pressable: 'Pressable',
+      ScrollView: 'ScrollView',
+      Text: 'Text',
+      View: 'View',
+      StyleSheet: { create: (styles) => styles, absoluteFill: {} }
+    },
+    'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 24 }) },
+    'lucide-react-native': {},
+    '../api': {},
+    '../confirm': {},
+    '../folderTree': {},
+    '../labels': {},
+    '../nav': { useBackHandler: (handler) => (back = handler) },
+    '../noteActions': {},
+    '../theme': { useTheme: () => ({ colors: {}, elevation: {} }) },
+    './NoteSheet': { NoteSheet: 'NoteSheet' }
+  }
+  const panel = component('../src/components/NoteActionsSheet.tsx', mocks, 'ActionPanel')
+  const tree = panel.render({ title: 'A note', closeLabel: 'Close note actions', onClose: () => closed++ })
+  find(tree, (node) => node.props.accessibilityLabel === 'Close note actions').props.onPress()
+  assert.equal(back(), true)
+  tree.props.onAccessibilityEscape()
+  assert.equal(closed, 3)
+
+  const actions = component('../src/components/NoteActionsSheet.tsx', mocks, 'NoteActionsSheet')
+  const open = actions.render({ spaceId: 'space', note: { noteId: 'note', name: 'A note' } })
+  const menu = find(open, (node) => node.type.name === 'OpenNoteActions')
+  menu.props.onDetails()
+  const details = find(actions.render({ spaceId: 'space', note: null }), (node) => node.type === 'NoteSheet')
+  assert.equal(details.props.noteId, 'note', 'List Details stays open when the context sheet closes')
+}
+
 {
   const { render, details, moves, closeEvents, back } = sheet(600)
   const tree = render()

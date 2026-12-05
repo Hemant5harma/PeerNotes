@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { component, find, flush, nodes, text } from './component-harness.mjs'
+import { compile, component, find, flush, nodes, read, text } from './component-harness.mjs'
 import { flattenFolders } from '../src/folderTree.ts'
+import { getTodayDate, setTodayDate } from '../src/screenMemory.ts'
+import * as markdown from '../../../packages/shared/src/note-info.ts'
 
 const native = Object.fromEntries(
   [
@@ -38,13 +40,14 @@ function setup(name, options) {
   const calls = []
   const alerts = []
   const routes = []
+  const current = { params: options.params }
   const screen = component('../src/screens/' + name + '.tsx', {
     ...common,
     'react-native': { ...native, Alert: { alert: (...args) => alerts.push(args) } },
     '../nav': {
       useBackHandler() {},
       useNav: () => ({
-        current: { params: options.params },
+        current,
         stack: options.stack ?? [],
         push: (...args) => routes.push(args),
         reset: (...args) => routes.push(['reset', ...args]),
@@ -85,6 +88,7 @@ test('Today previews the chosen day and creates or opens it only when pressed', 
     String(day.getDate()).padStart(2, '0')
   ].join('-')
   const screen = setup('Today', {
+    mocks: { '../screenMemory': { getTodayDate, setTodayDate } },
     responses: {
       'spaces.list': [
         { spaceId: 'shared', writable: true },
@@ -194,34 +198,52 @@ for (const role of ['editor', 'viewer']) {
   })
 }
 
+test('History displays the empty state and still offers a manual snapshot', async () => {
+  const screen = setup('History', {
+    params: { spaceId: 's', noteId: 'n' },
+    responses: { 'spaces.list': [{ spaceId: 's', writable: true }], 'notes.history': [] }
+  })
+  await flush()
+  const list = find(screen.render(), (node) => node.type === 'FlatList').props
+  assert.match(text(list.ListEmptyComponent), /No versions yet/)
+  assert.ok(screen.control('Save version'))
+})
+
 test('Image viewer reuses loaded bytes for share, save and copy and keeps Android pinch zoom', async () => {
   const operations = []
+  const actions = {}
+  let grantStorage = true
+  const actionMocks = {
+    'react-native': native,
+    'expo-clipboard': { setImageAsync: async (bytes) => operations.push(['copy', bytes]) },
+    'expo-file-system': {},
+    'expo-file-system/legacy': {
+      cacheDirectory: 'file://cache/',
+      EncodingType: { Base64: 'base64' },
+      StorageAccessFramework: {
+        requestDirectoryPermissionsAsync: async () => ({ granted: grantStorage, directoryUri: 'content://folder' }),
+        createFileAsync: async (...args) => {
+          operations.push(['create', ...args])
+          return 'content://saved'
+        }
+      },
+      writeAsStringAsync: async (...args) => operations.push(['write', ...args])
+    },
+    'expo-sharing': {
+      isAvailableAsync: async () => true,
+      shareAsync: async (uri) => operations.push(['share', uri])
+    },
+    '@peernotes/shared/note-info': markdown,
+    './api': {}
+  }
+  new Function('require', 'exports', compile(read('../src/noteActions.ts')))((module) => {
+    assert.ok(module in actionMocks, 'Unexpected module ' + module)
+    return actionMocks[module]
+  }, actions)
   const screen = setup('ImageViewer', {
     params: { spaceId: 's', hash: '1234' },
-    responses: {
-      'attachment.get': { mime: 'image/jpeg', name: 'Ferry.jpg', data: 'bytes' },
-      'spaces.list': [{ spaceId: 's', writable: false }]
-    },
-    mocks: {
-      'expo-clipboard': { setImageAsync: async (bytes) => operations.push(['copy', bytes]) },
-      'expo-file-system/legacy': {
-        cacheDirectory: 'file://cache/',
-        EncodingType: { Base64: 'base64' },
-        StorageAccessFramework: {
-          requestDirectoryPermissionsAsync: async () => ({ granted: true, directoryUri: 'content://folder' }),
-          createFileAsync: async (...args) => {
-            operations.push(['create', ...args])
-            return 'content://saved'
-          }
-        },
-        writeAsStringAsync: async (...args) => operations.push(['write', ...args]),
-        deleteAsync: async () => {}
-      },
-      'expo-sharing': {
-        isAvailableAsync: async () => true,
-        shareAsync: async (uri) => operations.push(['share', uri])
-      }
-    }
+    responses: { 'attachment.get': { mime: 'image/jpeg', name: 'Ferry.jpg', data: 'bytes' } },
+    mocks: { '../noteActions': actions }
   })
   await flush()
   for (const action of ['Share image', 'Save image', 'Copy image']) {
@@ -250,11 +272,24 @@ test('Image viewer reuses loaded bytes for share, save and copy and keeps Androi
   gestureSurface.props.onTouchMove(fingers(200))
   const photo = find(screen.render(), (node) => node.type === 'Image')
   assert.equal(photo.props.style.at(-1).transform.at(-1).scale, 4)
-  image.props.onLongPress()
+  assert.equal(image.props.onLongPress, undefined)
+  assert.deepEqual(screen.alerts, [['Image saved']])
+
+  grantStorage = false
+  screen.control('Save image').props.onPress()
+  await flush()
   assert.deepEqual(
-    screen.alerts.at(-1)[2].map(({ text: label }) => label),
-    ['Close']
+    screen.alerts,
+    [['Image saved']],
+    'Cancelling the folder picker must never claim the image was saved'
   )
+  assert.equal(operations.length, 5)
+
+  await actions.performImageAction('Share', { mime: 'image/svg+xml', data: 'svg bytes' }, '1234')
+  assert.deepEqual(operations.slice(5), [
+    ['write', 'file://cache/image-1234.svg', 'svg bytes', { encoding: 'base64' }],
+    ['share', 'file://cache/image-1234.svg']
+  ])
 })
 
 test('Folder moves preview a destination and commit only after confirmation', async () => {
@@ -271,7 +306,7 @@ test('Folder moves preview a destination and commit only after confirmation', as
   await flush()
   let list = find(screen.render(), (node) => node.type === 'FlatList').props
   const row = list.renderItem({ item: list.data[0] })
-  row.type(row.props).props.onLongPress()
+  find(row.type(row.props), (node) => node.props.accessibilityLabel === 'Travel').props.onLongPress()
   screen.alerts
     .at(-1)[2]
     .find(({ text: label }) => label === 'Move')
@@ -284,7 +319,7 @@ test('Folder moves preview a destination and commit only after confirmation', as
     ['b']
   )
   const pick = list.renderItem({ item: list.data[0] })
-  pick.type(pick.props).props.onPress()
+  find(pick.type(pick.props), (node) => node.props.accessibilityLabel === 'Plans').props.onPress()
   assert.match(text(screen.render()), /Family › Plans/)
   assert.ok(!screen.calls.some(([method]) => method === 'folders.update'))
   screen.control('Move here').props.onPress()

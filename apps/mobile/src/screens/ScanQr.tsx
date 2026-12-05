@@ -12,10 +12,14 @@ import { useBackendEvent } from '../hooks/useBackendEvent'
 import { userMessage } from '../labels'
 import { useBackHandler, useNav } from '../nav'
 import { parseLinkQr } from '../qr'
+import { setSelectedSpace } from '../selectedSpace'
 import { QR_DARK, QR_LIGHT } from '@peernotes/shared/qr-style'
 import { useTheme } from '../theme'
 
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
+
+const MANUAL_ENTRY_LABEL = 'Enter the code instead'
+
 export default function ScanQr() {
   const nav = useNav()
   const theme = useTheme()
@@ -67,7 +71,12 @@ export default function ScanQr() {
       void (async () => {
         try {
           if (fromSpace) {
-            await call('join.withCode', { code }, { timeoutMs: LINK_TIMEOUT_MS })
+            const { spaceId } = await call<{ spaceId: string }>(
+              'join.withCode',
+              { code },
+              { timeoutMs: LINK_TIMEOUT_MS }
+            )
+            setSelectedSpace(spaceId)
           } else {
             await call('account.link.join', { code, deviceName: defaultDeviceName('') }, { timeoutMs: LINK_TIMEOUT_MS })
             await markOnboarded()
@@ -131,7 +140,7 @@ export default function ScanQr() {
               }}
             />
           )}
-          <Button kind="link" label="Enter code instead" onPress={enterCode} />
+          <Button kind="link" label={MANUAL_ENTRY_LABEL} onPress={enterCode} />
         </ScrollView>
       </Screen>
     )
@@ -188,7 +197,7 @@ export default function ScanQr() {
       </View>
       {!busy ? (
         <View style={s.footer}>
-          <Button kind="link" label="Enter the code instead" onPress={enterCode} />
+          <Button kind="link" label={MANUAL_ENTRY_LABEL} onPress={enterCode} />
         </View>
       ) : null}
     </Screen>

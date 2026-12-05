@@ -1,0 +1,368 @@
+import React, { useEffect, useState, type ReactNode } from 'react'
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import {
+  Copy,
+  FileDown,
+  FolderInput,
+  History,
+  PanelRight,
+  Pin,
+  PinOff,
+  Share2,
+  SquarePen,
+  Trash2,
+  X,
+  type LucideIcon
+} from 'lucide-react-native'
+
+import { call } from '../api'
+import { requestNoteDelete } from '../confirm'
+import { folderTrail, indexFolderTree } from '../folderTree'
+import { userMessage } from '../labels'
+import { useBackHandler, useNav } from '../nav'
+import { setNotePinned, shareNoteCopy } from '../noteActions'
+import { useTheme } from '../theme'
+import { radii, space, type, weight } from '../theme/tokens'
+import type { Folder, Note, NoteSummary } from '../types'
+import { NoteSheet } from './NoteSheet'
+
+export type NoteActionChanges = Partial<Pick<NoteSummary, 'pinned' | 'folderId'>>
+
+export interface NoteActionsSheetProps {
+  spaceId: string
+  note: NoteSummary | null | undefined
+  writable: boolean
+  onClose: () => void
+  onDeleted: (note: NoteSummary) => void
+  onChanged?: (note: NoteSummary, changes: NoteActionChanges) => void
+  onDetails?: () => void
+  onRename?: () => void
+  beforeRead?: () => Promise<boolean>
+  beforeDelete?: () => Promise<boolean>
+  onDeleteFailed?: () => void
+}
+
+export function NoteActionsSheet({ note, ...props }: NoteActionsSheetProps) {
+  const [details, setDetails] = useState<{ spaceId: string; noteId: string } | null>(null)
+  return (
+    <>
+      {note && (
+        <OpenNoteActions
+          key={`${props.spaceId}:${note.noteId}`}
+          note={note}
+          {...props}
+          onDetails={props.onDetails ?? (() => setDetails({ spaceId: props.spaceId, noteId: note.noteId }))}
+        />
+      )}
+      {details?.spaceId === props.spaceId && <NoteSheet open {...details} onClose={() => setDetails(null)} />}
+    </>
+  )
+}
+
+function OpenNoteActions({
+  spaceId,
+  note,
+  writable,
+  onClose,
+  onChanged,
+  onDeleted,
+  onDetails,
+  onRename,
+  beforeRead,
+  beforeDelete,
+  onDeleteFailed
+}: Omit<NoteActionsSheetProps, 'note'> & { note: NoteSummary }) {
+  const { push } = useNav()
+  const [moving, setMoving] = useState(false)
+  const { noteId } = note
+  const run = (action: () => void) => () => {
+    onClose()
+    action()
+  }
+  const perform = (error: string, action: () => Promise<void>) =>
+    run(() => {
+      void action().catch((e) => Alert.alert(error, userMessage(e)))
+    })
+  const share = (exportMarkdown: boolean) =>
+    perform(exportMarkdown ? 'Couldn’t export note' : 'Couldn’t share note', async () => {
+      if (beforeRead && !(await beforeRead())) return
+      await shareNoteCopy(spaceId, noteId, exportMarkdown)
+    })
+
+  if (moving && writable) {
+    return (
+      <MoveNotePicker
+        spaceId={spaceId}
+        currentFolder={note.folderId}
+        onClose={onClose}
+        onMove={(folderId) =>
+          perform('Couldn’t move the note', async () => {
+            await call('notes.move', { spaceId, noteId, folderId })
+            onChanged?.(note, { folderId })
+          })()
+        }
+      />
+    )
+  }
+
+  return (
+    <ActionPanel title={note.name || 'Untitled'} onClose={onClose} closeLabel="Close note actions">
+      <View style={styles.tiles}>
+        {writable && (
+          <>
+            <ActionRow tile label="Move" icon={FolderInput} onPress={() => setMoving(true)} />
+            <ActionRow
+              tile
+              label={note.pinned ? 'Unpin' : 'Pin'}
+              icon={note.pinned ? PinOff : Pin}
+              onPress={perform('Couldn’t update the note', async () => {
+                await setNotePinned(spaceId, note)
+                onChanged?.(note, { pinned: !note.pinned })
+              })}
+            />
+          </>
+        )}
+        <ActionRow tile label="Share a copy" icon={Share2} onPress={share(false)} />
+      </View>
+      <ActionRow
+        label="Version history"
+        icon={History}
+        onPress={run(() => void push('history', { spaceId, noteId }))}
+      />
+      {onDetails && <ActionRow label="Details" icon={PanelRight} onPress={run(onDetails)} />}
+      {writable && (
+        <>
+          {onRename && <ActionRow label="Rename" icon={SquarePen} onPress={run(onRename)} />}
+          <ActionRow
+            label="Duplicate"
+            icon={Copy}
+            onPress={perform('Couldn’t duplicate note', async () => {
+              if (beforeRead && !(await beforeRead())) return
+              const latest = await call<Note>('notes.get', { spaceId, noteId })
+              await call('notes.createText', {
+                spaceId,
+                folderId: latest.folderId,
+                name: `${latest.name} copy`,
+                text: latest.body
+              })
+              onChanged?.(note, {})
+              Alert.alert('Duplicated', 'A copy was created in the same folder.')
+            })}
+          />
+        </>
+      )}
+      <ActionRow label="Export Markdown" icon={FileDown} onPress={share(true)} />
+      {writable && (
+        <ActionRow
+          label="Delete"
+          icon={Trash2}
+          danger
+          onPress={run(() =>
+            requestNoteDelete({ spaceId, note, beforeDelete, onDeleted: () => onDeleted(note), onDeleteFailed })
+          )}
+        />
+      )}
+    </ActionPanel>
+  )
+}
+
+function MoveNotePicker({
+  spaceId,
+  currentFolder,
+  onClose,
+  onMove
+}: {
+  spaceId: string
+  currentFolder: string
+  onClose: () => void
+  onMove: (id: string) => void
+}) {
+  const { colors } = useTheme()
+  const [folders, setFolders] = useState<Folder[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let active = true
+    void call<Folder[]>('folders.list', { spaceId }).then(
+      (items) => {
+        if (active) setFolders(items.filter((folder) => !folder.deleted))
+      },
+      (e) => {
+        if (active) setError(userMessage(e))
+      }
+    )
+    return () => {
+      active = false
+    }
+  }, [spaceId])
+  const { byId } = indexFolderTree(folders ?? [])
+  const choices = folders?.filter((folder) => folder.folderId !== currentFolder)
+  return (
+    <ActionPanel title="Move note" onClose={onClose} closeLabel="Close folder picker">
+      {error !== null ? (
+        <Text accessibilityRole="alert" style={[styles.message, { color: colors.danger }]}>
+          {error}
+        </Text>
+      ) : choices === undefined ? (
+        <ActivityIndicator accessibilityLabel="Loading folders" style={styles.message} color={colors.accent} />
+      ) : choices.length === 0 ? (
+        <Text style={[styles.message, { color: colors.textMuted }]}>No other folders.</Text>
+      ) : (
+        choices.map((folder) => {
+          const path =
+            folderTrail(byId, folder.folderId)
+              .map(({ name }) => name)
+              .join(' › ') || folder.name
+          return (
+            <ActionRow
+              key={folder.folderId}
+              icon={FolderInput}
+              label={path}
+              accessibilityLabel={`Move to ${path}`}
+              onPress={() => onMove(folder.folderId)}
+            />
+          )
+        })
+      )}
+      <ActionRow label="Cancel" icon={X} onPress={onClose} />
+    </ActionPanel>
+  )
+}
+
+export function ActionPanel({
+  title,
+  closeLabel,
+  onClose,
+  children
+}: {
+  title: string
+  closeLabel: string
+  onClose: () => void
+  children: ReactNode
+}) {
+  const { colors, elevation } = useTheme()
+  const insets = useSafeAreaInsets()
+  useBackHandler(() => {
+    onClose()
+    return true
+  })
+  return (
+    <View style={styles.overlay} accessibilityViewIsModal onAccessibilityEscape={onClose}>
+      <Pressable
+        style={[StyleSheet.absoluteFill, { backgroundColor: colors.scrim }]}
+        accessibilityRole="button"
+        accessibilityLabel={closeLabel}
+        onPress={onClose}
+      />
+      <View
+        style={[
+          styles.panel,
+          elevation.overlay,
+          {
+            backgroundColor: colors.paper,
+            borderColor: colors.borderStrong,
+            paddingBottom: insets.bottom
+          }
+        ]}
+      >
+        <View style={[styles.handle, { backgroundColor: colors.borderStrong }]} />
+        <View style={[styles.header, { borderColor: colors.border }]}>
+          <Text accessibilityRole="header" numberOfLines={2} style={[styles.title, { color: colors.text }]}>
+            {title}
+          </Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} style={styles.close}>
+            <X size={20} strokeWidth={1.75} color={colors.text} />
+          </Pressable>
+        </View>
+        <ScrollView style={styles.scroll} keyboardShouldPersistTaps="handled">
+          {children}
+        </ScrollView>
+      </View>
+    </View>
+  )
+}
+
+export function ActionRow({
+  label,
+  accessibilityLabel = label,
+  icon: Icon,
+  onPress,
+  tile,
+  danger
+}: {
+  label: string
+  accessibilityLabel?: string
+  icon: LucideIcon
+  onPress: () => void
+  tile?: boolean
+  danger?: boolean
+}) {
+  const { colors } = useTheme()
+  return (
+    <Pressable
+      style={({ pressed }) => [
+        styles.row,
+        tile && [styles.tile, { backgroundColor: colors.paper2 }],
+        danger && { borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
+        pressed && { backgroundColor: colors.selected }
+      ]}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      onPress={onPress}
+    >
+      <Icon size={tile ? 24 : 20} strokeWidth={1.75} color={danger ? colors.danger : colors.textMuted} />
+      <Text style={[tile ? styles.tileLabel : styles.rowLabel, { color: danger ? colors.danger : colors.text }]}>
+        {label}
+      </Text>
+    </Pressable>
+  )
+}
+
+const styles = StyleSheet.create({
+  overlay: { ...StyleSheet.absoluteFill, justifyContent: 'flex-end', zIndex: 40, elevation: 40 },
+  panel: {
+    maxHeight: '90%',
+    overflow: 'hidden',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopLeftRadius: radii.dialog,
+    borderTopRightRadius: radii.dialog
+  },
+  handle: {
+    alignSelf: 'center',
+    width: space.xxl,
+    height: space.xs,
+    borderRadius: radii.pill,
+    marginTop: space.sm
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 56,
+    paddingLeft: space.lg,
+    borderBottomWidth: StyleSheet.hairlineWidth
+  },
+  title: { flex: 1, fontSize: type.title, fontWeight: weight.semibold },
+  close: { width: space.xxxl, minHeight: space.xxxl, alignItems: 'center', justifyContent: 'center' },
+  scroll: { flexGrow: 0 },
+  tiles: { flexDirection: 'row', padding: space.md, gap: space.sm },
+  tile: {
+    flex: 1,
+    flexDirection: 'column',
+    minHeight: 64,
+    justifyContent: 'center',
+    borderRadius: radii.control,
+    paddingHorizontal: space.xs,
+    gap: space.xs
+  },
+  tileLabel: { fontSize: type.ui, textAlign: 'center' },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: space.xxxl,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.xs,
+    gap: space.md
+  },
+  rowLabel: { fontSize: type.body, flexShrink: 1 },
+  message: { fontSize: type.ui, padding: space.lg }
+})

@@ -18,6 +18,7 @@ import { Body, Button, Header, Notice, Screen } from '../account/ui'
 import { useBackendEvent } from '../hooks/useBackendEvent'
 import { userMessage } from '../labels'
 import { useBackHandler, useNav } from '../nav'
+import { setSelectedSpace } from '../selectedSpace'
 import { useTheme } from '../theme'
 
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
@@ -56,7 +57,12 @@ export default function JoinSpace() {
     setError('')
     setProgress('Looking for the device showing this code…')
     try {
-      await call('join.withCode', { code: digits }, { timeoutMs: LINK_TIMEOUT_MS })
+      const { spaceId } = await call<{ spaceId: string }>(
+        'join.withCode',
+        { code: digits },
+        { timeoutMs: LINK_TIMEOUT_MS }
+      )
+      setSelectedSpace(spaceId)
       nav.reset('home')
     } catch (e) {
       setBusy(false)

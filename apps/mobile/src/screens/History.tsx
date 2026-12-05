@@ -185,7 +185,7 @@ export default function History() {
           keyExtractor={(version) => version.versionId}
           ListEmptyComponent={
             <Text style={[styles.state, styles.meta, { color: colors.textMuted }]}>
-              No earlier versions yet. PeerNotes saves one automatically when you pause for 10 minutes.
+              No versions yet. PeerNotes saves one automatically when you pause for 10 minutes.
             </Text>
           }
         />

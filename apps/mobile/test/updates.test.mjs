@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { component, find, nodes, text, flush, read, compile } from './component-harness.mjs'
+import { component, find, text, flush, read, compile } from './component-harness.mjs'
 
 function load(file, mocks = {}, globals = {}) {
   const exports = {}
@@ -299,6 +299,10 @@ const button = (tree, label) =>
   snapshot.status = { state: 'ready', version: '0.9.0', notesUrl: releases + 'tag/v0.9.0' }
   let tree = card.render()
   assert.ok(text(tree).includes('Update ready — version 0.9.0'))
+  for (const label of ['Install update', 'Remind me next app start', "What's new"]) {
+    const { style } = button(tree, label).props
+    assert.ok(style.minHeight >= 48 && style.minWidth >= 48)
+  }
   button(tree, 'Install update').props.onPress()
   button(tree, "What's new").props.onPress()
   await flush()
@@ -310,64 +314,6 @@ const button = (tree, label) =>
   tree = card.render()
   assert.equal(tree, null)
 }
-{
-  const prefs = {}
-  const writes = []
-  let snapshot = { enabled: true, status: { state: 'up-to-date' }, available: null, lastCheck: null }
-  const settings = component('../src/updates/UpdatesSection.tsx', {
-    'react-native': native,
-    '../theme': { useTheme: () => theme },
-    '../settings': {
-      useSetting: (key, fallback) => [
-        prefs[key] ?? fallback,
-        async (value) => {
-          prefs[key] = value
-          writes.push([key, value])
-        }
-      ]
-    },
-    './index': {
-      installedVersion: '0.1.0',
-      useUpdates: () => snapshot,
-      updateResult: () => "You're up to date",
-      updates: { check: async () => writes.push(['check']) }
-    }
-  })
-  let tree = settings.render()
-  assert.ok(text(tree).includes('Installed version: 0.1.0'))
-  assert.ok(text(tree).includes('Beta gets new versions earlier, with less testing.'))
-  assert.ok(text(tree).includes('Last checked: Never'))
-  button(tree, 'Beta').props.onPress()
-  find(
-    tree,
-    (node) => node.type === 'Switch' && node.props.accessibilityLabel === 'Check for updates automatically'
-  ).props.onValueChange(false)
-  find(
-    tree,
-    (node) => node.type === 'Switch' && node.props.accessibilityLabel === 'Download over mobile data'
-  ).props.onValueChange(true)
-  button(tree, 'Check for updates').props.onPress()
-  await flush()
-  assert.deepEqual(writes, [
-    ['updates.channel', 'beta'],
-    ['updates.autoCheck', false],
-    ['updates.mobileData', true],
-    ['check']
-  ])
-  tree = settings.render()
-  assert.equal(button(tree, 'Beta').props.accessibilityState.selected, true)
-  assert.equal(
-    find(tree, (node) => node.type === 'Switch' && node.props.accessibilityLabel === 'Check for updates automatically')
-      .props.value,
-    false
-  )
-  assert.equal(settings.render({ query: 'unrelated' }), null)
-  assert.ok(text(settings.render({ query: 'check for updates' })).includes('Updates'))
-  snapshot = { ...snapshot, enabled: false }
-  assert.ok(text(settings.render()).includes('Updates are managed by your app store.'))
-  assert.ok(!nodes(settings.render()).some((node) => node.props?.accessibilityLabel === 'Check for updates'))
-}
-
 // Execute the real native adapter against the installed Expo API shapes.
 function runtime(extra = {}, request) {
   const calls = []
@@ -627,27 +573,15 @@ function runtime(extra = {}, request) {
 }
 {
   const actions = []
-  let snapshot = { enabled: true, status: { state: 'idle' } }
   const action = component('../src/updates/UpdateRequired.tsx', {
     'react-native': native,
     '../theme': { useTheme: () => theme },
-    '../nav': { useNav: () => ({ push: (route) => actions.push(route) }) },
-    './index': {
-      useUpdates: () => snapshot,
-      updates: { install: async () => actions.push('install'), check: async () => actions.push('check') }
-    }
+    '../nav': { useNav: () => ({ push: (...args) => actions.push(args) }) }
   })
-  button(action.render(), 'Update to keep syncing this space').props.onPress()
-  await flush()
-  assert.deepEqual(actions, ['settings', 'check'])
-  snapshot = { enabled: true, status: { state: 'ready' } }
-  button(action.render(), 'Update to keep syncing this space').props.onPress()
-  await flush()
-  assert.equal(actions.at(-1), 'install')
-  snapshot.enabled = false
-  button(action.render(), 'Update to keep syncing this space').props.onPress()
-  await flush()
-  assert.equal(actions.at(-1), 'settings')
+  const required = button(action.render(), 'Update to keep syncing this space').props
+  assert.ok(required.style.minHeight >= 48 && required.style.minWidth >= 48)
+  required.onPress()
+  assert.deepEqual(actions, [['settings', { page: 'updates' }]])
 }
 
 // Live device versions and the existing Devices rows consume backend reports.

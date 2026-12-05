@@ -112,6 +112,9 @@ export default function Starting(_props: StartingProps) {
             style={[styles.button, { backgroundColor: theme.colors.primary }]}
             onPress={restart}
             disabled={retrying}
+            accessibilityRole="button"
+            accessibilityLabel="Restart"
+            accessibilityState={{ disabled: retrying, busy: retrying }}
           >
             <Text style={styles.buttonText}>Restart</Text>
           </TouchableOpacity>
@@ -128,12 +131,17 @@ export default function Starting(_props: StartingProps) {
             style={[styles.button, { backgroundColor: theme.colors.primary }]}
             onPress={restart}
             disabled={retrying}
+            accessibilityRole="button"
+            accessibilityLabel="Restart"
+            accessibilityState={{ disabled: retrying, busy: retrying }}
           >
             <Text style={styles.buttonText}>Restart</Text>
           </TouchableOpacity>
           <TouchableOpacity
             style={[styles.button, styles.secondaryButton, { borderColor: theme.colors.border }]}
             onPress={copyError}
+            accessibilityRole="button"
+            accessibilityLabel="Copy error"
           >
             <Text style={[styles.buttonText, { color: theme.colors.text }]}>Copy error</Text>
           </TouchableOpacity>
@@ -143,7 +151,7 @@ export default function Starting(_props: StartingProps) {
   )
 }
 
-function useStyles(theme: { colors: { text: string }; sync: { red: string } }) {
+function useStyles(theme: { colors: { onAccent: string } }) {
   return useMemo(
     () =>
       StyleSheet.create({
@@ -191,6 +199,9 @@ function useStyles(theme: { colors: { text: string }; sync: { red: string } }) {
           gap: 12
         },
         button: {
+          minWidth: 48,
+          minHeight: 48,
+          justifyContent: 'center',
           paddingVertical: 12,
           paddingHorizontal: spacing.lg,
           borderRadius: corner.card
@@ -200,11 +211,11 @@ function useStyles(theme: { colors: { text: string }; sync: { red: string } }) {
           borderWidth: 1
         },
         buttonText: {
-          color: 'white',
+          color: theme.colors.onAccent,
           fontSize: textSize.body,
           fontWeight: textWeight.semibold
         }
       }),
-    [theme.colors.text, theme.sync.red]
+    [theme.colors.onAccent]
   )
 }

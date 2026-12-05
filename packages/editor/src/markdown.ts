@@ -60,6 +60,8 @@ export interface RenderOptions {
   webImages?: boolean
   /** Mobile-only block captions, horizontal table regions and source line anchors. */
   mobileReading?: boolean
+  /** Enable task toggling in the mobile editor's Reading pane. */
+  editableTasks?: boolean
 }
 
 /** Front-matter parsed from the leading YAML block, or `null` if absent. */
@@ -521,6 +523,8 @@ function mathBlockRule(state: StateBlock, startLine: number, endLine: number, si
 /** GFM task lists: turn a leading `[ ]` / `[x]` in a list item into a checkbox. */
 function taskListRule(state: StateCore): void {
   const tokens = state.tokens
+  const { mobileLineOffset, editableTasks, strippedBom } = state.env as RenderEnv
+  const lines = editableTasks ? state.src.split('\n') : []
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i].type !== 'list_item_open') continue
     let inline: Token | null = null
@@ -543,8 +547,21 @@ function taskListRule(state: StateCore): void {
     const rest = first.content.slice(3)
     if (rest) first.content = rest
     else inline?.children?.splice(0, 1)
-    if ((state.env as RenderEnv).mobileLineOffset !== undefined) {
+    if (mobileLineOffset !== undefined) {
       box.meta.label = renderInlineAsText(inline?.children ?? []).trim() || 'Task'
+      const line = inline?.map?.[0]
+      if (line !== undefined && editableTasks) {
+        // The parsed task can sit behind quote/list markers, or on an indented
+        // continuation line. Require a literal marker in the corresponding source.
+        const source = lines[line] ?? ''
+        const prefix = /^[ \t]*(?:(?:>|(?:[-+*]|\d{1,9}[.)])[ \t]+)[ \t]*)*/.exec(source)![0]
+        const marker = TASK_ITEM_RE.exec(source.slice(prefix.length))
+        if (marker?.[1] === m[1]) {
+          const sourceLine = line + mobileLineOffset + 1
+          const column = prefix.length + (sourceLine === 1 && strippedBom ? 1 : 0)
+          box.meta.location = `${sourceLine}:${column}`
+        }
+      }
     }
     inline?.children?.unshift(box)
   }
@@ -624,6 +641,8 @@ function calloutRule(state: StateCore): void {
 
 interface RenderEnv extends Env {
   mobileLineOffset?: number
+  editableTasks?: boolean
+  strippedBom?: boolean
   peernotes?: { math: boolean; mermaid: boolean; webImages: boolean }
 }
 
@@ -819,7 +838,9 @@ md.renderer.rules.task_checkbox = (tokens, idx) => {
   const meta = tokens[idx].meta ?? {}
   const checked = meta.checked === true
   const label = typeof meta.label === 'string' ? ` aria-label="${escapeHtml(meta.label)}"` : ''
-  return `<input class="task-list-item-checkbox" type="checkbox"${label} disabled${checked ? ' checked' : ''}>`
+  const source = typeof meta.location === 'string' ? ` data-pn-task="${meta.location}"` : ' disabled'
+  const input = `<input class="task-list-item-checkbox" type="checkbox"${label}${source}${checked ? ' checked' : ''}>`
+  return label ? `<label class="pn-reading-task-target">${input}</label>` : input
 }
 
 // ---------------------------------------------------------------------------
@@ -840,6 +861,8 @@ export function renderMarkdown(body: string, options: RenderOptions = {}): Rende
   const { frontMatter, markdown, skippedLines } = splitFrontMatter(clean)
   const env: RenderEnv = {
     mobileLineOffset: options.mobileReading ? skippedLines : undefined,
+    editableTasks: options.mobileReading && options.editableTasks,
+    strippedBom: clean !== body,
     peernotes: {
       math: options.math !== false,
       mermaid: options.mermaid !== false,

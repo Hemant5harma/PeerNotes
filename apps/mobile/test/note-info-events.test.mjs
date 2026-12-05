@@ -8,10 +8,11 @@ import vm from 'node:vm'
 import ts from 'typescript'
 import { isNoteInfoEvent } from '../src/components/noteinfo/noteInfoEvents.ts'
 import * as formatToolbar from '../../../packages/shared/src/format-toolbar.ts'
-import { component, find, flush, nodes, text } from './component-harness.mjs'
+import { compile, component, find, flush, nodes, read, text } from './component-harness.mjs'
 
 import * as markdown from '../../../packages/shared/src/note-info.ts'
 import * as sheetState from '../src/sheetState.ts'
+import * as folderTree from '../src/folderTree.ts'
 const S = 'sp1'
 const N = 'note1'
 
@@ -75,10 +76,60 @@ console.log('note-info-events.test: ok')
 }
 console.log('mobile presence labels survive WebView reload')
 
-function editorFixture({ writable = true, solo = false, untitled = false, focus } = {}) {
+function loadOwned(file, mocks) {
+  const exports = {}
+  new Function('require', 'exports', compile(read(file)))((id) => {
+    assert.ok(id in mocks, 'Missing mock for ' + id)
+    return mocks[id]
+  }, exports)
+  return exports
+}
+
+function makeNoteActions(call, mocks = {}) {
+  return loadOwned('../src/noteActions.ts', {
+    'react-native': {},
+    'expo-clipboard': {},
+    'expo-file-system': {},
+    'expo-file-system/legacy': {},
+    'expo-sharing': {},
+    '@peernotes/shared/note-info': markdown,
+    './api': { call },
+    ...mocks
+  })
+}
+
+{
+  const shared = []
+  class ExportFile {
+    uri = 'file://export-note1.md'
+    exists = false
+    create() {
+      shared.push('create')
+    }
+    write(content) {
+      shared.push(content)
+    }
+  }
+  const actions = makeNoteActions(async () => ({ name: 'Ferries', body: '# Morning trips' }), {
+    'react-native': { Share: { share: (data) => shared.push(data) } },
+    'expo-file-system': { File: ExportFile, Paths: { cache: 'file://cache' } },
+    'expo-sharing': { shareAsync: (...args) => shared.push(args) }
+  })
+  await actions.shareNoteCopy(S, N, false)
+  await actions.shareNoteCopy(S, N, true)
+  assert.deepEqual(shared, [
+    { title: 'Ferries', message: 'Ferries\n\n# Morning trips' },
+    'create',
+    'Ferries\n\n# Morning trips',
+    ['file://export-note1.md', { mimeType: 'text/markdown', dialogTitle: 'Ferries' }]
+  ])
+}
+
+function editorFixture({ writable = true, solo = false, untitled = false, focus, initialMode, scrollTo } = {}) {
   const note = {
+    noteId: N,
     name: untitled ? 'Untitled' : 'Trip to Lisbon',
-    body: untitled ? '' : 'First ferry',
+    body: untitled ? '' : 'First ferry\n\n## Boarding times',
     folderId: 'child'
   }
   const folders = [
@@ -99,11 +150,64 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus 
   let back
   let rejectNextUpdate = true
   const nav = {
-    current: { params: { spaceId: S, noteId: N, focus } },
+    current: { params: { spaceId: S, noteId: N, focus, scrollTo, fromWikilink: scrollTo !== undefined } },
     push: (...args) => routes.push(args),
     reset: (...args) => routes.push(args),
     pop: () => routes.push(['back'])
   }
+  const imageWrites = []
+  const call = async (method, params) => {
+    calls.push([method, params])
+    if (method === 'notes.get') {
+      return params.noteId === N ? note : { body: 'Schedule\n\n## Boarding times', name: 'Ferries' }
+    }
+    if (method === 'spaces.list') return [{ spaceId: S, name: 'Family', writable }]
+    if (method === 'folders.list') return folders
+    if (method === 'notes.list') return [{ noteId: 'ferry', name: 'Ferries' }]
+    if (method === 'attachment.get') return { mime: 'image/jpeg', name: 'Ferry.jpg', data: 'bytes' }
+    if (method === 'sync.status') return [{ spaceId: S, state: solo ? 'solo' : 'up-to-date' }]
+    if (method === 'notes.update' && rejectNextUpdate) {
+      rejectNextUpdate = false
+      throw new Error('Storage full')
+    }
+  }
+  const Alert = { alert: (...args) => alerts.push(args) }
+  const noteActions = makeNoteActions(call, {
+    'react-native': { Platform: { OS: 'android' } },
+    'expo-file-system/legacy': {
+      EncodingType: { Base64: 'base64' },
+      StorageAccessFramework: {
+        requestDirectoryPermissionsAsync: async () => ({ granted: true, directoryUri: 'content://folder' }),
+        createFileAsync: async (...args) => {
+          imageWrites.push(args)
+          return 'content://image'
+        }
+      },
+      writeAsStringAsync: async (...args) => imageWrites.push(args)
+    }
+  })
+  const confirm = loadOwned('../src/confirm.ts', {
+    'react-native': { Alert },
+    './api': { call },
+    './deeplinkParse': {},
+    './labels': { userMessage: String },
+    './settings': { getSetting: () => false }
+  })
+  const sheetMocks = {
+    'react-native': { Alert, StyleSheet: { create: (styles) => styles }, Text: 'Text', View: 'View' },
+    'react-native-safe-area-context': {},
+    'lucide-react-native': new Proxy({}, { get: (_, name) => name }),
+    '../api': { call },
+    '../confirm': confirm,
+    '../folderTree': folderTree,
+    '../labels': { userMessage: String },
+    '../nav': { useNav: () => nav },
+    '../noteActions': noteActions,
+    '../theme': { useTheme: () => theme },
+    './NoteSheet': {}
+  }
+  let openActions
+  const movePicker = component('../src/components/NoteActionsSheet.tsx', sheetMocks, 'MoveNotePicker', true)
   const screen = component('../src/screens/Editor.tsx', {
     'react-native': {
       ActivityIndicator: 'ActivityIndicator',
@@ -142,30 +246,16 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus 
     'lucide-react-native': new Proxy({}, { get: (_, name) => name }),
     b4a: { from: Buffer.from, toString: (data, encoding) => data.toString(encoding) },
     '@peernotes/shared/format-toolbar': formatToolbar,
-    '../api': {
-      call: async (method, params) => {
-        calls.push([method, params])
-        if (method === 'notes.get') return note
-        if (method === 'spaces.list') return [{ spaceId: S, name: 'Family', writable }]
-        if (method === 'folders.list') return folders
-        if (method === 'notes.list') return []
-        if (method === 'sync.status') return [{ spaceId: S, state: solo ? 'solo' : 'up-to-date' }]
-        if (method === 'notes.update' && rejectNextUpdate) {
-          rejectNextUpdate = false
-          throw new Error('Storage full')
-        }
-      }
-    },
+    '../api': { call },
     '../editor/pasteImage': {},
     '../components/NoteSheet': { NoteSheet: 'NoteSheet' },
-    '../components/TypographySheet': { TypographySheet: 'TypographySheet' },
-    '../confirm': {
-      confirmDeleteNote: (name, onConfirm, alwaysConfirm) => {
-        assert.equal(name, 'Trip to Lisbon')
-        assert.equal(alwaysConfirm, true)
-        alerts.push(['Delete note', name, [{ text: 'Delete', onPress: onConfirm }]])
-      }
+    '../components/NoteActionsSheet': {
+      NoteActionsSheet: 'NoteActionsSheet',
+      ActionPanel: 'ActionPanel',
+      ActionRow: 'ActionRow'
     },
+    '../components/TypographySheet': { TypographySheet: 'TypographySheet' },
+    '../noteActions': noteActions,
     '../generated/editorHtml': { __esModule: true, default: '<html></html>' },
     '../hooks/useBackendEvent': { useBackendEvent() {} },
     '../lifecycle': { registerFlush() {} },
@@ -180,19 +270,31 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus 
     '../sheetState': {
       editorChromeLayer: ({ sheetOpen, menuOpen }) => (sheetOpen ? 'sheet' : menuOpen ? 'menu' : 'none')
     },
-    '../screenMemory': { getEditorMode() {}, markScrollApplied: () => true, setEditorMode() {} },
+    '../screenMemory': { getEditorMode: () => initialMode, markScrollApplied: () => true, setEditorMode() {} },
     '../settings': { useSetting: (key, fallback) => [settings.get(key) ?? fallback] },
     '../account': { useAccountStatus: () => ({ status: null }) },
     '../theme': { useTheme: () => theme }
   })
   let tree
-  const control = (label) => nodes(tree).find((node) => (node.props.accessibilityLabel ?? node.props.label) === label)
+  let actions
+  let wasOpen = false
+  const control = (label) =>
+    nodes([tree, actions]).find((node) => (node.props.accessibilityLabel ?? node.props.label) === label)
   const web = () => find(tree, (node) => node.type === 'WebView')
   const receive = (type, payload = {}) =>
     web().props.onMessage({ nativeEvent: { data: JSON.stringify({ type, payload }) } })
   const render = () => {
     tree = screen.render()
     screen.effects()
+    const props = find(tree, (node) => node.type === 'NoteActionsSheet').props
+    if (props.note && !wasOpen)
+      openActions = component('../src/components/NoteActionsSheet.tsx', sheetMocks, 'OpenNoteActions', true)
+    actions = props.note ? openActions.render(props) : null
+    if (actions?.type.name === 'MoveNotePicker') {
+      actions = movePicker.render(actions.props)
+      movePicker.effects()
+    }
+    wasOpen = Boolean(props.note)
     return tree
   }
   const ready = async () => {
@@ -224,6 +326,8 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus 
   }
   return {
     render,
+    nav,
+    imageWrites,
     ready,
     press,
     control,
@@ -343,21 +447,33 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus 
     ['draft', 'draft']
   )
   editor.press('More note actions')
-  assert.ok(editor.control('Version history'))
-  assert.ok(editor.control('Duplicate'))
+  for (const label of ['Version history', 'Details', 'Share a copy', 'Export Markdown', 'Rename', 'Duplicate']) {
+    assert.ok(editor.control(label))
+  }
   editor.press('Pin')
   await flush()
   editor.press('More note actions')
-  assert.ok(editor.control('Unpin'))
+  assert.equal(editor.control('Unpin').props.icon, 'PinOff')
   editor.press('Move')
-  editor.press('Travel')
+  await flush()
+  editor.render()
+  editor.press('Move to Travel')
   await flush()
   const moved = text(editor.render())
   assert.ok(moved.includes('Family › Travel'))
   assert.ok(!moved.includes('Portugal'))
+  const menu = editor.press('More note actions')
+  const actions = find(menu, (node) => node.type === 'NoteActionsSheet').props
+  assert.equal(actions.note.pinned, true)
+  actions.onClose()
+  editor.render()
   editor.press('More note actions')
-  assert.ok(editor.control('Unpin'))
   editor.press('Delete')
+  assert.equal(
+    editor.calls.some(([method]) => method === 'notes.delete'),
+    false,
+    'Editor always asks first'
+  )
   editor.alerts
     .at(-1)[2]
     .find((button) => button.text === 'Delete')
@@ -376,6 +492,8 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus 
   editor.keyboard.keyboardDidShow({ endCoordinates: { height: 304 } })
   editor.render()
   assert.ok(editor.control('Checklist'))
+  assert.ok(editor.control('Photo'))
+  assert.equal(editor.control('Photo or file'), undefined)
   editor.receive('context', { hasSelection: true })
   editor.render()
   editor.press('Bold')
@@ -385,11 +503,27 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus 
   editor.render()
   editor.control('Undo (long-press for redo)').props.onLongPress()
   assert.equal(editor.messages.at(-1).payload.name, 'redo')
+  // + blurs the WebView so the keyboard really closes (Keyboard.dismiss alone
+  // leaves the WebView focused and the panel hidden behind the keyboard).
+  editor.press('More options')
+  assert.equal(editor.messages.at(-1).payload.name, 'blur')
+  editor.keyboard.keyboardDidHide()
+  editor.render()
+  assert.ok(editor.control('Heading 1'))
+  // Choosing an insert runs it and hands focus back to the note.
+  editor.press('Table')
+  assert.deepEqual(
+    editor.messages.slice(-2).map((m) => m.payload.name),
+    ['table', 'focus']
+  )
+  editor.render()
+  assert.equal(editor.control('Heading 1'), undefined)
+  // The panel remembers recent inserts; Back closes it.
+  editor.keyboard.keyboardDidShow({ endCoordinates: { height: 304 } })
+  editor.render()
   editor.press('More options')
   editor.keyboard.keyboardDidHide()
   editor.render()
-  editor.press('Table')
-  assert.equal(editor.messages.at(-1).payload.name, 'table')
   assert.ok(text(editor.render()).includes('Recent'))
   assert.equal(editor.back(), true)
   editor.render()
@@ -409,11 +543,68 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus 
   assert.ok(editor.control('Version history'))
 }
 
+{
+  const editor = editorFixture()
+  await editor.ready()
+  editor.receive('openWikilink', { target: 'Ferries#boarding-times' })
+  await flush()
+  assert.deepEqual(editor.routes.at(-1), ['editor', { spaceId: S, noteId: 'ferry', scrollTo: 3, fromWikilink: true }])
+
+  editor.receive('openWikilink', { target: '#Boarding times' })
+  await flush()
+  const [, sameNote] = editor.routes.at(-1)
+  assert.deepEqual(sameNote, { spaceId: S, noteId: N, scrollTo: 3, fromWikilink: true })
+  editor.nav.current = { params: sameNote }
+  editor.render()
+  assert.deepEqual(editor.messages.at(-1).payload, { name: 'scrollToLine', arg: '3' })
+
+  const imageMenu = { hash: 'image', pos: 12, hasSize: true }
+  editor.receive('imageMenu', imageMenu)
+  assert.deepEqual(
+    nodes(editor.render())
+      .filter((node) => node.type === 'ActionRow')
+      .map((node) => node.props.label),
+    ['Copy', 'Share', 'Save to device', 'Resize', 'Reset size', 'Remove', 'Cancel']
+  )
+  assert.equal(editor.alerts.length, 0, 'The Android context uses the sheet')
+  editor.press('Cancel')
+  assert.equal(editor.control('Save to device'), undefined)
+  editor.receive('imageMenu', imageMenu)
+  editor.render()
+  editor.press('Save to device')
+  await flush()
+  assert.deepEqual(editor.imageWrites, [
+    ['content://folder', 'Ferry.jpg', 'image/jpeg'],
+    ['content://image', 'bytes', { encoding: 'base64' }]
+  ])
+  assert.deepEqual(editor.alerts.at(-1), ['Image saved'])
+  for (const [label, payload] of [
+    ['Resize', { name: 'startImageResize', arg: '12' }],
+    ['Reset size', { name: 'resetImageSize', arg: '12' }],
+    ['Remove', { name: 'removeImage', arg: 'image' }]
+  ]) {
+    editor.receive('imageMenu', imageMenu)
+    editor.render()
+    editor.press(label)
+    assert.deepEqual(editor.messages.at(-1).payload, payload)
+  }
+}
+
+{
+  const editor = editorFixture({ initialMode: 'reading', scrollTo: 3 })
+  await editor.ready()
+  const commands = editor.messages.map(({ payload }) => payload.name)
+  const reading = commands.indexOf('mode:reading')
+  assert.ok(reading >= 0 && commands.indexOf('scrollToLine') > reading)
+}
+
 console.log('editor chrome preserves note actions and sends reading, find, typography and formatting commands')
 
 // Exercise the live backend subscription and every tab against the same note data.
 {
   const attachmentHash = 'a'.repeat(64)
+  const fileHash = 'b'.repeat(64)
+  let versions
   const calls = []
   const navigations = []
   const timers = []
@@ -422,12 +613,13 @@ console.log('editor chrome preserves note actions and sends reading, find, typog
   let noteBody = [
     'Intro',
     '## Before we leave',
-    'See [[Ferry timetable]].',
+    'See [[Ferry timetable#Morning sailings|Ferry timetable]].',
     '### Ferry times',
     '~~~',
     '# Not a heading',
     '~~~',
-    '![Boarding pass](attachment:' + attachmentHash + ')'
+    '![Boarding pass](attachment:' + attachmentHash + ')',
+    '[Timetable PDF](attachment:' + fileHash + ')'
   ].join('\n')
   const nav = {
     push: (...args) => navigations.push(['push', ...args]),
@@ -440,6 +632,37 @@ console.log('editor chrome preserves note actions and sends reading, find, typog
     { folderId: 'portugal', name: 'Portugal', parentId: 'travel' }
   ]
   let writable = true
+  versions = [{ versionId: 'v1', kind: 'restore', createdAt: now, deviceName: 'Tablet' }]
+  const call = async (method, args) => {
+    calls.push([method, args])
+    switch (method) {
+      case 'notes.get':
+        if (args.noteId === 'ferry') return { body: 'Schedules\n\n## Morning sailings' }
+        return { ...note, body: noteBody }
+      case 'notes.updateText':
+        noteBody = args.text
+        return {}
+      case 'spaces.list':
+        return [{ spaceId: S, writable, kind: 'shared' }]
+      case 'folders.list':
+        return folderData
+      case 'notes.backlinks':
+        return [{ noteId: 'backlink', name: 'Places to eat', excerpt: 'Take this route again.' }]
+      case 'attachments.list':
+        return [
+          { hash: attachmentHash, name: 'Boarding pass', mime: 'image/png' },
+          { hash: fileHash, name: 'Timetable PDF', mime: 'application/pdf' }
+        ]
+      case 'notes.history':
+        return versions
+      case 'members.list':
+        return { persons: [{ personId: 'you', role: 'admin', displayName: 'Sam', isMe: true, owner: true }] }
+      case 'notes.list':
+        return [{ noteId: 'ferry', name: 'Ferry Timetable' }]
+      default:
+        assert.fail('Unexpected call to ' + method)
+    }
+  }
   const hook = component(
     '../src/components/noteinfo/useNoteInfo.ts',
     {
@@ -451,35 +674,7 @@ console.log('editor chrome preserves note actions and sends reading, find, typog
       'expo-file-system': {},
       b4a: {},
       '../../api': {
-        call: async (method, args) => {
-          calls.push([method, args])
-          switch (method) {
-            case 'notes.get':
-              return { ...note, body: noteBody }
-            case 'notes.move':
-              note.folderId = args.folderId
-              return {}
-            case 'notes.updateText':
-              noteBody = args.text
-              return {}
-            case 'spaces.list':
-              return [{ spaceId: S, writable, kind: 'shared' }]
-            case 'folders.list':
-              return folderData
-            case 'notes.backlinks':
-              return [{ noteId: 'backlink', name: 'Places to eat', excerpt: 'Take this route again.' }]
-            case 'attachments.list':
-              return [{ hash: attachmentHash, name: 'Boarding pass', mime: 'image/png' }]
-            case 'notes.history':
-              return [{ versionId: 'v1', kind: 'restore', createdAt: now, deviceName: 'Tablet' }]
-            case 'members.list':
-              return { persons: [{ personId: 'you', role: 'admin', displayName: 'Sam', isMe: true, owner: true }] }
-            case 'notes.list':
-              return [{ noteId: 'ferry', name: 'Ferry Timetable' }]
-            default:
-              assert.fail('Unexpected call to ' + method)
-          }
-        },
+        call,
         onEvent(listener) {
           receive = listener
           return () => {
@@ -487,7 +682,7 @@ console.log('editor chrome preserves note actions and sends reading, find, typog
           }
         }
       },
-      '../../confirm': { confirmDeleteNote: (...args) => clipboard.push(args) },
+      '../../noteActions': makeNoteActions(call),
       '../../format': { formatRelativeTime: () => '12 min ago' },
       '../../labels': { userMessage: (error) => String(error) },
       '../../nav': { useNav: () => nav },
@@ -501,7 +696,7 @@ console.log('editor chrome preserves note actions and sends reading, find, typog
     },
     'useNoteInfo'
   )
-  const getInfo = () => hook.render({ spaceId: S, noteId: N, openMode: 'push' })
+  const getInfo = () => hook.render({ spaceId: S, noteId: N })
   getInfo()
   const cleanups = hook.effects()
   await flush()
@@ -529,9 +724,7 @@ console.log('editor chrome preserves note actions and sends reading, find, typog
       AttachmentRow: 'AttachmentRow',
       DetailRow: 'DetailRow',
       Empty: 'Empty',
-      FolderPicker: 'FolderPicker',
       HistoryRow: 'HistoryRow',
-      InfoActions: 'InfoActions',
       LinkRow: 'LinkRow',
       OutlineRow: 'OutlineRow',
       SectionTitle: 'SectionTitle',
@@ -567,13 +760,17 @@ console.log('editor chrome preserves note actions and sends reading, find, typog
   const heading = row(tree, 'OutlineRow', (props) => props.heading.line === 4)
   assert.equal(heading.indent, 1)
   heading.onPress(heading.heading.line)
-  assert.deepEqual(navigations.pop(), ['replace', 'editor', { spaceId: S, noteId: N, scrollTo: 4 }])
+  assert.deepEqual(navigations.pop(), ['push', 'editor', { spaceId: S, noteId: N, scrollTo: 4 }])
 
   tree = select('Links')
   const outgoing = row(tree, 'LinkRow', (props) => props.item.direction === 'out')
   assert.equal(outgoing.item.excerpt, 'See Ferry timetable.')
-  await outgoing.onPress(outgoing.item.name)
-  assert.deepEqual(navigations.pop(), ['push', 'editor', { spaceId: S, noteId: 'ferry' }])
+  await outgoing.onPress(outgoing.item)
+  assert.deepEqual(navigations.pop(), [
+    'push',
+    'editor',
+    { spaceId: S, noteId: 'ferry', scrollTo: 3, fromWikilink: true }
+  ])
   assert.equal(row(tree, 'LinkRow', (props) => props.item.direction === 'in').item.excerpt, 'Take this route again.')
   const image = row(tree, 'AttachmentRow')
   assert.equal(image.writable, true)
@@ -592,39 +789,38 @@ console.log('editor chrome preserves note actions and sends reading, find, typog
   assert.ok(find(tree, (node) => node.props.label === 'Words').props.value > 0)
   assert.equal(find(tree, (node) => node.props.label === 'Owner').props.value, 'You')
   assert.equal(find(tree, (node) => node.props.label === 'Edited').props.value, '12 min ago')
-  assert.equal(
-    find(tree, (node) => node.props.accessibilityLabel === 'Move note. Folder: Travel › Portugal').props.disabled,
-    false
-  )
+  assert.equal(row(tree, 'DetailRow', (props) => props.label === 'Folder').value, 'Travel › Portugal')
   assert.equal(row(tree, 'AttachmentRow').attachment.hash, attachmentHash)
-  assert.equal(row(tree, 'InfoActions').writable, true)
-  row(tree, 'InfoActions').onDelete()
-  assert.equal(clipboard.pop()[2], true, 'Details always confirms deletion')
-  await info.moveNote('travel')
-  info = getInfo()
-  assert.equal(info.folderPath, 'Travel')
+  for (const label of ['Move', 'Delete', 'Share a copy', 'Export Markdown']) {
+    assert.ok(nodes(tree).every((node) => node.props.label !== label && node.props.accessibilityLabel !== label))
+  }
 
-  assert.equal(calls.filter(([method]) => method === 'notes.get').length, 1)
-  await info.removeAttachment(attachmentHash)
+  assert.equal(calls.filter(([method, args]) => method === 'notes.get' && args.noteId === N).length, 1)
+  tree = select('Links')
+  const file = row(tree, 'AttachmentRow', (props) => props.attachment.hash === fileHash)
+  await file.onRemove(fileHash)
+  assert.ok(!noteBody.includes(fileHash))
+  assert.ok(noteBody.includes(attachmentHash))
+  await image.onRemove(attachmentHash)
   info = getInfo()
   assert.equal(info.attachments.length, 0)
   receive('presence.update', { spaceId: S, noteId: N })
   assert.equal(timers.length, 0)
   noteBody = '## Remote edit'
   writable = false
+  versions = []
   receive('note.remoteUpdate', { spaceId: S, noteId: N })
   assert.equal(timers.length, 1)
   timers.pop()()
   await flush()
   info = getInfo()
-  assert.equal(calls.filter(([method]) => method === 'notes.get').length, 4)
+  assert.equal(calls.filter(([method, args]) => method === 'notes.get' && args.noteId === N).length, 6)
   assert.deepEqual(
     info.headings.map(({ text }) => text),
     ['Remote edit']
   )
   assert.equal(info.attachments.length, 0)
-  assert.equal(row(render(), 'InfoActions').writable, false)
-  assert.equal(find(render(), (node) => node.props.accessibilityLabel?.startsWith('Move note.')).props.disabled, true)
+  assert.equal(row(select('History'), 'Empty').children[0], 'No versions yet.')
   cleanups.forEach((cleanup) => cleanup())
   assert.equal(receive, undefined)
 }

@@ -21,7 +21,7 @@ import { indentOnInput } from '@codemirror/language'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { languages } from '@codemirror/language-data'
-import { Compartment, EditorState, Prec, type Extension } from '@codemirror/state'
+import { Compartment, EditorState, Prec, type Extension, type Text } from '@codemirror/state'
 import {
   crosshairCursor,
   drawSelection,
@@ -39,6 +39,7 @@ import { computeContext } from './context.ts'
 import type { EditorContext } from './context.ts'
 import { frontMatterExtension } from './front-matter-parser.ts'
 import { livePreview, nextRetryDelay, refreshAttachmentsEffect, setWebImagesEffect } from './live-preview.ts'
+import { toggledTaskBox } from './live-preview-plan.ts'
 import { spellCheckExtension } from './spellcheck.ts'
 import { sourceModeExtensions } from './live-preview-theme.ts'
 import { renderMarkdown } from './markdown.ts'
@@ -70,6 +71,26 @@ const MD_KEY = 'md'
 
 /** Debounce (ms) for re-rendering reading mode on text changes. */
 const READING_REFRESH_MS = 100
+
+/** A Reading checkbox's source location is valid only for the rendered document. */
+export function toggleReadingTask(
+  view: Pick<EditorView, 'state' | 'dispatch'>,
+  renderedDoc: Text | undefined,
+  location: string
+): boolean {
+  const { doc, readOnly } = view.state
+  const match = /^(\d+):(\d+)$/.exec(location)
+  if (readOnly || renderedDoc !== doc || !match) return false
+  const lineNumber = Number(match[1])
+  const column = Number(match[2])
+  if (lineNumber < 1 || lineNumber > doc.lines) return false
+  const line = doc.line(lineNumber)
+  const insert = toggledTaskBox(line.text.slice(column, column + 3))
+  if (!insert) return false
+  const from = line.from + column
+  view.dispatch({ changes: { from, to: from + 3, insert }, userEvent: 'input.task' })
+  return true
+}
 
 export type EditorMode = 'live' | 'source' | 'reading'
 
@@ -425,6 +446,7 @@ export class Editor implements EditorHandle {
   private readonly onCompositionEnd: () => void
   private mode: EditorMode
   private readingTimer: ReturnType<typeof setTimeout> | null = null
+  private readingTaskDoc?: Text
   private readingGeneration = 0
   private notifyQueued = false
   private destroyed = false
@@ -550,6 +572,13 @@ export class Editor implements EditorHandle {
 
     this.onReadingClick = (event: MouseEvent) => {
       const target = event.target
+      if (this.mobile && target instanceof HTMLInputElement && target.dataset.pnTask) {
+        if (toggleReadingTask(this.view, this.readingTaskDoc, target.dataset.pnTask)) {
+          // Toggling a marker keeps all source locations valid for the next tap.
+          this.readingTaskDoc = this.view.state.doc
+        } else event.preventDefault()
+        return
+      }
       const a = target instanceof Element ? target.closest('a') : null
       if (!a) {
         const img =
@@ -775,10 +804,21 @@ export class Editor implements EditorHandle {
   }
 
   private renderReading(): void {
-    this.readingEl.innerHTML = renderMarkdown(this.getText(), {
+    const doc = this.view.state.doc
+    const active = this.readingEl.ownerDocument.activeElement
+    const activeTask =
+      doc === this.readingTaskDoc && active instanceof HTMLInputElement && this.readingEl.contains(active)
+        ? active.dataset.pnTask
+        : undefined
+    this.readingEl.innerHTML = renderMarkdown(doc.toString(), {
       webImages: this.webImages,
-      mobileReading: this.mobile
+      mobileReading: this.mobile,
+      editableTasks: this.mobile && !this.view.state.readOnly
     }).html
+    this.readingTaskDoc = doc
+    if (activeTask) {
+      this.readingEl.querySelector<HTMLInputElement>(`[data-pn-task="${activeTask}"]`)?.focus({ preventScroll: true })
+    }
     this.noteFind?.refresh()
     this.fillAttachmentPlaceholders()
     // Late diagram results from an older render, or after leaving Reading
@@ -884,8 +924,9 @@ export class Editor implements EditorHandle {
   }
 
   setReadOnly(value: boolean): void {
-    if (this.destroyed) return
+    if (this.destroyed || this.view.state.readOnly === value) return
     this.view.dispatch({ effects: this.readOnlyCompartment.reconfigure(EditorState.readOnly.of(value)) })
+    if (this.mobile && this.mode === 'reading') this.renderReading()
   }
 
   setOriginalImages(value: boolean): void {

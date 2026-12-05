@@ -14,11 +14,13 @@ import {
 } from 'lucide-react-native'
 
 import { call } from '../api'
-import { confirmDeleteNote } from '../confirm'
+import { NOTE_DELETE_UNDO_MS, requestNoteDelete } from '../confirm'
 import { userMessage } from '../labels'
 import { useNav, useBackHandler } from '../nav'
+import { NoteActionsSheet, type NoteActionChanges } from '../components/NoteActionsSheet'
 import { NoteRow } from '../components/NoteRow'
 import { folderTrail, indexFolderTree } from '../folderTree'
+import { setNotePinned } from '../noteActions'
 import { useLiveRefresh } from '../hooks/useLiveRefresh'
 import { useTheme, type Theme } from '../theme'
 import type { Folder, NoteSummary, Space } from '../types'
@@ -40,7 +42,6 @@ const listPreferences: { sort: (typeof SORT_OPTIONS)[number]; compact: boolean }
   compact: false
 }
 const PATH_SEPARATOR = ' › '
-const UNDO_MS = 5000
 type FolderRoster = {
   persons: { personId: string; displayName: string }[]
   devices: { writer: string; person: string; label: string; thisDevice: boolean }[]
@@ -112,25 +113,22 @@ function FolderNotesList({
   const [undoable, setUndoable] = useState<NoteSummary | null>(null)
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  // The note being moved (long-press → Move) and the folders it can move to.
-  const [moving, setMoving] = useState<NoteSummary | null>(null)
-  const [moveFolders, setMoveFolders] = useState<Folder[]>([])
+  const [actionNoteId, setActionNoteId] = useState<string | null>(null)
+  const actionNote = writable ? notes.find((note) => note.noteId === actionNoteId) : undefined
 
-  useBackHandler(() => {
-    if (moving !== null) {
-      setMoving(null)
-      return true
-    }
-    if (undoable !== null) {
-      setUndoable(null)
-      if (undoTimer.current !== null) {
-        clearTimeout(undoTimer.current)
-        undoTimer.current = null
+  useBackHandler(
+    useCallback(() => {
+      if (undoable !== null) {
+        setUndoable(null)
+        if (undoTimer.current !== null) {
+          clearTimeout(undoTimer.current)
+          undoTimer.current = null
+        }
+        return true
       }
-      return true
-    }
-    return false
-  })
+      return false
+    }, [undoable])
+  )
 
   const fetchList = useCallback(async () => {
     const request = refresh.current
@@ -171,7 +169,7 @@ function FolderNotesList({
   const togglePin = useCallback(
     async (note: NoteSummary) => {
       try {
-        await call('notes.pin', { spaceId, noteId: note.noteId, pinned: !note.pinned })
+        await setNotePinned(spaceId, note)
         setNotes((prev) => prev.map((n) => (n.noteId === note.noteId ? { ...n, pinned: !note.pinned } : n)))
       } catch (e) {
         Alert.alert('Couldn\u2019t update the note', userMessage(e))
@@ -186,22 +184,21 @@ function FolderNotesList({
     undoTimer.current = setTimeout(() => {
       setUndoable(null)
       undoTimer.current = null
-    }, UNDO_MS)
+    }, NOTE_DELETE_UNDO_MS)
   }, [])
 
-  const deleteNote = useCallback(
-    async (note: NoteSummary) => {
-      // Only one deleted note is undoable at a time.
-      setUndoable(null)
-      try {
-        await call('notes.delete', { spaceId, noteId: note.noteId })
-        setNotes((prev) => prev.filter((n) => n.noteId !== note.noteId))
-        showUndoBar(note)
-      } catch (e) {
-        Alert.alert('Couldn\u2019t delete the note', userMessage(e))
-      }
+  const afterDelete = useCallback(
+    (note: NoteSummary) => {
+      setNotes((prev) => prev.filter((n) => n.noteId !== note.noteId))
+      showUndoBar(note)
+      void fetchList()
     },
-    [spaceId, showUndoBar]
+    [fetchList, showUndoBar]
+  )
+
+  const deleteNote = useCallback(
+    (note: NoteSummary) => requestNoteDelete({ spaceId, note, onDeleted: () => afterDelete(note) }),
+    [spaceId, afterDelete]
   )
 
   const undoDelete = useCallback(async () => {
@@ -220,63 +217,14 @@ function FolderNotesList({
     await fetchList()
   }, [undoable, spaceId, fetchList])
 
-  const startMove = useCallback(
-    async (note: NoteSummary) => {
-      try {
-        const folders = await call<Folder[]>('folders.list', { spaceId })
-        setMoveFolders(folders.filter((f) => !f.deleted && f.folderId !== note.folderId))
-        setMoving(note)
-      } catch (e) {
-        Alert.alert('Couldn\u2019t move the note', userMessage(e))
+  const afterChange = useCallback(
+    (note: NoteSummary, changes: NoteActionChanges) => {
+      if (changes.pinned !== undefined) {
+        setNotes((prev) => prev.map((item) => (item.noteId === note.noteId ? { ...item, ...changes } : item)))
       }
+      void fetchList()
     },
-    [spaceId]
-  )
-
-  const doMove = useCallback(
-    async (folderId: string) => {
-      const note = moving
-      setMoving(null)
-      if (note === null) return
-      try {
-        await call('notes.move', { spaceId, noteId: note.noteId, folderId })
-        await fetchList()
-      } catch (e) {
-        Alert.alert('Couldn\u2019t move the note', userMessage(e))
-      }
-    },
-    [moving, spaceId, fetchList]
-  )
-
-  // Full multi-select is parked; long-press offers the same actions as
-  // an Android three-button alert (backdrop/outside tap dismisses it).
-  const longPressNote = useCallback(
-    (note: NoteSummary) => {
-      Alert.alert(note.name || 'Untitled', undefined, [
-        {
-          text: note.pinned ? 'Unpin' : 'Pin',
-          onPress: () => {
-            void togglePin(note)
-          }
-        },
-        {
-          text: 'Move',
-          onPress: () => {
-            void startMove(note)
-          }
-        },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: () => {
-            confirmDeleteNote(note.name || 'Untitled', () => {
-              void deleteNote(note)
-            })
-          }
-        }
-      ])
-    },
-    [togglePin, startMove, deleteNote]
+    [fetchList]
   )
 
   const visible = useMemo(
@@ -313,7 +261,6 @@ function FolderNotesList({
   const densityLabel = compact ? 'Compact' : 'Comfortable'
 
   const closeSort = () => setSortOpen(false)
-  const closeMove = () => setMoving(null)
 
   // Cache rendered rows lazily so changing order or opening the sort sheet keeps
   // existing NoteRows and their swipe callbacks stable.
@@ -337,20 +284,17 @@ function FolderNotesList({
             if (writable) void togglePin(item)
           }}
           onDelete={() => {
-            if (writable)
-              confirmDeleteNote(item.name || 'Untitled', () => {
-                void deleteNote(item)
-              })
+            if (writable) deleteNote(item)
           }}
           onLongPress={() => {
-            if (writable) longPressNote(item)
+            if (writable) setActionNoteId(item.noteId)
           }}
         />
       )
       rows.set(item, row)
       return row
     }
-  }, [compact, getFolderPath, writerNames, writable, theme, push, spaceId, togglePin, deleteNote, longPressNote])
+  }, [compact, getFolderPath, writerNames, writable, theme, push, spaceId, togglePin, deleteNote])
 
   const listHeader = (
     <View>
@@ -437,6 +381,8 @@ function FolderNotesList({
           void fetchList()
         }}
         keyboardShouldPersistTaps="handled"
+        importantForAccessibility={actionNote ? 'no-hide-descendants' : 'auto'}
+        accessibilityElementsHidden={!!actionNote}
         contentContainerStyle={styles.listContent}
         ListHeaderComponent={listHeader}
         ListEmptyComponent={<Text style={styles.empty}>{emptyText}</Text>}
@@ -512,47 +458,14 @@ function FolderNotesList({
         </Modal>
       ) : null}
 
-      {moving !== null ? (
-        <View style={styles.modalBackdrop}>
-          <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} accessible={false} onPress={closeMove} />
-          <View style={[styles.moveCard, theme.elevation.overlay]} accessibilityViewIsModal>
-            <Text accessibilityRole="header" style={styles.moveTitle} numberOfLines={1}>
-              Move “{moving.name || 'Untitled'}”
-            </Text>
-            {moveFolders.length === 0 ? (
-              <Text style={styles.moveEmpty}>No other folder in this space.</Text>
-            ) : (
-              <ScrollView style={styles.moveList}>
-                {moveFolders.map((folder) => (
-                  <TouchableOpacity
-                    key={folder.folderId}
-                    style={styles.sheetRow}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Move to ${getFolderPath(folder.folderId).join(PATH_SEPARATOR) || folder.name}`}
-                    onPress={() => {
-                      void doMove(folder.folderId)
-                    }}
-                    activeOpacity={0.7}
-                  >
-                    <FolderIcon size={20} strokeWidth={1.75} color={theme.colors.textMuted} />
-                    <Text style={styles.rowText} numberOfLines={1}>
-                      {folder.name}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-            )}
-            <TouchableOpacity
-              style={styles.moveCancel}
-              accessibilityRole="button"
-              accessibilityLabel="Cancel"
-              onPress={closeMove}
-            >
-              <Text style={styles.moveCancelText}>Cancel</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      ) : null}
+      <NoteActionsSheet
+        spaceId={spaceId}
+        note={actionNote}
+        writable={writable}
+        onClose={() => setActionNoteId(null)}
+        onChanged={afterChange}
+        onDeleted={afterDelete}
+      />
     </SafeAreaView>
   )
 }
@@ -719,53 +632,6 @@ function useStyles({ colors }: Theme) {
           paddingVertical: spacing.sm,
           borderTopWidth: 1,
           borderColor: colors.border
-        },
-        modalBackdrop: {
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          backgroundColor: colors.scrim,
-          justifyContent: 'center',
-          alignItems: 'center',
-          padding: spacing.xl,
-          elevation: 6
-        },
-        moveCard: {
-          alignSelf: 'stretch',
-          maxHeight: 400,
-          borderRadius: corner.dialog,
-          borderWidth: 1,
-          borderColor: colors.borderStrong,
-          backgroundColor: colors.paper2
-        },
-        moveTitle: {
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold,
-          padding: spacing.lg,
-          paddingBottom: spacing.sm,
-          color: colors.text
-        },
-        moveEmpty: {
-          fontSize: textSize.ui,
-          paddingHorizontal: spacing.lg,
-          color: colors.textMuted
-        },
-        moveList: {
-          maxHeight: 320,
-          flexGrow: 0
-        },
-        moveCancel: {
-          minHeight: spacing.xxxl,
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: spacing.sm
-        },
-        moveCancelText: {
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold,
-          color: colors.accent
         }
       }),
     [colors]

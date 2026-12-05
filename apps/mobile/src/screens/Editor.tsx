@@ -8,7 +8,6 @@ import {
   Platform,
   Pressable,
   ScrollView,
-  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -19,10 +18,6 @@ import {
   useWindowDimensions
 } from 'react-native'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
-import * as Clipboard from 'expo-clipboard'
-import * as LegacyFileSystem from 'expo-file-system/legacy'
-import * as Sharing from 'expo-sharing'
-
 import { WebView } from 'react-native-webview'
 import type { WebViewMessageEvent } from 'react-native-webview'
 import { File, Paths } from 'expo-file-system'
@@ -42,18 +37,15 @@ import {
   CircleAlert,
   ClipboardPaste,
   Copy,
-  FileDown,
+  Download,
   FileSymlink,
-  FolderInput,
   Heading,
   Heading1,
   Heading2,
   Heading3,
   Highlighter,
-  History,
   Image,
   Indent,
-  Info,
   Italic,
   KeyboardOff,
   LibraryBig,
@@ -67,9 +59,10 @@ import {
   Outdent,
   PanelRight,
   Paperclip,
-  Pin,
   Plus,
   Quote,
+  RotateCcw,
+  Scan,
   Search,
   Share2,
   SquareCode,
@@ -84,15 +77,16 @@ import {
 import { call } from '../api'
 import { insertImageFromClipboard } from '../editor/pasteImage'
 import { type PlusItemId } from '../editor/PlusPanel'
+import { ActionPanel, ActionRow, NoteActionsSheet, type NoteActionChanges } from '../components/NoteActionsSheet'
 import { NoteSheet } from '../components/NoteSheet'
 import { TypographySheet } from '../components/TypographySheet'
-import { confirmDeleteNote } from '../confirm'
 import { barFor, type BarItemId, type EditorContext } from '@peernotes/shared/format-toolbar'
 import editorHtml from '../generated/editorHtml'
 import { useBackendEvent } from '../hooks/useBackendEvent'
 import { registerFlush } from '../lifecycle'
 import { saveLabels, userMessage } from '../labels'
 import { useBackHandler, useBeforePop, useNav } from '../nav'
+import { performImageAction, resolveNoteLink, type ImageAction, type ImageAttachment } from '../noteActions'
 import { editorChromeLayer } from '../sheetState'
 import { getEditorMode, markScrollApplied, setEditorMode } from '../screenMemory'
 import { useSetting } from '../settings'
@@ -105,6 +99,7 @@ type EditorParams = {
   spaceId?: string
   noteId?: string
   scrollTo?: number
+  fromWikilink?: boolean
   focus?: 'body'
 }
 
@@ -133,18 +128,6 @@ const TITLES_DEBOUNCE_MS = 1000
 // Attachment reads/writes backing the image menu and pasted images (large
 // images can take a while on a slow device).
 const ATTACHMENT_TIMEOUT_MS = 120000
-
-// Suggested file extension for an image staged in the cache directory. Only
-// the share sheet sees the file name — the MIME type carries the real type.
-const IMAGE_EXTENSIONS: Record<string, string> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/gif': 'gif',
-  'image/webp': 'webp',
-  'image/bmp': 'bmp',
-  'image/svg+xml': 'svg',
-  'image/heic': 'heic'
-}
 
 // Keep the title in the WebView's scroll surface and outside the Yjs document.
 // The reading renderer replaces its children, so a direct-child observer
@@ -249,9 +232,7 @@ const DOCUMENT_TITLE_SCRIPT = `
   }
 `
 
-function imageExtension(mime: string): string {
-  return IMAGE_EXTENSIONS[mime] ?? 'img'
-}
+const appliedWikilinks = new WeakSet<EditorParams>()
 
 // v2 editor: the body is the shared CodeMirror editor in a WebView, bound to
 // the note's Yjs document. The WebView emits incremental Yjs updates, batched
@@ -261,11 +242,12 @@ function imageExtension(mime: string): string {
 // through registerFlush — see src/lifecycle.ts).
 export default function Editor() {
   const nav = useNav()
+  const { current: route } = nav
   const theme = useTheme()
 
   // Params are captured once at mount (see FolderNotes.tsx). The note is
   // always created before this screen is pushed, so noteId is present.
-  const [params] = useState(() => (nav.current.params ?? {}) as EditorParams)
+  const [params] = useState(() => (route.params ?? {}) as EditorParams)
   const spaceId = params.spaceId ?? ''
   const noteId = params.noteId ?? ''
   const focusBody = params.focus === 'body'
@@ -304,7 +286,7 @@ export default function Editor() {
   const [plusOpen, setPlusOpen] = useState(false)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
-  const [moveOpen, setMoveOpen] = useState(false)
+  const [imageMenu, setImageMenu] = useState<{ hash: string; pos?: number; hasSize?: boolean } | null>(null)
   const [typographyOpen, setTypographyOpen] = useState(false)
   const [readingBarVisible, setReadingBarVisible] = useState(true)
   const [findQuery, setFindQuery] = useState<string | null>(null)
@@ -593,6 +575,12 @@ export default function Editor() {
 
   useBeforePop(beforePop)
 
+  // Pushing a link to this note keeps the keyed Editor mounted. Its next
+  // navigation still needs to flush any edits made after the heading jump.
+  useEffect(() => {
+    leavingAfterSaveRef.current = false
+  }, [route])
+
   const onTitleChange = useCallback(
     (value: string) => {
       setTitle(value)
@@ -658,12 +646,19 @@ export default function Editor() {
     [postToWeb]
   )
 
+  // The note body lives in a WebView, which keeps input focus (and the
+  // keyboard) after Keyboard.dismiss(); blur it so the insert panel can take
+  // the keyboard's place. Closing the panel hands focus back to the note.
   const togglePlus = useCallback(() => {
-    setPlusOpen((prev) => {
-      if (!prev) Keyboard.dismiss()
-      return !prev
-    })
-  }, [])
+    if (plusOpen) {
+      setPlusOpen(false)
+      postToWeb('command', { name: 'focus' })
+      return
+    }
+    setPlusOpen(true)
+    Keyboard.dismiss()
+    postToWeb('command', { name: 'blur' })
+  }, [plusOpen, postToWeb])
 
   const hideKeyboard = useCallback(() => {
     setPlusOpen(false)
@@ -783,42 +778,18 @@ export default function Editor() {
     }
   }, [])
 
-  // A tapped [[wikilink]] opens the target note, creating it in a sensible
-  // folder when it doesn't exist yet (same behaviour as the desktop shell).
   const openWikilink = useCallback(
     (target: string) => {
-      const name = (target.split('#')[0] ?? '').trim()
-      if (!name) return
       void proposeLeave(async () => {
+        const source = noteRef.current
+        if (!source) return
         try {
-          const all = await call<NoteSummary[]>('notes.list', { spaceId })
-          const match = all.find((n) => !n.deleted && (n.name || '').toLowerCase() === name.toLowerCase())
-          if (match) {
-            nav.replace('editor', { spaceId, noteId: match.noteId })
-            return
-          }
-          // Missing target: create it in this note's folder, else the first
-          // folder in the space, else a fresh "Notes" folder.
-          let folderId = noteRef.current?.folderId
-          if (!folderId) {
-            const folders = await call<Folder[]>('folders.list', { spaceId })
-            folderId = folders.find((f) => !f.deleted)?.folderId
-          }
-          if (!folderId) {
-            const made = await call<{ folderId: string }>('folders.create', { spaceId, name: 'Notes' })
-            folderId = made.folderId
-          }
-          const created = await call<{ noteId: string }>('notes.createText', {
-            spaceId,
-            folderId,
-            name,
-            text: ''
-          })
-          nav.replace('editor', { spaceId, noteId: created.noteId })
+          const destination = await resolveNoteLink(spaceId, source, target)
+          if (destination) await nav.push('editor', destination)
         } catch (e) {
-          Alert.alert('Couldn\u2019t open link', userMessage(e))
+          Alert.alert('Couldn’t open link', userMessage(e))
         }
-      })
+      }, true)
     },
     [spaceId, nav, proposeLeave]
   )
@@ -838,108 +809,30 @@ export default function Editor() {
     ])
   }, [])
 
-  // Long-press on an inline image : fetch the bytes once, then
-  // hand them to the clipboard or the system share sheet.
-  const fetchImageAttachment = useCallback(
-    async (hash: string): Promise<{ mime: string; data: string } | null> => {
+  const runImageAction = useCallback(
+    async (action: ImageAction, hash: string) => {
+      let image: ImageAttachment
       try {
-        const a = await call<{ mime: string; data: string }>(
-          'attachment.get',
-          { spaceId, hash },
-          { timeoutMs: ATTACHMENT_TIMEOUT_MS }
-        )
-        if (typeof a?.mime !== 'string' || typeof a?.data !== 'string' || !a.mime.startsWith('image/')) return null
-        return { mime: a.mime, data: a.data }
+        image = await call<ImageAttachment>('attachment.get', { spaceId, hash }, { timeoutMs: ATTACHMENT_TIMEOUT_MS })
+        if (!image?.mime?.startsWith('image/') || typeof image.data !== 'string') throw new Error()
       } catch {
-        return null
+        Alert.alert('Couldn’t load image')
+        return
+      }
+      try {
+        if (await performImageAction(action, image, hash)) Alert.alert('Image saved')
+      } catch (e) {
+        Alert.alert('Couldn’t ' + action.toLowerCase() + ' the image', userMessage(e))
       }
     },
     [spaceId]
   )
 
-  const runImageAction = useCallback(
-    async (action: 'copy' | 'share' | 'save', hash: string) => {
-      const att = await fetchImageAttachment(hash)
-      if (att === null) {
-        Alert.alert('Couldn\u2019t load image')
-        return
-      }
-      try {
-        if (action === 'copy') {
-          // setImageAsync takes the raw base64 string, without a data: prefix.
-          await Clipboard.setImageAsync(att.data)
-          return
-        }
-        // Share / "Save to device": stage the bytes in the cache directory and
-        // hand the file to the system sheet, which offers "Save to Files" etc.
-        const cacheDir = LegacyFileSystem.cacheDirectory
-        if (cacheDir === null) throw new Error('Cache directory is unavailable')
-        const cacheFile = `${cacheDir}peernotes-image-${hash}.${imageExtension(att.mime)}`
-        await LegacyFileSystem.writeAsStringAsync(cacheFile, att.data, { encoding: 'base64' })
-        await Sharing.shareAsync(cacheFile, { mimeType: att.mime, UTI: att.mime })
-        if (action === 'save') Alert.alert('Saved to device')
-      } catch (e) {
-        const what = action === 'copy' ? 'copy image' : action === 'share' ? 'share image' : 'save image'
-        Alert.alert(`Couldn\u2019t ${what}`, userMessage(e))
-      }
-    },
-    [fetchImageAttachment]
-  )
-
-  // "Remove from note" needs no bytes — the editor drops the reference itself.
-  const showImageMenu = useCallback(
-    (hash: string, detail?: { pos?: number; hasSize?: boolean }) => {
-      const buttons: { text: string; onPress?: () => void; style?: 'destructive' | 'cancel' }[] = [
-        {
-          text: 'Copy',
-          onPress: () => {
-            void runImageAction('copy', hash)
-          }
-        },
-        {
-          text: 'Share',
-          onPress: () => {
-            void runImageAction('share', hash)
-          }
-        },
-        {
-          text: 'Save to device',
-          onPress: () => {
-            void runImageAction('save', hash)
-          }
-        }
-      ]
-      if (typeof detail?.pos === 'number') {
-        const pos = detail.pos
-        buttons.push({
-          text: 'Resize',
-          onPress: () => {
-            postToWebRef.current('command', { name: 'startImageResize', arg: String(pos) })
-          }
-        })
-        if (detail.hasSize === true) {
-          buttons.push({
-            text: 'Reset size',
-            onPress: () => {
-              postToWebRef.current('command', { name: 'resetImageSize', arg: String(pos) })
-            }
-          })
-        }
-      }
-      if (writable) {
-        buttons.push({
-          text: 'Remove from note',
-          style: 'destructive',
-          onPress: () => {
-            postToWebRef.current('command', { name: 'removeImage', arg: hash })
-          }
-        })
-      }
-      buttons.push({ text: 'Cancel', style: 'cancel' })
-      Alert.alert('Image', '', buttons)
-    },
-    [runImageAction, writable]
-  )
+  const closeImageMenu = () => setImageMenu(null)
+  const chooseImageAction = (action: () => void) => () => {
+    closeImageMenu()
+    action()
+  }
 
   const onWebMessage = useCallback(
     (event: WebViewMessageEvent) => {
@@ -1047,7 +940,8 @@ export default function Editor() {
         const hash = msg.payload.hash
         void proposeLeave(() => nav.push('imageViewer', { spaceId, hash }), true)
       } else if (msg.type === 'imageMenu' && typeof msg.payload?.hash === 'string') {
-        showImageMenu(msg.payload.hash, {
+        setImageMenu({
+          hash: msg.payload.hash,
           pos: typeof msg.payload.pos === 'number' ? msg.payload.pos : undefined,
           hasSize: msg.payload.hasSize === true
         })
@@ -1085,7 +979,6 @@ export default function Editor() {
       sendPending,
       openWikilink,
       openLink,
-      showImageMenu,
       spaceId,
       noteId,
       nav,
@@ -1171,17 +1064,10 @@ export default function Editor() {
   )
   useBackendEvent('note.reload', onReload)
 
-  // If the user opened this note from a heading link in the info panel, jump
-  // to that line once the editor is ready. The jump fires only the first
-  // time this (spaceId, noteId, scrollTo) is shown in this app run: the
-  // editor unmounts under pushed screens (App.tsx renders only the top
-  // route) and a remount must not yank the user back to that line.
-  const scrollToLine = typeof params.scrollTo === 'number' ? params.scrollTo : null
-  useEffect(() => {
-    if (!openedRef.current || scrollToLine === null) return
-    if (!markScrollApplied(`${spaceId}:${noteId}:${scrollToLine}`)) return
-    postToWeb('command', { name: 'scrollToLine', arg: String(scrollToLine) })
-  }, [webReady, scrollToLine, spaceId, noteId, postToWeb])
+  // Read the current route so a link to another heading in this same note can
+  // push its own Back entry without remounting the editor.
+  const scrollParams = route.params as EditorParams | undefined
+  const scrollToLine = typeof scrollParams?.scrollTo === 'number' ? scrollParams.scrollTo : null
 
   const onRemoteUpdate = useCallback(
     (data: unknown) => {
@@ -1402,39 +1288,19 @@ export default function Editor() {
     void flush()
   }, [flush])
 
-  const togglePin = useCallback(async () => {
-    const current = noteRef.current
-    if (!writable || current === null) return
-    const pinned = !current.pinned
-    try {
-      await call('notes.pin', { spaceId, noteId, pinned })
-      const updated = { ...(noteRef.current ?? current), pinned }
-      noteRef.current = updated
-      if (mountedRef.current) setNote(updated)
-    } catch (e) {
-      Alert.alert('Couldn\u2019t update pin', userMessage(e))
-    }
-  }, [writable, spaceId, noteId])
+  const applyNoteChanges = useCallback((_: NoteSummary, changes: NoteActionChanges) => {
+    if (!noteRef.current) return
+    const updated = { ...noteRef.current, ...changes }
+    noteRef.current = updated
+    if (mountedRef.current) setNote(updated)
+  }, [])
 
-  const duplicateNote = useCallback(async () => {
-    if (note === null) return
-    try {
-      await flush()
-      const latest = await call<Note>('notes.get', { spaceId, noteId })
-      await call('notes.createText', {
-        spaceId,
-        folderId: latest.folderId,
-        name: `${latest.name} copy`,
-        text: latest.body
-      })
-      Alert.alert('Duplicated', 'A copy was created in the same folder.')
-    } catch (e) {
-      Alert.alert('Couldn’t duplicate note', userMessage(e))
-    }
-  }, [note, flush, spaceId, noteId])
+  const flushForNoteAction = useCallback(async () => {
+    await flush()
+    return errRef.current === null
+  }, [flush])
 
-  // Open the "About this note" sheet: drop the keyboard and push pending edits
-  // to the backend first so the sheet (outline, word count, history) is current.
+  // Flush pending edits before Details loads the outline and metadata.
   const openSheet = useCallback(() => {
     Keyboard.dismiss()
     setMenuOpen(false)
@@ -1445,9 +1311,6 @@ export default function Editor() {
   const closeSheet = useCallback(() => {
     setSheetOpen(false)
   }, [])
-  const afterSheetDelete = useCallback(() => {
-    nav.pop()
-  }, [nav])
   const jumpToLine = useCallback(
     (line: number) => {
       postToWeb('command', { name: 'scrollToLine', arg: String(line) })
@@ -1487,83 +1350,30 @@ export default function Editor() {
     }
   }, [webReady, note, mode, editable, spellCheck, marginsDp, scrollToLine, focusBody, postToWeb])
 
+  // Apply the jump after setting the WebView mode, wrapping and title so the
+  // command scrolls the final reading or editing surface.
+  useEffect(() => {
+    if (!openedRef.current || !scrollParams || scrollToLine === null) return
+    if (scrollParams.fromWikilink) {
+      if (appliedWikilinks.has(scrollParams)) return
+      appliedWikilinks.add(scrollParams)
+    } else if (!markScrollApplied(`${spaceId}:${noteId}:${scrollToLine}`)) return
+    postToWeb('command', { name: 'scrollToLine', arg: String(scrollToLine) })
+  }, [webReady, note, scrollParams, scrollToLine, spaceId, noteId, postToWeb])
+
   const focusTitle = useCallback(() => {
     webRef.current?.injectJavaScript('window.__pnFocusNoteTitle?.();true;')
   }, [])
 
-  const moveNote = useCallback(
-    async (folderId: string) => {
-      setMoveOpen(false)
-      if (!writable || noteRef.current === null || noteRef.current.folderId === folderId) return
-      try {
-        await call('notes.move', { spaceId, noteId, folderId })
-        const updated = { ...noteRef.current, folderId }
-        noteRef.current = updated
-        setNote(updated)
-      } catch (e) {
-        Alert.alert('Couldn’t move note', userMessage(e))
-      }
-    },
-    [writable, spaceId, noteId]
-  )
-
-  const deleteNote = useCallback(() => {
-    if (!writable) return
-    confirmDeleteNote(
-      titleRef.current || 'Untitled',
-      () => {
-        void proposeLeave(async () => {
-          try {
-            await call('notes.delete', { spaceId, noteId })
-            await nav.pop()
-          } catch (e) {
-            leavingAfterSaveRef.current = false
-            Alert.alert('Couldn’t delete note', userMessage(e))
-          }
-        })
-      },
-      true
-    )
-  }, [writable, spaceId, noteId, nav, proposeLeave])
-
-  const shareNote = useCallback(
-    async (exportMarkdown: boolean) => {
-      try {
-        await flush()
-        if (errRef.current !== null) return
-        const latest = await call<Note>('notes.get', { spaceId, noteId })
-        const content = [latest.name, latest.body].join('\n\n')
-        if (!exportMarkdown) {
-          await Share.share({ message: content, title: latest.name })
-          return
-        }
-        const file = new File(Paths.cache, 'export-' + noteId.slice(0, 8) + '.md')
-        if (!file.exists) file.create()
-        await file.write(content)
-        await Sharing.shareAsync(file.uri, { mimeType: 'text/markdown', dialogTitle: latest.name })
-      } catch (e) {
-        Alert.alert(exportMarkdown ? 'Couldn’t export note' : 'Couldn’t share note', userMessage(e))
-      }
-    },
-    [flush, spaceId, noteId]
-  )
-
-  const layer = editorChromeLayer({ sheetOpen, menuOpen: menuOpen || moveOpen })
+  const layer = editorChromeLayer({ sheetOpen, menuOpen: menuOpen || imageMenu !== null })
   const onHardwareBack = useCallback(() => {
-    if (layer === 'sheet' || typographyOpen) return false
-    if (moveOpen) setMoveOpen(false)
-    else if (layer === 'menu') setMenuOpen(false)
-    else if (findQuery !== null) closeFind()
+    if (layer === 'sheet' || layer === 'menu' || typographyOpen) return false
+    if (findQuery !== null) closeFind()
     else if (plusOpen) setPlusOpen(false)
     else goBack()
     return true
-  }, [layer, typographyOpen, moveOpen, findQuery, closeFind, plusOpen, goBack])
+  }, [layer, typographyOpen, findQuery, closeFind, plusOpen, goBack])
   useBackHandler(onHardwareBack)
-
-  const runMenuAction = (action: () => void) => () => {
-    setMenuOpen(false)
-    action()
-  }
 
   const folderNames = useMemo(() => new Map(folders.map((folder) => [folder.folderId, folder])), [folders])
   const breadcrumb = [space?.name, folderPath(folderNames, note?.folderId)].filter(Boolean).join(' › ')
@@ -1581,7 +1391,6 @@ export default function Editor() {
           : 'Save failed · Retry'
   const receiptColor = failed ? theme.colors.danger : theme.colors.textMuted
   const ReceiptIcon = failed ? CircleAlert : status === 'clean' ? Check : null
-  const actionTile = [styles.actionTile, { backgroundColor: theme.colors.paper2 }]
   const openFind = () => setFindQuery('')
   const findMatch = (direction: 'next' | 'prev') => {
     if (findQuery !== null) postToWeb('find', { query: findQuery, direction })
@@ -1593,7 +1402,12 @@ export default function Editor() {
     else if (id === 'camera') void onCamera()
     else if (id === 'file') void onPickFile()
     else if (id === 'pasteImage') void onPasteImage()
-    else if (item.command) sendCommand(item.command, item.arg)
+    else if (item.command) {
+      sendCommand(item.command, item.arg)
+      // Back to typing where the insert landed.
+      setPlusOpen(false)
+      postToWeb('command', { name: 'focus' })
+    }
   }
   const chooseKeyboardTool = (id: BarItemId) => {
     if (id === 'plus') togglePlus()
@@ -1615,8 +1429,8 @@ export default function Editor() {
       <KeyboardAvoidingView
         style={[styles.container, { paddingBottom: keyboardUp ? 0 : insets.bottom }]}
         behavior="padding"
-        importantForAccessibility={menuOpen || moveOpen ? 'no-hide-descendants' : 'auto'}
-        accessibilityElementsHidden={menuOpen || moveOpen}
+        importantForAccessibility={menuOpen || imageMenu !== null ? 'no-hide-descendants' : 'auto'}
+        accessibilityElementsHidden={menuOpen || imageMenu !== null}
       >
         {findQuery !== null ? (
           <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
@@ -1866,82 +1680,71 @@ export default function Editor() {
         )}
       </KeyboardAvoidingView>
 
-      {menuOpen && note !== null && (
-        <ActionSheet title={title || 'Untitled'} bottomInset={insets.bottom} onClose={() => setMenuOpen(false)}>
-          <View style={styles.actionTrio}>
-            {writable && (
-              <>
-                <ChromeButton
-                  label="Move"
-                  icon={FolderInput}
-                  iconSize={24}
-                  showLabel
-                  style={actionTile}
-                  onPress={runMenuAction(() => setMoveOpen(true))}
-                />
-                <ChromeButton
-                  label={note.pinned ? 'Unpin' : 'Pin'}
-                  icon={Pin}
-                  iconSize={24}
-                  showLabel
-                  style={actionTile}
-                  onPress={runMenuAction(() => void togglePin())}
-                />
-              </>
-            )}
-            <ChromeButton
-              label="Share a copy"
-              icon={Share2}
-              iconSize={24}
-              showLabel
-              style={actionTile}
-              onPress={runMenuAction(() => void shareNote(false))}
-            />
-          </View>
-          <MenuItem
-            icon={History}
-            label="Version history"
-            onPress={runMenuAction(() => {
-              void proposeLeave(() => nav.push('history', { spaceId, noteId }), true)
-            })}
+      <NoteActionsSheet
+        spaceId={spaceId}
+        note={menuOpen && note ? { ...note, name: title } : null}
+        writable={writable}
+        onClose={() => setMenuOpen(false)}
+        onChanged={applyNoteChanges}
+        onDetails={openSheet}
+        onRename={focusTitle}
+        beforeRead={flushForNoteAction}
+        beforeDelete={confirmLeave}
+        onDeleted={() => void nav.pop()}
+        onDeleteFailed={() => {
+          leavingAfterSaveRef.current = false
+        }}
+      />
+      {imageMenu && (
+        <ActionPanel title="Image" closeLabel="Close image actions" onClose={closeImageMenu}>
+          <ActionRow
+            label="Copy"
+            icon={Copy}
+            onPress={chooseImageAction(() => void runImageAction('Copy', imageMenu.hash))}
           />
-          <MenuItem icon={Info} label="Note info" onPress={openSheet} />
-          {writable && (
+          <ActionRow
+            label="Share"
+            icon={Share2}
+            onPress={chooseImageAction(() => void runImageAction('Share', imageMenu.hash))}
+          />
+          <ActionRow
+            label="Save to device"
+            icon={Download}
+            onPress={chooseImageAction(() => void runImageAction('Save', imageMenu.hash))}
+          />
+          {writable && imageMenu.pos !== undefined && (
             <>
-              <MenuItem icon={SquarePen} label="Rename" onPress={runMenuAction(focusTitle)} />
-              <MenuItem icon={Copy} label="Duplicate" onPress={runMenuAction(() => void duplicateNote())} />
+              <ActionRow
+                label="Resize"
+                icon={Scan}
+                onPress={chooseImageAction(() =>
+                  postToWeb('command', { name: 'startImageResize', arg: String(imageMenu.pos) })
+                )}
+              />
+              {imageMenu.hasSize && (
+                <ActionRow
+                  label="Reset size"
+                  icon={RotateCcw}
+                  onPress={chooseImageAction(() =>
+                    postToWeb('command', { name: 'resetImageSize', arg: String(imageMenu.pos) })
+                  )}
+                />
+              )}
             </>
           )}
-          <MenuItem icon={FileDown} label="Export Markdown" onPress={runMenuAction(() => void shareNote(true))} />
-          {writable && <MenuItem icon={Trash2} label="Delete" onPress={runMenuAction(deleteNote)} danger />}
-        </ActionSheet>
-      )}
-      {moveOpen && note !== null && (
-        <ActionSheet title="Move note" bottomInset={insets.bottom} onClose={() => setMoveOpen(false)}>
-          {folders
-            .filter((folder) => folder.folderId !== note.folderId)
-            .map((folder) => (
-              <MenuItem
-                key={folder.folderId}
-                label={folderPath(folderNames, folder.folderId)}
-                icon={FolderInput}
-                onPress={() => void moveNote(folder.folderId)}
-              />
-            ))}
-          {!folders.some((folder) => folder.folderId !== note.folderId) && (
-            <Text style={[styles.emptyFolders, { color: theme.colors.textMuted }]}>No other folders.</Text>
+          {writable && (
+            <ActionRow
+              label="Remove"
+              icon={Trash2}
+              danger
+              onPress={chooseImageAction(() => postToWeb('command', { name: 'removeImage', arg: imageMenu.hash }))}
+            />
           )}
-        </ActionSheet>
+          <ActionRow label="Cancel" icon={X} onPress={closeImageMenu} />
+        </ActionPanel>
       )}
       {sheetOpen && (
-        <NoteSheet
-          open={sheetOpen}
-          spaceId={spaceId}
-          noteId={noteId}
-          onClose={closeSheet}
-          onAfterDelete={afterSheetDelete}
-          onJumpToLine={jumpToLine}
-        />
+        <NoteSheet open={sheetOpen} spaceId={spaceId} noteId={noteId} onClose={closeSheet} onJumpToLine={jumpToLine} />
       )}
       <TypographySheet open={typographyOpen} onClose={closeTypography} />
     </SafeAreaView>
@@ -1956,7 +1759,7 @@ const KEYBOARD_TOOLS: Record<BarItemId, Tool> = {
   checklist: { label: 'Checklist', icon: ListChecks, command: 'checklist' },
   bullet: { label: 'Bullet list', icon: List, command: 'list' },
   heading: { label: 'Heading', icon: Heading, command: 'heading' },
-  photo: { label: 'Photo or file', icon: Image },
+  photo: { label: 'Photo', icon: Image },
   undo: { label: 'Undo (long-press for redo)', icon: Undo2, command: 'undo' },
   hide: { label: 'Hide keyboard', icon: KeyboardOff },
   outdent: { label: 'Outdent', icon: Outdent, command: 'outdent' },
@@ -2064,71 +1867,6 @@ function ChromeButton({
   )
 }
 
-function ActionSheet({
-  title,
-  onClose,
-  bottomInset,
-  children
-}: {
-  title: string
-  onClose: () => void
-  bottomInset: number
-  children: React.ReactNode
-}) {
-  const theme = useTheme()
-  return (
-    <View style={styles.menuLayer} accessibilityViewIsModal>
-      <Pressable
-        style={[StyleSheet.absoluteFill, { backgroundColor: theme.colors.scrim }]}
-        accessibilityRole="button"
-        accessibilityLabel="Close menu"
-        onPress={onClose}
-      />
-      <View style={[styles.menu, { backgroundColor: theme.colors.paper, paddingBottom: bottomInset }]}>
-        <View style={[styles.handle, { backgroundColor: theme.colors.borderStrong }]} />
-        <View style={[styles.menuHeader, { borderBottomColor: theme.colors.border }]}>
-          <Text style={[styles.menuTitle, { color: theme.colors.text }]} accessibilityRole="header">
-            {title}
-          </Text>
-          <ChromeButton label="Close" icon={X} onPress={onClose} />
-        </View>
-        <ScrollView style={styles.actionScroll} keyboardShouldPersistTaps="handled">
-          {children}
-        </ScrollView>
-      </View>
-    </View>
-  )
-}
-
-function MenuItem({
-  label,
-  icon: Icon,
-  onPress,
-  danger
-}: {
-  label: string
-  icon: EditorIcon
-  onPress: () => void
-  danger?: boolean
-}) {
-  const theme = useTheme()
-  return (
-    <Pressable
-      style={({ pressed }) => [
-        styles.menuItem,
-        danger && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-        pressed && { backgroundColor: theme.colors.selected }
-      ]}
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-    >
-      <Icon size={20} strokeWidth={ICON_STROKE} color={danger ? theme.colors.danger : theme.colors.textMuted} />
-      <Text style={[styles.menuItemText, { color: danger ? theme.colors.danger : theme.colors.text }]}>{label}</Text>
-    </Pressable>
-  )
-}
-
 const styles = StyleSheet.create({
   container: { flex: 1 },
   header: {
@@ -2212,39 +1950,5 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth
   },
   insertGrid: { flexDirection: 'row', flexWrap: 'wrap' },
-  insertCell: { width: '25%', minHeight: 64, gap: spacing.xs, padding: spacing.xs },
-  menuLayer: { ...StyleSheet.absoluteFill, justifyContent: 'flex-end', zIndex: 40, elevation: 40 },
-  menu: {
-    maxHeight: '90%',
-    overflow: 'hidden',
-    borderTopLeftRadius: corner.dialog,
-    borderTopRightRadius: corner.dialog
-  },
-  handle: {
-    alignSelf: 'center',
-    width: spacing.xxl,
-    height: spacing.xs,
-    borderRadius: corner.pill,
-    marginTop: spacing.sm
-  },
-  menuHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    minHeight: BAR_HEIGHT,
-    paddingLeft: spacing.lg,
-    borderBottomWidth: StyleSheet.hairlineWidth
-  },
-  menuTitle: { flex: 1, fontSize: textSize.title, fontWeight: textWeight.semibold },
-  actionScroll: { flexGrow: 0 },
-  actionTrio: { flexDirection: 'row', padding: spacing.md, gap: spacing.sm },
-  actionTile: { flex: 1, minHeight: 64, borderRadius: corner.control, padding: spacing.xs, gap: spacing.xs },
-  menuItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    minHeight: spacing.xxxl,
-    paddingHorizontal: spacing.lg,
-    gap: spacing.md
-  },
-  menuItemText: { fontSize: textSize.body, flexShrink: 1 },
-  emptyFolders: { fontSize: textSize.ui, padding: spacing.lg }
+  insertCell: { width: '25%', minHeight: 64, gap: spacing.xs, padding: spacing.xs }
 })

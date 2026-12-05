@@ -6,6 +6,7 @@ import { CalendarDays, ChevronLeft, ChevronRight, LockKeyhole, Menu } from 'luci
 import { call } from '../api'
 import { userMessage } from '../labels'
 import { useBackHandler, useNav } from '../nav'
+import { getTodayDate, setTodayDate } from '../screenMemory'
 import { useTheme } from '../theme'
 import { radii, space, type, weight } from '../theme/tokens'
 import type { Folder, NoteSummary, Space } from '../types'
@@ -19,7 +20,8 @@ function dateKey(date: Date): string {
 export default function Today() {
   const nav = useNav()
   const { colors } = useTheme()
-  const [date, setDate] = useState(() => new Date())
+  const route = nav.current
+  const [date, setDate] = useState(() => getTodayDate(route))
   const [daily, setDaily] = useState<{ space: Space; notes: NoteSummary[] } | null>(null)
   const [loading, setLoading] = useState(true)
   const [opening, setOpening] = useState(false)
@@ -27,6 +29,7 @@ export default function Today() {
   const name = dateKey(date)
   const today = name === dateKey(new Date())
   const note = daily?.notes.find((item) => item.name === name)
+  const canOpen = Boolean(daily && (daily.space.writable || note))
 
   useBackHandler(() => false)
 
@@ -67,7 +70,7 @@ export default function Today() {
   }, [])
 
   const openDay = useCallback(async () => {
-    if (!daily || openInFlight.current) return
+    if (!daily || !canOpen || openInFlight.current) return
     openInFlight.current = true
     setOpening(true)
     try {
@@ -80,10 +83,15 @@ export default function Today() {
       openInFlight.current = false
       setOpening(false)
     }
-  }, [daily, name, nav, today])
+  }, [canOpen, daily, name, nav, today])
+
+  function chooseDate(value: Date) {
+    setTodayDate(route, value)
+    setDate(value)
+  }
 
   function stepDay(amount: number) {
-    setDate((current) => new Date(current.getFullYear(), current.getMonth(), current.getDate() + amount))
+    chooseDate(new Date(date.getFullYear(), date.getMonth(), date.getDate() + amount))
   }
 
   return (
@@ -102,7 +110,7 @@ export default function Today() {
         </Text>
         <TouchableOpacity
           style={styles.iconButton}
-          onPress={() => setDate(new Date())}
+          onPress={() => chooseDate(new Date())}
           accessibilityRole="button"
           accessibilityLabel="Return to today"
         >
@@ -145,7 +153,7 @@ export default function Today() {
           <Text accessibilityRole="header" style={[styles.day, { color: colors.text }]}>
             {date.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}
           </Text>
-          {daily ? (
+          {canOpen ? (
             <TouchableOpacity
               style={styles.open}
               accessibilityRole="button"
@@ -158,12 +166,14 @@ export default function Today() {
                 <ActivityIndicator color={colors.accent} />
               ) : (
                 <Text style={[styles.preview, { color: note?.excerpt ? colors.text : colors.textMuted }]}>
-                  {note?.excerpt || 'Start writing…'}
+                  {note?.excerpt || (daily?.space.writable ? 'Start writing…' : 'Open daily note')}
                 </Text>
               )}
             </TouchableOpacity>
           ) : loading ? (
             <ActivityIndicator accessibilityLabel="Loading daily note" color={colors.accent} />
+          ) : daily ? (
+            <Text style={[styles.pathText, { color: colors.textMuted }]}>No daily note in this read-only space.</Text>
           ) : (
             <Text style={[styles.pathText, { color: colors.textMuted }]}>No space available.</Text>
           )}

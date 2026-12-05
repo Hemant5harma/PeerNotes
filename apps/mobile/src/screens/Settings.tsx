@@ -43,8 +43,7 @@ import {
   type ThemeFamilyId
 } from '@peernotes/shared/palette'
 
-import { lastSeenText, unnamedLabel, useAccountStatus } from '../account'
-import { DeviceKindIcon } from '../components/DeviceKindIcon'
+import { useAccountStatus } from '../account'
 import { isBackgroundSyncEnabled, onBackgroundSyncEnabledChanged } from '../foreground'
 import { userMessage } from '../labels'
 import { useNav, useBackHandler, type Route } from '../nav'
@@ -446,26 +445,10 @@ function useEffectiveBackgroundSync() {
   return enabled
 }
 
-function SyncDetails({
-  devices
-}: {
-  devices: NonNullable<ReturnType<typeof useAccountStatus>['status']>['devices'] | undefined
-}) {
+function SyncDetails() {
   const { colors } = useTheme()
   const background = useEffectiveBackgroundSync()
   const { sync, syncError } = useProfileSync()
-  const rows = useMemo(
-    () =>
-      devices?.map((device) => (
-        <SettingsRow
-          key={device.deviceId}
-          icon={<DeviceKindIcon kind={device.kind} color={colors.textMuted} />}
-          label={(device.name.trim() || unnamedLabel(device.deviceId)) + (device.thisDevice ? ' (this device)' : '')}
-          detail={device.thisDevice ? undefined : lastSeenText(device)}
-        />
-      )),
-    [devices, colors.textMuted]
-  )
   return (
     <>
       <SettingsRow
@@ -475,8 +458,6 @@ function SyncDetails({
           background ? 'On · Syncing can continue while the app is closed' : 'Off · Syncing while the app is open'
         }
       />
-      <SettingsHeading>Your devices</SettingsHeading>
-      {rows}
       <SettingsHeading>Sync by space</SettingsHeading>
       <ProfileSyncRows sync={sync} error={syncError} />
     </>
@@ -905,14 +886,25 @@ export default function Settings() {
                   <TypographyPreview />
                 </>
               ) : null}
-              <SettingRow
-                entry={entry}
-                highlighted={target === entry.key}
-                onLayout={target === entry.key ? selectTarget : undefined}
-              />
+              {entry.key === 'sync.backgroundSync' ? (
+                <SettingsRow
+                  icon={<Laptop size={20} color={colors.textMuted} strokeWidth={1.75} />}
+                  label={entry.label}
+                  detail="Manage background sync and linked devices"
+                  highlighted={target === entry.key}
+                  onLayout={target === entry.key ? selectTarget : undefined}
+                  onPress={() => void nav.push('devices')}
+                />
+              ) : (
+                <SettingRow
+                  entry={entry}
+                  highlighted={target === entry.key}
+                  onLayout={target === entry.key ? selectTarget : undefined}
+                />
+              )}
             </React.Fragment>
           ))}
-          {page.id === 'sync' ? <SyncDetails devices={status?.devices} /> : null}
+          {page.id === 'sync' ? <SyncDetails /> : null}
           {page.id === 'privacy' ? <PrivacyDetails target={target} onTargetLayout={selectTarget} /> : null}
           {entries.some((entry) => entry.key !== accentEntry.key) ? (
             <TouchableOpacity

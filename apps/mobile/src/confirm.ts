@@ -5,13 +5,17 @@
 // confirm (spaces use confirmLeaveSpace / DeleteSpaceModal, which ignore the setting).
 
 import { Alert } from 'react-native'
+import { call } from './api'
+import { userMessage } from './labels'
 import { getSetting } from './settings'
+
+export const NOTE_DELETE_UNDO_MS = 5000
 
 /**
  * Confirm (or skip) a note delete, then run `onConfirm`.
  * When "Confirm before deleting notes" is off, `onConfirm` runs immediately,
- * unless `alwaysConfirm` is set. Screens that cannot offer Undo (the editor and
- * "About this note") pass it, because the setting assumes an Undo bar follows.
+ * unless `alwaysConfirm` is set. The editor always confirms because it leaves
+ * the note after deletion.
  */
 export function confirmDeleteNote(name: string, onConfirm: () => void, alwaysConfirm = false): void {
   if (!alwaysConfirm && getSetting<boolean>('notes.confirmDelete') === false) {
@@ -22,6 +26,38 @@ export function confirmDeleteNote(name: string, onConfirm: () => void, alwaysCon
     { text: 'Cancel', style: 'cancel' },
     { text: 'Delete', style: 'destructive', onPress: onConfirm }
   ])
+}
+
+export function requestNoteDelete({
+  spaceId,
+  note,
+  beforeDelete,
+  onDeleted,
+  onDeleteFailed
+}: {
+  spaceId: string
+  note: { noteId: string; name?: string }
+  beforeDelete?: () => Promise<boolean>
+  onDeleted: () => void
+  onDeleteFailed?: () => void
+}): void {
+  confirmDeleteNote(
+    note.name || 'Untitled',
+    () => {
+      void (async () => {
+        try {
+          if (beforeDelete && !(await beforeDelete())) return
+          await call('notes.delete', { spaceId, noteId: note.noteId })
+        } catch (e) {
+          onDeleteFailed?.()
+          Alert.alert('Couldn’t delete the note', userMessage(e))
+          return
+        }
+        onDeleted()
+      })()
+    },
+    beforeDelete !== undefined
+  )
 }
 
 /**

@@ -84,11 +84,16 @@ function setup({ reduceMotion = true, width = 360 } = {}) {
       'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 24, bottom: 24 }) },
       'lucide-react-native': new Proxy({}, { get: (_, name) => name }),
       '../theme': { useTheme: () => ({ colors }) },
-      '../nav': { useNav: () => ({ push: (...args) => calls.push(args) }) },
+      '../nav': {
+        useNav: () => ({
+          push: (...args) => calls.push(args),
+          reset: (...args) => calls.push(['reset', ...args])
+        })
+      },
       '../folderTree': folderTree,
       '../api': { call: callBackend },
       '../account': { useAccountStatus: () => callBackend('account.status') },
-      '../confirm': { confirmLeaveSpace() {} },
+      '../confirm': { confirmLeaveSpace: (name, onConfirm) => calls.push(['confirm leave', name, onConfirm]) },
       './DeleteSpaceModal': { DeleteSpaceModal: 'DeleteSpaceModal' }
     },
     'Drawer'
@@ -103,8 +108,8 @@ function setup({ reduceMotion = true, width = 360 } = {}) {
     onClose: () => calls.push(['close']),
     onSelectSpace: (id) => calls.push(['select', id]),
     onOpenFolder: (id, name) => calls.push(['folder', id, name]),
-    onLeaveSpace() {},
-    onDeleteSpace() {}
+    onLeaveSpace: (space) => calls.push(['leave', space.spaceId]),
+    onDeleteSpace: (space) => calls.push(['delete', space.spaceId])
   }
   const render = (overrides) => {
     Object.assign(props, overrides)
@@ -140,6 +145,44 @@ const overlay = (tree) => find(tree, (node) => node.props?.pointerEvents)
 
 {
   const library = setup()
+  const owned = { ...family, person: 'owner' }
+  const tree = await library.mount({ spaces: [owned], account: { personId: 'owner' } })
+  const row = button(tree, 'Family, Editor').props
+  assert.match(row.accessibilityHint, /manage space/)
+  const manage = row.accessibilityActions.find(({ label }) => label === 'Manage space')
+  assert.ok(manage)
+  row.onAccessibilityAction({ nativeEvent: { actionName: 'activate' } })
+  assert.deepEqual(library.calls, [])
+  row.onAccessibilityAction({ nativeEvent: { actionName: manage.name } })
+  const ownerActions = library.calls.pop()[3]
+  assert.deepEqual(
+    ownerActions.map(({ text }) => text),
+    ['Share & members', 'Delete space', 'Cancel']
+  )
+  ownerActions[1].onPress()
+  const confirmation = find(library.render(), (n) => n.type === 'DeleteSpaceModal')
+  assert.equal(confirmation.props.spaceName, 'Family')
+  assert.deepEqual(library.calls, [])
+  confirmation.props.onConfirm()
+  assert.deepEqual(library.calls.splice(0), [['delete', 'family']])
+
+  button(library.render({ account: { personId: 'member' } }), 'Family, Editor').props.onLongPress()
+  const memberActions = library.calls.pop()[3]
+  assert.deepEqual(
+    memberActions.map(({ text }) => text),
+    ['Share & members', 'Leave space', 'Cancel']
+  )
+  memberActions[1].onPress()
+  const [action, spaceName, accept] = library.calls.pop()
+  assert.deepEqual([action, spaceName], ['confirm leave', 'Family'])
+  accept()
+  assert.deepEqual(library.calls.splice(0), [['leave', 'family']])
+  memberActions[0].onPress()
+  assert.deepEqual(library.calls, [['close'], ['members', { spaceId: 'family', spaceName: 'Family' }]])
+}
+
+{
+  const library = setup()
   let tree = await library.mount()
   assert.equal(style(panel(tree)).width, 306)
   assert.equal(style(overlay(tree)).bottom, 24)
@@ -154,7 +197,9 @@ const overlay = (tree) => find(tree, (node) => node.props?.pointerEvents)
   assert.equal(style(active).borderLeftWidth, 3)
   assert.ok(nodes(active).some((node) => node.type === 'Check'))
   assert.equal(inactive.props.accessibilityState.selected, false)
-  inactive.props.onLongPress()
+  assert.equal(inactive.props.accessibilityActions, undefined)
+  assert.equal(inactive.props.accessibilityHint, undefined)
+  assert.equal(inactive.props.onLongPress, undefined)
   assert.deepEqual(library.calls, [], 'Personal has no long-press actions')
 
   assert.equal(folderIndent(tree, 'Books'), 0)
@@ -210,7 +255,7 @@ const overlay = (tree) => find(tree, (node) => node.props?.pointerEvents)
   assert.equal(style(panel(tree)).width, 320)
   for (const [label, expected] of [
     ['Personal, Only you', [['select', 'personal'], ['close']]],
-    ['All notes', [['close'], ['folderNotes', { spaceId: 'family', spaceName: 'Family' }]]],
+    ['All notes', [['select', 'family'], ['close'], ['reset', 'home']]],
     ['New folder', [['close'], ['createFolder', { spaceId: 'family' }]]],
     ['New space', [['close'], ['createSpace']]],
     ['Join a space', [['close'], ['joinSpace']]],
@@ -267,6 +312,180 @@ const overlay = (tree) => find(tree, (node) => node.props?.pointerEvents)
   assert.equal(library.render({ open: false }), null, 'reduce motion closes immediately')
   assert.equal(library.transitions.length, 2)
   assert.deepEqual(library.backendCalls, [], 'opening and closing never fetch Library data')
+}
+
+{
+  const calls = []
+  const switcher = component(
+    '../src/components/SpaceSwitcher.tsx',
+    {
+      'react-native': {
+        Animated: { View: 'Animated.View' },
+        Modal: 'Modal',
+        Pressable: 'Pressable',
+        ScrollView: 'ScrollView',
+        StyleSheet: { create: (styles) => styles, absoluteFill: {} },
+        Text: 'Text',
+        View: 'View'
+      },
+      'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 24, right: 0, bottom: 24, left: 0 }) },
+      'lucide-react-native': new Proxy({}, { get: (_, name) => name }),
+      '../nav': { useNav: () => ({}) },
+      '../theme': { useTheme: () => ({ colors, elevation: { overlay: {} } }) },
+      './Drawer': {
+        spaceSubtitle: (space) => (space.kind === 'personal' ? 'Only you' : 'Editor'),
+        useOverlayTransition: () => ({ visible: true, progress: 1, reduceMotion: true })
+      }
+    },
+    'SpaceSwitcher'
+  )
+  const tree = switcher.render({
+    open: true,
+    headerHeight: 56,
+    spaces: [personal, family],
+    currentSpaceId: personal.spaceId,
+    onClose: () => calls.push(['close']),
+    onSelectSpace: (id) => calls.push(['select', id]),
+    onLongPressSpace: (space) => calls.push(['manage', space.spaceId])
+  })
+  const sharedRow = find(tree, (n) => n.props.accessibilityLabel === 'Family, Editor').props
+  const personalRow = find(tree, (n) => n.props.accessibilityLabel === 'Personal, Only you').props
+  assert.match(sharedRow.accessibilityHint, /manage space/)
+  assert.equal(personalRow.accessibilityHint, undefined)
+  assert.equal(personalRow.accessibilityActions, undefined)
+  const manage = sharedRow.accessibilityActions.find(({ label }) => label === 'Manage space')
+  assert.ok(manage)
+  sharedRow.onAccessibilityAction({ nativeEvent: { actionName: 'activate' } })
+  assert.deepEqual(calls, [])
+  sharedRow.onAccessibilityAction({ nativeEvent: { actionName: manage.name } })
+  sharedRow.onLongPress()
+  sharedRow.onPress()
+  assert.deepEqual(calls, [['manage', 'family'], ['manage', 'family'], ['select', 'family'], ['close']])
+}
+
+{
+  const calls = []
+  const pushes = []
+  const alerts = []
+  let space = family
+  let currentFolders = folders
+  const nav = {
+    current: { params: { spaceId: 'family', spaceName: 'Family' } },
+    push: (...args) => pushes.push(args)
+  }
+  const screen = component('../src/screens/Folders.tsx', {
+    'react-native': {
+      Alert: { alert: (...args) => alerts.push(args) },
+      FlatList: 'FlatList',
+      Modal: 'Modal',
+      StyleSheet: { create: (styles) => styles },
+      Text: 'Text',
+      TouchableOpacity: 'TouchableOpacity',
+      View: 'View'
+    },
+    'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
+    'lucide-react-native': new Proxy({}, { get: (_, name) => name }),
+    '../api': {
+      call: async (method, params) => {
+        if (method === 'spaces.list') return [space]
+        if (method === 'folders.list') return currentFolders
+        calls.push([method, params])
+        if (method === 'folders.delete') currentFolders = folders.filter((f) => f.folderId !== params.folderId)
+        if (method === 'folders.restore') currentFolders = folders
+      }
+    },
+    '../folderTree': folderTree,
+    '../hooks/useLiveRefresh': { useLiveRefresh() {} },
+    '../labels': { userMessage: (error) => error.message },
+    '../nav': { useNav: () => nav },
+    '../theme': { useTheme: () => ({ colors }) }
+  })
+  const mainList = (tree) => find(tree, (n) => n.type === 'FlatList').props
+  const renderFolder = (listProps, id) => {
+    const row = listProps.renderItem({ item: listProps.data.find(({ folder }) => folder.folderId === id) })
+    return row.type(row.props)
+  }
+  assert.equal(has(screen.render(), 'New folder'), false)
+  screen.effects()
+  await flush()
+  let tree = screen.render()
+  const create = button(tree, 'New folder')
+  assert.match(text(create), /New folder/)
+  assert.equal(style(create).minHeight, 48)
+  assert.equal(style(create).minWidth, 48)
+  create.props.onPress()
+  assert.deepEqual(pushes.pop(), ['createFolder', { spaceId: 'family' }])
+
+  const listProps = mainList(tree)
+  for (const { folder } of listProps.data) {
+    const row = renderFolder(listProps, folder.folderId)
+    const manage = button(row, `Folder actions for ${folder.name}`)
+    assert.ok(find(manage, (n) => n.type === 'EllipsisVertical'))
+    assert.equal(style(manage).minHeight, 48)
+    assert.equal(style(manage).minWidth, 48)
+    manage.props.onPress()
+    assert.equal(alerts.at(-1)[0], folder.name)
+  }
+  const books = renderFolder(listProps, 'books')
+  const open = button(books, 'Books')
+  open.props.onPress()
+  assert.deepEqual(pushes.pop(), [
+    'folderNotes',
+    { spaceId: 'family', spaceName: 'Family', folderId: 'books', folderName: 'Books' }
+  ])
+  const menu = button(books, 'Folder actions for Books')
+  menu.props.onPress()
+  const actions = alerts.pop()[2]
+  assert.deepEqual(
+    actions.map(({ text }) => text),
+    ['Rename', 'Move', 'Delete']
+  )
+  open.props.onLongPress()
+  assert.deepEqual(
+    alerts.pop()[2].map(({ text }) => text),
+    ['Rename', 'Move', 'Delete']
+  )
+  actions[0].onPress()
+  assert.deepEqual(pushes.pop(), ['createFolder', { spaceId: 'family', folderId: 'books', name: 'Books' }])
+  actions[1].onPress()
+  const picker = find(screen.render(), (n) => n.type === 'Modal')
+  const destinations = mainList(picker)
+  const travel = renderFolder(destinations, 'travel')
+  assert.equal(has(travel, 'Folder actions for Travel'), false)
+  button(travel, 'Travel').props.onPress()
+  button(screen.render(), 'Move here').props.onPress()
+  await flush()
+  assert.deepEqual(calls.pop(), ['folders.update', { spaceId: 'family', folderId: 'books', parentId: 'travel' }])
+
+  actions[2].onPress()
+  let confirmation = alerts.pop()
+  assert.equal(confirmation[0], 'Delete folder')
+  confirmation[2][0].onPress?.()
+  assert.deepEqual(calls, [])
+  actions[2].onPress()
+  confirmation = alerts.pop()
+  confirmation[2][1].onPress()
+  await flush()
+  assert.deepEqual(calls.pop(), ['folders.delete', { spaceId: 'family', folderId: 'books' }])
+  tree = screen.render()
+  assert.ok(!mainList(tree).data.some(({ folder }) => folder.folderId === 'books'))
+  button(tree, 'Undo').props.onPress()
+  await flush()
+  assert.deepEqual(calls.pop(), ['folders.restore', { spaceId: 'family', folderId: 'books' }])
+  assert.ok(mainList(screen.render()).data.some(({ folder }) => folder.folderId === 'books'))
+
+  for (const readOnly of [
+    { ...family, role: 'viewer' },
+    { ...family, writable: false }
+  ]) {
+    space = readOnly
+    await mainList(screen.render()).onRefresh()
+    tree = screen.render()
+    assert.equal(has(tree, 'New folder'), false)
+    const row = renderFolder(mainList(tree), 'books')
+    assert.equal(has(row, 'Folder actions for Books'), false)
+    assert.equal(button(row, 'Books').props.onLongPress, undefined)
+  }
 }
 
 console.log('library.test: ok')

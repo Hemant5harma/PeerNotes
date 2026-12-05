@@ -387,6 +387,7 @@ const mobileMocks = {
   '../account/ui': mobileUi,
   '../hooks/useBackendEvent': events,
   '../labels': labels,
+  '../selectedSpace': { setSelectedSpace() {} },
   '../theme': { useTheme: () => ({ colors, sync: colors }) }
 }
 
@@ -400,6 +401,7 @@ for (const fromSpace of [false, true]) {
       ...api,
       call: async (method, params) => {
         calls.push({ method, params })
+        return { spaceId: 'joined-space' }
       }
     },
     '../nav': { useNav: () => nav, useBackHandler: () => {} },
@@ -430,6 +432,7 @@ for (const params of [{ code: '12345678' }, {}]) {
       ...api,
       call: async (method, params) => {
         calls.push({ method, params })
+        return { spaceId: 'joined-space' }
       }
     },
     '../nav': { useNav: () => ({ current: { params }, reset: () => {} }), useBackHandler: () => {} }
@@ -458,7 +461,7 @@ const handle = visit(deeplinks, (n) => ts.isFunctionDeclaration(n) && n.name?.te
 for (const [link, params] of [[{ kind: 'link', code: '12345678' }, { code: '12345678' }]]) {
   const routes = []
   const run = new Function(compile(handle.getText(deeplinks)) + '\nreturn handle')()
-  await run(link, (name, params) => routes.push({ name, params }))
+  await run(link, { name: 'home' }, (name, params) => routes.push({ name, params }))
   assert.deepEqual(routes, [{ name: 'joinSpace', params }])
 }
 
