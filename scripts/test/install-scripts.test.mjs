@@ -21,6 +21,15 @@ const assets = {
 const forward = (value) => value.replaceAll('\\', '/')
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('PEERNOTES_')))
 
+for (const file of ['scripts/install.sh', 'scripts/install-server.sh']) {
+  test(`${file} pins the root release as its default`, async () => {
+    const { version } = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
+    const installer = await readFile(path.join(root, file), 'utf8')
+    const pinned = installer.match(/^VERSION="\$\{PEERNOTES_VERSION:-([^}]+)\}"$/m)?.[1]
+    assert.equal(pinned, version)
+  })
+}
+
 async function fixture(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'peernotes installers '))
   t.after(() => rm(dir, { recursive: true, force: true }))

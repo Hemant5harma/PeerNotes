@@ -3,7 +3,7 @@
 # releases. Companion to scripts/install-server.sh; see docs/user/install.md.
 set -euo pipefail
 
-VERSION="${PEERNOTES_VERSION:-0.1.0}"
+VERSION="${PEERNOTES_VERSION:-0.1.1}"
 RELEASE_URL="${PEERNOTES_RELEASE_URL:-https://github.com/Hemant5harma/PeerNotes/releases/download/v${VERSION}}"
 
 OPT_BIN="/opt/PeerNotes/peernotes"

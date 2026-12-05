@@ -2,8 +2,7 @@
 # PeerNotes server installer — see docs/self-hosting/server.md.
 set -euo pipefail
 
-VERSION="${PEERNOTES_VERSION:-0.1.0}"
-RELEASE_URL="${PEERNOTES_RELEASE_URL:-https://github.com/Hemant5harma/PeerNotes/releases/download/v${VERSION}}"
+VERSION="${PEERNOTES_VERSION:-0.1.1}"
 NODE_DIST_URL="https://nodejs.org/dist/latest-v24.x"
 
 OPT_DIR="/opt/peernotes"
@@ -310,9 +309,7 @@ function install_private_node() {
     *) fail "Unsupported architecture: $arch" 1 ;;
   esac
 
-  tmpdir="$(mktemp -d)"
-  # shellcheck disable=SC2064
-  trap "rm -rf '$tmpdir'" RETURN
+  tmpdir="$(mktemp -d "${WORK_TMP}/node.XXXXXXXXXX")"
 
   info "Downloading Node 24 release index..."
   download "${NODE_DIST_URL}/SHASUMS256.txt" "${tmpdir}/SHASUMS256.txt"
@@ -382,7 +379,7 @@ function ensure_bundle() {
     if [[ "$ARG_FROM" == http://* || "$ARG_FROM" == https://* ]]; then
       bundle="${WORK_TMP}/$(bundle_filename)"
       bundle_sha="${WORK_TMP}/$(bundle_filename).sha256"
-      info "Downloading bundle from ${ARG_FROM}..."
+      info "Downloading bundle from ${ARG_FROM}..." >&2
       download "$ARG_FROM" "$bundle"
       download "${ARG_FROM}.sha256" "$bundle_sha"
       verify_bundle "$bundle" "$bundle_sha"
@@ -405,7 +402,7 @@ function ensure_bundle() {
     url="${base}/$(bundle_filename)"
     bundle="${WORK_TMP}/$(bundle_filename)"
     bundle_sha="${WORK_TMP}/$(bundle_filename).sha256"
-    info "Downloading bundle from ${url}..."
+    info "Downloading bundle from ${url}..." >&2
     download "$url" "$bundle"
     download "${url}.sha256" "$bundle_sha"
     verify_bundle "$bundle" "$bundle_sha"
@@ -700,9 +697,7 @@ function install_caddy() {
   arch="$(detect_arch_caddy)"
   filename="caddy_${CADDY_VERSION}_linux_${arch}.tar.gz"
 
-  tmpdir="$(mktemp -d)"
-  # shellcheck disable=SC2064
-  trap "rm -rf '$tmpdir'" RETURN
+  tmpdir="$(mktemp -d "${WORK_TMP}/caddy.XXXXXXXXXX")"
 
   tarball="${tmpdir}/${filename}"
   sums="${tmpdir}/caddy_${CADDY_VERSION}_checksums.txt"
@@ -752,7 +747,10 @@ Type=simple
 ExecStart=${CADDY_DIR}/caddy run --config ${CADDYFILE}
 Restart=always
 RestartSec=5s
-Environment=XDG_CONFIG_HOME=${CADDY_DIR}
+StateDirectory=peernotes-caddy
+StateDirectoryMode=0700
+Environment=XDG_CONFIG_HOME=/var/lib/peernotes-caddy
+Environment=XDG_DATA_HOME=/var/lib/peernotes-caddy
 WorkingDirectory=/opt/peernotes
 
 NoNewPrivileges=true
@@ -764,7 +762,8 @@ ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
-CapabilityBoundingSet=
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 
 [Install]
 WantedBy=multi-user.target
@@ -830,6 +829,7 @@ function print_next_steps() {
 
 function do_install() {
   VERSION="${ARG_VERSION:-$VERSION}"
+  RELEASE_URL="${PEERNOTES_RELEASE_URL:-https://github.com/Hemant5harma/PeerNotes/releases/download/v${VERSION}}"
   HAS_SYSTEMD="$(has_systemd)"
   WORK_TMP="$(mktemp -d)"
   trap cleanup_work_tmp EXIT
@@ -845,7 +845,6 @@ function do_install() {
   local bundle
   bundle="$(ensure_bundle)"
   install_app "$bundle"
-  cleanup_work_tmp
 
   create_user
   create_dirs
@@ -854,6 +853,7 @@ function do_install() {
   if [[ -n "$ARG_MCP_DOMAIN" ]]; then
     configure_mcp_domain
   fi
+  cleanup_work_tmp
 
   generate_unit
   create_wrapper
