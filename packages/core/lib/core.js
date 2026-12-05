@@ -1113,7 +1113,11 @@ class SpacesCore extends EventEmitter {
       revoked: false,
       ...(account ? { account: true } : {})
     }
-    const list = this.registry.loadInvites(space.localId)
+    // Keep pending pairings and records that have not been expired for a full TTL.
+    const cutoff = now - INVITE_TTL_MS
+    const list = this.registry
+      .loadInvites(space.localId)
+      .filter((i) => i.pendingPerson || this._inviteClaims?.has(i.inviteId) || !(i.expires < cutoff))
     list.push(rec)
     this.registry.saveInvites(space.localId, list)
     return { inviteId: rec.inviteId, inviteBytes: invite, rec }
@@ -1252,6 +1256,8 @@ class SpacesCore extends EventEmitter {
       const usedBefore = rec.usedBy
       if (!usedBefore) {
         claimed = true
+        this._inviteClaims ||= new Map()
+        this._inviteClaims.set(inviteId, request)
         rec.usedBy = writerKey
         this.registry.saveInvites(space.localId, list)
       }
@@ -1320,6 +1326,8 @@ class SpacesCore extends EventEmitter {
         }
       }
       this.log('warn', 'pair-request-error', { message: err.message })
+    } finally {
+      if (claimed && this._inviteClaims.get(inviteId) === request) this._inviteClaims.delete(inviteId)
     }
   }
 
@@ -1671,6 +1679,7 @@ class SpacesCore extends EventEmitter {
         }
         // they got our confirm tag (enough to test a guess offline): leaving now still costs an attempt
         if (channel._cp && channel._cp.state === 'pake-recv' && !link.approved) this._recordLinkFailure(link, channel)
+        else link.pendingPakes.delete(channel)
       }
     })
     if (channel === null) return
@@ -1783,7 +1792,17 @@ class SpacesCore extends EventEmitter {
     )
   }
 
+  _reserveLinkAttempt(link, channel) {
+    let peerPending = 0
+    for (const ch of link.pendingPakes) if (ch._peerKey === channel._peerKey) peerPending++
+    if (link.failedPakes + link.pendingPakes.size >= this.linkMaxHellos) return false
+    if ((link.peerFailures.get(channel._peerKey) || 0) + peerPending >= CODE_LINK_MAX_PEER_FAILURES) return false
+    link.pendingPakes.add(channel)
+    return true
+  }
+
   _recordLinkFailure(link, channel) {
+    link.pendingPakes.delete(channel)
     this._failChannel(channel)
     if (link.done || link.blockedPeers.has(channel._peerKey)) return
     link.failedPakes++
@@ -1801,10 +1820,19 @@ class SpacesCore extends EventEmitter {
     if (!cp || cp.state === 'failed') return
 
     if (cp.state !== 'confirmed') {
+      // Our confirm tag lets a peer test one code guess offline, so a tag in flight
+      // counts toward the attempt limits until its exchange settles; without a free
+      // slot the channel just closes (no failure charged).
+      if (cp.state === 'pake-sent' && !this._reserveLinkAttempt(link, channel)) {
+        this._failChannel(channel)
+        return
+      }
       // a failed exchange (bad share, wrong tag, anything but the exchange) counts
       // against the link's attempt budget and closes the channel
-      if (this._pakeStep(channel, m) !== 'failed') return
-      this._recordLinkFailure(link, channel)
+      const step = this._pakeStep(channel, m)
+      if (step === 'pending') return
+      link.pendingPakes.delete(channel)
+      if (step === 'failed') this._recordLinkFailure(link, channel)
       return
     }
 
@@ -2020,6 +2048,7 @@ class SpacesCore extends EventEmitter {
       peerFailures: new Map(),
       blockedPeers: new Set(),
       failedPakes: 0,
+      pendingPakes: new Set(), // channels holding our confirm tag, exchange not settled yet
       pending: new Map(),
       channels: new Set(),
       muxes: new Set(),

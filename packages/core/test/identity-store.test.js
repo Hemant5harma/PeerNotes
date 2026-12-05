@@ -3,6 +3,7 @@ const tmp = require('test-tmp')
 const fs = require('fs')
 const path = require('path')
 const crypto = require('hypercore-crypto')
+const SpacesCore = require('../lib/core')
 const { loadIdentity, saveIdentity } = require('../lib/identity-store')
 
 // Fake keystore: XOR with a key; `ok` toggles availability.
@@ -108,4 +109,48 @@ test('identity-store: no codec behaves as before (plain v1)', async (t) => {
   off.ok = false
   loadIdentity(file, off)
   t.is(JSON.parse(fs.readFileSync(file, 'utf8')).secretKey, hex(kp.secretKey))
+})
+
+test('identity-store: an unknown identity format throws and is never replaced (regression)', async (t) => {
+  t.timeout(120000)
+  const kp = crypto.keyPair()
+  const legacyKeys = { publicKey: hex(kp.publicKey), secretKey: hex(kp.secretKey) }
+  const fixtures = [
+    ['future version', JSON.stringify({ v: 4, data: 'future' })],
+    ['future version with legacy keys', JSON.stringify({ v: 4, ...legacyKeys })],
+    ['unknown encryption', JSON.stringify({ v: 2, enc: 'tpm', data: 'AAAA' })]
+  ]
+  const storageDir = await tmp(t)
+  const file = path.join(storageDir, 'secrets', 'identity.json')
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  for (const [label, contents] of fixtures) {
+    fs.writeFileSync(file, contents)
+    const before = fs.readFileSync(file)
+    try {
+      loadIdentity(file, fakeCodec())
+      t.fail(`${label}: loadIdentity accepted an unknown format`)
+    } catch (err) {
+      t.is(err.code, 'KEYSTORE_UNAVAILABLE', label)
+    }
+    // The startup loader must throw without generating and saving a new identity.
+    const core = new SpacesCore({ storageDir, bootstrap: [], secretsCodec: fakeCodec() })
+    t.exception(() => core._loadIdentity(), /keystore/i)
+    t.ok(fs.existsSync(file) && fs.readFileSync(file).equals(before), `${label}: identity.json untouched`)
+  }
+})
+
+test('identity-store: a corrupt identity file is moved aside, not overwritten', async (t) => {
+  const dir = await tmp(t)
+  const file = path.join(dir, 'identity.json')
+  for (const contents of ['{', '[1, 2, 3]', 'null', '']) {
+    fs.writeFileSync(file, contents)
+    t.is(loadIdentity(file, fakeCodec()), null, JSON.stringify(contents))
+    t.absent(fs.existsSync(file), 'identity.json moved away')
+    const kept = fs.readdirSync(dir).filter((n) => n.startsWith('identity.json.corrupt-'))
+    t.ok(
+      kept.some((n) => fs.readFileSync(path.join(dir, n), 'utf8') === contents),
+      'bytes kept aside'
+    )
+    for (const n of kept) fs.rmSync(path.join(dir, n))
+  }
 })
