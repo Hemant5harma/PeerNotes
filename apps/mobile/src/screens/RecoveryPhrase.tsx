@@ -9,14 +9,15 @@
 // twice; the engine encrypts, the file goes to the share sheet from the cache and
 // is deleted afterwards.
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { AppState, ScrollView, StyleSheet, Text, TextInput } from 'react-native'
+import { AppState, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Shield } from 'lucide-react-native'
 import * as Sharing from 'expo-sharing'
 import { File, Paths } from 'expo-file-system'
 import { recoveryFileName, recoveryPasswordProblem, RECOVERY_FILE_WARNING } from '@peernotes/shared/recovery-file'
 
 import { call, ApiError } from '../api'
 import { useAccountStatus } from '../account'
-import { PhraseInput, PhraseWords, completeWords, emptyWords } from '../account/phrase'
+import { PhraseInput, completeWords, emptyWords } from '../account/phrase'
 import { Body, Button, Header, Notice, Screen, Title } from '../account/ui'
 import { requireDeviceAuth, useBlockScreenCapture } from '../account/deviceAuth'
 import { userMessage } from '../labels'
@@ -317,8 +318,7 @@ export default function RecoveryPhrase() {
 
         {step === 'show' ? (
           <>
-            <Body>Write these 24 words down in order and keep them somewhere safe. Do not take a screenshot.</Body>
-            <PhraseWords words={words} />
+            <RecoveryWords words={words} />
             {status?.phraseSaved === false ? (
               <Button
                 label="I've written it down"
@@ -329,7 +329,7 @@ export default function RecoveryPhrase() {
               />
             ) : null}
             <Button
-              kind={status?.phraseSaved === false ? 'link' : 'primary'}
+              kind="link"
               label="Done"
               onPress={() => {
                 nav.pop()
@@ -340,6 +340,7 @@ export default function RecoveryPhrase() {
 
         {step === 'verify' ? (
           <>
+            <Title>Check your phrase</Title>
             <Body>
               Type the 24 words back to check you wrote them down correctly. You can paste them all into any box.
             </Body>
@@ -391,7 +392,73 @@ export default function RecoveryPhrase() {
 }
 
 const s = StyleSheet.create({
-  content: { padding: spacing.lg, paddingBottom: 48, gap: 16 },
+  content: { paddingHorizontal: spacing.lg, paddingVertical: spacing.xl, gap: spacing.lg },
   label: { fontSize: textSize.ui, fontWeight: textWeight.semibold },
-  input: { minHeight: 48, borderWidth: 1, borderRadius: corner.card, paddingHorizontal: 12, fontSize: textSize.body }
+  input: {
+    minHeight: 50,
+    borderWidth: 1,
+    borderRadius: corner.control,
+    paddingHorizontal: spacing.md,
+    fontSize: textSize.body
+  }
+})
+
+export function RecoveryWords({ words }: { words: string[] }) {
+  const { colors } = useTheme()
+  const surface = { backgroundColor: colors.paper2, borderColor: colors.border }
+
+  return (
+    <View style={wordStyles.stack}>
+      <View style={wordStyles.intro}>
+        <Title>Save your recovery phrase</Title>
+        <Text style={[wordStyles.secondary, { color: colors.textMuted }]}>
+          Write down all 24 words in order and keep them somewhere private.
+        </Text>
+      </View>
+      <View style={[wordStyles.notice, surface]}>
+        <Shield size={20} strokeWidth={1.75} color={colors.textMuted} />
+        <Text style={[wordStyles.secondary, wordStyles.copy, { color: colors.textMuted }]}>
+          Screen capture is blocked in the app. Anyone with these words can open your account.
+        </Text>
+      </View>
+      <View style={[wordStyles.grid, surface]}>
+        {words.map((word, index) => (
+          <View key={index} accessible accessibilityLabel={'Word ' + (index + 1) + ': ' + word} style={wordStyles.cell}>
+            <Text selectable={false} style={[wordStyles.number, { color: colors.textMuted }]}>
+              {String(index + 1).padStart(2, '0')}
+            </Text>
+            <Text selectable={false} style={[wordStyles.word, { color: colors.text }]}>
+              {word}
+            </Text>
+          </View>
+        ))}
+      </View>
+    </View>
+  )
+}
+
+const wordStyles = StyleSheet.create({
+  stack: { gap: spacing.lg },
+  intro: { gap: spacing.xs },
+  secondary: { fontSize: textSize.ui, lineHeight: 20 },
+  copy: { flex: 1 },
+  notice: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.md,
+    padding: spacing.md,
+    borderWidth: 1,
+    borderRadius: corner.card
+  },
+  grid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    borderWidth: 1,
+    borderRadius: corner.card,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm
+  },
+  cell: { flexBasis: '50%', minHeight: 28, flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  number: { minWidth: 24, fontSize: textSize.small, lineHeight: 16, fontVariant: ['tabular-nums'] },
+  word: { flexShrink: 1, fontSize: textSize.body, lineHeight: 22 }
 })

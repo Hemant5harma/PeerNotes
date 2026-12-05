@@ -11,6 +11,7 @@ import type { EditorHandle, EditorMode } from './editor.ts'
 import { isFormatCommand, runFormatCommand } from './commands.ts'
 import type { EditorContext } from './context.ts'
 import { setOriginalImagesEffect, type ImageFile, type InsertImageCallback } from './paste.ts'
+import { defaultTypography, type Typography } from './mobile-typography.ts'
 
 export type BridgeMessageType =
   | 'open'
@@ -18,6 +19,11 @@ export type BridgeMessageType =
   | 'localUpdate'
   | 'command'
   | 'theme'
+  | 'typography'
+  | 'find'
+  | 'findClose'
+  | 'findResult'
+  | 'scrollDir'
   | 'toolbar'
   | 'webImages'
   | 'insets'
@@ -63,6 +69,11 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'localUpdate',
   'command',
   'theme',
+  'typography',
+  'find',
+  'findClose',
+  'findResult',
+  'scrollDir',
   'toolbar',
   'webImages',
   'insets',
@@ -138,6 +149,13 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
                                               'arg' carries an optional argument
                                              (e.g. the text for 'insertText').
   theme     { [tokenName]: string }          Sets CSS variables on <html>.
+  typography { font: 'serif'|'sans'|'mono', sizeSp: number, lineHeight: number,
+               marginsDp: number, typewriter: boolean, focus: boolean }
+                                             Apply WebView typography. Reading adds 1 sp and 0.1 leading.
+  find      { query: string, direction: 'next'|'prev'|'none' }
+                                             Highlight literal case-insensitive matches and reveal the current one.
+                                             A changed query starts at the first match (last for 'prev').
+  findClose {}                               Clear the query, matches and current match.
   toolbar   { visible: boolean }             Toggle toolbar sibling class.
   webImages { on: boolean }                  Show remote http(s) images (default off:
                                              a "hidden" placeholder chip is drawn).
@@ -162,6 +180,8 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
                                                    target may carry a "#heading" suffix.
   openLink    { href: string }                     User opened an external http(s) link; the host
                                                    should open it outside the editor.
+  findResult  { count: number, index: number }     Current match is 1-based; index is 0 when there are no matches.
+  scrollDir   { dir: 'up'|'down' }                  Reading scroll changed direction, at most once every 150 ms.
 
   context    { hasSelection, list, listDepth,     The cursor context changed (list kind and depth,
                 heading, inCode, canUndo, canRedo }  heading level, code, selection, undo/redo
@@ -430,6 +450,11 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       editor.focus()
       return
     }
+    if (name === 'scrollToLine') {
+      const line = Number.parseInt(arg ?? '', 10)
+      if (Number.isFinite(line)) editor.scrollToLine(line)
+      return
+    }
     if (isFormatCommand(name)) {
       runFormatCommand(editor.view, name, arg)
       editor.focus()
@@ -509,6 +534,30 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
         break
       case 'theme':
         opts.applyTheme(msg.payload as Record<string, unknown>)
+        break
+      case 'typography': {
+        const font = readString(msg.payload, 'font')
+        const size = readNumber(msg.payload, 'sizeSp')
+        const leading = readNumber(msg.payload, 'lineHeight')
+        const gutter = readNumber(msg.payload, 'marginsDp')
+        const typography: Typography = {
+          font: font === 'sans' || font === 'mono' ? font : defaultTypography.font,
+          sizeSp: size !== undefined && size > 0 ? size : defaultTypography.sizeSp,
+          lineHeight: leading !== undefined && leading > 0 ? leading : defaultTypography.lineHeight,
+          marginsDp: gutter !== undefined && gutter >= 0 ? gutter : defaultTypography.marginsDp,
+          typewriter: readBoolean(msg.payload, 'typewriter'),
+          focus: readBoolean(msg.payload, 'focus')
+        }
+        editor.setTypography(typography)
+        break
+      }
+      case 'find': {
+        const direction = readString(msg.payload, 'direction')
+        editor.find(readString(msg.payload, 'query'), direction === 'next' || direction === 'prev' ? direction : 'none')
+        break
+      }
+      case 'findClose':
+        editor.closeFind()
         break
       case 'toolbar':
         opts.setToolbar(readBoolean(msg.payload, 'visible'))
@@ -591,11 +640,15 @@ export function mountEditorBridge(opts: {
 }): BridgeController {
   const ydoc = new Y.Doc()
   let noteTitles: string[] = []
+  let bridgePost: (msg: BridgeMessage) => void = () => {}
 
   const editor = createEditor({
     parent: opts.root,
     doc: ydoc,
     options: {
+      mobile: true,
+      onFindResult: (result) => bridgePost({ type: 'findResult', payload: result }),
+      onReadingScroll: (dir) => bridgePost({ type: 'scrollDir', payload: { dir } }),
       getNoteTitles: () => noteTitles,
       onContext: opts.onContext,
       resolveAttachment: opts.onResolveAttachment,
@@ -605,7 +658,6 @@ export function mountEditorBridge(opts: {
   })
 
   const toolbarEl = opts.root.parentElement?.querySelector<HTMLElement>(TOOLBAR_SELECTOR)
-  let bridgePost: (msg: BridgeMessage) => void = () => {}
 
   // The editor dispatches bubbling CustomEvents on its own DOM (a child of
   // opts.root) when the user opens a link: Ctrl/Cmd+click in live mode, plain

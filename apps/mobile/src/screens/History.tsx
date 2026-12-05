@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
@@ -12,45 +12,84 @@ import {
   TouchableOpacity,
   View
 } from 'react-native'
+import { ArrowLeft } from 'lucide-react-native'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { call } from '../api'
-import { useNav } from '../nav'
-import { formatRelativeTime } from '../format'
+import { formatTime } from '../format'
 import { userMessage } from '../labels'
+import { useNav } from '../nav'
 import { useTheme } from '../theme'
+import { radii, space, type, weight } from '../theme/tokens'
 import type { NoteVersion, Space } from '../types'
 
-import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
-type HistoryParams = {
-  spaceId?: string
-  noteId?: string
+type HistoryParams = { spaceId?: string; noteId?: string }
+
+export function versionLabel(version: NoteVersion): string {
+  if (version.kind === 'named') return version.label || 'Saved version'
+  if (version.kind === 'restore') return 'Restored'
+  if (version.kind === 'ai') return version.label || 'AI edit'
+  return 'Saved'
 }
 
-function kindLabel(v: NoteVersion): string {
-  if (v.kind === 'named') return v.label !== null && v.label !== '' ? v.label : 'Saved version'
-  if (v.kind === 'restore') return 'Restore'
-  if (v.kind === 'ai') return v.label !== null && v.label !== '' ? v.label : 'AI'
-  return 'Auto'
+function DeviceDot({ version }: { version: NoteVersion }) {
+  const { colors } = useTheme()
+  const palette = Object.values(colors.devices)
+  const hash = Array.from(version.deviceId).reduce((value, letter) => (value * 31 + letter.charCodeAt(0)) >>> 0, 0)
+  return <View style={[styles.dot, { backgroundColor: palette[hash % palette.length] ?? colors.accent }]} />
 }
+
+export function VersionDevice({ version }: { version: NoteVersion }) {
+  const { colors } = useTheme()
+  return (
+    <View style={styles.device}>
+      <DeviceDot version={version} />
+      <Text style={[styles.meta, { color: colors.textMuted }]}>{version.deviceName || 'Unknown device'}</Text>
+    </View>
+  )
+}
+
+function VersionRowContent({ version, open }: { version: NoteVersion; open: (versionId: string) => void }) {
+  const { colors } = useTheme()
+  const label = versionLabel(version)
+  const time = formatTime(version.createdAt)
+  const device = version.deviceName || 'Unknown device'
+  return (
+    <TouchableOpacity
+      style={[styles.item, { borderColor: colors.border }]}
+      onPress={() => open(version.versionId)}
+      accessibilityRole="button"
+      accessibilityLabel={[label, device, time].join(', ')}
+    >
+      <DeviceDot version={version} />
+      <View style={styles.itemCopy}>
+        <Text style={[styles.itemTitle, { color: colors.text }]} numberOfLines={2}>
+          {label}
+        </Text>
+        <Text style={[styles.meta, { color: colors.textMuted }]} numberOfLines={1}>
+          {device}
+        </Text>
+      </View>
+      <Text style={[styles.time, { color: colors.textMuted }]}>{time}</Text>
+    </TouchableOpacity>
+  )
+}
+
+const VersionRow = React.memo?.(VersionRowContent) ?? VersionRowContent
 
 export default function History() {
   const nav = useNav()
-  const theme = useTheme()
-  const styles = useStyles()
+  const { colors } = useTheme()
   const insets = useSafeAreaInsets()
-
-  // Params are captured once at mount.
   const [params] = useState(() => (nav.current.params ?? {}) as HistoryParams)
-  const spaceId = params.spaceId ?? ''
-  const noteId = params.noteId ?? ''
-
+  const { spaceId = '', noteId = '' } = params
   const [versions, setVersions] = useState<NoteVersion[]>([])
   const [loading, setLoading] = useState(true)
   const [writable, setWritable] = useState(false)
   const [naming, setNaming] = useState(false)
   const [label, setLabel] = useState('')
   const [busy, setBusy] = useState(false)
+  const saving = useRef(false)
 
   const load = useCallback(async () => {
     try {
@@ -72,8 +111,8 @@ export default function History() {
     void (async () => {
       try {
         const list = await call<Space[]>('spaces.list', {})
-        const space = list.find((s) => s.spaceId === spaceId)
-        if (!cancelled) setWritable(space?.writable ?? false)
+        const item = list.find((entry) => entry.spaceId === spaceId)
+        if (!cancelled) setWritable(item?.writable === true && item.role !== 'viewer')
       } catch {
         if (!cancelled) setWritable(false)
       }
@@ -83,7 +122,9 @@ export default function History() {
     }
   }, [spaceId])
 
-  const saveVersion = useCallback(async () => {
+  async function saveVersion() {
+    if (!writable || saving.current) return
+    saving.current = true
     setBusy(true)
     try {
       await call('notes.saveVersion', { spaceId, noteId, label: label.trim() })
@@ -93,126 +134,106 @@ export default function History() {
     } catch (e) {
       Alert.alert('Couldn’t save version', userMessage(e))
     } finally {
+      saving.current = false
       setBusy(false)
     }
-  }, [spaceId, noteId, label, load])
+  }
 
-  const renderItem = useCallback(
-    ({ item }: { item: NoteVersion }) => (
-      <TouchableOpacity
-        style={[styles.item, { borderColor: theme.colors.border }]}
-        onPress={() => {
-          nav.push('revision', { spaceId, noteId, versionId: item.versionId })
-        }}
-        activeOpacity={0.7}
-        accessibilityRole="button"
-      >
-        <Text style={[styles.itemTitle, { color: theme.colors.text }]} numberOfLines={1}>
-          {kindLabel(item)}
-        </Text>
-        <Text style={[styles.meta, { color: theme.colors.textMuted }]}>
-          {formatRelativeTime(item.createdAt)}
-          {item.deviceName !== '' ? ` · ${item.deviceName}` : ''}
-        </Text>
-      </TouchableOpacity>
-    ),
-    [nav, spaceId, noteId, styles, theme]
+  const open = useCallback(
+    (versionId: string) => {
+      nav.push('revision', { spaceId, noteId, versionId })
+    },
+    [nav, noteId, spaceId]
   )
+  const renderItem = useCallback(({ item }: { item: NoteVersion }) => <VersionRow version={item} open={open} />, [open])
 
   return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.bg }]}>
-      <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
+    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: colors.paper }]}>
+      <View style={[styles.header, { borderColor: colors.border }]}>
         <TouchableOpacity
-          onPress={() => {
-            nav.pop()
-          }}
-          hitSlop={{ top: 10, bottom: 10, left: 4, right: 12 }}
+          style={styles.iconButton}
+          onPress={nav.pop}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
         >
-          <Text style={[styles.back, { color: theme.colors.primary }]}>‹ Back</Text>
+          <ArrowLeft size={20} color={colors.text} strokeWidth={1.75} />
         </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="tail">
+        <Text accessibilityRole="header" style={[styles.headerTitle, { color: colors.text }]}>
           History
         </Text>
         {writable ? (
           <TouchableOpacity
+            style={styles.textButton}
             onPress={() => {
               setLabel('')
               setNaming(true)
             }}
             accessibilityRole="button"
+            accessibilityLabel="Save version"
           >
-            <Text style={[styles.back, { color: theme.colors.primary }]}>Save version</Text>
+            <Text style={[styles.action, { color: colors.accent }]}>Save version</Text>
           </TouchableOpacity>
         ) : null}
       </View>
 
       {loading && versions.length === 0 ? (
-        <View style={styles.loading}>
-          <ActivityIndicator size="small" color={theme.colors.primary} />
-        </View>
+        <ActivityIndicator accessibilityLabel="Loading history" style={styles.state} color={colors.accent} />
       ) : (
         <FlatList
           data={versions}
           renderItem={renderItem}
-          keyExtractor={(v) => v.versionId}
-          contentContainerStyle={styles.listContent}
+          keyExtractor={(version) => version.versionId}
           ListEmptyComponent={
-            <Text style={[styles.emptyState, { color: theme.colors.textMuted }]}>
+            <Text style={[styles.state, styles.meta, { color: colors.textMuted }]}>
               No earlier versions yet. PeerNotes saves one automatically when you pause for 10 minutes.
             </Text>
           }
         />
       )}
 
-      <Modal
-        visible={naming}
-        transparent
-        animationType="fade"
-        onRequestClose={() => {
-          setNaming(false)
-        }}
-      >
+      <Modal visible={naming} transparent animationType="fade" onRequestClose={() => setNaming(false)}>
         <KeyboardAvoidingView
           style={[
             styles.backdrop,
-            {
-              backgroundColor: theme.colors.scrim,
-              paddingTop: insets.top,
-              paddingBottom: insets.bottom
-            }
+            { backgroundColor: colors.scrim, paddingTop: insets.top, paddingBottom: insets.bottom }
           ]}
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
-          <View style={[styles.dialog, { backgroundColor: theme.colors.bgElevated, borderColor: theme.colors.border }]}>
-            <Text style={[styles.itemTitle, { color: theme.colors.text }]}>Save version</Text>
+          <View style={[styles.dialog, { backgroundColor: colors.paper, borderColor: colors.border }]}>
+            <Text accessibilityRole="header" style={[styles.headerTitle, { color: colors.text }]}>
+              Save version
+            </Text>
             <TextInput
               style={[
                 styles.input,
-                { color: theme.colors.text, borderColor: theme.colors.border, backgroundColor: theme.colors.inputBg }
+                { color: colors.text, borderColor: colors.borderStrong, backgroundColor: colors.paper2 }
               ]}
+              accessibilityLabel="Name (optional)"
               value={label}
               onChangeText={setLabel}
               placeholder="Name (optional)"
-              placeholderTextColor={theme.colors.textMuted}
+              placeholderTextColor={colors.textMuted}
               maxLength={80}
               autoFocus
             />
             <View style={styles.dialogButtons}>
               <TouchableOpacity
-                onPress={() => {
-                  setNaming(false)
-                }}
+                style={styles.textButton}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel"
+                onPress={() => setNaming(false)}
                 disabled={busy}
               >
-                <Text style={[styles.back, { color: theme.colors.textMuted }]}>Cancel</Text>
+                <Text style={[styles.action, { color: colors.textMuted }]}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                onPress={() => {
-                  void saveVersion()
-                }}
+                style={[styles.textButton, { backgroundColor: colors.accent }]}
+                accessibilityRole="button"
+                accessibilityLabel="Save"
+                onPress={() => void saveVersion()}
                 disabled={busy}
               >
-                <Text style={[styles.back, { color: theme.colors.primary }]}>Save</Text>
+                <Text style={[styles.action, { color: colors.onAccent }]}>Save</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -222,38 +243,52 @@ export default function History() {
   )
 }
 
-function useStyles() {
-  return useMemo(
-    () =>
-      StyleSheet.create({
-        container: { flex: 1 },
-        header: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 12,
-          paddingHorizontal: 16,
-          paddingVertical: spacing.md,
-          borderBottomWidth: StyleSheet.hairlineWidth
-        },
-        back: { fontSize: textSize.body, fontWeight: textWeight.semibold },
-        headerTitle: { flex: 1, minWidth: 0, fontSize: textSize.body, fontWeight: textWeight.semibold },
-        loading: { padding: 24, alignItems: 'center' },
-        listContent: { padding: 16, gap: 8 },
-        item: { borderWidth: 1, borderRadius: corner.card, padding: 12, gap: 4, minHeight: 48 },
-        itemTitle: { fontSize: textSize.body, fontWeight: textWeight.semibold },
-        meta: { fontSize: textSize.ui },
-        emptyState: { paddingVertical: 32, textAlign: 'center', fontSize: textSize.ui },
-        backdrop: { flex: 1, justifyContent: 'center', padding: 24 },
-        dialog: { borderWidth: 1, borderRadius: corner.card, padding: 16, gap: 12 },
-        input: {
-          borderWidth: 1,
-          borderRadius: corner.card,
-          paddingHorizontal: 12,
-          paddingVertical: spacing.md,
-          fontSize: textSize.body
-        },
-        dialogButtons: { flexDirection: 'row', justifyContent: 'flex-end', gap: 24 }
-      }),
-    []
-  )
-}
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  header: {
+    minHeight: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    paddingHorizontal: space.xs,
+    borderBottomWidth: 1
+  },
+  iconButton: { minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
+  headerTitle: { flexShrink: 1, fontSize: type.title, fontWeight: weight.semibold },
+  textButton: {
+    minHeight: 48,
+    minWidth: 48,
+    marginLeft: 'auto',
+    paddingHorizontal: space.md,
+    justifyContent: 'center',
+    borderRadius: radii.control
+  },
+  action: { fontSize: type.ui, fontWeight: weight.semibold },
+  state: { padding: space.xl, textAlign: 'center' },
+  item: {
+    minHeight: 64,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm,
+    gap: space.lg,
+    borderBottomWidth: 1
+  },
+  dot: { width: 8, height: 8, borderRadius: radii.pill },
+  device: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  itemCopy: { flex: 1, gap: space.xs },
+  itemTitle: { fontSize: type.body, fontWeight: weight.semibold },
+  meta: { fontSize: type.ui, flexShrink: 1 },
+  time: { alignSelf: 'flex-start', fontSize: type.small, paddingTop: space.xs, flexShrink: 1 },
+  backdrop: { flex: 1, justifyContent: 'center', paddingHorizontal: space.xl },
+  dialog: { borderWidth: 1, borderRadius: radii.dialog, padding: space.xl, gap: space.md },
+  input: {
+    minHeight: 48,
+    borderWidth: 1,
+    borderRadius: radii.control,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    fontSize: type.body
+  },
+  dialogButtons: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: space.sm }
+})

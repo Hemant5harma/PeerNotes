@@ -1,21 +1,29 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, FlatList, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
+import { Alert, FlatList, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
+import {
+  ArrowDownWideNarrow,
+  ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  CircleCheck,
+  Folder as FolderIcon,
+  ListFilter,
+  X
+} from 'lucide-react-native'
 
 import { call } from '../api'
 import { confirmDeleteNote } from '../confirm'
-import FabMenu from './FabMenu'
-import type { FabAction } from './FabMenu'
 import { userMessage } from '../labels'
 import { useNav, useBackHandler } from '../nav'
 import { NoteRow } from '../components/NoteRow'
+import { folderTrail, indexFolderTree } from '../folderTree'
 import { useLiveRefresh } from '../hooks/useLiveRefresh'
-import { useTheme } from '../theme'
+import { useTheme, type Theme } from '../theme'
 import type { Folder, NoteSummary, Space } from '../types'
 
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
-type FolderNotesProps = Record<string, unknown>
-
 type FolderNotesParams = {
   spaceId?: string
   spaceName?: string
@@ -23,32 +31,82 @@ type FolderNotesParams = {
   folderName?: string | null
 }
 
-// Swipe actions live in the shared NoteRow (components/NoteRow.tsx);
-// the undo bar below keeps this screen's snackbar timing.
+// The core already includes createdAt in notes.list. Older summaries can fall back to updatedAt.
+type FolderNote = NoteSummary & { createdAt?: number }
+
+const SORT_OPTIONS = ['Last edited', 'Title A–Z', 'Created'] as const
+const listPreferences: { sort: (typeof SORT_OPTIONS)[number]; compact: boolean } = {
+  sort: 'Last edited',
+  compact: false
+}
+const PATH_SEPARATOR = ' › '
 const UNDO_MS = 5000
+type FolderRoster = {
+  persons: { personId: string; displayName: string }[]
+  devices: { writer: string; person: string; label: string; thisDevice: boolean }[]
+}
 
-// Notes list for a space + folder. folderId null means "all notes in the
-// space" (the All option on the Folders screen). Supports swipe actions
-// (pin/delete), a delete undo bar, long-press actions (pin/delete/move) and
-// the long-press FAB menu for new note types.
-export default function FolderNotes(_props: FolderNotesProps) {
-  const nav = useNav()
+export default function FolderNotes() {
+  const { current } = useNav()
+  const { spaceId = '', spaceName = '', folderId, folderName = null } = (current.params ?? {}) as FolderNotesParams
+  const id = typeof folderId === 'string' && folderId !== '' ? folderId : null
+  const [writers, setWriters] = useState<{ spaceId: string; names: Map<string, string> } | null>(null)
+  useEffect(() => {
+    if (!spaceId) return
+    let active = true
+    void call<FolderRoster>('members.list', { spaceId })
+      .then(({ persons, devices }) => {
+        if (!active) return
+        const people = new Map(persons.map(({ personId, displayName }) => [personId, displayName]))
+        const names = new Map<string, string>()
+        for (const device of devices) {
+          const name = device.thisDevice ? 'You' : people.get(device.person)?.trim() || device.label?.trim()
+          if (name) names.set(device.writer, name)
+        }
+        setWriters({ spaceId, names })
+      })
+      .catch(() => {
+        // The list stays usable when attribution is unavailable.
+      })
+    return () => {
+      active = false
+    }
+  }, [spaceId])
+  // The navigator can replace one FolderNotes element with another of the same type.
+  return (
+    <FolderNotesList
+      key={JSON.stringify([spaceId, id])}
+      spaceId={spaceId}
+      spaceName={spaceName}
+      folderId={id}
+      folderName={folderName}
+      writerNames={writers?.spaceId === spaceId ? writers.names : undefined}
+    />
+  )
+}
+
+function FolderNotesList({
+  spaceId,
+  spaceName,
+  folderId,
+  folderName,
+  writerNames
+}: Required<FolderNotesParams> & {
+  writerNames?: ReadonlyMap<string, string>
+}) {
+  const { push, pop, reset } = useNav()
   const theme = useTheme()
-  const styles = useStyles()
-
-  // Params are captured once at mount: while another screen sits on top of the
-  // stack, `nav.current` points at that screen, not this one.
-  const [params] = useState(() => (nav.current.params ?? {}) as FolderNotesParams)
-  const spaceId = params.spaceId ?? ''
-  const spaceName = params.spaceName ?? ''
-  const folderId = typeof params.folderId === 'string' && params.folderId !== '' ? params.folderId : null
-  const folderName = typeof params.folderName === 'string' ? params.folderName : null
-
-  const [notes, setNotes] = useState<NoteSummary[]>([])
-  const [loading, setLoading] = useState(true)
-  const [creating, setCreating] = useState(false)
-  const [writable, setWritable] = useState(true)
-  const [menuOpen, setMenuOpen] = useState(false)
+  const styles = useStyles(theme)
+  const [notes, setNotes] = useState<FolderNote[]>([])
+  const [folders, setFolders] = useState<Folder[]>([])
+  const [space, setSpace] = useState<Space | null>(null)
+  const [loading, setLoading] = useState(spaceId !== '')
+  const [permissionKnown, setPermissionKnown] = useState(false)
+  const writable = space?.writable === true && space.role !== 'viewer'
+  const [sort, setSort] = useState(() => listPreferences.sort)
+  const [compact, setCompact] = useState(() => listPreferences.compact)
+  const [sortOpen, setSortOpen] = useState(false)
+  const refresh = useRef({ id: 0, active: false })
 
   // The last deleted note, shown in the undo bar until restored or dismissed.
   const [undoable, setUndoable] = useState<NoteSummary | null>(null)
@@ -59,10 +117,6 @@ export default function FolderNotes(_props: FolderNotesProps) {
   const [moveFolders, setMoveFolders] = useState<Folder[]>([])
 
   useBackHandler(() => {
-    if (menuOpen) {
-      setMenuOpen(false)
-      return true
-    }
     if (moving !== null) {
       setMoving(null)
       return true
@@ -78,130 +132,41 @@ export default function FolderNotes(_props: FolderNotesProps) {
     return false
   })
 
-  const fetchNotes = useCallback(async () => {
-    if (!spaceId) return
-    try {
-      const listParams: { spaceId: string; folderId?: string } = { spaceId }
-      if (folderId !== null) listParams.folderId = folderId
-      const list = await call<NoteSummary[]>('notes.list', listParams)
-      setNotes(list.filter((n) => !n.deleted))
-    } catch {
-      // notes.list failing can mean the space was deleted on another device:
-      // when spaces.list no longer knows it, go Home instead of showing a
-      // stale note list where every action would fail.
-      try {
-        const spaces = await call<Space[]>('spaces.list', {})
-        if (!spaces.some((s) => s.spaceId === spaceId)) {
-          void nav.reset('home')
-          return
-        }
-      } catch {
-        // spaces.list failed too — keep the stale list
-      }
-    } finally {
+  const fetchList = useCallback(async () => {
+    const request = refresh.current
+    if (!spaceId || !request.active) return
+    const id = ++request.id
+    const [noteList, folderList, spaceList] = await Promise.allSettled([
+      call<FolderNote[]>('notes.list', folderId === null ? { spaceId } : { spaceId, folderId }),
+      call<Folder[]>('folders.list', { spaceId }),
+      call<Space[]>('spaces.list', {})
+    ])
+    if (id !== request.id) return
+    const currentSpace = spaceList.status === 'fulfilled' ? spaceList.value.find((s) => s.spaceId === spaceId) : null
+    if (currentSpace === undefined) {
       setLoading(false)
+      void reset('home')
+      return
     }
-  }, [spaceId, folderId, nav])
+    // Keep the last good lists on refresh failure, while gating writable actions.
+    if (noteList.status === 'fulfilled') setNotes(noteList.value.filter((n) => !n.deleted))
+    if (folderList.status === 'fulfilled') setFolders(folderList.value.filter((f) => !f.deleted))
+    setSpace(currentSpace)
+    setPermissionKnown(true)
+    setLoading(false)
+  }, [spaceId, folderId, reset])
 
-  // Refresh on mount and whenever the list is shown again: the screen
-  // unmounts when another is pushed (App.tsx renders only the top route) and
-  // remounts on the way back, so changes made in the editor would otherwise
-  // be invisible here. While mounted the screen is always the top route, so
-  // isCurrent is always true at this point.
-  const isCurrent = nav.current.name === 'folderNotes'
   useEffect(() => {
-    if (isCurrent) void fetchNotes()
-  }, [isCurrent, fetchNotes])
-  useLiveRefresh(
-    () => {
-      void fetchNotes()
-    },
-    { spaceId, enabled: isCurrent }
-  )
-
-  // Let the undo bar's timer die with the screen.
-  useEffect(() => {
+    const request = refresh.current
+    request.active = true
+    void fetchList()
     return () => {
+      request.active = false
+      request.id++
       if (undoTimer.current !== null) clearTimeout(undoTimer.current)
     }
-  }, [])
-
-  // Read-only spaces hide the create affordances (same rule as the desktop v2 shell).
-  useEffect(() => {
-    let cancelled = false
-    void (async () => {
-      try {
-        const list = await call<Space[]>('spaces.list', {})
-        const space = list.find((s) => s.spaceId === spaceId)
-        if (!cancelled) setWritable(space?.writable ?? false)
-      } catch {
-        if (!cancelled) setWritable(false)
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [spaceId])
-
-  // New notes need a folder (notes.createText requires folderId). From the
-  // All view, target the first folder — creating a "Notes" folder if the space
-  // has none yet — so "New note" always works.
-  const resolveTargetFolder = useCallback(async (): Promise<string> => {
-    if (folderId !== null) return folderId
-    const folders = await call<Folder[]>('folders.list', { spaceId })
-    const first = folders.find((f) => !f.deleted)
-    if (first !== undefined) return first.folderId
-    const created = await call<{ folderId: string }>('folders.create', { spaceId, name: 'Notes' })
-    return created.folderId
-  }, [folderId, spaceId])
-
-  const createNote = useCallback(async () => {
-    if (creating || spaceId === '' || !writable) return
-    setCreating(true)
-    try {
-      const target = await resolveTargetFolder()
-      const { noteId } = await call<{ noteId: string }>('notes.createText', {
-        spaceId,
-        folderId: target,
-        name: 'Untitled',
-        text: ''
-      })
-      nav.push('editor', { spaceId, noteId })
-    } catch (e) {
-      Alert.alert('Couldn\u2019t create note', userMessage(e))
-    } finally {
-      setCreating(false)
-    }
-  }, [creating, spaceId, writable, resolveTargetFolder, nav])
-
-  // Quick checklist: a new note seeded with an empty todo item.
-  const createChecklist = useCallback(async () => {
-    if (creating || spaceId === '' || !writable) return
-    setCreating(true)
-    try {
-      const target = await resolveTargetFolder()
-      const { noteId } = await call<{ noteId: string }>('notes.createText', {
-        spaceId,
-        folderId: target,
-        name: 'Checklist',
-        text: '- [ ] '
-      })
-      nav.push('editor', { spaceId, noteId })
-    } catch (e) {
-      Alert.alert('Couldn\u2019t create checklist', userMessage(e))
-    } finally {
-      setCreating(false)
-    }
-  }, [creating, spaceId, writable, resolveTargetFolder, nav])
-
-  const onFabPick = useCallback(
-    (action: FabAction) => {
-      setMenuOpen(false)
-      if (action === 'note') void createNote()
-      else if (action === 'checklist') void createChecklist()
-    },
-    [createNote, createChecklist]
-  )
+  }, [fetchList])
+  useLiveRefresh(fetchList, { spaceId, enabled: spaceId !== '' })
 
   const togglePin = useCallback(
     async (note: NoteSummary) => {
@@ -226,10 +191,8 @@ export default function FolderNotes(_props: FolderNotesProps) {
 
   const deleteNote = useCallback(
     async (note: NoteSummary) => {
-      if (undoable !== null) {
-        // Only one deleted note is undoable at a time — drop the old bar.
-        setUndoable(null)
-      }
+      // Only one deleted note is undoable at a time.
+      setUndoable(null)
       try {
         await call('notes.delete', { spaceId, noteId: note.noteId })
         setNotes((prev) => prev.filter((n) => n.noteId !== note.noteId))
@@ -238,7 +201,7 @@ export default function FolderNotes(_props: FolderNotesProps) {
         Alert.alert('Couldn\u2019t delete the note', userMessage(e))
       }
     },
-    [spaceId, undoable, showUndoBar]
+    [spaceId, showUndoBar]
   )
 
   const undoDelete = useCallback(async () => {
@@ -254,8 +217,8 @@ export default function FolderNotes(_props: FolderNotesProps) {
     } catch (e) {
       Alert.alert('Couldn\u2019t restore the note', userMessage(e))
     }
-    await fetchNotes()
-  }, [undoable, spaceId, fetchNotes])
+    await fetchList()
+  }, [undoable, spaceId, fetchList])
 
   const startMove = useCallback(
     async (note: NoteSummary) => {
@@ -277,12 +240,12 @@ export default function FolderNotes(_props: FolderNotesProps) {
       if (note === null) return
       try {
         await call('notes.move', { spaceId, noteId: note.noteId, folderId })
-        await fetchNotes()
+        await fetchList()
       } catch (e) {
         Alert.alert('Couldn\u2019t move the note', userMessage(e))
       }
     },
-    [moving, spaceId, fetchNotes]
+    [moving, spaceId, fetchList]
   )
 
   // Full multi-select is parked; long-press offers the same actions as
@@ -316,66 +279,152 @@ export default function FolderNotes(_props: FolderNotesProps) {
     [togglePin, startMove, deleteNote]
   )
 
-  const visible = useMemo(() => {
-    const alive = notes.filter((n) => !n.deleted)
-    alive.sort((a, b) => {
-      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
-      return b.updatedAt - a.updatedAt
-    })
-    return alive
-  }, [notes])
+  const visible = useMemo(
+    () =>
+      [...notes].sort((a, b) => {
+        if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1
+        if (sort === 'Title A–Z') return (a.name || 'Untitled').localeCompare(b.name || 'Untitled')
+        if (sort === 'Created') return (b.createdAt ?? b.updatedAt) - (a.createdAt ?? a.updatedAt)
+        return b.updatedAt - a.updatedAt
+      }),
+    [notes, sort]
+  )
 
-  const renderItem = useCallback(
-    ({ item }: { item: NoteSummary }) => (
-      <NoteRow
-        note={item}
-        interactive={writable}
-        theme={theme}
-        onOpen={() => {
-          nav.push('editor', { spaceId, noteId: item.noteId })
-        }}
-        onTogglePin={() => {
-          void togglePin(item)
-        }}
-        onDelete={() => {
-          confirmDeleteNote(item.name || 'Untitled', () => {
-            void deleteNote(item)
-          })
-        }}
-        onLongPress={() => {
-          longPressNote(item)
-        }}
-      />
-    ),
-    [nav, spaceId, theme, writable, togglePin, deleteNote, longPressNote]
+  const { byId, children } = useMemo(() => indexFolderTree(folders), [folders])
+  const getFolderPath = useMemo(() => {
+    const paths = new Map<string, string[]>()
+    return (id: string) => {
+      const cached = paths.get(id)
+      if (cached !== undefined) return cached
+      const parts = folderTrail(byId, id).map((folder) => folder.name)
+      if (parts.length === 0 && id === folderId && folderName) parts.push(folderName)
+      paths.set(id, parts)
+      return parts
+    }
+  }, [byId, folderId, folderName])
+  const subfolders = children.get(folderId) ?? []
+  const path = folderId === null ? [] : getFolderPath(folderId)
+  const displayedSpace = space?.name || spaceName || 'Space'
+  const breadcrumb = [displayedSpace, ...path.slice(0, -1)].join(PATH_SEPARATOR)
+  const title = folderId === null ? 'All notes' : (path.at(-1) ?? 'Folder')
+  const emptyText = folderId === null ? 'No notes in this space yet.' : 'No notes in this folder yet.'
+  const noteCount = `${visible.length} ${visible.length === 1 ? 'note' : 'notes'}`
+  const folderCount = `${subfolders.length} ${subfolders.length === 1 ? 'folder' : 'folders'}`
+  const densityLabel = compact ? 'Compact' : 'Comfortable'
+
+  const closeSort = () => setSortOpen(false)
+  const closeMove = () => setMoving(null)
+
+  // Cache rendered rows lazily so changing order or opening the sort sheet keeps
+  // existing NoteRows and their swipe callbacks stable.
+  const renderItem = useMemo(() => {
+    const rows = new WeakMap<NoteSummary, React.ReactElement>()
+    return ({ item }: { item: FolderNote }) => {
+      const cached = rows.get(item)
+      if (cached !== undefined) return cached
+      const row = (
+        <NoteRow
+          note={item}
+          compact={compact}
+          folderName={getFolderPath(item.folderId).join(PATH_SEPARATOR) || null}
+          writerName={writerNames?.get(item.updatedBy)}
+          interactive={writable}
+          theme={theme}
+          onOpen={() => {
+            void push('editor', { spaceId, noteId: item.noteId })
+          }}
+          onTogglePin={() => {
+            if (writable) void togglePin(item)
+          }}
+          onDelete={() => {
+            if (writable)
+              confirmDeleteNote(item.name || 'Untitled', () => {
+                void deleteNote(item)
+              })
+          }}
+          onLongPress={() => {
+            if (writable) longPressNote(item)
+          }}
+        />
+      )
+      rows.set(item, row)
+      return row
+    }
+  }, [compact, getFolderPath, writerNames, writable, theme, push, spaceId, togglePin, deleteNote, longPressNote])
+
+  const listHeader = (
+    <View>
+      <View style={styles.intro}>
+        <Text accessibilityRole="header" style={styles.title}>
+          {title}
+        </Text>
+        <Text style={styles.secondary}>{subfolders.length > 0 ? `${noteCount} · ${folderCount}` : noteCount}</Text>
+        {permissionKnown && !writable ? (
+          <Text style={styles.secondary}>This space is read-only on this device.</Text>
+        ) : null}
+      </View>
+      {subfolders.map((folder) => (
+        <TouchableOpacity
+          key={folder.folderId}
+          style={styles.folderRow}
+          accessibilityRole="button"
+          accessibilityLabel={`Open folder ${folder.name}`}
+          onPress={() => {
+            void push('folderNotes', {
+              spaceId,
+              spaceName: displayedSpace,
+              folderId: folder.folderId,
+              folderName: folder.name
+            })
+          }}
+        >
+          <FolderIcon size={20} strokeWidth={1.75} color={theme.colors.textMuted} />
+          <Text style={styles.rowText} numberOfLines={1}>
+            {folder.name}
+          </Text>
+          <ChevronRight size={20} strokeWidth={1.75} color={theme.colors.textMuted} />
+        </TouchableOpacity>
+      ))}
+      <View style={styles.sortBar}>
+        <TouchableOpacity
+          style={styles.sortControl}
+          accessibilityRole="button"
+          accessibilityLabel={`Sort by ${sort}`}
+          accessibilityState={{ expanded: sortOpen }}
+          onPress={() => setSortOpen(true)}
+        >
+          <ArrowDownWideNarrow size={20} strokeWidth={1.75} color={theme.colors.textMuted} />
+          <Text style={styles.controlText}>{sort}</Text>
+          <ChevronDown size={20} strokeWidth={1.75} color={theme.colors.textMuted} />
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.sortControl, styles.densityControl]}
+          accessibilityRole="togglebutton"
+          accessibilityLabel={`List density: ${densityLabel}`}
+          accessibilityState={{ checked: compact }}
+          onPress={() => {
+            listPreferences.compact = !compact
+            setCompact(listPreferences.compact)
+          }}
+        >
+          <ListFilter size={20} strokeWidth={1.75} color={theme.colors.textMuted} />
+          <Text style={styles.controlText}>{densityLabel}</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
   )
 
   const keyExtractor = useCallback((item: NoteSummary) => item.noteId, [])
 
-  const title = folderName ?? 'All notes'
-  const emptyText = folderName !== null ? 'No notes in this folder yet.' : 'No notes in this space yet.'
-
   return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.bg }]}>
+    <SafeAreaView edges={['top', 'left', 'right']} style={styles.container}>
       <View style={styles.header}>
-        <TouchableOpacity
-          onPress={() => {
-            nav.pop()
-          }}
-          hitSlop={{ top: 10, bottom: 10, left: 4, right: 12 }}
-        >
-          <Text style={[styles.back, { color: theme.colors.primary }]}>‹ Back</Text>
+        <TouchableOpacity style={styles.iconButton} accessibilityRole="button" accessibilityLabel="Back" onPress={pop}>
+          <ArrowLeft size={20} strokeWidth={1.75} color={theme.colors.text} />
         </TouchableOpacity>
-        <View style={[styles.titleWrap, { flexShrink: 1, minWidth: 0 }]}>
-          <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="tail">
-            {title}
-          </Text>
-          {spaceName !== '' ? (
-            <Text style={[styles.titleMeta, { color: theme.colors.textMuted }]} numberOfLines={1} ellipsizeMode="tail">
-              in {spaceName}
-            </Text>
-          ) : null}
-        </View>
+        <Text style={styles.breadcrumb} numberOfLines={1} ellipsizeMode="middle">
+          {breadcrumb}
+        </Text>
       </View>
 
       <FlatList
@@ -383,116 +432,110 @@ export default function FolderNotes(_props: FolderNotesProps) {
         renderItem={renderItem}
         keyExtractor={keyExtractor}
         refreshing={loading}
-        onRefresh={fetchNotes}
+        onRefresh={() => {
+          setLoading(spaceId !== '')
+          void fetchList()
+        }}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.listContent}
-        ListEmptyComponent={
-          <View style={styles.empty}>
-            <Text style={[styles.emptyText, { color: theme.colors.textMuted }]}>{emptyText}</Text>
-            {writable ? (
-              <TouchableOpacity
-                style={[styles.emptyButton, { backgroundColor: theme.colors.primary }]}
-                onPress={() => {
-                  void createNote()
-                }}
-                disabled={creating}
-              >
-                <Text style={styles.emptyButtonText}>+ New note</Text>
-              </TouchableOpacity>
-            ) : null}
-          </View>
-        }
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={<Text style={styles.empty}>{emptyText}</Text>}
       />
 
       {undoable !== null ? (
-        <View
-          style={[
-            styles.snackbar,
-            theme.elevation.raised,
-            { backgroundColor: theme.colors.bgElevated, borderColor: theme.colors.border }
-          ]}
-        >
-          <Text style={[styles.snackbarText, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="tail">
+        <View style={[styles.snackbar, theme.elevation.raised]}>
+          <Text style={styles.snackbarText} numberOfLines={1} accessibilityLiveRegion="polite">
             “{undoable.name || 'Untitled'}” deleted
           </Text>
           <TouchableOpacity
-            onPress={() => {
-              void undoDelete()
-            }}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="Undo"
+            style={styles.sortControl}
+            onPress={undoDelete}
           >
-            <Text style={[styles.snackbarAction, { color: theme.colors.primary }]}>Undo</Text>
+            <Text style={styles.snackbarAction}>Undo</Text>
           </TouchableOpacity>
         </View>
       ) : null}
 
-      {writable ? (
-        <TouchableOpacity
-          style={[
-            styles.fab,
-            theme.elevation.raised,
-            { backgroundColor: creating ? theme.colors.border : theme.colors.primary }
-          ]}
-          onPress={() => {
-            void createNote()
-          }}
-          onLongPress={() => {
-            setMenuOpen(true)
-          }}
-          disabled={creating}
-          activeOpacity={0.85}
-        >
-          <Text style={styles.fabText}>+</Text>
-        </TouchableOpacity>
-      ) : null}
-      {writable ? (
-        <FabMenu
-          visible={menuOpen}
-          onPick={onFabPick}
-          onClose={() => {
-            setMenuOpen(false)
-          }}
-        />
+      {sortOpen ? (
+        <Modal transparent onRequestClose={closeSort}>
+          <View style={styles.sortBackdrop}>
+            <TouchableOpacity style={StyleSheet.absoluteFill} accessible={false} onPress={closeSort} />
+            <SafeAreaView
+              edges={['bottom', 'left', 'right']}
+              style={[styles.sortSheet, theme.elevation.overlay]}
+              accessibilityViewIsModal
+            >
+              <View style={styles.sheetHeader}>
+                <Text accessibilityRole="header" style={styles.sheetTitle}>
+                  Sort notes
+                </Text>
+                <TouchableOpacity
+                  style={styles.iconButton}
+                  accessibilityRole="button"
+                  accessibilityLabel="Close sort options"
+                  onPress={closeSort}
+                >
+                  <X size={20} strokeWidth={1.75} color={theme.colors.text} />
+                </TouchableOpacity>
+              </View>
+              <ScrollView>
+                {SORT_OPTIONS.map((option) => {
+                  const checked = sort === option
+                  const SelectionIcon = checked ? CircleCheck : Circle
+                  return (
+                    <TouchableOpacity
+                      key={option}
+                      style={styles.sheetRow}
+                      accessibilityRole="radio"
+                      accessibilityLabel={option}
+                      accessibilityState={{ checked }}
+                      onPress={() => {
+                        listPreferences.sort = option
+                        setSort(option)
+                        closeSort()
+                      }}
+                    >
+                      <SelectionIcon
+                        size={20}
+                        strokeWidth={1.75}
+                        color={checked ? theme.colors.accent : theme.colors.textMuted}
+                      />
+                      <Text style={styles.rowText}>{option}</Text>
+                    </TouchableOpacity>
+                  )
+                })}
+              </ScrollView>
+            </SafeAreaView>
+          </View>
+        </Modal>
       ) : null}
 
       {moving !== null ? (
         <View style={styles.modalBackdrop}>
-          <TouchableOpacity
-            style={StyleSheet.absoluteFill}
-            activeOpacity={1}
-            onPress={() => {
-              setMoving(null)
-            }}
-          />
-          <View
-            style={[
-              styles.moveCard,
-              theme.elevation.overlay,
-              { backgroundColor: theme.colors.bgElevated, borderColor: theme.colors.border }
-            ]}
-          >
-            <Text style={[styles.moveTitle, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="tail">
+          <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} accessible={false} onPress={closeMove} />
+          <View style={[styles.moveCard, theme.elevation.overlay]} accessibilityViewIsModal>
+            <Text accessibilityRole="header" style={styles.moveTitle} numberOfLines={1}>
               Move “{moving.name || 'Untitled'}”
             </Text>
             {moveFolders.length === 0 ? (
-              <Text style={[styles.moveEmpty, { color: theme.colors.textMuted }]}>No other folder in this space.</Text>
+              <Text style={styles.moveEmpty}>No other folder in this space.</Text>
             ) : (
               <ScrollView style={styles.moveList}>
                 {moveFolders.map((folder) => (
                   <TouchableOpacity
                     key={folder.folderId}
-                    style={[styles.moveRow, { borderBottomColor: theme.colors.border }]}
+                    style={styles.sheetRow}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Move to ${getFolderPath(folder.folderId).join(PATH_SEPARATOR) || folder.name}`}
                     onPress={() => {
                       void doMove(folder.folderId)
                     }}
                     activeOpacity={0.7}
                   >
-                    <Text style={styles.moveRowIcon}>📁</Text>
-                    <Text
-                      style={[styles.moveRowText, { color: theme.colors.text }]}
-                      numberOfLines={1}
-                      ellipsizeMode="tail"
-                    >
+                    <FolderIcon size={20} strokeWidth={1.75} color={theme.colors.textMuted} />
+                    <Text style={styles.rowText} numberOfLines={1}>
                       {folder.name}
                     </Text>
                   </TouchableOpacity>
@@ -501,11 +544,11 @@ export default function FolderNotes(_props: FolderNotesProps) {
             )}
             <TouchableOpacity
               style={styles.moveCancel}
-              onPress={() => {
-                setMoving(null)
-              }}
+              accessibilityRole="button"
+              accessibilityLabel="Cancel"
+              onPress={closeMove}
             >
-              <Text style={[styles.moveCancelText, { color: theme.colors.primary }]}>Cancel</Text>
+              <Text style={styles.moveCancelText}>Cancel</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -514,83 +557,168 @@ export default function FolderNotes(_props: FolderNotesProps) {
   )
 }
 
-function useStyles() {
+function useStyles({ colors }: Theme) {
   return useMemo(
     () =>
       StyleSheet.create({
         container: {
-          flex: 1
+          flex: 1,
+          backgroundColor: colors.paper
         },
         header: {
+          minHeight: 56,
           flexDirection: 'row',
           alignItems: 'center',
-          gap: 12,
-          paddingHorizontal: 16,
-          paddingTop: spacing.md,
-          paddingBottom: 4
+          gap: spacing.sm,
+          paddingLeft: spacing.xs,
+          paddingRight: spacing.lg,
+          borderBottomWidth: 1,
+          borderBottomColor: colors.border
         },
-        back: {
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold
+        iconButton: {
+          width: spacing.xxxl,
+          height: spacing.xxxl,
+          alignItems: 'center',
+          justifyContent: 'center'
         },
-        titleWrap: {
+        breadcrumb: {
           flex: 1,
-          gap: 2
+          minWidth: 0,
+          fontSize: textSize.body,
+          fontWeight: textWeight.semibold,
+          color: colors.text
+        },
+        intro: {
+          gap: spacing.tight,
+          paddingTop: spacing.xl,
+          paddingHorizontal: spacing.lg,
+          paddingBottom: spacing.md
         },
         title: {
-          fontSize: textSize.title,
-          fontWeight: textWeight.semibold
+          fontSize: textSize.display,
+          lineHeight: 36,
+          includeFontPadding: false,
+          fontWeight: textWeight.semibold,
+          color: colors.text
         },
-        titleMeta: {
-          fontSize: textSize.ui
+        secondary: {
+          fontSize: textSize.ui,
+          lineHeight: 20,
+          includeFontPadding: false,
+          color: colors.textMuted
+        },
+        folderRow: {
+          minHeight: 56,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: spacing.md,
+          paddingHorizontal: spacing.lg,
+          paddingVertical: spacing.sm
+        },
+        rowText: {
+          flex: 1,
+          minWidth: 0,
+          fontSize: textSize.body,
+          color: colors.text
+        },
+        sortBar: {
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          paddingHorizontal: spacing.sm,
+          borderTopWidth: 1,
+          borderBottomWidth: 1,
+          borderColor: colors.border
+        },
+        sortControl: {
+          minHeight: spacing.xxxl,
+          minWidth: spacing.xxxl,
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: spacing.sm,
+          paddingHorizontal: spacing.sm,
+          paddingVertical: spacing.xs
+        },
+        densityControl: {
+          marginLeft: 'auto'
+        },
+        controlText: {
+          flexShrink: 1,
+          fontSize: textSize.ui,
+          color: colors.textMuted
         },
         listContent: {
           flexGrow: 1,
-          // clear the 56 dp action button and its margin
-          paddingBottom: spacing.xxxl * 2
+          paddingBottom: spacing.lg
         },
         empty: {
-          flex: 1,
-          justifyContent: 'center',
-          alignItems: 'center',
-          padding: 24,
-          gap: 16
-        },
-        emptyText: {
+          padding: spacing.xl,
           fontSize: textSize.body,
-          textAlign: 'center'
-        },
-        emptyButton: {
-          paddingVertical: spacing.md,
-          paddingHorizontal: spacing.lg,
-          borderRadius: corner.card
-        },
-        emptyButtonText: {
-          color: 'white',
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold
+          textAlign: 'center',
+          color: colors.textMuted
         },
         snackbar: {
           position: 'absolute',
-          left: 16,
-          right: 16,
-          bottom: 96,
+          left: spacing.lg,
+          right: spacing.lg,
+          bottom: spacing.lg,
           flexDirection: 'row',
           alignItems: 'center',
-          gap: 12,
-          paddingHorizontal: 16,
-          paddingVertical: spacing.md,
+          gap: spacing.sm,
+          paddingHorizontal: spacing.lg,
           borderRadius: corner.card,
-          borderWidth: StyleSheet.hairlineWidth
+          borderWidth: 1,
+          borderColor: colors.borderStrong,
+          backgroundColor: colors.paper2
         },
         snackbarText: {
           flex: 1,
           minWidth: 0,
-          fontSize: textSize.ui
+          fontSize: textSize.ui,
+          color: colors.text
         },
         snackbarAction: {
           fontSize: textSize.ui,
-          fontWeight: textWeight.semibold
+          fontWeight: textWeight.semibold,
+          color: colors.accent
+        },
+        sortBackdrop: {
+          flex: 1,
+          justifyContent: 'flex-end',
+          backgroundColor: colors.scrim
+        },
+        sortSheet: {
+          maxHeight: '90%',
+          backgroundColor: colors.paper2,
+          borderTopLeftRadius: corner.dialog,
+          borderTopRightRadius: corner.dialog,
+          borderWidth: 1,
+          borderColor: colors.borderStrong
+        },
+        sheetHeader: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          paddingLeft: spacing.lg,
+          paddingRight: spacing.xs,
+          paddingVertical: spacing.xs
+        },
+        sheetTitle: {
+          flex: 1,
+          fontSize: textSize.title,
+          fontWeight: textWeight.semibold,
+          color: colors.text
+        },
+        sheetRow: {
+          minHeight: spacing.xxxl,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: spacing.md,
+          paddingHorizontal: spacing.lg,
+          paddingVertical: spacing.sm,
+          borderTopWidth: 1,
+          borderColor: colors.border
         },
         modalBackdrop: {
           position: 'absolute',
@@ -598,74 +726,48 @@ function useStyles() {
           left: 0,
           right: 0,
           bottom: 0,
-          backgroundColor: 'rgba(0,0,0,0.5)',
+          backgroundColor: colors.scrim,
           justifyContent: 'center',
           alignItems: 'center',
-          padding: 24,
+          padding: spacing.xl,
           elevation: 6
         },
         moveCard: {
           alignSelf: 'stretch',
           maxHeight: 400,
-          borderRadius: corner.card,
-          borderWidth: StyleSheet.hairlineWidth
+          borderRadius: corner.dialog,
+          borderWidth: 1,
+          borderColor: colors.borderStrong,
+          backgroundColor: colors.paper2
         },
         moveTitle: {
           fontSize: textSize.body,
           fontWeight: textWeight.semibold,
-          padding: 16,
-          paddingBottom: 8
+          padding: spacing.lg,
+          paddingBottom: spacing.sm,
+          color: colors.text
         },
         moveEmpty: {
           fontSize: textSize.ui,
-          padding: 16,
-          paddingTop: 0
+          paddingHorizontal: spacing.lg,
+          color: colors.textMuted
         },
         moveList: {
           maxHeight: 320,
           flexGrow: 0
         },
-        moveRow: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 12,
-          paddingHorizontal: 16,
-          paddingVertical: 12,
-          borderBottomWidth: StyleSheet.hairlineWidth
-        },
-        moveRowIcon: {
-          fontSize: textSize.body
-        },
-        moveRowText: {
-          flex: 1,
-          minWidth: 0,
-          fontSize: textSize.body
-        },
         moveCancel: {
+          minHeight: spacing.xxxl,
           alignItems: 'center',
-          padding: spacing.lg
+          justifyContent: 'center',
+          padding: spacing.sm
         },
         moveCancelText: {
           fontSize: textSize.body,
-          fontWeight: textWeight.semibold
-        },
-        fab: {
-          position: 'absolute',
-          right: 20,
-          bottom: 24,
-          width: 56,
-          height: 56,
-          borderRadius: corner.pill,
-          alignItems: 'center',
-          justifyContent: 'center'
-        },
-        fabText: {
-          color: 'white',
-          fontSize: textSize.display,
           fontWeight: textWeight.semibold,
-          lineHeight: 30
+          color: colors.accent
         }
       }),
-    []
+    [colors]
   )
 }

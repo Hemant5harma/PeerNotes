@@ -62,6 +62,17 @@ const common = {
   '../theme': { useTheme: () => theme },
   '../labels': { userMessage },
   '../account/ui': ui,
+  './RecoveryPhrase': { RecoveryWords: 'RecoveryWords' },
+  './AccountSection': {
+    SettingsHeading: 'SettingsHeading',
+    SettingsHeader: 'SettingsHeader',
+    SettingsRow: 'SettingsRow'
+  },
+  '../settings': { useSetting: () => [true, async () => {}] },
+  '../foreground': {
+    isBackgroundSyncEnabled: () => true,
+    onBackgroundSyncEnabledChanged: () => () => {}
+  },
   '../hooks/useBackendEvent': {
     useBackendEvent: (name, cb) => {
       events[name] = cb
@@ -83,11 +94,15 @@ const common = {
 const button = (tree, label) =>
   find(
     tree,
-    (n) => (n.type === 'Button' && n.props.label === label) || (n.type === 'TouchableOpacity' && text(n) === label)
+    (n) =>
+      (n.type === 'Button' && n.props.label === label) ||
+      (n.type === 'TouchableOpacity' && (n.props.accessibilityLabel === label || text(n) === label))
   )
 const hasButton = (tree, label) =>
   nodes(tree).some(
-    (n) => (n.type === 'Button' && n.props.label === label) || (n.type === 'TouchableOpacity' && text(n) === label)
+    (n) =>
+      (n.type === 'Button' && n.props.label === label) ||
+      (n.type === 'TouchableOpacity' && (n.props.accessibilityLabel === label || text(n) === label))
   )
 const press = async (tree, label) => {
   button(tree, label).props.onPress()
@@ -135,8 +150,7 @@ const phraseMocks = {
     '../account': account,
     '../account/Reminder': { PhraseReminder: 'PhraseReminder' }
   })
-  const settingsTree = settings.render()
-  assert.ok(text(settingsTree).includes('Your account & devices'))
+  const settingsTree = settings.render({ status, refresh: async () => {} })
   assert.ok(
     text(settingsTree).includes(
       'Add and manage your own devices. Never use this to give someone else access — share a space instead.'
@@ -145,6 +159,19 @@ const phraseMocks = {
   assert.equal(find(settingsTree, (n) => n.props?.label === 'Add a device').props.label, 'Add a device')
   const devices = component('../src/screens/Devices.tsx', { ...common, '../api': api, '../account': account })
   const deviceTree = devices.render()
+  const destinations = {
+    'Add a device': 'linkDevice',
+    'View recovery phrase': 'phrase',
+    'Log out of this device': 'logout'
+  }
+  const pushed = []
+  const push = nav.push
+  nav.push = (route) => pushed.push(route)
+  for (const label of Object.keys(destinations)) {
+    find(deviceTree, (n) => n.type?.name === 'DeviceAction' && n.props.label === label).props.onPress()
+  }
+  nav.push = push
+  assert.deepEqual(pushed, Object.values(destinations))
   const local = component(
     '../src/screens/Devices.tsx',
     { ...common, '../api': api, '../account': account },
@@ -159,12 +186,22 @@ const phraseMocks = {
   )
   const localProps = find(deviceTree, (n) => n.type?.name === 'DeviceRow' && n.props.device.thisDevice).props
   const remoteProps = find(deviceTree, (n) => n.type?.name === 'DeviceRow' && !n.props.device.thisDevice).props
+  const openOptions = (harness, props, label) => {
+    find(harness.render(props), (n) => n.props.accessibilityLabel === 'Options for ' + label).props.onPress()
+    return harness.render(props)
+  }
+  const localMenu = openOptions(local, localProps, 'Phone')
+  assert.ok(nodes(localMenu).some((n) => n.props.accessibilityLabel === 'Rename device Phone'))
   assert.equal(
-    nodes(local.render(localProps)).some((n) => n.props?.accessibilityLabel === 'Remove device Phone'),
+    nodes(localMenu).some((n) => n.props.accessibilityLabel === 'Remove device Phone'),
     false
   )
-  let tree = remote.render(remoteProps)
-  find(tree, (n) => n.props?.accessibilityLabel === 'Remove device Mac').props.onPress()
+  const removeMac = () =>
+    find(
+      openOptions(remote, remoteProps, 'Mac'),
+      (n) => n.props.accessibilityLabel === 'Remove device Mac'
+    ).props.onPress()
+  removeMac()
   assert.ok(alerts.at(-1)[1].includes("Mac will stop receiving new changes and can't send you edits."))
   assert.ok(alerts.at(-1)[1].includes('If it was lost or stolen, treat your notes as exposed.'))
   assert.ok(alerts.at(-1)[1].includes('erases its notes the next time it connects'))
@@ -174,7 +211,7 @@ const phraseMocks = {
     .onPress()
   await flush()
   assert.deepEqual(calls.at(-1), { method: 'account.stopSyncing', params: { deviceId: 'remote', erase: true } })
-  find(tree, (n) => n.props?.accessibilityLabel === 'Remove device Mac').props.onPress()
+  removeMac()
   alerts
     .at(-1)[2]
     .find((b) => b.text === 'Remove only')
@@ -185,15 +222,63 @@ const phraseMocks = {
     nodes(settingsTree).some((n) => n.props?.label === 'Log out of this device'),
     'settings offers log out'
   )
-  find(tree, (n) => n.props?.accessibilityLabel === 'Rename Mac').props.onPress()
-  tree = remote.render(remoteProps)
+  find(remote.render(remoteProps), (n) => n.props?.accessibilityLabel === 'Rename Mac').props.onPress()
+  let tree = remote.render(remoteProps)
   find(tree, (n) => n.type === 'TextInput').props.onChangeText('Office Mac')
-  find(remote.render(remoteProps), (n) => n.type === 'TextInput').props.onSubmitEditing()
+  const input = find(remote.render(remoteProps), (n) => n.type === 'TextInput')
+  input.props.onSubmitEditing()
+  input.props.onBlur()
   await flush()
   assert.deepEqual(calls.at(-1), {
     method: 'account.device.rename',
     params: { deviceId: 'remote', name: 'Office Mac' }
   })
+  assert.equal(calls.filter(({ method }) => method === 'account.device.rename').length, 1)
+}
+
+// Devices updates the shared background preference and follows the effective service state.
+{
+  let changeEffective
+  let preference = true
+  const toggle = component(
+    '../src/screens/Devices.tsx',
+    {
+      ...common,
+      '../api': {},
+      '../account': {},
+      '../settings': {
+        useSetting: (key) => {
+          assert.equal(key, 'sync.backgroundSync')
+          return [
+            preference,
+            async (next) => {
+              preference = next
+            }
+          ]
+        }
+      },
+      '../foreground': {
+        isBackgroundSyncEnabled: () => true,
+        onBackgroundSyncEnabledChanged: (listener) => {
+          changeEffective = listener
+          return () => {}
+        }
+      }
+    },
+    'BackgroundSync',
+    true
+  )
+  const switchIn = (tree) => find(tree, (n) => n.props.accessibilityRole === 'switch')
+  let tree = toggle.render()
+  toggle.effects()
+  assert.equal(switchIn(tree).props.accessibilityState.checked, true)
+  assert.ok(text(tree).includes('Background sync is on'))
+  await switchIn(tree).props.onPress()
+  assert.equal(preference, false)
+  changeEffective(false)
+  tree = toggle.render()
+  assert.equal(switchIn(tree).props.accessibilityState.checked, false)
+  assert.ok(text(tree).includes('Background sync is off'))
 }
 
 // A failed own-device code leaves an explicit Retry rather than a spinner.
@@ -217,11 +302,14 @@ const phraseMocks = {
   const cleanup = screen.effects()
   await flush()
   let tree = screen.render()
-  assert.ok(text(tree).includes(errorMessages.NOT_READY))
+  assert.ok(noticeText(tree).includes(errorMessages.NOT_READY))
   await press(tree, 'Retry')
   tree = screen.render()
   assert.ok(text(tree).includes(link.code))
-  assert.ok(text(tree).includes('Add a device'))
+  assert.equal(find(tree, (n) => n.type === 'Header').props.title, 'Add a device')
+  assert.ok(hasButton(tree, 'Cancel'))
+  await press(tree, 'Copy')
+  assert.ok(hasButton(screen.render(), 'Copied'))
   cleanup.forEach((fn) => fn())
   await flush()
   assert.equal(calls.at(-1).method, 'link.cancel')
@@ -260,7 +348,7 @@ for (const outcome of ['ok', 'cancelled', 'failed', 'unmounted', 'background']) 
   if (outcome === 'failed') finishAuth.reject(new Error('native failure'))
   else finishAuth.resolve(outcome === 'cancelled' ? 'cancelled' : 'ok')
   await flush()
-  const shown = nodes(screen.render()).some((n) => n.type === 'PhraseWords')
+  const shown = nodes(screen.render()).some((n) => n.type?.name === 'RecoveryWords' && n.props.words[0] === 'secret')
   assert.equal(shown, outcome === 'ok', outcome)
   assert.equal(calls.includes('account.showPhrase'), outcome === 'ok' || outcome === 'background')
   appState.currentState = 'active'
@@ -302,7 +390,7 @@ for (const outcome of ['ok', 'cancelled', 'failed', 'unmounted', 'background']) 
   release({ words: ['secret'] })
   await flush()
   assert.equal(
-    nodes(screen.render()).some((n) => n.type === 'PhraseWords'),
+    nodes(screen.render()).some((n) => n.type?.name === 'RecoveryWords'),
     false
   )
 }
@@ -311,6 +399,11 @@ for (const outcome of ['ok', 'cancelled', 'failed', 'unmounted', 'background']) 
 {
   const screen = component('../src/screens/Profile.tsx', {
     ...common,
+    '../updates': {
+      installedVersion: '0.1.0',
+      useUpdates: () => ({}),
+      updates: {}
+    },
     '../api': {
       call: async (method) => {
         if (method === 'account.profile.set') throw new ApiError('NOT_READY')
@@ -374,30 +467,48 @@ for (const viewer of ['owner', 'admin', 'editor', 'viewer']) {
   const tree = screen.render()
   assert.equal(hasButton(tree, 'Delete space'), viewer === 'owner')
   assert.equal(hasButton(tree, 'Leave space'), viewer !== 'owner')
-  assert.equal(
-    nodes(tree).some((n) => n.type === 'InviteCode'),
-    viewer === 'owner' || viewer === 'admin'
-  )
+  assert.equal(hasButton(tree, 'Invite someone'), viewer === 'owner' || viewer === 'admin')
   assert.equal(calls.includes('link.create'), false)
-  assert.ok(text(tree).includes("Owner: Everything, can't be removed"))
-  assert.ok(text(tree).includes('Editor: Edit notes and folders'))
-  assert.ok(text(tree).includes('1 device'))
+  assert.equal(nodes(tree).filter((n) => n.type?.name === 'MemberSummary' && n.props.deviceCount === 1).length, 4)
   assert.equal(/online|presence/i.test(text(tree)), false)
+  await press(tree, 'What each role can do')
+  assert.ok(text(screen.render()).includes("Owner: Everything, can't be removed"))
+  assert.ok(text(screen.render()).includes('Editor: Edit notes and folders'))
+
+  if (hasButton(tree, 'Invite someone')) {
+    await press(tree, 'Invite someone')
+    const invite = screen.render()
+    assert.equal(find(invite, (n) => n.type === 'Header').props.title, 'Invite someone')
+    assert.equal(find(invite, (n) => n.type === 'InviteCode').props.spaceId, 'team')
+    find(invite, (n) => n.type === 'Header').props.onBack()
+    await flush()
+    assert.equal(find(screen.render(), (n) => n.type === 'Header').props.title, 'Share & members')
+  }
+
   for (const p of persons) {
     const canChange =
       ['owner', 'admin'].includes(viewer) && !p.owner && (p.role !== 'admin' || viewer === 'owner' || p.isMe)
+    const manage = nodes(screen.render()).find((n) => n.props?.accessibilityLabel === 'Manage ' + p.displayName)
+    assert.equal(!!manage, canChange)
+    if (!manage) continue
+    manage.props.onPress()
+    const sheet = screen.render()
+    assert.ok(nodes(sheet).some((n) => n.props?.accessibilityLabel === 'Viewer for ' + p.displayName))
     assert.equal(
-      nodes(tree).some((n) => n.props?.accessibilityLabel === `Viewer for ${p.displayName}`),
-      canChange
+      nodes(sheet).some((n) => n.props?.accessibilityLabel === 'Remove ' + p.displayName),
+      !p.isMe
     )
-    const remove = nodes(tree).find((n) => n.props?.accessibilityLabel === `Remove ${p.displayName}`)
-    assert.equal(!!remove, canChange && !p.isMe)
+    find(sheet, (n) => n.props?.accessibilityLabel === 'Close member actions').props.onPress()
   }
   if (viewer === 'owner') {
-    find(tree, (n) => n.props?.accessibilityLabel === 'Viewer for Editor').props.onPress()
+    const openEditorActions = () => {
+      find(screen.render(), (n) => n.props?.accessibilityLabel === 'Manage Editor').props.onPress()
+      return screen.render()
+    }
+    find(openEditorActions(), (n) => n.props?.accessibilityLabel === 'Viewer for Editor').props.onPress()
     await flush()
     assert.ok(noticeText(screen.render()).includes(errorMessages.OWNER_ONLY))
-    find(screen.render(), (n) => n.props?.accessibilityLabel === 'Remove Editor').props.onPress()
+    find(openEditorActions(), (n) => n.props?.accessibilityLabel === 'Remove Editor').props.onPress()
     alerts
       .at(-1)[2]
       .find((b) => b.text === 'Remove')
@@ -559,20 +670,67 @@ const codeProps = { spaceId: 'team', spaceName: 'Team', onMembersChanged() {} }
   events['link.request']({ ...first, requestId: 'second', displayName: 'Sam', role: 'editor' })
   events['link.request']({ ...first, displayName: 'Changed duplicate' })
   let tree = screen.render()
-  assert.ok(text(tree).includes('Alex (Mac) wants to join “Team” as Viewer.'))
+  assert.ok(text(tree).includes('Alex wants to join “Team” as Viewer.'))
   await press(tree, 'Deny')
   tree = screen.render()
-  assert.ok(text(tree).includes('Sam (Mac) wants to join “Team” as Editor.'))
+  assert.ok(text(tree).includes('Sam wants to join “Team” as Editor.'))
   assert.equal(calls.at(-1).params.requestId, 'first')
   events['link.request']({ ...first, linkId: 'own', requestId: 'own', account: true })
   events['link.ended']({ linkId: 'same' })
   tree = screen.render()
   assert.ok(
-    text(tree).includes('Mac wants to be added as one of YOUR devices. Only allow this if it is your own device.')
+    text(tree).includes('Check that this is your device.') && text(tree).includes('Allow Mac to join your account?')
   )
   await press(tree, 'Allow')
   assert.equal(calls.at(-1).params.requestId, 'own')
   assert.equal(screen.render(), null)
+}
+
+// The new welcome label still enters the same first-run form.
+{
+  const screen = component('../src/screens/Onboarding.tsx', {
+    ...common,
+    '../api': { ApiError },
+    '../account': {
+      defaultDeviceName: () => 'Phone',
+      useAccountStatus: () => ({ status: null, refresh: async () => {} })
+    },
+    '../account/phrase': phraseMocks,
+    '../account/deviceAuth': { useBlockScreenCapture() {} }
+  })
+  let tree = screen.render({})
+  assert.ok(text(tree).includes('Your notes sync directly, end-to-end encrypted.'))
+  await press(tree, 'Start fresh')
+  tree = screen.render({})
+  assert.equal(find(tree, (n) => n.type === 'Header').props.title, 'Start fresh')
+  assert.equal(button(tree, 'Continue').props.disabled, true)
+}
+
+// The scanner offers the right manual fallback with camera access.
+for (const space of [true, false]) {
+  const navigation = []
+  const scanner = component('../src/screens/ScanQr.tsx', {
+    ...common,
+    '../api': { ApiError },
+    '../nav': {
+      ...common['../nav'],
+      useNav: () => ({
+        current: { params: { space } },
+        pop: () => navigation.push('pop'),
+        replace: (route) => navigation.push(route)
+      })
+    },
+    '../account': {},
+    '../qr': { parseLinkQr: () => null },
+    'expo-camera': {
+      CameraView: 'CameraView',
+      useCameraPermissions: () => [{ granted: true }, () => {}]
+    }
+  })
+  const tree = scanner.render()
+  assert.ok(text(tree).includes('Point your camera at the PeerNotes QR code.'))
+  await press(tree, 'Enter the code instead')
+  assert.deepEqual(navigation, [space ? 'pop' : 'join'])
 }
 
 // Restoring never offers Start fresh, even after the slow-wait timer. An
@@ -617,12 +775,27 @@ for (const state of ['restoring', 'interrupted', 'waiting-for-devices']) {
 }
 
 // Drawer uses the creator identity, never an admin role, for Delete.
-for (const owner of [true, false]) {
+for (const personId of ['owner', 'admin', null]) {
   alerts.length = 0
   const screen = component(
     '../src/components/Drawer.tsx',
     {
       ...common,
+      'react-native': {
+        ...native,
+        Pressable: 'Pressable',
+        Animated: {
+          Value: class {
+            interpolate() {}
+          },
+          View: 'Animated.View'
+        },
+        AccessibilityInfo: {
+          isReduceMotionEnabled: async () => true,
+          addEventListener: () => ({ remove() {} })
+        },
+        useWindowDimensions: () => ({ width: 360 })
+      },
       // The drawer takes Home's status as a prop instead of a second request.
       '../account': {
         useAccountStatus() {
@@ -630,23 +803,29 @@ for (const owner of [true, false]) {
         }
       },
       '../confirm': { confirmLeaveSpace() {} },
-      '../folderTree': { flattenFolders: () => [] },
+      '../folderTree': { indexFolderTree: () => ({ children: new Map(), byId: new Map() }) },
       './DeleteSpaceModal': { DeleteSpaceModal: 'DeleteSpaceModal' }
     },
     'Drawer'
   )
-  const tree = screen.render({
+  const props = {
     open: true,
     spaces: [{ spaceId: 'team', name: 'Team', kind: 'shared', role: 'admin', person: 'owner' }],
     folders: [],
-    account: { personId: owner ? 'owner' : 'admin' },
+    currentSpaceId: 'team',
+    account: personId ? { personId } : null,
     onClose() {}
-  })
+  }
+  screen.render(props)
+  screen.effects()
+  await flush()
+  const tree = screen.render(props)
   find(tree, (n) => n.props?.onLongPress).props.onLongPress()
   const choices = alerts.at(-1)[2].map((c) => c.text)
   assert.ok(choices.includes('Share & members'))
-  assert.equal(choices.includes('Delete space'), owner)
-  assert.equal(choices.includes('Leave space'), !owner)
+  assert.equal(choices.includes('Delete space'), personId === 'owner')
+  assert.equal(choices.includes('Leave space'), personId === 'admin')
+  assert.ok(choices.includes('Cancel'))
 }
 
 // Recovery file: create needs device unlock,
@@ -795,7 +974,8 @@ for (const pickedKind of ['peernotes-recovery', 'something-else']) {
   })
   let tree = screen.render({ step: 'existing' })
   screen.effects()
-  await press(tree, 'Restore from recovery file')
+  find(tree, (n) => n.type?.name === 'RestoreRow' && n.props.label === 'Restore from recovery file').props.onPress()
+  await flush()
   tree = screen.render({ step: 'existing' })
   assert.equal(button(tree, 'Restore').props.disabled, true, 'nothing picked yet')
   await press(tree, 'Choose file')
@@ -857,7 +1037,7 @@ for (const hasAccountKey of [true, false]) {
     '../account': account,
     '../account/Reminder': { PhraseReminder: 'PhraseReminder' }
   })
-  const tree = settings.render()
+  const tree = settings.render({ status, refresh: async () => {} })
   const phraseRow = find(tree, (n) => n.props?.label === 'View recovery phrase')
   assert.equal(phraseRow.props.detail, hasAccountKey ? 'Saved' : 'Not on this device')
   const drop = nodes(tree).find((n) => n.props?.label === 'Remove the account key from this device')

@@ -1,180 +1,215 @@
-import React, { useCallback, useMemo, useState } from 'react'
-import { ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Keyboard,
+  Platform,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+  type LayoutChangeEvent
+} from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
-
-import { useNav, useBackHandler } from '../nav'
-import { useTheme } from '../theme'
-import { useSetting, useSettingsEntries, setSetting } from '../settings'
-import { ChevronLeft, User, ChevronRight } from 'lucide-react-native'
-import type { SettingEntry } from '@peernotes/shared/settings'
-import { settingsSchema } from '@peernotes/shared/settings'
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  CircleUserRound,
+  Download,
+  FileDown,
+  FileText,
+  Info,
+  Laptop,
+  LockKeyhole,
+  Minus,
+  Palette,
+  Plus,
+  RefreshCw,
+  Search,
+  Shield,
+  TextCursorInput,
+  X
+} from 'lucide-react-native'
 import { accentIds, fontIds } from '@peernotes/shared/tokens'
+import { settingsSchema, type SettingEntry } from '@peernotes/shared/settings'
 import {
   themeFamilyList,
   hasVariant,
   resolveVariant,
   resolveFamilyAccent,
-  type ThemeFamilyId,
-  type AccentName
+  type ThemeFamilyId
 } from '@peernotes/shared/palette'
-import AccountSection from './AccountSection'
-import UpdatesSection, { matchesUpdatesQuery } from '../updates/UpdatesSection'
 
-import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
+import { lastSeenText, unnamedLabel, useAccountStatus } from '../account'
+import { DeviceKindIcon } from '../components/DeviceKindIcon'
+import { isBackgroundSyncEnabled, onBackgroundSyncEnabledChanged } from '../foreground'
+import { userMessage } from '../labels'
+import { useNav, useBackHandler, type Route } from '../nav'
+import { useSetting, useSettingsEntries, setSetting } from '../settings'
+import { useTheme } from '../theme'
+import { radii as corner, space, type as size, weight } from '../theme/tokens'
+import { installedVersion, updates, updateResult, useUpdates } from '../updates'
+import AccountSection, { accountRows, SettingsHeading, SettingsRow, SettingsHeader } from './AccountSection'
+import { ProfileSyncRows, useProfileSync } from './Profile'
 
-// The theme cards draw a miniature note; its checkbox is a tiny square, not a token-sized corner.
-const PREVIEW_BOX_RADIUS = 2 // tokens-ignore: miniature drawing in the theme preview card
-function ThemeCards({ value, onSelect }: { value: ThemeFamilyId; onSelect: (id: ThemeFamilyId) => void }) {
+const groups = [
+  {
+    name: 'Account',
+    pages: [
+      { id: 'profile', title: 'Profile', icon: CircleUserRound, keywords: 'Name, devices, sync status, recovery' },
+      { id: 'account', title: 'Account & devices', icon: Laptop, keywords: 'Linked devices and recovery phrase' }
+    ]
+  },
+  {
+    name: 'Preferences',
+    pages: [
+      { id: 'appearance', title: 'Appearance', icon: Palette, keywords: '' },
+      { id: 'editor', title: 'Editor', icon: TextCursorInput, keywords: '' },
+      {
+        id: 'sync',
+        title: 'Devices & sync',
+        icon: RefreshCw,
+        keywords: 'Effective state, your devices, sync by space'
+      },
+      { id: 'privacy', title: 'Privacy', icon: Shield, keywords: '' }
+    ]
+  },
+  {
+    name: 'Application',
+    pages: [
+      { id: 'updates', title: 'Updates', icon: Download, keywords: '' },
+      { id: 'about', title: 'About', icon: Info, keywords: 'PeerNotes version' }
+    ]
+  }
+] as const
+type PageItem = (typeof groups)[number]['pages'][number]
+const pages = groups.flatMap<PageItem>(({ pages }) => pages)
+type Page = PageItem['id']
+type Destination = { page: Page; target?: string }
+type SearchResult = Destination & { label: string; detail: string; icon: PageItem['icon'] }
+type OnLayout = (event: LayoutChangeEvent) => void
+type ScrollInstance = React.ComponentRef<typeof ScrollView>
+type SettingsState = { destination: Destination | null; query: string }
+
+// Account actions open separate routes, so Settings can unmount while one is open.
+const settingsRoutes = new WeakMap<Route, SettingsState>()
+
+function stateForRoute(route: Route): SettingsState {
+  const page = route.params?.page
+  return (
+    settingsRoutes.get(route) ?? { destination: page === 'account' || page === 'updates' ? { page } : null, query: '' }
+  )
+}
+
+const accentEntry = settingsSchema['appearance.accent']
+const diagnosticsRows = [
+  { id: 'diagnostics', label: 'View diagnostics', description: 'Local app and background sync information' },
+  { id: 'diagnostics-export', label: 'Export diagnostics', description: 'Share a diagnostics snapshot' }
+] as const
+const updateRows = [
+  { id: 'update-version', label: 'Installed version', description: 'PeerNotes app version' },
+  { id: 'update-channel', label: 'Channel', description: 'Stable or Beta updates' },
+  { id: 'update-auto', label: 'Check for updates automatically', description: 'Automatic checks' },
+  { id: 'update-data', label: 'Download over mobile data', description: 'Download updates on a mobile connection' },
+  { id: 'update-last', label: 'Last checked', description: 'Last update check' },
+  { id: 'update-check', label: 'Check for updates', description: '' },
+  { id: 'update-download', label: 'Download update', description: '' },
+  { id: 'update-install', label: 'Install update', description: '' }
+] as const
+
+const writingTools = new Set(['editor.typewriterScrolling', 'editor.focusMode'])
+const units: Partial<Record<string, string>> = {
+  'appearance.mobileTextSize': ' sp',
+  'appearance.lineSpacing': '×',
+  'appearance.margins': ' dp'
+}
+const displayName = (id: string) => id.charAt(0).toUpperCase() + id.slice(1)
+
+function ThemeGallery({ value, select }: { value: string; select: (value: ThemeFamilyId) => void }) {
   const theme = useTheme()
   return (
-    <View style={{ paddingVertical: spacing.sm }}>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ gap: spacing.md, paddingHorizontal: 4 }}
-      >
-        {themeFamilyList.map((family) => {
-          const previewVariant = hasVariant(family.id, 'light') ? 'light' : 'dark'
-          const colors = resolveVariant(family.id, previewVariant)
-          const accent = resolveFamilyAccent(family.id, previewVariant, theme.accent)
-          const selected = value === family.id
-          return (
-            <TouchableOpacity
-              key={family.id}
-              activeOpacity={0.7}
-              accessibilityLabel={`Select theme ${family.label}`}
-              onPress={() => {
-                onSelect(family.id)
-              }}
-              style={{
-                width: 88,
-                gap: spacing.sm,
-                padding: 8,
-                borderRadius: corner.card,
-                borderWidth: 2,
-                borderColor: selected ? theme.colors.primary : theme.colors.border,
-                backgroundColor: theme.colors.paper
-              }}
-            >
-              <View
-                style={{
-                  height: 56,
-                  borderRadius: corner.control,
-                  backgroundColor: colors.paper,
-                  borderWidth: 1,
-                  borderColor: colors.ink + '20',
-                  justifyContent: 'center',
-                  gap: spacing.sm,
-                  paddingHorizontal: 8
-                }}
-              >
-                <View
-                  style={{
-                    height: 4,
-                    width: '60%',
-                    backgroundColor: colors.ink,
-                    opacity: 0.8,
-                    borderRadius: corner.pill
-                  }}
-                />
-                <View
-                  style={{
-                    height: 4,
-                    width: '40%',
-                    backgroundColor: colors.ink,
-                    opacity: 0.5,
-                    borderRadius: corner.pill
-                  }}
-                />
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                  <View
-                    style={{
-                      width: 12,
-                      height: 12,
-                      borderRadius: PREVIEW_BOX_RADIUS,
-                      borderWidth: 1.5,
-                      borderColor: accent.accent
-                    }}
-                  />
-                  <View
-                    style={{
-                      height: 4,
-                      width: '35%',
-                      backgroundColor: colors.ink,
-                      opacity: 0.4,
-                      borderRadius: corner.pill
-                    }}
-                  />
-                </View>
-              </View>
-              <Text
-                style={{
-                  fontSize: textSize.small,
-                  fontWeight: textWeight.semibold,
-                  color: theme.colors.text,
-                  textAlign: 'center'
-                }}
-                numberOfLines={1}
-              >
-                {family.label}
-              </Text>
-            </TouchableOpacity>
-          )
-        })}
-      </ScrollView>
+    <View style={s.gallery}>
+      {themeFamilyList.map((family) => {
+        const variant = hasVariant(family.id, theme.variant)
+          ? theme.variant
+          : hasVariant(family.id, 'light')
+            ? 'light'
+            : 'dark'
+        const palette = resolveVariant(family.id, variant)
+        const accent = resolveFamilyAccent(family.id, variant, theme.accent)
+        const selected = value === family.id
+        return (
+          <TouchableOpacity
+            key={family.id}
+            accessibilityRole="radio"
+            accessibilityLabel={'Select theme ' + family.label}
+            accessibilityState={{ checked: selected }}
+            activeOpacity={0.7}
+            onPress={() => {
+              select(family.id)
+            }}
+            style={[s.themeCard, { borderColor: selected ? theme.colors.accent : theme.colors.borderStrong }]}
+          >
+            <View style={[s.noteSwatch, { backgroundColor: palette.paper, borderBottomColor: palette.rule }]}>
+              <Text style={[s.sectionLabel, { color: palette.ink }]}>Trip to Lisbon</Text>
+              <Text style={[s.previewText, { color: palette.ink }]}>Take the first ferry.</Text>
+              <Text style={[s.previewText, s.underlined, { color: accent.accent }]}>Ferry timetable</Text>
+            </View>
+            <View style={s.themeLabel}>
+              <Text style={[s.sectionLabel, s.shrink, { color: theme.colors.text }]}>{family.label}</Text>
+              {selected ? <Check size={18} color={theme.colors.accent} strokeWidth={1.75} /> : null}
+            </View>
+          </TouchableOpacity>
+        )
+      })}
     </View>
   )
 }
 
-function SegmentedControl({
+function Segments({
+  label,
   options,
-  optionLabels,
   value,
-  onSelect
+  select
 }: {
-  options: readonly string[]
-  optionLabels: Record<string, string> | undefined
+  label: string
+  options: readonly { id: string; label: string; disabled?: boolean }[]
   value: string
-  onSelect: (option: string) => void
+  select: (value: string) => void
 }) {
-  const theme = useTheme()
+  const { colors } = useTheme()
   return (
     <View
-      style={{
-        flexDirection: 'row',
-        borderRadius: corner.card,
-        backgroundColor: theme.colors.paper2,
-        padding: spacing.xs,
-        gap: spacing.xs
-      }}
+      accessibilityRole="radiogroup"
+      accessibilityLabel={label}
+      style={[s.segments, { borderColor: colors.borderStrong }]}
     >
       {options.map((option) => {
-        const selected = value === option
+        const selected = value === option.id
         return (
           <TouchableOpacity
-            key={option}
+            key={option.id}
+            accessibilityRole="radio"
+            accessibilityLabel={option.label}
+            accessibilityState={{ checked: selected, disabled: option.disabled }}
+            disabled={option.disabled}
             activeOpacity={0.7}
             onPress={() => {
-              onSelect(option)
+              select(option.id)
             }}
-            style={{
-              flex: 1,
-              alignItems: 'center',
-              justifyContent: 'center',
-              paddingVertical: 8,
-              paddingHorizontal: spacing.md,
-              borderRadius: corner.card,
-              backgroundColor: selected ? theme.colors.paper : 'transparent'
-            }}
+            style={[s.segment, selected ? { backgroundColor: colors.selected, borderColor: colors.accent } : null]}
           >
             <Text
-              style={{
-                fontSize: textSize.ui,
-                fontWeight: textWeight.semibold,
-                color: selected ? theme.colors.text : theme.colors.textMuted
-              }}
+              style={[
+                s.segmentText,
+                selected ? s.underlined : null,
+                { color: option.disabled ? colors.textMuted : colors.text }
+              ]}
             >
-              {optionLabels?.[option] ?? option}
+              {option.label}
             </Text>
           </TouchableOpacity>
         )
@@ -183,585 +218,844 @@ function SegmentedControl({
   )
 }
 
-function Control({ entry }: { entry: SettingEntry }) {
-  const [value, setValue] = useSetting(entry.key)
-  const theme = useTheme()
-
-  if (entry.type === 'boolean') {
-    return (
-      <Switch
-        value={Boolean(value)}
-        onValueChange={(on) => {
-          void setValue(on)
-        }}
-        trackColor={{ true: theme.colors.primary }}
-      />
-    )
-  }
-
-  if (entry.type === 'enum') {
-    if (entry.key === 'appearance.theme') {
-      return (
-        <ThemeCards
-          value={String(value) as ThemeFamilyId}
-          onSelect={(id) => {
-            void setValue(id)
-          }}
-        />
-      )
-    }
-
-    if (entry.key === 'appearance.mode') {
-      return (
-        <SegmentedControl
-          options={entry.options}
-          optionLabels={entry.optionLabels}
-          value={String(value)}
-          onSelect={(option) => {
-            void setValue(option)
-          }}
-        />
-      )
-    }
-
-    const options = entry.options
-    return (
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, maxWidth: 180, justifyContent: 'flex-end' }}>
-        {options.map((option) => {
-          const label = entry.optionLabels?.[option] ?? option
-          const selected = value === option
-          return (
-            <TouchableOpacity
-              key={option}
-              style={{
-                paddingHorizontal: 12,
-                paddingVertical: spacing.sm,
-                borderRadius: corner.card,
-                borderWidth: 1,
-                borderColor: selected ? theme.colors.primary : theme.colors.border,
-                backgroundColor: selected ? theme.colors.selected : theme.colors.bgElevated
-              }}
-              onPress={() => {
-                void setValue(option)
-              }}
-              activeOpacity={0.7}
-            >
-              <Text
-                style={{
-                  fontSize: textSize.ui,
-                  fontWeight: textWeight.semibold,
-                  color: selected ? theme.colors.primary : theme.colors.text
-                }}
-              >
-                {label}
-              </Text>
-            </TouchableOpacity>
-          )
-        })}
-      </View>
-    )
-  }
-
-  if (entry.type === 'font') {
-    const options = [...fontIds]
-    return (
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, maxWidth: 180, justifyContent: 'flex-end' }}>
-        {options.map((option) => {
-          const selected = value === option
-          return (
-            <TouchableOpacity
-              key={option}
-              style={{
-                paddingHorizontal: 12,
-                paddingVertical: spacing.sm,
-                borderRadius: corner.card,
-                borderWidth: 1,
-                borderColor: selected ? theme.colors.primary : theme.colors.border,
-                backgroundColor: selected ? theme.colors.selected : theme.colors.bgElevated
-              }}
-              onPress={() => {
-                void setValue(option)
-              }}
-              activeOpacity={0.7}
-            >
-              <Text
-                style={{
-                  fontSize: textSize.ui,
-                  fontWeight: textWeight.semibold,
-                  color: selected ? theme.colors.primary : theme.colors.text
-                }}
-              >
-                {option}
-              </Text>
-            </TouchableOpacity>
-          )
-        })}
-      </View>
-    )
-  }
-
-  if (entry.type === 'accent') {
-    const options = [...accentIds]
-    return (
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, maxWidth: 180, justifyContent: 'flex-end' }}>
-        {options.map((option) => {
-          const selected = value === option
-          return (
-            <TouchableOpacity
-              key={option}
-              style={{
-                paddingHorizontal: 12,
-                paddingVertical: spacing.sm,
-                borderRadius: corner.card,
-                borderWidth: 1,
-                borderColor: selected ? theme.colors.primary : theme.colors.border,
-                backgroundColor: selected ? theme.colors.selected : theme.colors.bgElevated
-              }}
-              onPress={() => {
-                void setValue(option)
-              }}
-              activeOpacity={0.7}
-            >
-              <Text
-                style={{
-                  fontSize: textSize.ui,
-                  fontWeight: textWeight.semibold,
-                  color: selected ? theme.colors.primary : theme.colors.text
-                }}
-              >
-                {option}
-              </Text>
-            </TouchableOpacity>
-          )
-        })}
-      </View>
-    )
-  }
-
-  if (entry.type === 'number') {
-    return (
-      <TextInput
-        style={{
-          width: 64,
-          height: 32,
-          borderRadius: corner.card,
-          borderWidth: 1,
-          borderColor: theme.colors.border,
-          backgroundColor: theme.colors.bgElevated,
-          color: theme.colors.text,
-          textAlign: 'center',
-          fontSize: textSize.body
-        }}
-        value={String(value ?? entry.default)}
-        onChangeText={(text) => {
-          const parsed = Number(text)
-          if (!Number.isNaN(parsed)) {
-            void setValue(parsed)
-          }
-        }}
-        keyboardType="numeric"
-      />
-    )
-  }
-
+function AccentChoices({ value, select }: { value: string; select: (value: string) => void }) {
+  const { colors, family, variant } = useTheme()
+  const locked = family === 'clay'
   return (
-    <TextInput
-      style={{
-        width: 120,
-        height: 32,
-        borderRadius: corner.card,
-        borderWidth: 1,
-        borderColor: theme.colors.border,
-        backgroundColor: theme.colors.bgElevated,
-        color: theme.colors.text,
-        paddingHorizontal: 8,
-        fontSize: textSize.body
-      }}
-      value={String(value ?? entry.default)}
-      onChangeText={(text) => {
-        void setValue(text)
-      }}
-    />
+    <>
+      {locked ? (
+        <View style={s.inline}>
+          <LockKeyhole size={18} color={colors.textMuted} strokeWidth={1.75} />
+          <Text style={[s.description, s.shrink, { color: colors.textMuted }]}>
+            Clay uses its own terracotta accent.
+          </Text>
+        </View>
+      ) : null}
+      <View accessibilityRole="radiogroup" accessibilityLabel="Accent colour" style={s.accents}>
+        {accentIds.map((id) => {
+          const { accent, onAccent } = resolveFamilyAccent(family, variant, id)
+          const selected = !locked && value === id
+          return (
+            <TouchableOpacity
+              key={id}
+              accessibilityRole="radio"
+              accessibilityLabel={'Select ' + id + ' accent'}
+              accessibilityState={{ checked: selected, disabled: locked }}
+              disabled={locked}
+              onPress={() => {
+                select(id)
+              }}
+              activeOpacity={0.7}
+              style={s.accentOption}
+            >
+              <View style={[s.dot, { backgroundColor: accent }]}>
+                {selected ? <Check size={18} color={onAccent} strokeWidth={1.75} /> : null}
+              </View>
+              <Text style={[s.segmentText, { color: colors.text }]}>{displayName(id)}</Text>
+            </TouchableOpacity>
+          )
+        })}
+      </View>
+    </>
   )
 }
 
-function AccentDots() {
-  const theme = useTheme()
-  const [accent, setAccent] = useSetting<string>('appearance.accent')
+function NumberStepper({
+  entry,
+  value,
+  select
+}: {
+  entry: Extract<SettingEntry, { type: 'number' }>
+  value: number
+  select: (value: number) => void
+}) {
+  const { colors } = useTheme()
+  const stops = entry.allowedValues
+  const previous = stops
+    ? (stops.filter((stop) => stop < value).at(-1) ?? value)
+    : Math.max(entry.min ?? -Infinity, value - 1)
+  const following = stops ? (stops.find((stop) => stop > value) ?? value) : Math.min(entry.max ?? Infinity, value + 1)
   return (
-    <View style={{ flexDirection: 'row', gap: 8 }}>
-      {accentIds.map((id) => {
-        const selected = accent === id
-        const color = resolveFamilyAccent(theme.family, theme.variant, id as AccentName).accent
+    <View style={[s.stepper, { borderColor: colors.borderStrong }]}>
+      {[-1, 1].map((direction) => {
+        const decrease = direction < 0
+        const Icon = decrease ? Minus : Plus
+        const next = decrease ? previous : following
+        const disabled = next === value
         return (
-          <TouchableOpacity
-            key={id}
-            activeOpacity={0.7}
-            accessibilityLabel={`Select ${id} accent`}
-            onPress={() => {
-              void setAccent(id)
-            }}
-            style={{
-              minWidth: 44,
-              minHeight: 44,
-              alignItems: 'center',
-              justifyContent: 'center',
-              borderRadius: corner.pill,
-              borderWidth: selected ? 2 : 0,
-              borderColor: theme.colors.text
-            }}
-          >
-            <View style={{ width: 24, height: 24, borderRadius: corner.card, backgroundColor: color }} />
-          </TouchableOpacity>
+          <React.Fragment key={direction}>
+            {!decrease ? (
+              <Text accessibilityLiveRegion="polite" style={[s.stepValue, { color: colors.text }]}>
+                {value}
+                {units[entry.key] ?? ''}
+              </Text>
+            ) : null}
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={(decrease ? 'Decrease ' : 'Increase ') + entry.label}
+              accessibilityState={{ disabled }}
+              disabled={disabled}
+              onPress={() => {
+                if (!disabled) select(next)
+              }}
+              style={s.iconButton}
+            >
+              <Icon size={20} color={disabled ? colors.textMuted : colors.accent} strokeWidth={1.75} />
+            </TouchableOpacity>
+          </React.Fragment>
         )
       })}
     </View>
   )
 }
 
-function AccentRow({ query }: { query: string }) {
+function SettingToggle({
+  label,
+  hint,
+  value,
+  select
+}: {
+  label: string
+  hint?: string
+  value: boolean
+  select: (value: boolean) => void
+}) {
+  const { colors } = useTheme()
+  return (
+    <TouchableOpacity
+      accessibilityRole="switch"
+      accessibilityLabel={label}
+      accessibilityHint={hint}
+      accessibilityState={{ checked: value }}
+      onPress={() => {
+        select(!value)
+      }}
+      activeOpacity={0.7}
+      style={s.iconButton}
+    >
+      <View pointerEvents="none" importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+        <Switch value={value} trackColor={{ false: colors.borderStrong, true: colors.accent }} />
+      </View>
+    </TouchableOpacity>
+  )
+}
+
+function Control({ entry }: { entry: SettingEntry }) {
+  const [stored, setValue] = useSetting(entry.key)
   const theme = useTheme()
-  const text = query.trim().toLowerCase()
-  if (
-    text !== '' &&
-    !text.includes('accent') &&
-    !text.includes('colour') &&
-    !settingsSchema['appearance.accent'].label.toLowerCase().includes(text) &&
-    !settingsSchema['appearance.accent'].description.toLowerCase().includes(text)
-  ) {
-    return null
+  const value = stored ?? entry.default
+  const select = (next: string | number | boolean) => {
+    void setValue(next)
   }
+  if (entry.type === 'boolean') {
+    return <SettingToggle label={entry.label} hint={entry.description} value={Boolean(value)} select={select} />
+  }
+  if (entry.key === 'appearance.theme') return <ThemeGallery value={String(value)} select={select} />
+  if (entry.key === 'appearance.accent' || entry.type === 'accent')
+    return <AccentChoices value={String(value)} select={select} />
+  if (entry.type === 'enum' || entry.type === 'font') {
+    const options =
+      entry.type === 'font'
+        ? fontIds.map((id) => ({ id, label: displayName(id) }))
+        : entry.options.map((id) => ({
+            id,
+            label: entry.optionLabels?.[id] ?? displayName(id),
+            disabled:
+              entry.key === 'appearance.mode' && (id === 'light' || id === 'dark') && !hasVariant(theme.family, id)
+          }))
+    return <Segments label={entry.label} options={options} value={String(value)} select={select} />
+  }
+  if (entry.type === 'number') return <NumberStepper entry={entry} value={Number(value)} select={select} />
+  return (
+    <TextInput
+      accessibilityLabel={entry.label}
+      style={[s.input, { color: theme.colors.text, borderColor: theme.colors.borderStrong }]}
+      value={String(value)}
+      onChangeText={select}
+    />
+  )
+}
+
+export function isStackedEntry(entry: SettingEntry): boolean {
+  return entry.type !== 'boolean' && entry.type !== 'number'
+}
+
+function SettingRow({
+  entry,
+  highlighted,
+  onLayout
+}: {
+  entry: SettingEntry
+  highlighted?: boolean
+  onLayout?: OnLayout
+}) {
+  const { colors } = useTheme()
+  const stacked = isStackedEntry(entry)
   return (
     <View
-      style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 12,
-        paddingHorizontal: 16,
-        paddingVertical: spacing.md,
-        borderTopWidth: StyleSheet.hairlineWidth,
-        borderTopColor: theme.colors.border
-      }}
+      onLayout={onLayout}
+      style={[
+        s.setting,
+        stacked ? s.stacked : null,
+        { borderBottomColor: colors.border },
+        highlighted ? { backgroundColor: colors.selected } : null
+      ]}
     >
-      <View style={stylesStatic.rowText}>
-        <Text style={[stylesStatic.rowLabel, { color: theme.colors.text }]}>
-          {settingsSchema['appearance.accent'].label}
+      <View style={stacked ? s.settingLabel : s.settingCopy}>
+        <Text style={[stacked || entry.type === 'number' ? s.sectionLabel : s.body, { color: colors.text }]}>
+          {entry.label}
         </Text>
-        <Text style={[stylesStatic.rowDescription, { color: theme.colors.textMuted }]}>
-          {settingsSchema['appearance.accent'].description}
-        </Text>
+        {!stacked && entry.description ? (
+          <Text style={[s.description, { color: colors.textMuted }]}>{entry.description}</Text>
+        ) : null}
       </View>
-      <AccentDots />
+      <Control entry={entry} />
     </View>
   )
 }
 
-const stylesStatic = StyleSheet.create({
-  rowText: { flex: 1, minWidth: 0, gap: 2 },
-  rowLabel: { fontSize: textSize.body, fontWeight: textWeight.regular },
-  rowDescription: { fontSize: textSize.small, lineHeight: 17 }
-})
+function TypographyPreview() {
+  const { colors } = useTheme()
+  const [textSize] = useSetting<number>('appearance.mobileTextSize')
+  const [lineSpacing] = useSetting<number>('appearance.lineSpacing')
+  const [margins] = useSetting<number>('appearance.margins')
+  const fontSize = textSize ?? size.body
+  const lineHeight = fontSize * (lineSpacing ?? 1.6)
+  return (
+    <View
+      style={[
+        s.preview,
+        { backgroundColor: colors.paper2, borderColor: colors.border, paddingHorizontal: margins ?? space.lg }
+      ]}
+    >
+      <Text style={{ color: colors.text, fontSize, lineHeight }}>
+        The ferry leaves from <Text style={{ color: colors.accent }}>Cais do Sodré</Text>. Keep the 09:20 crossing in
+        mind.
+      </Text>
+    </View>
+  )
+}
 
-/** Rows whose control needs the full width: shown under the label, not beside it. */
-export function isStackedEntry(entry: SettingEntry): boolean {
-  const control = (entry as { control?: string }).control
-  return entry.key === 'appearance.theme' || control === 'cards' || control === 'segmented'
+function useEffectiveBackgroundSync() {
+  const [enabled, setEnabled] = useState(isBackgroundSyncEnabled)
+  useEffect(() => {
+    const unsubscribe = onBackgroundSyncEnabledChanged(setEnabled)
+    setEnabled(isBackgroundSyncEnabled())
+    return unsubscribe
+  }, [])
+  return enabled
+}
+
+function SyncDetails({
+  devices
+}: {
+  devices: NonNullable<ReturnType<typeof useAccountStatus>['status']>['devices'] | undefined
+}) {
+  const { colors } = useTheme()
+  const background = useEffectiveBackgroundSync()
+  const { sync, syncError } = useProfileSync()
+  const rows = useMemo(
+    () =>
+      devices?.map((device) => (
+        <SettingsRow
+          key={device.deviceId}
+          icon={<DeviceKindIcon kind={device.kind} color={colors.textMuted} />}
+          label={(device.name.trim() || unnamedLabel(device.deviceId)) + (device.thisDevice ? ' (this device)' : '')}
+          detail={device.thisDevice ? undefined : lastSeenText(device)}
+        />
+      )),
+    [devices, colors.textMuted]
+  )
+  return (
+    <>
+      <SettingsRow
+        icon={<RefreshCw size={20} color={colors.textMuted} strokeWidth={1.75} />}
+        label="Effective state"
+        detail={
+          background ? 'On · Syncing can continue while the app is closed' : 'Off · Syncing while the app is open'
+        }
+      />
+      <SettingsHeading>Your devices</SettingsHeading>
+      {rows}
+      <SettingsHeading>Sync by space</SettingsHeading>
+      <ProfileSyncRows sync={sync} error={syncError} />
+    </>
+  )
+}
+
+function PrivacyDetails({ target, onTargetLayout }: { target?: string; onTargetLayout: OnLayout }) {
+  const { colors } = useTheme()
+  const background = useEffectiveBackgroundSync()
+  const [expanded, setExpanded] = useState(target === diagnosticsRows[0].id)
+  const [error, setError] = useState('')
+  const snapshot = [
+    'PeerNotes ' + installedVersion,
+    'Platform · ' + displayName(Platform.OS),
+    'Background sync · ' + (background ? 'On' : 'Off')
+  ].join('\n')
+  const Icon = expanded ? ChevronUp : ChevronDown
+  return (
+    <>
+      <View style={s.inset}>
+        <Text accessibilityRole="header" style={[s.pageTitle, { color: colors.text }]}>
+          No analytics, no telemetry
+        </Text>
+        <Text style={[s.description, { color: colors.textMuted }]}>
+          Diagnostics stay on this device unless you share them. They exclude note content, names and keys.
+        </Text>
+      </View>
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel={diagnosticsRows[0].label}
+        accessibilityState={{ expanded }}
+        onPress={() => {
+          setExpanded(!expanded)
+        }}
+        onLayout={target === diagnosticsRows[0].id ? onTargetLayout : undefined}
+        style={[s.diagnosticsRow, target === diagnosticsRows[0].id ? { backgroundColor: colors.selected } : null]}
+      >
+        <FileText size={20} color={colors.textMuted} strokeWidth={1.75} />
+        <Text style={[s.body, s.settingCopy, { color: colors.text }]}>{diagnosticsRows[0].label}</Text>
+        <Icon size={18} color={colors.textMuted} strokeWidth={1.75} />
+      </TouchableOpacity>
+      {expanded ? (
+        <View style={[s.preview, { borderColor: colors.border, backgroundColor: colors.paper2 }]}>
+          <Text selectable style={[s.description, { color: colors.text }]}>
+            {snapshot}
+          </Text>
+        </View>
+      ) : null}
+      <SettingsRow
+        icon={<FileDown size={20} color={colors.textMuted} strokeWidth={1.75} />}
+        label={diagnosticsRows[1].label}
+        highlighted={target === diagnosticsRows[1].id}
+        onLayout={target === diagnosticsRows[1].id ? onTargetLayout : undefined}
+        onPress={() => {
+          setError('')
+          void Share.share({ title: 'PeerNotes diagnostics', message: snapshot }).catch((error: unknown) => {
+            setError(userMessage(error))
+          })
+        }}
+      />
+      {error ? (
+        <Text accessibilityRole="alert" style={[s.inset, s.description, { color: colors.danger }]}>
+          {error}
+        </Text>
+      ) : null}
+    </>
+  )
+}
+
+function UpdatesPage({
+  target,
+  onTargetLayout,
+  scroll,
+  onContentSizeChange
+}: {
+  target?: string
+  onTargetLayout: OnLayout
+  scroll: React.RefObject<ScrollInstance | null>
+  onContentSizeChange: () => void
+}) {
+  const { colors } = useTheme()
+  const { status, enabled, available, lastCheck } = useUpdates()
+  const [channel, setChannel] = useSetting<string>('updates.channel', 'stable')
+  const [autoCheck, setAutoCheck] = useSetting<boolean>('updates.autoCheck', true)
+  const [mobileData, setMobileData] = useSetting<boolean>('updates.mobileData', false)
+  const [versionRow, channelRow, autoRow, dataRow, lastRow, checkRow, downloadRow, installRow] = updateRows
+  const busy = status.state === 'checking' || status.state === 'downloading'
+  const task =
+    status.state === 'ready'
+      ? { row: installRow, label: 'Install', run: updates.install }
+      : available && !busy
+        ? { row: downloadRow, label: 'Download', run: updates.download }
+        : null
+  const message =
+    updateResult(status) ||
+    (available
+      ? 'Version ' + available.version + ' is available. Connect to Wi-Fi or allow mobile data to download.'
+      : '')
+  const layout = (id: string) => (target === id ? onTargetLayout : undefined)
+  const highlight = (id: string) => (target === id ? { backgroundColor: colors.selected } : null)
+  return (
+    <>
+      <ScrollView
+        ref={scroll}
+        style={s.screen}
+        contentContainerStyle={s.content}
+        onContentSizeChange={onContentSizeChange}
+      >
+        <SettingsRow
+          label={versionRow.label}
+          value={installedVersion}
+          highlighted={target === versionRow.id}
+          onLayout={layout(versionRow.id)}
+        />
+        {enabled ? (
+          <>
+            <View style={[s.inset, highlight(channelRow.id)]} onLayout={layout(channelRow.id)}>
+              <Text style={[s.sectionLabel, { color: colors.text }]}>{channelRow.label}</Text>
+              <Segments
+                label={channelRow.label}
+                options={['stable', 'beta'].map((id) => ({ id, label: displayName(id), disabled: busy }))}
+                value={channel}
+                select={(value) => {
+                  void setChannel(value)
+                }}
+              />
+              <Text style={[s.description, { color: colors.textMuted }]}>
+                Beta gets new versions earlier, with less testing.
+              </Text>
+            </View>
+            {[
+              { row: autoRow, value: autoCheck, set: setAutoCheck },
+              { row: dataRow, value: mobileData, set: setMobileData }
+            ].map(({ row, value, set }) => (
+              <View
+                key={row.id}
+                style={[s.setting, { borderBottomColor: colors.border }, highlight(row.id)]}
+                onLayout={layout(row.id)}
+              >
+                <Text style={[s.body, s.settingCopy, { color: colors.text }]}>{row.label}</Text>
+                <SettingToggle
+                  label={row.label}
+                  value={value}
+                  select={(value) => {
+                    void set(value)
+                  }}
+                />
+              </View>
+            ))}
+            <View style={[s.inset, highlight(lastRow.id)]} onLayout={layout(lastRow.id)}>
+              {message ? (
+                <Text accessibilityLiveRegion="polite" style={[s.description, { color: colors.textMuted }]}>
+                  {message}
+                </Text>
+              ) : null}
+              {status.state === 'downloading' ? (
+                <View
+                  accessibilityRole="progressbar"
+                  accessibilityLabel="Download update"
+                  accessibilityValue={{ min: 0, max: 100, now: Math.round(status.percent) }}
+                  style={[s.progress, { backgroundColor: colors.paper2 }]}
+                >
+                  <View style={{ flex: status.percent, backgroundColor: colors.accent }} />
+                  <View style={{ flex: 100 - status.percent }} />
+                </View>
+              ) : null}
+              <Text style={[s.metadata, { color: colors.textMuted }]}>
+                Last checked: {lastCheck === null ? 'Never' : new Date(lastCheck).toLocaleString()}
+              </Text>
+            </View>
+          </>
+        ) : (
+          <Text style={[s.inset, s.description, { color: colors.textMuted }]}>
+            Updates are managed by your app store.
+          </Text>
+        )}
+      </ScrollView>
+      {enabled ? (
+        <View style={[s.updateFooter, { borderTopColor: colors.border }]}>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={checkRow.label}
+            accessibilityState={{ disabled: busy }}
+            disabled={busy}
+            onPress={() => {
+              void updates.check()
+            }}
+            style={[s.updateButton, highlight(checkRow.id), !task && !busy ? { backgroundColor: colors.accent } : null]}
+          >
+            <Text style={[s.sectionLabel, { color: busy ? colors.textMuted : task ? colors.accent : colors.onAccent }]}>
+              {checkRow.label}
+            </Text>
+          </TouchableOpacity>
+          {task ? (
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={task.row.label}
+              onPress={() => {
+                void task.run()
+              }}
+              style={[
+                s.updateButton,
+                { backgroundColor: colors.accent },
+                target === task.row.id ? { borderWidth: 2, borderColor: colors.text } : null
+              ]}
+            >
+              <Text style={[s.sectionLabel, { color: colors.onAccent }]}>{task.label}</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      ) : null}
+    </>
+  )
+}
+
+function getSearchResults(
+  categories: ReadonlyMap<string, readonly SettingEntry[]>,
+  summaries: Record<Page, string>,
+  query: string,
+  hasKey: boolean
+) {
+  const matches = (...words: string[]) => words.some((word) => word.toLowerCase().includes(query))
+  return pages.flatMap<SearchResult>(({ id: page, title, keywords, icon }) => {
+    const entries = categories.get(title) ?? []
+    const extra =
+      page === 'account'
+        ? accountRows.filter((row) => row.id !== 'account-key' || hasKey)
+        : page === 'privacy'
+          ? diagnosticsRows
+          : page === 'updates'
+            ? updateRows
+            : []
+    const rows = [
+      ...entries.map((entry) => ({ id: entry.key, label: entry.label, description: entry.description })),
+      ...extra
+    ].filter((row) => matches(row.label, row.description))
+    if (rows.length > 0) return rows.map((row) => ({ page, target: row.id, label: row.label, detail: title, icon }))
+    if (matches(title, keywords, summaries[page])) {
+      return [{ page, target: undefined, label: title, detail: summaries[page], icon }]
+    }
+    return []
+  })
 }
 
 export default function Settings() {
   const nav = useNav()
-  const theme = useTheme()
-  const styles = useStyles(theme)
+  const { colors } = useTheme()
   const { byCategory } = useSettingsEntries()
-  const [query, setQuery] = useState('')
+  const { status, refresh } = useAccountStatus(30000)
+  const route = nav.current
+  const [local, setLocal] = useState(() => ({ route, state: stateForRoute(route) }))
+  const { destination, query } = local.route === route ? local.state : stateForRoute(route)
+  const setScreen = (state: SettingsState) => {
+    settingsRoutes.set(route, state)
+    setLocal({ route, state })
+  }
+  const setQuery = (query: string) => {
+    setScreen({ destination, query })
+  }
+  const setDestination = (destination: Destination | null) => {
+    setScreen({ destination, query })
+  }
+  const scroll = useRef<ScrollInstance>(null)
+  const targetY = useRef<{ route: Route; y: number } | null>(null)
+  const [family] = useSetting<string>('appearance.theme')
+  const [background] = useSetting<boolean>('sync.backgroundSync')
+  const [webImages] = useSetting<boolean>('privacy.webImages')
+  const [channel] = useSetting<string>('updates.channel', 'stable')
 
-  useBackHandler(() => {
-    if (query !== '') {
+  const back = () => {
+    if (query !== '') setQuery('')
+    else if (destination) {
+      targetY.current = null
+      setDestination(null)
+    } else return false
+    return true
+  }
+  useBackHandler(back)
+
+  const open = (page: Page, target?: string) => {
+    Keyboard.dismiss()
+    if (page === 'profile') {
+      // Profile is also reachable directly from the app shell.
       setQuery('')
-      return true
+      nav.push('profile')
+    } else {
+      targetY.current = null
+      setDestination({ page, target })
     }
-    return false
-  })
+  }
+  const jumpToTarget = useCallback(() => {
+    if (targetY.current?.route === route) scroll.current?.scrollTo({ y: targetY.current.y, animated: false })
+  }, [route])
+  const selectTarget = useCallback(
+    (event: LayoutChangeEvent) => {
+      targetY.current = { route, y: event.nativeEvent.layout.y }
+      jumpToTarget()
+    },
+    [route, jumpToTarget]
+  )
+  const categories = useMemo(() => {
+    const entries = new Map<string, readonly SettingEntry[]>(byCategory)
+    const appearance = (entries.get('Appearance') ?? []).filter((entry) => entry.key !== accentEntry.key)
+    const accentIndex = appearance.findIndex((entry) => entry.key === 'appearance.mode')
+    appearance.splice(accentIndex < 0 ? appearance.length : accentIndex + 1, 0, accentEntry)
+    entries.set('Appearance', appearance)
+    return entries
+  }, [byCategory])
 
-  const filtered = useMemo(() => {
-    const text = query.trim().toLowerCase()
-    if (text === '') return byCategory
-    return byCategory
-      .map<[string, SettingEntry[]]>(([category, entries]) => [
-        category,
-        entries.filter(
-          (e) =>
-            e.label.toLowerCase().includes(text) ||
-            e.description.toLowerCase().includes(text) ||
-            category.toLowerCase().includes(text)
-        )
-      ])
-      .filter(([, entries]) => entries.length > 0)
-  }, [byCategory, query])
-
-  // Account is the first section; searching hides it unless the query fits.
-  const showAccount = useMemo(() => {
-    const text = query.trim().toLowerCase()
-    if (text === '') return true
-    return ['account', 'recovery phrase', 'devices', 'name'].some((w) => w.includes(text) || text.includes(w))
-  }, [query])
-
-  // The Profile row follows the same rule while searching.
-  const showProfile = useMemo(() => {
-    const text = query.trim().toLowerCase()
-    if (text === '') return true
-    return ['profile', 'name', 'devices', 'sync'].some((w) => w.includes(text) || text.includes(w))
-  }, [query])
+  const summaries: Record<Page, string> = {
+    profile: status?.displayName || 'Name and recovery',
+    account: status ? status.devices.length + (status.devices.length === 1 ? ' device' : ' devices') : 'Linked devices',
+    appearance: themeFamilyList.find((item) => item.id === family)?.label ?? 'PeerNotes',
+    editor: 'Live',
+    sync: background ? 'Background on' : 'Background off',
+    privacy: webImages ? 'Web images on' : 'Web images off',
+    updates: displayName(channel ?? 'stable'),
+    about: installedVersion
+  }
+  const page = pages.find((item) => item.id === destination?.page)
+  const entries = categories.get(page?.title ?? '') ?? []
+  const needle = query.trim().toLowerCase()
+  const results = needle
+    ? getSearchResults(categories, summaries, needle, Boolean(status && status.hasAccountKey !== false))
+    : []
+  const target = destination?.target
 
   return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.bg }]}>
-      <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-        <TouchableOpacity
-          onPress={() => {
-            nav.pop()
-          }}
-          hitSlop={{ top: 10, bottom: 10, left: 4, right: 12 }}
-        >
-          <ChevronLeft size={28} color={theme.colors.primary} strokeWidth={1.75} />
-        </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="tail">
-          Settings
-        </Text>
-        <View style={styles.headerSpacer} />
-      </View>
-
-      {/* One scrolling page (fix-mobile-settings-scroll): nothing above the
-          ScrollView but the header, so every section can be reached on a
-          small phone; the search box is child 0 and stays pinned on top. */}
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.content}
-        keyboardShouldPersistTaps="handled"
-        stickyHeaderIndices={[0]}
-      >
-        <View style={[styles.searchWrap, { borderBottomColor: theme.colors.border, backgroundColor: theme.colors.bg }]}>
-          <TextInput
-            style={[
-              styles.searchInput,
-              { backgroundColor: theme.colors.bgElevated, borderColor: theme.colors.border, color: theme.colors.text }
-            ]}
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Search settings"
-            placeholderTextColor={theme.colors.textMuted}
-            autoCorrect={false}
-            accessibilityLabel="Search settings"
-          />
-        </View>
-
-        {showProfile ? (
-          <TouchableOpacity
-            style={[styles.row, styles.rowFirst, { borderTopColor: theme.colors.border }]}
-            onPress={() => {
-              nav.push('profile')
-            }}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityLabel="Profile"
-          >
-            <User size={20} color={theme.colors.textMuted} strokeWidth={1.75} />
-            <View style={styles.rowText}>
-              <Text style={[styles.rowLabel, { color: theme.colors.text }]}>Profile</Text>
-              <Text style={[styles.rowDescription, { color: theme.colors.textMuted }]}>Name, devices, sync status</Text>
-            </View>
-            <ChevronRight size={20} color={theme.colors.textHint} strokeWidth={1.75} />
-          </TouchableOpacity>
-        ) : null}
-
-        {showAccount ? <AccountSection /> : null}
-
-        <UpdatesSection query={query} />
-        {filtered.map(([category, entries]) => (
-          <View key={category} style={[styles.section, { borderBottomColor: theme.colors.border }]}>
-            <View style={styles.sectionHeader}>
-              <Text
-                style={[styles.sectionTitle, { color: theme.colors.textMuted }]}
-                numberOfLines={1}
-                ellipsizeMode="tail"
-              >
-                {category}
-              </Text>
-              <TouchableOpacity
-                onPress={() => {
-                  for (const e of entries) {
-                    void setSetting(e.key, e.default)
-                  }
+    <SafeAreaView edges={['top', 'left', 'right', 'bottom']} style={[s.screen, { backgroundColor: colors.paper }]}>
+      <SettingsHeader
+        title={page?.title ?? 'Settings'}
+        onBack={() => {
+          if (!back()) nav.pop()
+        }}
+      />
+      {!page ? (
+        <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" stickyHeaderIndices={[0]}>
+          <View style={[s.searchShelf, { backgroundColor: colors.paper, borderBottomColor: colors.border }]}>
+            <View style={[s.searchBox, { borderColor: colors.borderStrong }]}>
+              <Search size={20} color={colors.textMuted} strokeWidth={1.75} />
+              <TextInput
+                style={[s.searchInput, { color: colors.text }]}
+                value={query}
+                onChangeText={setQuery}
+                placeholder="Search settings"
+                placeholderTextColor={colors.textMuted}
+                autoCorrect={false}
+                returnKeyType="search"
+                accessibilityLabel="Search settings"
+                onSubmitEditing={() => {
+                  if (results[0]) open(results[0].page, results[0].target)
                 }}
-              >
-                <Text style={[styles.reset, { color: theme.colors.primary }]}>Reset</Text>
-              </TouchableOpacity>
+              />
+              {query ? (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear search"
+                  style={s.iconButton}
+                  onPress={() => {
+                    setQuery('')
+                  }}
+                >
+                  <X size={20} color={colors.textMuted} strokeWidth={1.75} />
+                </TouchableOpacity>
+              ) : null}
             </View>
-            {entries.map((entry, idx) => (
-              <View
-                key={entry.key}
-                style={[
-                  styles.row,
-                  { borderTopColor: theme.colors.border },
-                  idx === 0 ? styles.rowFirst : null,
-                  // Wide controls (theme cards, segmented buttons) go under the label at
-                  // full width; beside it they squeeze the label to zero width, and the
-                  // row grows into a tall empty block (fix-mobile-settings-scroll).
-                  isStackedEntry(entry) ? styles.rowStacked : null
-                ]}
-              >
-                <View style={styles.rowText}>
-                  <Text style={[styles.rowLabel, { color: theme.colors.text }]}>{entry.label}</Text>
-                  <Text style={[styles.rowDescription, { color: theme.colors.textMuted }]}>{entry.description}</Text>
-                </View>
-                <Control entry={entry} />
-              </View>
-            ))}
-            {category === 'Appearance' ? <AccentRow query={query} /> : null}
           </View>
-        ))}
-
-        {filtered.length === 0 && !showAccount && !matchesUpdatesQuery(query) && query !== '' ? (
-          <Text style={[styles.empty, { color: theme.colors.textMuted }]}>No settings match “{query}”.</Text>
-        ) : null}
-      </ScrollView>
+          {needle ? (
+            results.length > 0 ? (
+              results.map(({ page, target, label, detail, icon: Icon }) => (
+                <SettingsRow
+                  key={target ?? page}
+                  icon={<Icon size={20} color={colors.textMuted} strokeWidth={1.75} />}
+                  label={label}
+                  detail={detail}
+                  onPress={() => {
+                    open(page, target)
+                  }}
+                />
+              ))
+            ) : (
+              <Text style={[s.empty, { color: colors.textMuted }]}>No settings match “{query}”.</Text>
+            )
+          ) : (
+            groups.map((group) => (
+              <React.Fragment key={group.name}>
+                <SettingsHeading>{group.name}</SettingsHeading>
+                {group.pages.map(({ id, title, icon: Icon }) => (
+                  <SettingsRow
+                    key={id}
+                    label={title}
+                    value={summaries[id]}
+                    icon={<Icon size={20} color={colors.textMuted} strokeWidth={1.75} />}
+                    onPress={() => {
+                      open(id)
+                    }}
+                  />
+                ))}
+              </React.Fragment>
+            ))
+          )}
+        </ScrollView>
+      ) : page.id === 'updates' ? (
+        <UpdatesPage target={target} onTargetLayout={selectTarget} scroll={scroll} onContentSizeChange={jumpToTarget} />
+      ) : (
+        <ScrollView
+          key={page.id}
+          ref={scroll}
+          contentContainerStyle={s.content}
+          keyboardShouldPersistTaps="handled"
+          onContentSizeChange={jumpToTarget}
+        >
+          {page.id === 'account' ? (
+            <AccountSection status={status} refresh={refresh} target={target} onTargetLayout={selectTarget} />
+          ) : null}
+          {page.id === 'about' ? <SettingsRow label="Installed version" value={installedVersion} /> : null}
+          {page.id === 'editor' ? <SettingsHeading>While writing</SettingsHeading> : null}
+          {entries.map((entry, index) => (
+            <React.Fragment key={entry.key}>
+              {page.id === 'editor' && writingTools.has(entry.key) && !writingTools.has(entries[index - 1]?.key) ? (
+                <SettingsHeading>Writing tools</SettingsHeading>
+              ) : null}
+              {entry.key === 'appearance.mobileTextSize' ? (
+                <>
+                  <SettingsHeading>Preview</SettingsHeading>
+                  <TypographyPreview />
+                </>
+              ) : null}
+              <SettingRow
+                entry={entry}
+                highlighted={target === entry.key}
+                onLayout={target === entry.key ? selectTarget : undefined}
+              />
+            </React.Fragment>
+          ))}
+          {page.id === 'sync' ? <SyncDetails devices={status?.devices} /> : null}
+          {page.id === 'privacy' ? <PrivacyDetails target={target} onTargetLayout={selectTarget} /> : null}
+          {entries.some((entry) => entry.key !== accentEntry.key) ? (
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={'Reset ' + page.title + ' settings'}
+              style={s.reset}
+              onPress={() => {
+                for (const entry of entries)
+                  if (entry.key !== accentEntry.key) void setSetting(entry.key, entry.default)
+              }}
+            >
+              <Text style={[s.sectionLabel, { color: colors.accent }]}>Reset</Text>
+            </TouchableOpacity>
+          ) : null}
+        </ScrollView>
+      )}
     </SafeAreaView>
   )
 }
 
-function useStyles(theme: { colors: { text: string } }) {
-  return useMemo(
-    () =>
-      StyleSheet.create({
-        container: {
-          flex: 1
-        },
-        header: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 8,
-          paddingHorizontal: 12,
-          paddingVertical: spacing.md,
-          borderBottomWidth: StyleSheet.hairlineWidth
-        },
-        headerTitle: {
-          flex: 1,
-          minWidth: 0,
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold
-        },
-        headerSpacer: {
-          width: 36
-        },
-        searchWrap: {
-          borderBottomWidth: StyleSheet.hairlineWidth,
-          paddingHorizontal: 16,
-          paddingVertical: 8
-        },
-        // No fixed height: with the phone's font size a 36px box cut off the
-        // top of the text. Padding keeps it tall enough for any font scale.
-        searchInput: {
-          minHeight: 44,
-          paddingVertical: spacing.sm,
-          borderRadius: corner.card,
-          borderWidth: 1,
-          paddingHorizontal: 12,
-          fontSize: textSize.body
-        },
-        scroll: {
-          flex: 1
-        },
-        content: {
-          paddingBottom: 48
-        },
-        section: {
-          paddingVertical: 12,
-          borderBottomWidth: StyleSheet.hairlineWidth,
-          gap: 2
-        },
-        sectionTitle: {
-          flex: 1,
-          minWidth: 0,
-          fontSize: textSize.ui,
-          fontWeight: textWeight.semibold
-        },
-        sectionHeader: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          paddingHorizontal: 16,
-          marginBottom: spacing.sm
-        },
-        reset: {
-          fontSize: textSize.ui,
-          fontWeight: textWeight.semibold
-        },
-        row: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 12,
-          paddingHorizontal: 16,
-          paddingVertical: spacing.md,
-          borderTopWidth: StyleSheet.hairlineWidth
-        },
-        rowFirst: {
-          borderTopWidth: 0
-        },
-        rowStacked: {
-          flexDirection: 'column',
-          alignItems: 'stretch'
-        },
-        rowText: {
-          flex: 1,
-          minWidth: 0,
-          gap: 2
-        },
-        rowLabel: {
-          fontSize: textSize.body,
-          fontWeight: textWeight.regular
-        },
-        rowDescription: {
-          fontSize: textSize.small,
-          lineHeight: 17
-        },
-        options: {
-          flexDirection: 'row',
-          flexWrap: 'wrap',
-          gap: 8,
-          maxWidth: 180,
-          justifyContent: 'flex-end'
-        },
-        option: {
-          paddingHorizontal: 12,
-          paddingVertical: spacing.sm,
-          borderRadius: corner.card,
-          borderWidth: 1
-        },
-        optionText: {
-          fontSize: textSize.ui,
-          fontWeight: textWeight.semibold
-        },
-        numberInput: {
-          width: 64,
-          height: 32,
-          borderRadius: corner.card,
-          borderWidth: 1,
-          textAlign: 'center',
-          fontSize: textSize.body
-        },
-        textInput: {
-          width: 120,
-          height: 32,
-          borderRadius: corner.card,
-          borderWidth: 1,
-          paddingHorizontal: 8,
-          fontSize: textSize.body
-        },
-        empty: {
-          textAlign: 'center',
-          padding: 24,
-          fontSize: textSize.body
-        }
-      }),
-    [theme.colors.text]
-  )
-}
+const s = StyleSheet.create({
+  screen: { flex: 1 },
+  content: { paddingBottom: space.xl },
+  searchShelf: { paddingHorizontal: space.lg, paddingTop: space.md, paddingBottom: space.sm, borderBottomWidth: 1 },
+  searchBox: {
+    minHeight: 50,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: space.md,
+    gap: space.sm,
+    borderWidth: 1,
+    borderRadius: corner.control
+  },
+  searchInput: { flex: 1, minHeight: 48, paddingVertical: space.sm, paddingRight: space.sm, fontSize: size.body },
+  iconButton: { minWidth: 48, minHeight: 48, justifyContent: 'center', alignItems: 'center' },
+  empty: { fontSize: size.body, padding: space.xl, textAlign: 'center' },
+  body: { fontSize: size.body, lineHeight: 22 },
+  description: { fontSize: size.ui, lineHeight: 20 },
+  sectionLabel: { fontSize: size.ui, lineHeight: 20, fontWeight: weight.semibold },
+  setting: {
+    minHeight: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.xs,
+    borderBottomWidth: 1
+  },
+  stacked: { flexDirection: 'column', alignItems: 'stretch', paddingVertical: space.lg, borderBottomWidth: 0 },
+  settingCopy: { flex: 1, minWidth: 0, gap: space.tight },
+  settingLabel: { gap: space.tight },
+  gallery: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
+  themeCard: {
+    width: '48%',
+    flexGrow: 1,
+    minHeight: 48,
+    borderWidth: 1,
+    borderRadius: corner.card,
+    overflow: 'hidden'
+  },
+  noteSwatch: { paddingHorizontal: space.md, paddingVertical: space.sm, borderBottomWidth: 1 },
+  previewText: { fontSize: size.ui, lineHeight: 20 },
+  themeLabel: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.sm,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm
+  },
+  shrink: { flexShrink: 1 },
+  underlined: { textDecorationLine: 'underline' },
+  segments: { flexDirection: 'row', flexWrap: 'wrap', borderWidth: 1, borderRadius: corner.control },
+  segment: {
+    flex: 1,
+    minWidth: 48,
+    minHeight: 48,
+    paddingHorizontal: space.xs,
+    paddingVertical: space.sm,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: 'transparent',
+    borderRadius: corner.control
+  },
+  segmentText: { fontSize: size.ui, textAlign: 'center' },
+  accents: { flexDirection: 'row', flexWrap: 'wrap', gap: space.xs },
+  accentOption: {
+    flexGrow: 1,
+    minWidth: 48,
+    minHeight: 48,
+    gap: space.xs,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: space.xs
+  },
+  inline: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  dot: { width: 28, height: 28, borderRadius: corner.pill, alignItems: 'center', justifyContent: 'center' },
+  stepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    borderWidth: 1,
+    borderRadius: corner.control
+  },
+  stepValue: { minWidth: 48, textAlign: 'center', fontSize: size.body },
+  input: {
+    minHeight: 48,
+    borderWidth: 1,
+    borderRadius: corner.control,
+    fontSize: size.body,
+    paddingHorizontal: space.md
+  },
+  preview: { marginHorizontal: space.lg, borderWidth: 1, borderRadius: corner.card, padding: space.lg },
+  pageTitle: { fontSize: size.title, lineHeight: 28, fontWeight: weight.semibold },
+  inset: { padding: space.lg, gap: space.sm },
+  diagnosticsRow: {
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm,
+    gap: space.md
+  },
+  reset: { alignSelf: 'flex-end', minHeight: 48, minWidth: 48, paddingHorizontal: space.lg, justifyContent: 'center' },
+  metadata: { fontSize: size.small, lineHeight: 16 },
+  progress: { flexDirection: 'row', height: 4, overflow: 'hidden', borderRadius: corner.pill },
+  updateFooter: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+    gap: space.sm,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm,
+    borderTopWidth: 1
+  },
+  updateButton: {
+    minHeight: 48,
+    minWidth: 48,
+    flexShrink: 1,
+    borderRadius: corner.control,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    justifyContent: 'center'
+  }
+})

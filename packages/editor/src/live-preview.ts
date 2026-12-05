@@ -432,13 +432,26 @@ class CheckboxWidget extends WidgetType {
   toDOM(view: EditorView): HTMLElement {
     const el = document.createElement('span')
     el.className = 'peernotes-checkbox' + (this.checked ? ' peernotes-checkbox-checked' : '')
+    const mobile = view.dom.parentElement?.classList.contains('pn-mobile-editor')
     el.setAttribute('role', 'checkbox')
     el.setAttribute('aria-checked', String(this.checked))
+    if (mobile) {
+      el.tabIndex = 0
+      el.setAttribute('aria-label', this.checked ? 'Mark task incomplete' : 'Mark task complete')
+      el.addEventListener('keydown', (event) => {
+        if (event.key === ' ' || event.key === 'Enter') {
+          event.preventDefault()
+          event.stopPropagation()
+          el.click()
+        }
+      })
+    }
     if (this.checked) el.textContent = '✓'
     // Keep the caret where it is (no jump into the raw syntax).
     el.addEventListener('mousedown', (e) => e.preventDefault())
     el.addEventListener('click', (e) => {
       e.preventDefault()
+      if (mobile && view.state.readOnly) return
       const pos = view.posAtDOM(el) + this.boxOffset
       const box = view.state.doc.sliceString(pos, pos + 3)
       const next = toggledTaskBox(box)

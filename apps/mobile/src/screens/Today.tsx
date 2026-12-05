@@ -1,30 +1,32 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
+import { CalendarDays, ChevronLeft, ChevronRight, LockKeyhole, Menu } from 'lucide-react-native'
 
 import { call } from '../api'
-import { useNav, useBackHandler } from '../nav'
-import { useTheme } from '../theme'
 import { userMessage } from '../labels'
-import type { Space } from '../types'
-import { CalendarClock, ChevronLeft } from 'lucide-react-native'
+import { useBackHandler, useNav } from '../nav'
+import { useTheme } from '../theme'
+import { radii, space, type, weight } from '../theme/tokens'
+import type { Folder, NoteSummary, Space } from '../types'
 
-import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
-function todayName(): string {
-  const now = new Date()
-  const month = String(now.getMonth() + 1).padStart(2, '0')
-  const day = String(now.getDate()).padStart(2, '0')
-  return `${now.getFullYear()}-${month}-${day}`
+function dateKey(date: Date): string {
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return date.getFullYear() + '-' + month + '-' + day
 }
 
 export default function Today() {
   const nav = useNav()
-  const theme = useTheme()
-  const styles = useStyles(theme)
-  const [space, setSpace] = useState<Space | null>(null)
+  const { colors } = useTheme()
+  const [date, setDate] = useState(() => new Date())
+  const [daily, setDaily] = useState<{ space: Space; notes: NoteSummary[] } | null>(null)
   const [loading, setLoading] = useState(true)
-  const [creating, setCreating] = useState(false)
-  const name = todayName()
+  const [opening, setOpening] = useState(false)
+  const openInFlight = useRef(false)
+  const name = dateKey(date)
+  const today = name === dateKey(new Date())
+  const note = daily?.notes.find((item) => item.name === name)
 
   useBackHandler(() => false)
 
@@ -34,10 +36,27 @@ export default function Today() {
       try {
         const list = await call<Space[]>('spaces.list', {})
         const selected =
-          list.find((s) => s.kind === 'personal' && s.writable) ?? list.find((s) => s.writable) ?? list[0] ?? null
-        if (!cancelled) setSpace(selected)
+          list.find((item) => item.kind === 'personal' && item.writable) ??
+          list.find((item) => item.writable) ??
+          list[0]
+        if (!selected || cancelled) return
+        setDaily({ space: selected, notes: [] })
+        const spaceId = selected.spaceId
+        const folders = await call<Folder[]>('folders.list', { spaceId })
+        if (cancelled) return
+        const dailyFolder = folders
+          .filter((folder) => !folder.deleted && folder.parentId == null && folder.name === 'Daily')
+          .sort((a, b) => a.folderId.localeCompare(b.folderId))[0]
+        if (!dailyFolder) return
+        const items = await call<NoteSummary[]>('notes.list', { spaceId, folderId: dailyFolder.folderId })
+        if (!cancelled) {
+          setDaily({
+            space: selected,
+            notes: items.filter((item) => !item.deleted && item.folderId === dailyFolder.folderId)
+          })
+        }
       } catch {
-        // ignore
+        // A missing preview still allows opening the daily note.
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -47,59 +66,106 @@ export default function Today() {
     }
   }, [])
 
-  const openToday = useCallback(async () => {
-    if (space === null || creating) return
-    setCreating(true)
+  const openDay = useCallback(async () => {
+    if (!daily || openInFlight.current) return
+    openInFlight.current = true
+    setOpening(true)
     try {
-      const spaceId = space.spaceId
-      const r = await call<{ noteId: string }>('daily.open', { spaceId, date: name })
-      nav.push('editor', { spaceId, noteId: r.noteId })
+      const spaceId = daily.space.spaceId
+      const { noteId } = await call<{ noteId: string }>('daily.open', { spaceId, date: name })
+      await nav.push('editor', { spaceId, noteId })
     } catch (e) {
-      Alert.alert('Couldn’t open today’s note', userMessage(e))
+      Alert.alert(today ? 'Couldn’t open today’s note' : 'Couldn’t open the daily note', userMessage(e))
     } finally {
-      setCreating(false)
+      openInFlight.current = false
+      setOpening(false)
     }
-  }, [creating, name, nav, space])
+  }, [daily, name, nav, today])
+
+  function stepDay(amount: number) {
+    setDate((current) => new Date(current.getFullYear(), current.getMonth(), current.getDate() + amount))
+  }
 
   return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.bg }]}>
-      <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
+    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: colors.paper }]}>
+      <View style={[styles.header, { borderColor: colors.border }]}>
         <TouchableOpacity
-          onPress={() => {
-            nav.pop()
-          }}
-          hitSlop={{ top: 10, bottom: 10, left: 4, right: 12 }}
+          style={styles.iconButton}
+          onPress={() => void nav.reset('home', { openLibrary: true })}
+          accessibilityRole="button"
+          accessibilityLabel="Open Library"
         >
-          <ChevronLeft size={28} color={theme.colors.primary} strokeWidth={1.75} />
+          <Menu size={20} color={colors.text} strokeWidth={1.75} />
         </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="tail">
+        <Text accessibilityRole="header" style={[styles.headerTitle, { color: colors.text }]}>
           Today
         </Text>
-        <View style={styles.headerSpacer} />
+        <TouchableOpacity
+          style={styles.iconButton}
+          onPress={() => setDate(new Date())}
+          accessibilityRole="button"
+          accessibilityLabel="Return to today"
+        >
+          <CalendarDays size={20} color={colors.text} strokeWidth={1.75} />
+        </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <View style={[styles.card, { backgroundColor: theme.colors.bgElevated, borderColor: theme.colors.border }]}>
-          <CalendarClock size={48} color={theme.colors.primary} strokeWidth={1.75} />
-          <Text style={[styles.title, { color: theme.colors.text }]}>{name}</Text>
-          <Text style={[styles.body, { color: theme.colors.textMuted }]}>Open (or create) your daily note.</Text>
-          {space === null && !loading ? (
-            <Text style={[styles.hint, { color: theme.colors.textHint }]}>No space available.</Text>
-          ) : (
+      <ScrollView contentContainerStyle={styles.content}>
+        <View style={[styles.dateStep, { borderColor: colors.border }]}>
+          <TouchableOpacity
+            style={styles.iconButton}
+            onPress={() => stepDay(-1)}
+            accessibilityRole="button"
+            accessibilityLabel="Previous day"
+          >
+            <ChevronLeft size={20} color={colors.text} strokeWidth={1.75} />
+          </TouchableOpacity>
+          <Text accessibilityLiveRegion="polite" style={[styles.month, { color: colors.text }]}>
+            {date.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
+          </Text>
+          <TouchableOpacity
+            style={styles.iconButton}
+            onPress={() => stepDay(1)}
+            accessibilityRole="button"
+            accessibilityLabel="Next day"
+          >
+            <ChevronRight size={20} color={colors.text} strokeWidth={1.75} />
+          </TouchableOpacity>
+        </View>
+
+        <View style={styles.daily}>
+          {daily ? (
+            <View style={styles.path}>
+              {daily.space.kind === 'personal' || !daily.space.writable ? (
+                <LockKeyhole size={20} color={colors.textMuted} strokeWidth={1.75} />
+              ) : null}
+              <Text style={[styles.pathText, { color: colors.textMuted }]}>{daily.space.name} › Daily</Text>
+            </View>
+          ) : null}
+          <Text accessibilityRole="header" style={[styles.day, { color: colors.text }]}>
+            {date.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}
+          </Text>
+          {daily ? (
             <TouchableOpacity
-              style={[styles.button, { backgroundColor: creating ? theme.colors.border : theme.colors.primary }]}
-              onPress={() => {
-                void openToday()
-              }}
-              disabled={creating || space === null}
-              activeOpacity={0.85}
+              style={styles.open}
+              accessibilityRole="button"
+              accessibilityLabel={today ? 'Open today’s note' : 'Open daily note'}
+              accessibilityState={{ disabled: opening, busy: opening }}
+              onPress={() => void openDay()}
+              disabled={opening}
             >
-              {creating ? (
-                <ActivityIndicator size="small" color={theme.colors.onPrimary} />
+              {opening ? (
+                <ActivityIndicator color={colors.accent} />
               ) : (
-                <Text style={[styles.buttonText, { color: theme.colors.onPrimary }]}>Open today’s note</Text>
+                <Text style={[styles.preview, { color: note?.excerpt ? colors.text : colors.textMuted }]}>
+                  {note?.excerpt || 'Start writing…'}
+                </Text>
               )}
             </TouchableOpacity>
+          ) : loading ? (
+            <ActivityIndicator accessibilityLabel="Loading daily note" color={colors.accent} />
+          ) : (
+            <Text style={[styles.pathText, { color: colors.textMuted }]}>No space available.</Text>
           )}
         </View>
       </ScrollView>
@@ -107,66 +173,25 @@ export default function Today() {
   )
 }
 
-function useStyles(theme: { colors: { text: string } }) {
-  return useMemo(
-    () =>
-      StyleSheet.create({
-        container: {
-          flex: 1
-        },
-        header: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 8,
-          paddingHorizontal: 12,
-          paddingVertical: spacing.md,
-          borderBottomWidth: StyleSheet.hairlineWidth
-        },
-        headerTitle: {
-          flex: 1,
-          minWidth: 0,
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold,
-          textAlign: 'center'
-        },
-        headerSpacer: {
-          width: 36
-        },
-        content: {
-          flexGrow: 1,
-          justifyContent: 'center',
-          padding: 24
-        },
-        card: {
-          alignItems: 'center',
-          gap: 12,
-          padding: spacing.xxl,
-          borderRadius: corner.dialog,
-          borderWidth: StyleSheet.hairlineWidth
-        },
-        title: {
-          fontSize: textSize.title,
-          fontWeight: textWeight.semibold
-        },
-        body: {
-          fontSize: textSize.body,
-          textAlign: 'center'
-        },
-        hint: {
-          fontSize: textSize.ui,
-          textAlign: 'center'
-        },
-        button: {
-          marginTop: 8,
-          paddingVertical: 12,
-          paddingHorizontal: 24,
-          borderRadius: corner.card
-        },
-        buttonText: {
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold
-        }
-      }),
-    [theme.colors.text]
-  )
-}
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  header: {
+    minHeight: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    paddingHorizontal: space.xs,
+    borderBottomWidth: 1
+  },
+  iconButton: { minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
+  headerTitle: { flex: 1, fontSize: type.title, fontWeight: weight.semibold },
+  content: { paddingHorizontal: space.lg, paddingTop: space.md, paddingBottom: space.xxl },
+  dateStep: { borderWidth: 1, borderRadius: radii.control, flexDirection: 'row', alignItems: 'center' },
+  month: { flex: 1, textAlign: 'center', fontSize: type.body, fontWeight: weight.semibold },
+  daily: { marginTop: space.xxl, gap: space.sm },
+  path: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  pathText: { flexShrink: 1, fontSize: type.ui },
+  day: { fontSize: type.display, fontWeight: weight.semibold },
+  open: { minHeight: 48, paddingVertical: space.sm, justifyContent: 'center' },
+  preview: { fontSize: type.body, lineHeight: 24 }
+})

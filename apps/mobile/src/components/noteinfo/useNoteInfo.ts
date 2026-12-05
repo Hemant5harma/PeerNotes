@@ -6,23 +6,16 @@ import * as b4a from 'b4a'
 
 import { call, onEvent } from '../../api'
 import { confirmDeleteNote } from '../../confirm'
+import { formatRelativeTime } from '../../format'
 import { userMessage } from '../../labels'
 import { useNav } from '../../nav'
-import {
-  extractAttachmentRefs,
-  extractHeadings,
-  extractWikilinks,
-  wordCount,
-  type HeadingInfo
-} from '@peernotes/shared/note-info'
+import { extractAttachmentRefs, extractHeadings, extractWikilinks, wordCount } from '@peernotes/shared/note-info'
 import type { Folder, Note, NoteSummary, NoteVersion, Space } from '../../types'
 import { attachmentFileName } from './attachmentFileName'
 import { isNoteInfoEvent } from './noteInfoEvents'
 
-// C10: the panel is event-driven — a relevant backend event reloads it after
-// a short trailing debounce, with a slow fallback poll for missed events.
+// A relevant backend event reloads the panel after a short trailing debounce.
 const NOTE_INFO_DEBOUNCE_MS = 750
-const NOTE_INFO_FALLBACK_MS = 10000
 
 export type BacklinkInfo = {
   noteId: string
@@ -54,15 +47,18 @@ export type MemberPerson = {
 export function formatDateTime(ts: number): string {
   const d = new Date(ts)
   const today = new Date()
-  const isToday =
-    d.getDate() === today.getDate() && d.getMonth() === today.getMonth() && d.getFullYear() === today.getFullYear()
-  const date = isToday
-    ? 'Today'
-    : d.toLocaleDateString(undefined, {
-        month: 'short',
-        day: 'numeric',
-        year: isSameYear(d, today) ? undefined : 'numeric'
-      })
+  const yesterday = new Date(today)
+  yesterday.setDate(today.getDate() - 1)
+  const date =
+    d.toDateString() === today.toDateString()
+      ? 'Today'
+      : d.toDateString() === yesterday.toDateString()
+        ? 'Yesterday'
+        : d.toLocaleDateString(undefined, {
+            month: 'short',
+            day: 'numeric',
+            year: isSameYear(d, today) ? undefined : 'numeric'
+          })
   const time = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
   return `${date}, ${time}`
 }
@@ -82,7 +78,31 @@ function folderPath(folders: Folder[], folderId: string | null): string {
     parts.unshift(current.name)
     current = current.parentId ? byId.get(current.parentId) : undefined
   }
-  return parts.length > 0 ? parts.join(' / ') : 'Top level'
+  return parts.length > 0 ? parts.join(' › ') : 'Top level'
+}
+
+function outgoingLinkExcerpts(text: string): Map<string, string> {
+  const excerpts = new Map<string, string>()
+  let fence = ''
+  for (const line of text.split(/\r?\n/)) {
+    const marker = /^\s{0,3}(\x60{3,}|~{3,})/.exec(line)?.[1][0]
+    if (marker) {
+      if (!fence) fence = marker
+      else if (fence === marker) fence = ''
+      continue
+    }
+    if (fence || !line.includes('[[')) continue
+    const excerpt = line
+      .replace(/!?\[\[([^\[\]]+)\]\]/g, (_, link: string) => {
+        const [target, alias] = link.split('|', 2)
+        return (alias || target).split('#', 1)[0].trim()
+      })
+      .trim()
+    for (const name of extractWikilinks(line)) {
+      if (!excerpts.has(name) && excerpt !== name) excerpts.set(name, excerpt)
+    }
+  }
+  return excerpts
 }
 
 export interface UseNoteInfoOptions {
@@ -106,7 +126,7 @@ export function useNoteInfo(options: UseNoteInfoOptions) {
   const [text, setText] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [backlinks, setBacklinks] = useState<BacklinkInfo[]>([])
-  const [attachments, setAttachments] = useState<AttachmentInfo[]>([])
+  const [loadedAttachments, setAttachments] = useState<AttachmentInfo[]>([])
   const [history, setHistory] = useState<NoteVersion[]>([])
   const [members, setMembers] = useState<MemberPerson[]>([])
   const [moveFoldersOpen, setMoveFoldersOpen] = useState(false)
@@ -194,11 +214,6 @@ export function useNoteInfo(options: UseNoteInfoOptions) {
     await loadSideData()
   }, [loadNote, loadMetadata, loadSideData])
 
-  // Latest reload for the event subscription and fallback poll below (they
-  // must not re-subscribe on every body change).
-  const reloadRef = useRef(reloadAll)
-  reloadRef.current = reloadAll
-
   // Initial load when the note or space changes.
   useEffect(() => {
     void reloadAll()
@@ -207,49 +222,54 @@ export function useNoteInfo(options: UseNoteInfoOptions) {
   // Event-driven refresh (bug audit C10): reload when the backend reports a
   // change that can affect the panel — a remote update of this note, any
   // change in this space (history, attachments, members), or a space-list
-  // change (role change, rename) — debounced, plus a slow fallback poll in
-  // case an event is missed. Replaces the old 500 ms note poll and 5 s
-  // side-data poll. Subscriptions and timers are cleaned up on unmount.
+  // change (role change, rename). Clean up the pending refresh on unmount.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null
     const schedule = () => {
       if (timer !== null) clearTimeout(timer)
       timer = setTimeout(() => {
         timer = null
-        void reloadRef.current()
+        void reloadAll()
       }, NOTE_INFO_DEBOUNCE_MS)
     }
     const off = onEvent((name, data) => {
       if (isNoteInfoEvent(name, data, spaceId, noteId)) schedule()
     })
-    const fallback = setInterval(() => {
-      void reloadRef.current()
-    }, NOTE_INFO_FALLBACK_MS)
     return () => {
       off()
       if (timer !== null) clearTimeout(timer)
-      clearInterval(fallback)
     }
-  }, [spaceId, noteId])
+  }, [spaceId, noteId, reloadAll])
 
   const headings = useMemo(() => extractHeadings(text), [text])
-  const wikilinks = useMemo(() => extractWikilinks(text), [text])
+  const outgoing = useMemo(() => {
+    const excerpts = outgoingLinkExcerpts(text)
+    return extractWikilinks(text).map((name) => ({
+      name,
+      excerpt: excerpts.get(name) ?? '',
+      direction: 'out' as const
+    }))
+  }, [text])
   const wordCountValue = useMemo(() => wordCount(text), [text])
 
+  const attachments = useMemo(() => {
+    const hashes = new Set(extractAttachmentRefs(text))
+    return loadedAttachments.filter((item) => hashes.has(item.hash))
+  }, [loadedAttachments, text])
+
   const linkedNotes = useMemo(() => {
-    const out: { noteId?: string; name: string; excerpt: string; direction: 'out' | 'in' }[] = []
-    for (const name of wikilinks) out.push({ name, excerpt: '', direction: 'out' })
+    const out: { noteId?: string; name: string; excerpt: string; direction: 'out' | 'in' }[] = [...outgoing]
     for (const b of backlinks) out.push({ noteId: b.noteId, name: b.name, excerpt: b.excerpt, direction: 'in' })
     return out
-  }, [wikilinks, backlinks])
+  }, [outgoing, backlinks])
 
   const createdAt = useMemo(() => {
     if (history.length > 0) return history[history.length - 1].createdAt
     return note?.updatedAt ?? 0
   }, [history, note])
   const lastEdit = useMemo(() => {
-    if (history.length > 0) return formatDateTime(history[0].createdAt)
-    if (note?.updatedAt) return formatDateTime(note.updatedAt)
+    if (history.length > 0) return formatRelativeTime(history[0].createdAt)
+    if (note?.updatedAt) return formatRelativeTime(note.updatedAt)
     return '—'
   }, [history, note])
   const createdText = useMemo(() => (createdAt ? formatDateTime(createdAt) : '—'), [createdAt])
@@ -346,6 +366,7 @@ export function useNoteInfo(options: UseNoteInfoOptions) {
       if (!note) return
       try {
         await call('notes.move', { spaceId, noteId, folderId })
+        setNote((current) => (current ? { ...current, folderId } : current))
         const list = await call<Folder[]>('folders.list', { spaceId })
         setFolders(list.filter((f) => !f.deleted))
       } catch (e) {

@@ -44,7 +44,23 @@ if (!editorHasEsbuild()) {
 const res = spawnSync(process.execPath, [path.join(editorDir, 'build-html.mjs')], { stdio: 'inherit' })
 if (res.status !== 0) process.exit(res.status ?? 1)
 
-const html = fs.readFileSync(path.join(editorDir, 'dist', 'editor.html'), 'utf8')
+const fontDir = path.join(editorDir, 'src', 'fonts')
+const mobileFonts = [
+  ['Source Serif 4 Variable', 'source-serif-4-latin-wght-normal.woff2', '200 900'],
+  ['Atkinson Hyperlegible Next Variable', 'atkinson-hyperlegible-next-latin-wght-normal.woff2', '200 800'],
+  ['JetBrains Mono Variable', 'jetbrains-mono-latin-wght-normal.woff2', '100 800']
+]
+  .map(([family, file, weights]) => {
+    const base64 = fs.readFileSync(path.join(fontDir, file)).toString('base64')
+    return `@font-face { font-family: "${family}"; font-weight: ${weights}; src: url("data:font/woff2;base64,${base64}") format("woff2"); font-display: swap; }`
+  })
+  .join('\n')
+const mobileStyles = fs.readFileSync(path.join(editorDir, 'src', 'mobile-editor.css'), 'utf8')
+const html = fs
+  .readFileSync(path.join(editorDir, 'dist', 'editor.html'), 'utf8')
+  .replace(/^[ \t]*@font-face \{ font-family: "Source Serif 4 Variable";[^\r\n]*$/m, '')
+  .replace(', maximum-scale=1.0, user-scalable=no', '')
+  .replace('</head>', `<style>\n${mobileFonts}\n${mobileStyles}\n</style>\n</head>`)
 fs.mkdirSync(path.dirname(outFile), { recursive: true })
 fs.writeFileSync(
   outFile,

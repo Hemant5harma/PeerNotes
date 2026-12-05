@@ -2,7 +2,9 @@
 // `link.request` on the code-owner device and waits for `link.respond`.
 // Mounted once in App.tsx; shows the head of a queue of pending requests.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
+import { Alert, Modal, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Smartphone, User } from 'lucide-react-native'
+import { Body, Button } from '../account/ui'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { call } from '../api'
@@ -108,10 +110,10 @@ export default function LinkApprovalPrompt() {
 
   const who = head.displayName?.trim() || 'Someone'
   const role = head.role === 'admin' ? 'Admin' : head.role === 'editor' ? 'Editor' : 'Viewer'
-  const title = head.account ? 'Add this device to your account?' : 'Let someone join?'
-  const body = head.account
-    ? `${head.deviceLabel.trim() || 'Unnamed device'} wants to be added as one of YOUR devices. Only allow this if it is your own device.`
-    : `${who} (${head.deviceLabel.trim() || 'Unnamed device'}) wants to join “${head.spaceName || spaceName || FALLBACK_SPACE}” as ${role}.`
+  const device = head.deviceLabel.trim() || 'Unnamed device'
+  const title = head.account ? `Allow ${device} to join your account?` : 'Let someone join?'
+  const target = head.spaceName || spaceName || FALLBACK_SPACE
+  const Icon = head.account ? Smartphone : User
 
   return (
     <Modal
@@ -125,32 +127,33 @@ export default function LinkApprovalPrompt() {
       }}
     >
       <View style={[styles.scrim, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
-        <View style={styles.safe}>
-          <View style={styles.card}>
-            <Text style={styles.title}>{title}</Text>
-            <Text style={styles.body}>{body}</Text>
-            <TouchableOpacity
-              style={[styles.button, styles.primary, busy && styles.disabled]}
-              onPress={() => {
-                void respond(true)
-              }}
-              disabled={busy}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.primaryText}>Allow</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.button, styles.secondary, busy && styles.disabled]}
-              onPress={() => {
-                void respond(false)
-              }}
-              disabled={busy}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.secondaryText}>Deny</Text>
-            </TouchableOpacity>
+        <ScrollView contentContainerStyle={styles.safe} bounces={false} keyboardShouldPersistTaps="handled">
+          <View style={styles.card} accessibilityViewIsModal>
+            <Text accessibilityRole="header" style={styles.title}>
+              {title}
+            </Text>
+            <View style={styles.identity}>
+              <Icon size={20} strokeWidth={1.75} color={theme.colors.textMuted} />
+              <View style={styles.grow}>
+                <Body muted={false}>{head.account ? device : who}</Body>
+                {!head.account ? (
+                  <Body>
+                    {device} · {role}
+                  </Body>
+                ) : null}
+              </View>
+            </View>
+            <Text style={styles.explanation}>
+              {head.account
+                ? 'Check that this is your device. It will have access to your Personal space and the shared spaces on your account.'
+                : `${who} wants to join “${target}” as ${role}.`}
+            </Text>
+            <View style={styles.actions}>
+              <Button kind="link" label="Deny" onPress={() => respond(false)} disabled={busy} />
+              <Button label="Allow" onPress={() => respond(true)} disabled={busy} />
+            </View>
           </View>
-        </View>
+        </ScrollView>
       </View>
     </Modal>
   )
@@ -161,23 +164,20 @@ function useStyles(theme: Theme) {
     () =>
       StyleSheet.create({
         scrim: { flex: 1, backgroundColor: theme.colors.scrim, justifyContent: 'center' },
-        safe: { paddingHorizontal: 24 },
+        safe: { flexGrow: 1, justifyContent: 'center', padding: spacing.xl },
         card: {
-          backgroundColor: theme.colors.bgElevated,
+          backgroundColor: theme.colors.paper,
           borderColor: theme.colors.border,
-          borderWidth: StyleSheet.hairlineWidth,
+          borderWidth: 1,
           borderRadius: corner.dialog,
           padding: spacing.xl,
-          gap: 12
+          gap: spacing.md
         },
-        title: { color: theme.colors.text, fontSize: textSize.title, fontWeight: textWeight.semibold },
-        body: { color: theme.colors.textMuted, fontSize: textSize.body, lineHeight: 22, marginBottom: 4 },
-        button: { borderRadius: corner.card, paddingVertical: 12, alignItems: 'center' },
-        primary: { backgroundColor: theme.colors.primary },
-        primaryText: { color: theme.colors.onPrimary, fontSize: textSize.body, fontWeight: textWeight.semibold },
-        secondary: { borderColor: theme.colors.border, borderWidth: 1 },
-        secondaryText: { color: theme.colors.text, fontSize: textSize.body, fontWeight: textWeight.semibold },
-        disabled: { opacity: 0.5 }
+        title: { color: theme.colors.text, fontSize: textSize.title, lineHeight: 28, fontWeight: textWeight.semibold },
+        identity: { minHeight: 64, flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+        grow: { flex: 1 },
+        explanation: { color: theme.colors.textMuted, fontSize: textSize.ui, lineHeight: 20 },
+        actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: spacing.sm }
       }),
     [theme]
   )

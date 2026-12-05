@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { component, find, flush, text } from './component-harness.mjs'
+import { folderTrail, indexFolderTree } from '../src/folderTree.ts'
 
 const theme = { colors: {}, sync: { red: '#f00' } }
 const common = {
@@ -17,19 +18,30 @@ const common = {
   '../theme': { useTheme: () => theme }
 }
 
-function searchScreen(spaceIds) {
+function searchScreen(spaceIds, folders = {}) {
   const calls = []
   const pending = []
   const timers = []
+  const routes = []
+  let back
   const screen = component('../src/screens/Search.tsx', {
     ...common,
-    '../nav': { useNav: () => ({ current: { name: 'search' } }) },
-    '../format': { formatRelativeTime: String },
+    'react-native': { ...common['react-native'], ScrollView: 'ScrollView' },
+    'lucide-react-native': {},
+    '../folderTree': { folderTrail, indexFolderTree },
+    '../selectedSpace': { getSelectedSpace: () => spaceIds[0] },
+    '../nav': {
+      useBackHandler: (handler) => {
+        back = handler
+      },
+      useNav: () => ({ current: { name: 'search' }, push: (...args) => routes.push(args) })
+    },
     '../screenMemory': { getLastSearchQuery: () => '', setLastSearchQuery: () => {} },
     '../api': {
       call: async (method, params) => {
         calls.push([method, params])
         if (method === 'spaces.list') return spaceIds.map((spaceId) => ({ spaceId, name: spaceId }))
+        if (method === 'folders.list') return folders[params.spaceId] ?? []
         const response = Promise.withResolvers()
         pending.push({ method, ...params, ...response })
         return response.promise
@@ -44,6 +56,14 @@ function searchScreen(spaceIds) {
   const cleanups = screen.effects()
   return {
     calls,
+    routes,
+    back: () => back(),
+    render: screen.render,
+    commit: () => {
+      screen.render()
+      cleanups.push(...screen.effects())
+    },
+    press: (label) => find(screen.render(), (node) => node.props?.accessibilityLabel === label).props.onPress(),
     changeQuery: (value) => find(screen.render(), (node) => node.type === 'TextInput').props.onChangeText(value),
     runDebounce: () => {
       screen.render()
@@ -155,6 +175,82 @@ test('unmount during search prevents follow-up RPCs and result publication', asy
   await flush()
   assert.equal(search.calls.length, before)
   assert.deepEqual(search.results(), [])
+})
+
+test('search intersects folder, pinned, recent and current space filters using batched summaries', async () => {
+  const folder = (folderId, name, parentId = null) => ({ folderId, name, parentId, deleted: false })
+  const search = searchScreen(['A', 'B'], {
+    A: [folder('travel', 'Travel'), folder('portugal', 'Portugal', 'travel')],
+    B: [folder('portugal', 'Another Portugal')]
+  })
+  await flush()
+  search.changeQuery('ferry')
+  search.runDebounce()
+  const now = Date.now()
+  const current = { ...note('hit', 'Ferry timetable', now), pinned: true, folderId: 'portugal', excerpt: 'First ferry' }
+  search.response('search.query', 'A', 'ferry').resolve({ noteIds: ['hit', 'unpinned', 'old', 'elsewhere'] })
+  search.response('search.query', 'B', 'ferry').resolve({ noteIds: ['hit'] })
+  await flush()
+  search
+    .response('notes.list', 'A')
+    .resolve([
+      current,
+      { ...current, noteId: 'unpinned', pinned: false },
+      { ...current, noteId: 'old', updatedAt: now - 8 * 24 * 60 * 60 * 1000 },
+      { ...current, noteId: 'elsewhere', folderId: 'travel' }
+    ])
+  search.response('notes.list', 'B').resolve([current])
+  await flush()
+
+  assert.equal(search.results()[0].path, 'A › Travel › Portugal')
+  assert.equal(search.results()[0].excerpt, 'First ferry')
+  assert.equal(search.calls.filter(([method]) => method === 'folders.list').length, 2)
+  assert.ok(search.calls.every(([method]) => method !== 'notes.get'))
+
+  search.press('Search scope, All spaces')
+  search.render()
+  assert.equal(search.back(), true)
+  search.render()
+  assert.equal(search.back(), false)
+  search.press('Folder')
+  search.commit()
+  await flush()
+  search.press('A › Travel › Portugal')
+  search.commit()
+  search.press('Pinned')
+  search.press('Edited recently')
+  assert.deepEqual(
+    search.results().map(({ noteId }) => noteId),
+    ['hit']
+  )
+  for (const filter of ['Folder', 'Pinned', 'Edited recently']) {
+    const chip = find(search.render(), (node) => node.props?.accessibilityLabel === filter)
+    assert.equal(chip.props.accessibilityState.selected, true)
+  }
+
+  search.press('Search scope, All spaces')
+  search.press('This space')
+  const before = search.calls.length
+  search.runDebounce()
+  assert.deepEqual(search.calls.slice(before), [queryCall('A', 'ferry')])
+  search.response('search.query', 'A', 'ferry').resolve({ noteIds: ['hit'] })
+  await flush()
+  search.response('notes.list', 'A').resolve([current])
+  await flush()
+
+  const list = find(search.render(), (node) => node.type === 'FlatList')
+  const row = list.props.renderItem({ item: search.results()[0] })
+  const control = row.type(row.props)
+  assert.equal(
+    text(find(control, (node) => node.props?.style?.fontWeight === '600' && text(node) === 'Ferry')),
+    'Ferry'
+  )
+  control.props.onPress()
+  assert.deepEqual(search.routes, [['editor', { spaceId: 'A', noteId: 'hit' }]])
+  search.press('Clear search')
+  assert.match(text(search.render()), /Recent searches.*ferry/)
+  search.press('Search for ferry')
+  assert.equal(find(search.render(), (node) => node.type === 'TextInput').props.value, 'ferry')
 })
 
 const ready = { account: { state: 'ready' }, displayName: '' }

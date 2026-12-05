@@ -1,7 +1,7 @@
 // QR codes carry a code. The current screen decides whether to join a space
 // or add this device to an account.
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, Linking, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Linking, StyleSheet, ScrollView, Text, View } from 'react-native'
 import { CameraView, useCameraPermissions } from 'expo-camera'
 import type { BarcodeScanningResult } from 'expo-camera'
 
@@ -12,9 +12,10 @@ import { useBackendEvent } from '../hooks/useBackendEvent'
 import { userMessage } from '../labels'
 import { useBackHandler, useNav } from '../nav'
 import { parseLinkQr } from '../qr'
+import { QR_DARK, QR_LIGHT } from '@peernotes/shared/qr-style'
 import { useTheme } from '../theme'
 
-import { radii as corner, type as textSize, weight as textWeight } from '../theme/tokens'
+import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
 export default function ScanQr() {
   const nav = useNav()
   const theme = useTheme()
@@ -84,6 +85,11 @@ export default function ScanQr() {
     [nav, fromSpace]
   )
 
+  const enterCode = () => {
+    if (fromSpace) nav.pop()
+    else nav.replace('join')
+  }
+
   if (permission === null) {
     return (
       <Screen>
@@ -106,7 +112,7 @@ export default function ScanQr() {
             nav.pop()
           }}
         />
-        <View style={s.permission}>
+        <ScrollView contentContainerStyle={s.permission}>
           <Text style={[s.permissionTitle, { color: theme.colors.text }]}>Camera access needed</Text>
           <Body>PeerNotes uses the camera only to scan a QR code from your other device.</Body>
           {permission.canAskAgain ? (
@@ -125,15 +131,8 @@ export default function ScanQr() {
               }}
             />
           )}
-          <Button
-            kind="secondary"
-            label="Enter code instead"
-            onPress={() => {
-              if (fromSpace) nav.pop()
-              else nav.replace('join')
-            }}
-          />
-        </View>
+          <Button kind="link" label="Enter code instead" onPress={enterCode} />
+        </ScrollView>
       </Screen>
     )
   }
@@ -152,7 +151,7 @@ export default function ScanQr() {
               }
         }
       />
-      <View style={s.cameraWrap}>
+      <View style={[s.cameraWrap, { backgroundColor: QR_DARK }]}>
         <CameraView
           style={s.camera}
           barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
@@ -161,23 +160,24 @@ export default function ScanQr() {
             setError('The camera could not start. Try again, or enter the code instead.')
           }}
         />
-        <View style={[s.bar, s.hint, { backgroundColor: theme.colors.scrim }]}>
-          <Text style={[s.barText, { color: theme.colors.paper }]}>
-            Point the camera at the QR code on the other device
-          </Text>
-        </View>
+        {!busy ? (
+          <View pointerEvents="none" style={s.guide}>
+            <View style={[s.finder, { borderColor: QR_LIGHT }]} />
+            <View style={[s.hint, { backgroundColor: QR_DARK }]}>
+              <Text style={[s.barText, { color: QR_LIGHT }]}>Point your camera at the PeerNotes QR code.</Text>
+            </View>
+          </View>
+        ) : null}
         {error !== '' && !busy ? (
-          <View style={[s.bar, s.error, { backgroundColor: theme.colors.scrim }]} accessibilityLiveRegion="polite">
-            <Text style={[s.barText, { color: theme.colors.paper }]}>{error}</Text>
+          <View style={[s.bar, s.error, { backgroundColor: QR_DARK }]} accessibilityLiveRegion="polite">
+            <Text style={[s.barText, { color: QR_LIGHT }]}>{error}</Text>
           </View>
         ) : null}
         {busy ? (
-          <View style={[s.busy, { backgroundColor: theme.colors.scrim }]}>
-            <ActivityIndicator size="large" color={theme.colors.paper} />
-            <Text style={[s.busyText, { color: theme.colors.paper }]}>
-              {joiningSpace ? 'Waiting for approval…' : progress}
-            </Text>
-            <Text style={[s.barText, { color: theme.colors.paper }]}>
+          <View style={[s.busy, { backgroundColor: QR_DARK }]}>
+            <ActivityIndicator size="large" color={QR_LIGHT} />
+            <Text style={[s.busyText, { color: QR_LIGHT }]}>{joiningSpace ? 'Waiting for approval…' : progress}</Text>
+            <Text style={[s.barText, { color: QR_LIGHT }]}>
               {joiningSpace
                 ? 'Approve this join on the other device when it asks.'
                 : 'Approve this device on your other device when it asks.'}
@@ -186,17 +186,42 @@ export default function ScanQr() {
           </View>
         ) : null}
       </View>
+      {!busy ? (
+        <View style={s.footer}>
+          <Button kind="link" label="Enter the code instead" onPress={enterCode} />
+        </View>
+      ) : null}
     </Screen>
   )
 }
 
 const s = StyleSheet.create({
-  permission: { flex: 1, padding: 24, justifyContent: 'center', gap: 16 },
+  permission: { flexGrow: 1, padding: spacing.xl, justifyContent: 'center', gap: spacing.lg },
   permissionTitle: { fontSize: textSize.title, fontWeight: textWeight.semibold, textAlign: 'center' },
   cameraWrap: { flex: 1 },
   camera: { flex: 1 },
   bar: { position: 'absolute', left: 16, right: 16, borderRadius: corner.card, padding: 12 },
-  hint: { top: 16 },
+  guide: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: spacing.xl,
+    paddingHorizontal: spacing.lg
+  },
+  finder: {
+    width: 224,
+    maxWidth: '75%',
+    aspectRatio: 1,
+    maxHeight: '64%',
+    borderWidth: 2,
+    borderRadius: corner.dialog
+  },
+  hint: { borderRadius: corner.card, paddingHorizontal: spacing.xs },
+  footer: { paddingVertical: spacing.sm, paddingHorizontal: spacing.lg },
   error: { bottom: 24 },
   barText: { fontSize: textSize.body, lineHeight: 21, textAlign: 'center' },
   busy: {

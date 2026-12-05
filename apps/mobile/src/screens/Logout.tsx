@@ -2,11 +2,12 @@
 // On success the engine erases its data and emits account.erased; App.tsx then
 // restarts the backend and shows onboarding.
 import React, { useState } from 'react'
-import { ScrollView, StyleSheet, Text, TextInput } from 'react-native'
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native'
+import { Smartphone } from 'lucide-react-native'
 
 import { call } from '../api'
 import { requireDeviceAuth } from '../account/deviceAuth'
-import { Body, Button, Header, Notice, Screen, Title } from '../account/ui'
+import { Body, Button, Header, Notice, Screen } from '../account/ui'
 import { userMessage } from '../labels'
 import { useNav } from '../nav'
 import { useTheme } from '../theme'
@@ -19,7 +20,7 @@ import {
   type LogoutStep
 } from '@peernotes/shared/logout'
 
-import { radii as corner, type as textSize, weight as textWeight } from '../theme/tokens'
+import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
 export default function Logout() {
   const nav = useNav()
   const theme = useTheme()
@@ -48,9 +49,20 @@ export default function Logout() {
   let content: React.ReactNode = null
   if (step.kind === 'confirm') {
     content = (
-      <Body>
-        This phone leaves your account and erases its notes, spaces and keys. Your other devices keep everything.
-      </Body>
+      <>
+        <Text style={[s.secondary, { color: theme.colors.textMuted }]}>
+          Logging out erases the notes, spaces, and account key stored on this phone.
+        </Text>
+        <View style={[s.notice, { backgroundColor: theme.colors.paper2, borderColor: theme.colors.border }]}>
+          <Smartphone size={20} strokeWidth={1.75} color={theme.colors.textMuted} />
+          <View style={s.noticeCopy}>
+            <Text style={[s.secondary, { color: theme.colors.textMuted }]}>
+              Notes that have synced to your other devices will stay there. Unsynced changes on this phone will be
+              erased.
+            </Text>
+          </View>
+        </View>
+      </>
     )
   } else if (step.kind === 'working') {
     content = <Body>Telling your other devices and erasing this phone…</Body>
@@ -79,7 +91,7 @@ export default function Logout() {
         />
         <Text style={[s.label, { color: theme.colors.text }]}>Type “{ERASE_WORD}” to confirm</Text>
         <TextInput
-          style={[s.input, { borderColor: theme.colors.border, color: theme.colors.text }]}
+          style={[s.input, { borderColor: theme.colors.borderStrong, color: theme.colors.text }]}
           value={typed}
           onChangeText={setTyped}
           autoCapitalize="none"
@@ -103,33 +115,58 @@ export default function Logout() {
         }
       />
       <ScrollView contentContainerStyle={s.body}>
-        <Title>{title}</Title>
         {content}
         {error ? <Notice tone="danger" text={error} /> : null}
-        <Button
-          kind="danger"
-          label={action}
-          onPress={() => {
-            void run()
-          }}
-          disabled={busy || !canErase(step, typed)}
-          busy={step.kind === 'working'}
-        />
-        <Button
-          kind="secondary"
-          label="Cancel"
-          onPress={() => {
-            nav.pop()
-          }}
-          disabled={busy}
-        />
+        <View style={s.actions}>
+          <Button kind="link" label="Cancel" onPress={nav.pop} disabled={busy} />
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={action}
+            accessibilityState={{ disabled: busy || !canErase(step, typed), busy: step.kind === 'working' }}
+            disabled={busy || !canErase(step, typed)}
+            style={s.erase}
+            onPress={run}
+          >
+            {step.kind === 'working' ? (
+              <ActivityIndicator color={theme.colors.danger} />
+            ) : (
+              <Text
+                style={[
+                  s.actionText,
+                  { color: busy || !canErase(step, typed) ? theme.colors.textHint : theme.colors.danger }
+                ]}
+              >
+                {action}
+              </Text>
+            )}
+          </TouchableOpacity>
+        </View>
       </ScrollView>
     </Screen>
   )
 }
 
 const s = StyleSheet.create({
-  body: { padding: 16, gap: 12 },
+  body: { paddingHorizontal: spacing.lg, paddingVertical: spacing.xl, gap: spacing.lg },
+  notice: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.md,
+    padding: spacing.md,
+    borderWidth: 1,
+    borderRadius: corner.card
+  },
+  secondary: { fontSize: textSize.ui, lineHeight: 20 },
+  noticeCopy: { flex: 1 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: spacing.sm },
+  erase: { minWidth: 48, minHeight: 48, paddingHorizontal: spacing.sm, justifyContent: 'center', alignItems: 'center' },
+  actionText: { fontSize: textSize.ui, fontWeight: textWeight.semibold },
   label: { fontSize: textSize.ui, fontWeight: textWeight.semibold },
-  input: { minHeight: 48, borderWidth: 2, borderRadius: corner.card, paddingHorizontal: 12, fontSize: textSize.body }
+  input: {
+    minHeight: 50,
+    borderWidth: 1,
+    borderRadius: corner.control,
+    paddingHorizontal: spacing.md,
+    fontSize: textSize.body
+  }
 })

@@ -104,6 +104,36 @@ assert(JSON.stringify(missingApplies([], new Set())) === JSON.stringify([]), 'mi
 
 // settings schema: valid, every entry has a human label, help and control
 settingsRegistrySchema.parse(settingsSchema)
+{
+  const typography = {
+    'appearance.mobileTextSize': [17, [14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24], 17.5],
+    'appearance.lineSpacing': [1.6, [1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2], 1.65],
+    'appearance.margins': [16, [12, 16, 20, 24, 32], 28]
+  }
+  for (const [key, [fallback, stops, invalid]] of Object.entries(typography)) {
+    const entry = settingsSchema[key]
+    assert(entry.default === fallback && entry.scope === 'device', key + ' has a device-local default')
+    assert(entry.control === 'stepper' && entry.category === 'Appearance', key + ' is an Appearance stepper')
+    assert(entry.platforms.length === 1 && entry.platforms[0] === 'mobile', key + ' is mobile-only')
+    assert(JSON.stringify(entry.allowedValues) === JSON.stringify(stops), key + ' has the approved steps')
+    assert(
+      stops.every((value) => isValidSettingValue(entry, value)),
+      key + ' accepts every step'
+    )
+    assert(!isValidSettingValue(entry, invalid), key + ' rejects values between steps')
+    assert(!isValidSettingValue(entry, stops[0] - 1), key + ' rejects values below the minimum')
+    assert(!isValidSettingValue(entry, stops.at(-1) + 1), key + ' rejects values above the maximum')
+  }
+  for (const key of ['editor.typewriterScrolling', 'editor.focusMode']) {
+    const entry = settingsSchema[key]
+    assert(entry.type === 'boolean' && entry.default === false && entry.scope === 'device', key + ' defaults off')
+    assert(entry.control === 'toggle' && entry.category === 'Editor', key + ' is an Editor toggle')
+    assert(entry.platforms.length === 1 && entry.platforms[0] === 'mobile', key + ' is mobile-only')
+  }
+  const font = settingsSchema['appearance.writingFont']
+  assert(font.scope === 'synced', 'writing font keeps its synced scope')
+  assert(font.platforms.includes('desktop') && font.platforms.includes('mobile'), 'both platforms show writing font')
+}
 for (const e of Object.values(settingsSchema)) {
   assert(e.label && e.description && e.control, 'setting has label, help and control: ' + e.key)
   if (e.type === 'enum') {

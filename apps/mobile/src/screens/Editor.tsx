@@ -2,20 +2,23 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
-  Dimensions,
   Keyboard,
   KeyboardAvoidingView,
   Linking,
   Platform,
-  StatusBar,
+  Pressable,
+  ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
+  ToastAndroid,
   View,
+  type StyleProp,
+  type ViewStyle,
   useWindowDimensions
 } from 'react-native'
-import { SafeAreaView } from 'react-native-safe-area-context'
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as Clipboard from 'expo-clipboard'
 import * as LegacyFileSystem from 'expo-file-system/legacy'
 import * as Sharing from 'expo-sharing'
@@ -26,14 +29,65 @@ import { File, Paths } from 'expo-file-system'
 import * as b4a from 'b4a'
 import * as ImagePicker from 'expo-image-picker'
 import * as DocumentPicker from 'expo-document-picker'
-import { Info, MoreVertical, Pencil, BookOpen } from 'lucide-react-native'
+import * as Haptics from 'expo-haptics'
+import {
+  ArrowLeft,
+  Bold,
+  BookOpen,
+  CalendarDays,
+  Camera,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  CircleAlert,
+  ClipboardPaste,
+  Copy,
+  FileDown,
+  FileSymlink,
+  FolderInput,
+  Heading,
+  Heading1,
+  Heading2,
+  Heading3,
+  Highlighter,
+  History,
+  Image,
+  Indent,
+  Info,
+  Italic,
+  KeyboardOff,
+  LibraryBig,
+  Link,
+  List,
+  ListChecks,
+  ListOrdered,
+  MessageSquareText,
+  Minus,
+  MoreVertical,
+  Outdent,
+  PanelRight,
+  Paperclip,
+  Pin,
+  Plus,
+  Quote,
+  Search,
+  Share2,
+  SquareCode,
+  SquarePen,
+  Strikethrough,
+  Table,
+  Trash2,
+  Undo2,
+  X
+} from 'lucide-react-native'
 
 import { call } from '../api'
 import { insertImageFromClipboard } from '../editor/pasteImage'
-import { KeyboardBar } from '../editor/KeyboardBar'
-import { PlusPanel, PLUS_ITEM_IDS, type PlusItemId } from '../editor/PlusPanel'
+import { type PlusItemId } from '../editor/PlusPanel'
 import { NoteSheet } from '../components/NoteSheet'
-import { barFor, type EditorContext } from '@peernotes/shared/format-toolbar'
+import { TypographySheet } from '../components/TypographySheet'
+import { confirmDeleteNote } from '../confirm'
+import { barFor, type BarItemId, type EditorContext } from '@peernotes/shared/format-toolbar'
 import editorHtml from '../generated/editorHtml'
 import { useBackendEvent } from '../hooks/useBackendEvent'
 import { registerFlush } from '../lifecycle'
@@ -43,17 +97,15 @@ import { editorChromeLayer } from '../sheetState'
 import { getEditorMode, markScrollApplied, setEditorMode } from '../screenMemory'
 import { useSetting } from '../settings'
 import { useAccountStatus } from '../account'
-import { formatTime } from '../format'
 import { useTheme } from '../theme'
-import type { Folder, Note, NoteSummary, Space } from '../types'
+import type { Folder, Note, NoteSummary, Space, SyncStateName } from '../types'
 
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
-type EditorProps = Record<string, unknown>
-
 type EditorParams = {
   spaceId?: string
   noteId?: string
   scrollTo?: number
+  focus?: 'body'
 }
 
 type SaveStatus = 'clean' | 'dirty' | 'saving' | 'error'
@@ -69,9 +121,12 @@ const FLUSH_ACK_TIMEOUT_MS = 1000
 
 // Height of the smart keyboard bar above the keyboard / plus panel.
 const TOOLBAR_HEIGHT = 48
+const BAR_HEIGHT = 56
+const DEFAULT_PANEL_HEIGHT = 304
 // Breathing room the editor keeps around the caret when it scrolls.
 const INSET_TOP = 8
 const INSET_BOTTOM = 16
+const WRITING_INSET_BOTTOM = 64
 // Space titles are refreshed this long after the space changes.
 const TITLES_DEBOUNCE_MS = 1000
 
@@ -91,6 +146,109 @@ const IMAGE_EXTENSIONS: Record<string, string> = {
   'image/heic': 'heic'
 }
 
+// Keep the title in the WebView's scroll surface and outside the Yjs document.
+// The reading renderer replaces its children, so a direct-child observer
+// restores the title when new Markdown is rendered.
+const DOCUMENT_TITLE_SCRIPT = `
+  if (!window.__pnDocumentTitle) {
+    const post = (type, payload = {}) =>
+      window.ReactNativeWebView.postMessage(JSON.stringify({ type, payload }));
+    const heading = document.createElement('h1');
+    const input = document.createElement('input');
+    const title = document.createElement('div');
+    title.className = 'pn-document-title';
+    input.type = 'text';
+    input.setAttribute('aria-label', 'Note title');
+    input.placeholder = 'Untitled';
+    input.addEventListener('input', () => post('noteTitleInput', { title: input.value }));
+    input.addEventListener('blur', () => post('noteTitleBlur'));
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !event.isComposing) input.blur();
+    });
+    const style = document.createElement('style');
+    style.textContent = \`
+      .pn-document-title {
+        box-sizing: border-box;
+        width: 100%;
+        max-width: 72ch;
+        margin-inline: auto;
+        padding-block: ${spacing.xs}px;
+        color: var(--pn-text);
+        font: ${textWeight.semibold} ${textSize.display}px/36px var(--pn-writing-face, var(--pn-font, serif));
+      }
+      .pn-document-title h1, .pn-document-title input {
+        display: block;
+        box-sizing: border-box;
+        width: 100%;
+        margin: 0;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        overflow-wrap: anywhere;
+      }
+      .pn-document-title input::placeholder { color: var(--pn-text-muted); }
+      .pn-document-title input { min-height: ${spacing.xxxl}px; }
+      .pn-document-title input:focus-visible {
+        outline: 2px solid var(--pn-accent);
+        border-radius: ${corner.control}px;
+      }
+      .cm-scroller.pn-has-title { position: relative; padding-top: var(--pn-title-height); }
+      .cm-scroller > .pn-document-title { position: absolute; inset: 0 0 auto; }
+    \`;
+    document.head.appendChild(style);
+    let scrollHost;
+    const resize = new ResizeObserver(() => {
+      if (scrollHost?.classList.contains('pn-has-title')) {
+        scrollHost.style.setProperty('--pn-title-height', title.offsetHeight + 'px');
+      }
+    });
+    resize.observe(title);
+    const attach = () => {
+      if (scrollHost && title.parentElement !== scrollHost) scrollHost.prepend(title);
+    };
+    const observer = new MutationObserver(attach);
+    document.addEventListener('click', (event) => {
+      if (event.target.closest?.('#editor-root') && document.querySelector('.peernotes-reading')) post('readingTap');
+    }, true);
+    window.__pnDocumentTitle = (state) => {
+      const reading = state.mode === 'reading';
+      const nextHost = document.querySelector(reading ? '.peernotes-reading' : '.cm-scroller');
+      if (!nextHost) return false;
+      if (scrollHost !== nextHost) {
+        observer.disconnect();
+        scrollHost?.classList.remove('pn-has-title');
+        scrollHost = nextHost;
+        if (reading) observer.observe(scrollHost, { childList: true });
+        else scrollHost.classList.add('pn-has-title');
+      }
+      title.style.paddingInline = reading ? '' : state.marginsDp + 'px';
+      input.spellcheck = state.spellCheck;
+      input.setAttribute('autocorrect', state.spellCheck ? 'on' : 'off');
+      input.setAttribute('autocapitalize', state.spellCheck ? 'sentences' : 'none');
+      if (input.value !== state.title) input.value = state.title;
+      heading.textContent = state.title || 'Untitled';
+      const field = state.editable ? input : heading;
+      if (field.parentElement !== title) title.replaceChildren(field);
+      attach();
+      if (!reading) scrollHost.style.setProperty('--pn-title-height', title.offsetHeight + 'px');
+      if (state.focusTitle && state.editable) {
+        input.focus();
+        input.select();
+        post('noteTitleFocused');
+      }
+      return true;
+    };
+    window.__pnFocusNoteTitle = () => {
+      if (input.isConnected) {
+        input.focus();
+        input.select();
+      }
+    };
+  }
+`
+
 function imageExtension(mime: string): string {
   return IMAGE_EXTENSIONS[mime] ?? 'img'
 }
@@ -101,20 +259,23 @@ function imageExtension(mime: string): string {
 // `note.remoteUpdate` events and are forwarded into the WebView. The title
 // renames on blur; everything flushes on back/unmount (and on app background
 // through registerFlush — see src/lifecycle.ts).
-export default function Editor(_props: EditorProps) {
+export default function Editor() {
   const nav = useNav()
   const theme = useTheme()
-  const styles = useStyles()
 
   // Params are captured once at mount (see FolderNotes.tsx). The note is
   // always created before this screen is pushed, so noteId is present.
   const [params] = useState(() => (nav.current.params ?? {}) as EditorParams)
   const spaceId = params.spaceId ?? ''
   const noteId = params.noteId ?? ''
+  const focusBody = params.focus === 'body'
 
   const [note, setNote] = useState<Note | null>(null)
   const [missing, setMissing] = useState(false)
-  const [writable, setWritable] = useState(false)
+  const [space, setSpace] = useState<Space | null>(null)
+  const [folders, setFolders] = useState<Folder[]>([])
+  const [onlyOnThisDevice, setOnlyOnThisDevice] = useState(false)
+  const writable = space?.writable === true
   const [title, setTitle] = useState('')
   // The screen unmounts under pushed screens (App.tsx renders only the top
   // route) and remounts on the way back, so the mode is remembered per note
@@ -125,20 +286,32 @@ export default function Editor(_props: EditorProps) {
   const [webReady, setWebReady] = useState(false)
   const [webVersion, setWebVersion] = useState(0)
   const [keyboardUp, setKeyboardUp] = useState(false)
-  const [keyboardHeight, setKeyboardHeight] = useState(0)
   const [webImages] = useSetting<boolean>('privacy.webImages', false)
   const [originalImages] = useSetting<boolean>('editor.originalImages', false)
   const [spellCheck] = useSetting<boolean>('editor.spellCheck', true)
   const [showCursors] = useSetting<boolean>('editor.showCursors', true)
+  const [font] = useSetting<'serif' | 'sans' | 'mono'>('appearance.writingFont', 'serif')
+  const [sizeSp] = useSetting<number>('appearance.mobileTextSize', 17)
+  const [lineHeight] = useSetting<number>('appearance.lineSpacing', 1.6)
+  const [marginsDp] = useSetting<number>('appearance.margins', 16)
+  const [typewriter] = useSetting<boolean>('editor.typewriterScrolling', false)
+  const [focus] = useSetting<boolean>('editor.focusMode', false)
   const { status: account } = useAccountStatus()
   const windowSize = useWindowDimensions()
+  const insets = useSafeAreaInsets()
   const [status, setStatus] = useState<SaveStatus>('clean')
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [plusOpen, setPlusOpen] = useState(false)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [moveOpen, setMoveOpen] = useState(false)
+  const [typographyOpen, setTypographyOpen] = useState(false)
+  const [readingBarVisible, setReadingBarVisible] = useState(true)
+  const [findQuery, setFindQuery] = useState<string | null>(null)
+  const [findResult, setFindResult] = useState({ count: 0, index: 0 })
   const [recents, setRecents] = useState<PlusItemId[]>([])
-  const lastKeyboardHeightRef = useRef(260)
+  const lastKeyboardHeightRef = useRef(DEFAULT_PANEL_HEIGHT)
+  const focusedNewRef = useRef(false)
   const [context, setContext] = useState<EditorContext>({
     hasSelection: false,
     list: null,
@@ -227,15 +400,40 @@ export default function Editor(_props: EditorProps) {
       try {
         const list = await call<Space[]>('spaces.list', {})
         const space = list.find((s) => s.spaceId === spaceId)
-        if (!cancelled) setWritable(space?.writable ?? false)
+        if (!cancelled) setSpace(space ?? null)
       } catch {
-        if (!cancelled) setWritable(false)
+        if (!cancelled) setSpace(null)
       }
     })()
     return () => {
       cancelled = true
     }
   }, [spaceId])
+
+  const refreshFolders = useCallback(async () => {
+    try {
+      const list = await call<Folder[]>('folders.list', { spaceId })
+      if (mountedRef.current) setFolders(list.filter((folder) => !folder.deleted))
+    } catch {
+      // The breadcrumb can still show the space name.
+    }
+  }, [spaceId])
+
+  const refreshSync = useCallback(async () => {
+    try {
+      const list = await call<{ spaceId: string; state: SyncStateName; activeOthers?: number }[]>('sync.status', {})
+      const current = list.find((item) => item.spaceId === spaceId)
+      if (mountedRef.current) setOnlyOnThisDevice(current?.state === 'solo' || current?.activeOthers === 0)
+    } catch {
+      if (mountedRef.current) setOnlyOnThisDevice(false)
+    }
+  }, [spaceId])
+
+  useEffect(() => {
+    if (!spaceId) return
+    void refreshFolders()
+    void refreshSync()
+  }, [spaceId, refreshFolders, refreshSync])
 
   const flushTitle = useCallback(async () => {
     if (!titleDirtyRef.current) return
@@ -375,20 +573,23 @@ export default function Editor(_props: EditorProps) {
     })
   }, [])
 
-  const proposeLeave = useCallback(async (navigate: () => unknown, keepsEditor = false): Promise<void> => {
-    if (!(await confirmLeave())) return
-    await navigate()
-    if (!keepsEditor) return
-    // A push (image viewer, history) unmounts this editor — App.tsx renders
-    // only the top route — and it remounts when the user comes back. Clear the
-    // flag so later edits are flushed again on the next leave / unmount.
-    leavingAfterSaveRef.current = false
-  }, [])
+  const proposeLeave = useCallback(
+    async (navigate: () => unknown, keepsEditor = false): Promise<void> => {
+      if (!(await confirmLeave())) return
+      await navigate()
+      if (!keepsEditor) return
+      // A push (image viewer, history) unmounts this editor — App.tsx renders
+      // only the top route — and it remounts when the user comes back. Clear the
+      // flag so later edits are flushed again on the next leave / unmount.
+      leavingAfterSaveRef.current = false
+    },
+    [confirmLeave]
+  )
 
   const beforePop = useCallback(async (): Promise<boolean> => {
     if (leavingAfterSaveRef.current) return true
     return confirmLeave()
-  }, [])
+  }, [confirmLeave])
 
   useBeforePop(beforePop)
 
@@ -418,7 +619,7 @@ export default function Editor(_props: EditorProps) {
       const parsed = JSON.parse(text) as unknown
       if (!Array.isArray(parsed)) return
       const valid = parsed.filter(
-        (id): id is PlusItemId => typeof id === 'string' && PLUS_ITEM_IDS.includes(id as PlusItemId)
+        (id): id is PlusItemId => typeof id === 'string' && INSERT_ITEM_IDS.includes(id as PlusItemId)
       )
       setRecents(valid.slice(0, 4))
     } catch {
@@ -450,11 +651,6 @@ export default function Editor(_props: EditorProps) {
     [saveRecents]
   )
 
-  // Close the + panel as soon as the keyboard reappears (user tapped the note).
-  useEffect(() => {
-    if (keyboardUp && plusOpen) setPlusOpen(false)
-  }, [keyboardUp])
-
   const sendCommand = useCallback(
     (name: string, arg?: string) => {
       postToWeb('command', { name, arg })
@@ -470,6 +666,7 @@ export default function Editor(_props: EditorProps) {
   }, [])
 
   const hideKeyboard = useCallback(() => {
+    setPlusOpen(false)
     Keyboard.dismiss()
     postToWeb('command', { name: 'blur' })
   }, [postToWeb])
@@ -766,6 +963,10 @@ export default function Editor(_props: EditorProps) {
           width?: number
           height?: number
           error?: string
+          count?: number
+          index?: number
+          dir?: string
+          title?: string
         }
       }
       try {
@@ -773,8 +974,23 @@ export default function Editor(_props: EditorProps) {
       } catch {
         return
       }
+      if (!msg || typeof msg !== 'object') return
       if (msg.type === 'ready') {
         setWebReady(true)
+      } else if (msg.type === 'findResult') {
+        const { count, index } = msg.payload ?? {}
+        if (typeof count === 'number' && typeof index === 'number') setFindResult({ count, index })
+      } else if (msg.type === 'scrollDir' && mode === 'reading') {
+        const dir = msg.payload?.dir
+        if (dir === 'down' || dir === 'up') setReadingBarVisible(dir === 'up')
+      } else if (msg.type === 'readingTap' && mode === 'reading') {
+        setReadingBarVisible(true)
+      } else if (msg.type === 'noteTitleInput' && writable && typeof msg.payload?.title === 'string') {
+        onTitleChange(msg.payload.title)
+      } else if (msg.type === 'noteTitleBlur') {
+        void flushTitle()
+      } else if (msg.type === 'noteTitleFocused') {
+        focusedNewRef.current = true
       } else if (msg.type === 'reloadReady') {
         reloadReadyRef.current?.()
         reloadReadyRef.current = null
@@ -864,7 +1080,21 @@ export default function Editor(_props: EditorProps) {
         })()
       }
     },
-    [applyError, sendPending, openWikilink, openLink, showImageMenu, spaceId, noteId, nav, proposeLeave]
+    [
+      applyError,
+      sendPending,
+      openWikilink,
+      openLink,
+      showImageMenu,
+      spaceId,
+      noteId,
+      nav,
+      proposeLeave,
+      mode,
+      writable,
+      onTitleChange,
+      flushTitle
+    ]
   )
 
   // Open the note in the editor once both the WebView and the note are ready.
@@ -951,7 +1181,7 @@ export default function Editor(_props: EditorProps) {
     if (!openedRef.current || scrollToLine === null) return
     if (!markScrollApplied(`${spaceId}:${noteId}:${scrollToLine}`)) return
     postToWeb('command', { name: 'scrollToLine', arg: String(scrollToLine) })
-  }, [scrollToLine, spaceId, noteId, postToWeb])
+  }, [webReady, scrollToLine, spaceId, noteId, postToWeb])
 
   const onRemoteUpdate = useCallback(
     (data: unknown) => {
@@ -1038,18 +1268,35 @@ export default function Editor(_props: EditorProps) {
   }, [spaceId, noteId, mode])
 
   const toggleMode = useCallback(() => {
+    hideKeyboard()
+    setReadingBarVisible(true)
     setMode((m) => (m === 'reading' ? 'live' : 'reading'))
-  }, [])
+  }, [hideKeyboard])
+
+  useEffect(() => {
+    if (webReady) postToWeb('typography', { font, sizeSp, lineHeight, marginsDp, typewriter, focus })
+  }, [webReady, postToWeb, font, sizeSp, lineHeight, marginsDp, typewriter, focus])
+
+  useEffect(() => {
+    if (webReady && findQuery !== null) postToWeb('find', { query: findQuery, direction: 'none' })
+  }, [webReady, findQuery, postToWeb])
+
+  const closeFind = useCallback(() => {
+    setFindQuery(null)
+    setFindResult({ count: 0, index: 0 })
+    setReadingBarVisible(true)
+    Keyboard.dismiss()
+    postToWeb('findClose')
+  }, [postToWeb])
 
   useEffect(() => {
     const show = Keyboard.addListener('keyboardDidShow', (e) => {
       setKeyboardUp(true)
-      setKeyboardHeight(e.endCoordinates?.height ?? 0)
+      setPlusOpen(false)
       if (e.endCoordinates?.height) lastKeyboardHeightRef.current = e.endCoordinates.height
     })
     const hide = Keyboard.addListener('keyboardDidHide', () => {
       setKeyboardUp(false)
-      setKeyboardHeight(0)
     })
     return () => {
       show.remove()
@@ -1057,26 +1304,11 @@ export default function Editor(_props: EditorProps) {
     }
   }, [])
 
-  // Keep the caret clear of the smart keyboard bar, the + panel, the keyboard
-  // and the system navigation bar: the editor adds these as extra scroll margin.
   useEffect(() => {
     if (!webReady) return
-    const panelHeight = Math.max(260, lastKeyboardHeightRef.current)
-    let bottom = INSET_BOTTOM
-    if (keyboardUp) {
-      if (writable) bottom += TOOLBAR_HEIGHT
-    } else if (plusOpen) {
-      if (writable) bottom += TOOLBAR_HEIGHT + panelHeight
-    } else if (Platform.OS === 'android') {
-      // Android navigation bar: the part of the screen the window does not cover.
-      const bar = Math.max(
-        0,
-        Math.min(64, Dimensions.get('screen').height - windowSize.height - (StatusBar.currentHeight ?? 0))
-      )
-      bottom += bar
-    }
-    postToWeb('insets', { top: INSET_TOP, bottom })
-  }, [webReady, keyboardUp, keyboardHeight, plusOpen, writable, windowSize.height, postToWeb])
+    // The keyboard, accessory and insert panel already reduce the WebView's visible height.
+    postToWeb('insets', { top: INSET_TOP, bottom: mode === 'reading' ? INSET_BOTTOM : WRITING_INSET_BOTTOM })
+  }, [webReady, mode, postToWeb])
 
   // Show remote web images only when the person has allowed it (default off).
   useEffect(() => {
@@ -1091,7 +1323,7 @@ export default function Editor(_props: EditorProps) {
     postToWeb('originalImages', { on: originalImages === true })
   }, [webReady, originalImages, postToWeb])
 
-  // Spell checking / autocorrect on the editor content and the title field.
+  // Spell checking / autocorrect on the editor content.
   useEffect(() => {
     if (!webReady) return
     postToWebRef.current('command', { name: 'setSpellCheck', arg: spellCheck === true ? 'true' : 'false' })
@@ -1147,10 +1379,12 @@ export default function Editor(_props: EditorProps) {
       if (titlesTimer.current !== null) clearTimeout(titlesTimer.current)
       titlesTimer.current = setTimeout(() => {
         void sendTitles()
+        void refreshFolders()
+        void refreshSync()
       }, TITLES_DEBOUNCE_MS)
       postToWebRef.current('attachmentsChanged', {})
     },
-    [spaceId, sendTitles]
+    [spaceId, sendTitles, refreshFolders, refreshSync]
   )
   useBackendEvent('space.changed', onSpaceChanged)
   useEffect(
@@ -1169,14 +1403,18 @@ export default function Editor(_props: EditorProps) {
   }, [flush])
 
   const togglePin = useCallback(async () => {
-    if (note === null) return
+    const current = noteRef.current
+    if (!writable || current === null) return
+    const pinned = !current.pinned
     try {
-      await call('notes.pin', { spaceId, noteId, pinned: !note.pinned })
-      setNote({ ...note, pinned: !note.pinned })
+      await call('notes.pin', { spaceId, noteId, pinned })
+      const updated = { ...(noteRef.current ?? current), pinned }
+      noteRef.current = updated
+      if (mountedRef.current) setNote(updated)
     } catch (e) {
       Alert.alert('Couldn\u2019t update pin', userMessage(e))
     }
-  }, [note, spaceId, noteId])
+  }, [writable, spaceId, noteId])
 
   const duplicateNote = useCallback(async () => {
     if (note === null) return
@@ -1217,270 +1455,485 @@ export default function Editor(_props: EditorProps) {
     [postToWeb]
   )
 
-  const onMenuBack = useCallback(() => {
-    if (editorChromeLayer({ sheetOpen, menuOpen }) !== 'menu') return false
-    setMenuOpen(false)
-    return true
-  }, [sheetOpen, menuOpen])
-  useBackHandler(onMenuBack)
+  const openMenu = useCallback(() => {
+    hideKeyboard()
+    setMenuOpen(true)
+  }, [hideKeyboard])
 
-  const onHardwareBack = useCallback(() => {
-    if (editorChromeLayer({ sheetOpen, menuOpen }) !== 'none') return false
-    void proposeLeave(() => nav.pop())
-    return true
-  }, [sheetOpen, menuOpen, nav, proposeLeave])
-  useBackHandler(onHardwareBack)
+  const openTypography = useCallback(() => {
+    hideKeyboard()
+    setTypographyOpen(true)
+  }, [hideKeyboard])
 
-  const runMenuAction = useCallback((action: () => void) => {
-    setMenuOpen(false)
-    action()
+  const closeTypography = useCallback(() => setTypographyOpen(false), [])
+
+  useEffect(() => {
+    if (!webReady || !note) return
+    const state = {
+      mode,
+      editable,
+      spellCheck,
+      marginsDp,
+      title: titleRef.current,
+      focusTitle:
+        !focusBody && !focusedNewRef.current && scrollToLine === null && note.name === 'Untitled' && note.body === ''
+    }
+    webRef.current?.injectJavaScript(
+      '(function () {' + DOCUMENT_TITLE_SCRIPT + 'window.__pnDocumentTitle(' + JSON.stringify(state) + ');})();true;'
+    )
+    if (focusBody && !focusedNewRef.current && editable && mode === 'live' && note.body === '') {
+      focusedNewRef.current = true
+      postToWeb('focus')
+    }
+  }, [webReady, note, mode, editable, spellCheck, marginsDp, scrollToLine, focusBody, postToWeb])
+
+  const focusTitle = useCallback(() => {
+    webRef.current?.injectJavaScript('window.__pnFocusNoteTitle?.();true;')
   }, [])
 
-  // New note (created as "Untitled" with an empty body): put the cursor in the
-  // title with the placeholder name selected, ready to type over.
-  const titleInputRef = useRef<React.ElementRef<typeof TextInput>>(null)
-  const focusedNewRef = useRef(false)
-  useEffect(() => {
-    if (note === null || focusedNewRef.current) return
-    if (note.name === 'Untitled' && note.body === '') {
-      focusedNewRef.current = true
-      const timer = setTimeout(() => {
-        titleInputRef.current?.focus()
-      }, 100)
-      return () => {
-        clearTimeout(timer)
+  const moveNote = useCallback(
+    async (folderId: string) => {
+      setMoveOpen(false)
+      if (!writable || noteRef.current === null || noteRef.current.folderId === folderId) return
+      try {
+        await call('notes.move', { spaceId, noteId, folderId })
+        const updated = { ...noteRef.current, folderId }
+        noteRef.current = updated
+        setNote(updated)
+      } catch (e) {
+        Alert.alert('Couldn’t move note', userMessage(e))
       }
-    }
-    return
-  }, [note])
+    },
+    [writable, spaceId, noteId]
+  )
 
-  const saveLabel =
+  const deleteNote = useCallback(() => {
+    if (!writable) return
+    confirmDeleteNote(
+      titleRef.current || 'Untitled',
+      () => {
+        void proposeLeave(async () => {
+          try {
+            await call('notes.delete', { spaceId, noteId })
+            await nav.pop()
+          } catch (e) {
+            leavingAfterSaveRef.current = false
+            Alert.alert('Couldn’t delete note', userMessage(e))
+          }
+        })
+      },
+      true
+    )
+  }, [writable, spaceId, noteId, nav, proposeLeave])
+
+  const shareNote = useCallback(
+    async (exportMarkdown: boolean) => {
+      try {
+        await flush()
+        if (errRef.current !== null) return
+        const latest = await call<Note>('notes.get', { spaceId, noteId })
+        const content = [latest.name, latest.body].join('\n\n')
+        if (!exportMarkdown) {
+          await Share.share({ message: content, title: latest.name })
+          return
+        }
+        const file = new File(Paths.cache, 'export-' + noteId.slice(0, 8) + '.md')
+        if (!file.exists) file.create()
+        await file.write(content)
+        await Sharing.shareAsync(file.uri, { mimeType: 'text/markdown', dialogTitle: latest.name })
+      } catch (e) {
+        Alert.alert(exportMarkdown ? 'Couldn’t export note' : 'Couldn’t share note', userMessage(e))
+      }
+    },
+    [flush, spaceId, noteId]
+  )
+
+  const layer = editorChromeLayer({ sheetOpen, menuOpen: menuOpen || moveOpen })
+  const onHardwareBack = useCallback(() => {
+    if (layer === 'sheet' || typographyOpen) return false
+    if (moveOpen) setMoveOpen(false)
+    else if (layer === 'menu') setMenuOpen(false)
+    else if (findQuery !== null) closeFind()
+    else if (plusOpen) setPlusOpen(false)
+    else goBack()
+    return true
+  }, [layer, typographyOpen, moveOpen, findQuery, closeFind, plusOpen, goBack])
+  useBackHandler(onHardwareBack)
+
+  const runMenuAction = (action: () => void) => () => {
+    setMenuOpen(false)
+    action()
+  }
+
+  const folderNames = useMemo(() => new Map(folders.map((folder) => [folder.folderId, folder])), [folders])
+  const breadcrumb = [space?.name, folderPath(folderNames, note?.folderId)].filter(Boolean).join(' › ')
+  const reading = mode === 'reading'
+  const failed = status === 'error'
+  const receiptLabel =
     status === 'clean'
-      ? saveLabels.saved
+      ? onlyOnThisDevice
+        ? 'Only on this device'
+        : 'Saved here'
       : status === 'dirty'
         ? saveLabels.editing
         : status === 'saving'
           ? saveLabels.saving
-          : saveLabels.error
+          : 'Save failed · Retry'
+  const receiptColor = failed ? theme.colors.danger : theme.colors.textMuted
+  const ReceiptIcon = failed ? CircleAlert : status === 'clean' ? Check : null
+  const actionTile = [styles.actionTile, { backgroundColor: theme.colors.paper2 }]
+  const openFind = () => setFindQuery('')
+  const findMatch = (direction: 'next' | 'prev') => {
+    if (findQuery !== null) postToWeb('find', { query: findQuery, direction })
+  }
+  const chooseInsert = (id: PlusItemId) => {
+    recordRecent(id)
+    const item = INSERT_TOOLS[id]
+    if (id === 'photo') void onPickPhoto()
+    else if (id === 'camera') void onCamera()
+    else if (id === 'file') void onPickFile()
+    else if (id === 'pasteImage') void onPasteImage()
+    else if (item.command) sendCommand(item.command, item.arg)
+  }
+  const chooseKeyboardTool = (id: BarItemId) => {
+    if (id === 'plus') togglePlus()
+    else if (id === 'photo') void onPickPhoto()
+    else if (id === 'hide') hideKeyboard()
+    else {
+      const command = KEYBOARD_TOOLS[id].command
+      if (command) sendCommand(command)
+    }
+  }
+  const redo = () => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {})
+    sendCommand('redo')
+    if (Platform.OS === 'android') ToastAndroid.show('Redo', ToastAndroid.SHORT)
+  }
 
   return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.bg }]}>
-      <KeyboardAvoidingView style={styles.keyboard} behavior="padding">
-        <View style={styles.header}>
-          <TouchableOpacity onPress={goBack} hitSlop={{ top: 10, bottom: 10, left: 4, right: 12 }}>
-            <Text style={[styles.back, { color: theme.colors.primary }]}>{'\u2039 Back'}</Text>
-          </TouchableOpacity>
-          <TextInput
-            ref={titleInputRef}
-            style={[
-              styles.titleInput,
-              {
-                color: theme.colors.text,
-                borderBottomColor: theme.colors.border,
-                fontFamily: theme.fonts.writing,
-                opacity: note === null ? 0 : 1
-              }
-            ]}
-            value={title}
-            onChangeText={onTitleChange}
-            onBlur={() => {
-              void flushTitle()
-            }}
-            placeholder="Title"
-            placeholderTextColor={theme.colors.textMuted}
-            selectTextOnFocus
-            spellCheck={spellCheck}
-            autoCorrect={spellCheck}
-            autoCapitalize={spellCheck ? 'sentences' : 'none'}
-            editable={editable}
-          />
-          <View style={styles.headerRight}>
-            <TouchableOpacity
-              style={[styles.headerButton, { opacity: note === null ? 0.4 : 1 }]}
-              onPress={toggleMode}
-              disabled={note === null}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              accessibilityLabel={mode === 'reading' ? 'Edit' : 'Read'}
-            >
-              {mode === 'reading' ? (
-                <Pencil size={20} color={theme.colors.primary} />
-              ) : (
-                <BookOpen size={20} color={theme.colors.primary} />
-              )}
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.headerButton, { opacity: note === null ? 0 : 1 }]}
-              onPress={openSheet}
-              disabled={note === null}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              accessibilityLabel="About this note"
-            >
-              <Info size={20} color={theme.colors.primary} />
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.headerButton, { opacity: note === null ? 0 : 1 }]}
-              onPress={() => {
-                setMenuOpen((open) => !open)
+    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.paper }]}>
+      <KeyboardAvoidingView
+        style={[styles.container, { paddingBottom: keyboardUp ? 0 : insets.bottom }]}
+        behavior="padding"
+        importantForAccessibility={menuOpen || moveOpen ? 'no-hide-descendants' : 'auto'}
+        accessibilityElementsHidden={menuOpen || moveOpen}
+      >
+        {findQuery !== null ? (
+          <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
+            <ChromeButton label="Close find" icon={ArrowLeft} onPress={closeFind} />
+            <TextInput
+              style={[styles.findInput, { color: theme.colors.text, borderColor: theme.colors.borderStrong }]}
+              accessibilityRole="search"
+              accessibilityLabel="Find in note"
+              placeholder="Find in note"
+              placeholderTextColor={theme.colors.textMuted}
+              value={findQuery}
+              onChangeText={(query) => {
+                setFindResult({ count: 0, index: 0 })
+                setFindQuery(query)
               }}
-              disabled={note === null}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              accessibilityLabel="More note actions"
-              accessibilityState={{ expanded: menuOpen }}
-            >
-              <MoreVertical size={20} color={theme.colors.primary} />
-            </TouchableOpacity>
+              onSubmitEditing={() => findMatch('next')}
+              submitBehavior="submit"
+              autoFocus
+              autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="search"
+            />
+            <Text accessibilityLiveRegion="polite" style={[styles.matchCount, { color: theme.colors.textMuted }]}>
+              {findQuery !== '' ? (findResult.count > 0 ? findResult.index + ' of ' + findResult.count : '0 of 0') : ''}
+            </Text>
+            <ChromeButton
+              label="Previous match"
+              icon={ChevronUp}
+              onPress={() => findMatch('prev')}
+              disabled={findResult.count === 0}
+            />
+            <ChromeButton
+              label="Next match"
+              icon={ChevronDown}
+              onPress={() => findMatch('next')}
+              disabled={findResult.count === 0}
+            />
           </View>
-        </View>
+        ) : (
+          <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
+            <ChromeButton label="Back" icon={ArrowLeft} onPress={goBack} />
+            <View style={styles.identity}>
+              <Text style={[styles.breadcrumb, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="head">
+                {breadcrumb}
+              </Text>
+              {note !== null &&
+                (failed ? (
+                  <Pressable
+                    style={[styles.receipt, styles.retryReceipt]}
+                    onPress={retrySave}
+                    accessibilityRole="button"
+                    accessibilityLabel="Save failed. Retry saving"
+                  >
+                    <CircleAlert size={16} strokeWidth={ICON_STROKE} color={receiptColor} />
+                    <Text style={[styles.receiptText, { color: receiptColor }]}>{receiptLabel}</Text>
+                  </Pressable>
+                ) : (
+                  <View style={styles.receipt}>
+                    {ReceiptIcon && <ReceiptIcon size={16} strokeWidth={ICON_STROKE} color={theme.colors.success} />}
+                    <Text
+                      accessibilityLiveRegion="polite"
+                      style={[styles.receiptText, { color: receiptColor }]}
+                      numberOfLines={1}
+                    >
+                      {receiptLabel}
+                    </Text>
+                  </View>
+                ))}
+            </View>
+            {!reading && <ChromeButton label="Read" icon={BookOpen} onPress={toggleMode} disabled={note === null} />}
+            <ChromeButton label="Typography" glyph="Aa" onPress={openTypography} disabled={note === null} />
+            <ChromeButton
+              label="More note actions"
+              icon={MoreVertical}
+              onPress={openMenu}
+              disabled={note === null}
+              expanded={menuOpen}
+            />
+          </View>
+        )}
 
         {note === null ? (
-          missing ? (
-            <View style={styles.missing}>
-              <Text style={[styles.missingText, { color: theme.colors.textMuted }]}>
-                This note is no longer available.
-              </Text>
-              <TouchableOpacity
-                style={[styles.missingButton, { borderColor: theme.colors.border }]}
-                onPress={() => {
-                  nav.pop()
-                }}
-              >
-                <Text style={[styles.missingButtonText, { color: theme.colors.text }]}>Go back</Text>
-              </TouchableOpacity>
-            </View>
-          ) : (
-            <View style={styles.missing}>
-              <ActivityIndicator size="large" color={theme.colors.primary} />
-            </View>
-          )
+          <View style={styles.missing}>
+            {missing ? (
+              <>
+                <Text style={[styles.missingText, { color: theme.colors.textMuted }]}>
+                  This note is no longer available.
+                </Text>
+                <Pressable
+                  style={[styles.missingButton, { borderColor: theme.colors.borderStrong }]}
+                  onPress={() => void nav.pop()}
+                  accessibilityRole="button"
+                  accessibilityLabel="Go back"
+                >
+                  <Text style={[styles.missingText, { color: theme.colors.text }]}>Go back</Text>
+                </Pressable>
+              </>
+            ) : (
+              <ActivityIndicator size="large" color={theme.colors.accent} accessibilityLabel="Loading note" />
+            )}
+          </View>
         ) : (
           <>
-            {!writable ? (
-              <View style={[styles.banner, { backgroundColor: theme.sync.amber + '22' }]}>
-                <Text style={[styles.bannerText, { color: theme.sync.amber }]}>
+            {!writable && (
+              <View style={[styles.banner, { backgroundColor: theme.colors.warningSoft }]}>
+                <Text style={[styles.bannerText, { color: theme.colors.text }]}>
                   This space is read-only on this device.
                 </Text>
               </View>
-            ) : null}
-
-            {errorMsg !== null ? (
-              <View style={[styles.banner, { backgroundColor: theme.colors.danger + '22' }]}>
-                <Text style={[styles.bannerText, { color: theme.colors.danger }]}>{errorMsg}</Text>
-              </View>
-            ) : null}
-
-            <View style={styles.webWrap}>
-              <WebView
-                key={webVersion}
-                ref={webRef}
-                style={[styles.web, { backgroundColor: theme.colors.bg }]}
-                source={{ html: editorHtml }}
-                originWhitelist={['*']}
-                javaScriptEnabled
-                domStorageEnabled={false}
-                onMessage={onWebMessage}
-                keyboardDisplayRequiresUserAction={false}
-                hideKeyboardAccessoryView
-                automaticallyAdjustContentInsets={false}
-                overScrollMode="never"
-                setBuiltInZoomControls={false}
-                scalesPageToFit={false}
-              />
-            </View>
-
-            {writable && (keyboardUp || plusOpen) ? (
-              <KeyboardBar
-                items={barFor(context)}
-                canUndo={context.canUndo}
-                onCommand={sendCommand}
-                onPlus={togglePlus}
-                onPhoto={onPickPhoto}
-                onHide={hideKeyboard}
-                plusOpen={plusOpen}
-              />
-            ) : null}
-
-            {writable && plusOpen ? (
-              <PlusPanel
-                visible={plusOpen}
-                height={Math.max(260, lastKeyboardHeightRef.current)}
-                showPasteImage={true}
-                recents={recents}
-                onCommand={sendCommand}
-                onPickPhoto={onPickPhoto}
-                onCamera={onCamera}
-                onPickFile={onPickFile}
-                onPasteImage={onPasteImage}
-                onRecordRecent={recordRecent}
-              />
-            ) : null}
-
-            <View style={[styles.footer, { borderTopColor: theme.colors.border }]}>
-              <TouchableOpacity
-                style={styles.footerTap}
-                onPress={retrySave}
-                disabled={status !== 'error'}
-                accessibilityRole={status === 'error' ? 'button' : 'text'}
-                accessibilityLabel={status === 'error' ? 'Retry saving' : undefined}
-              >
-                <Text
-                  style={[
-                    styles.footerMeta,
-                    { color: status === 'error' ? theme.colors.danger : theme.colors.textMuted }
-                  ]}
-                  numberOfLines={1}
-                  ellipsizeMode="tail"
-                >
-                  {`${saveLabel} \u00b7 Edited ${formatTime(note.updatedAt)}`}
+            )}
+            {errorMsg !== null && (
+              <View style={[styles.banner, { backgroundColor: theme.colors.dangerSoft }]}>
+                <Text style={[styles.bannerText, { color: theme.colors.danger }]} accessibilityRole="alert">
+                  {errorMsg}
                 </Text>
-              </TouchableOpacity>
-            </View>
+              </View>
+            )}
+
+            <WebView
+              key={webVersion}
+              ref={webRef}
+              style={[styles.container, { backgroundColor: theme.colors.paper }]}
+              source={EDITOR_SOURCE}
+              originWhitelist={['*']}
+              javaScriptEnabled
+              domStorageEnabled={false}
+              onMessage={onWebMessage}
+              keyboardDisplayRequiresUserAction={false}
+              hideKeyboardAccessoryView
+              automaticallyAdjustContentInsets={false}
+              overScrollMode="never"
+              setBuiltInZoomControls={false}
+              scalesPageToFit={false}
+              textZoom={Math.round(windowSize.fontScale * 100)}
+            />
+
+            {writable && !reading && (keyboardUp || plusOpen) && (
+              <ScrollView
+                horizontal
+                keyboardShouldPersistTaps="always"
+                showsHorizontalScrollIndicator={false}
+                style={[styles.accessory, { borderColor: theme.colors.borderStrong }]}
+                contentContainerStyle={styles.accessoryCells}
+              >
+                {barFor(context).map((id) => (
+                  <ChromeButton
+                    key={id}
+                    label={KEYBOARD_TOOLS[id].label}
+                    icon={KEYBOARD_TOOLS[id].icon}
+                    iconSize={22}
+                    onPress={() => chooseKeyboardTool(id)}
+                    onLongPress={id === 'undo' && context.canRedo ? redo : undefined}
+                    disabled={id === 'undo' && !context.canUndo && !context.canRedo}
+                    active={id === 'plus' && plusOpen}
+                    style={styles.accessoryButton}
+                  />
+                ))}
+              </ScrollView>
+            )}
+
+            {writable && !reading && plusOpen && !keyboardUp && (
+              <ScrollView
+                style={[
+                  styles.insertPanel,
+                  { height: lastKeyboardHeightRef.current, backgroundColor: theme.colors.paper2 }
+                ]}
+                keyboardShouldPersistTaps="always"
+              >
+                {recents.length > 0 && (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    keyboardShouldPersistTaps="always"
+                    contentContainerStyle={[styles.recents, { borderBottomColor: theme.colors.border }]}
+                  >
+                    <Text style={[styles.receiptText, { color: theme.colors.textMuted }]}>Recent</Text>
+                    {recents.map((id) => (
+                      <Pressable
+                        key={id}
+                        style={styles.recentButton}
+                        onPress={() => chooseInsert(id)}
+                        accessibilityRole="button"
+                        accessibilityLabel={INSERT_TOOLS[id].label}
+                      >
+                        <Text
+                          style={[
+                            styles.recentLabel,
+                            { color: theme.colors.text, borderColor: theme.colors.borderStrong }
+                          ]}
+                        >
+                          {INSERT_TOOLS[id].label}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </ScrollView>
+                )}
+                <View style={styles.insertGrid}>
+                  {INSERT_ITEM_IDS.map((id) => (
+                    <ChromeButton
+                      key={id}
+                      label={INSERT_TOOLS[id].label}
+                      icon={INSERT_TOOLS[id].icon}
+                      showLabel
+                      onPress={() => chooseInsert(id)}
+                      style={styles.insertCell}
+                    />
+                  ))}
+                </View>
+              </ScrollView>
+            )}
+
+            {reading && readingBarVisible && findQuery === null && !keyboardUp && (
+              <View style={[styles.readingBar, { borderTopColor: theme.colors.border }]}>
+                <ChromeButton
+                  label="Library"
+                  icon={LibraryBig}
+                  showLabel
+                  style={styles.readingButton}
+                  onPress={() => void nav.reset('home', { openLibrary: true })}
+                />
+                <ChromeButton
+                  label="Find in note"
+                  icon={Search}
+                  showLabel
+                  style={styles.readingButton}
+                  onPress={openFind}
+                />
+                <ChromeButton
+                  label="Edit"
+                  icon={SquarePen}
+                  showLabel
+                  style={styles.readingButton}
+                  onPress={toggleMode}
+                  accent
+                  disabled={!writable}
+                />
+                <ChromeButton
+                  label="Details"
+                  icon={PanelRight}
+                  showLabel
+                  style={styles.readingButton}
+                  onPress={openSheet}
+                />
+              </View>
+            )}
           </>
         )}
       </KeyboardAvoidingView>
-      {menuOpen && note !== null ? (
-        <View style={styles.menuLayer} pointerEvents="box-none">
-          <TouchableOpacity
-            style={StyleSheet.absoluteFill}
-            activeOpacity={1}
-            onPress={() => {
-              setMenuOpen(false)
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="Close menu"
-          />
-          <View style={[styles.menu, { backgroundColor: theme.colors.bgElevated, borderColor: theme.colors.border }]}>
-            {writable ? (
-              <MenuItem
-                label={note.pinned ? 'Unpin' : 'Pin'}
-                onPress={() => {
-                  runMenuAction(() => {
-                    void togglePin()
-                  })
-                }}
-              />
-            ) : null}
-            {writable ? (
-              <MenuItem
-                label="Duplicate"
-                onPress={() => {
-                  runMenuAction(() => {
-                    void duplicateNote()
-                  })
-                }}
-              />
-            ) : null}
-            <MenuItem
-              label="Version history"
-              onPress={() => {
-                runMenuAction(() => {
-                  void proposeLeave(() => nav.push('history', { spaceId, noteId }), true)
-                })
-              }}
+
+      {menuOpen && note !== null && (
+        <ActionSheet title={title || 'Untitled'} bottomInset={insets.bottom} onClose={() => setMenuOpen(false)}>
+          <View style={styles.actionTrio}>
+            {writable && (
+              <>
+                <ChromeButton
+                  label="Move"
+                  icon={FolderInput}
+                  iconSize={24}
+                  showLabel
+                  style={actionTile}
+                  onPress={runMenuAction(() => setMoveOpen(true))}
+                />
+                <ChromeButton
+                  label={note.pinned ? 'Unpin' : 'Pin'}
+                  icon={Pin}
+                  iconSize={24}
+                  showLabel
+                  style={actionTile}
+                  onPress={runMenuAction(() => void togglePin())}
+                />
+              </>
+            )}
+            <ChromeButton
+              label="Share a copy"
+              icon={Share2}
+              iconSize={24}
+              showLabel
+              style={actionTile}
+              onPress={runMenuAction(() => void shareNote(false))}
             />
           </View>
-        </View>
-      ) : null}
-      {sheetOpen ? (
+          <MenuItem
+            icon={History}
+            label="Version history"
+            onPress={runMenuAction(() => {
+              void proposeLeave(() => nav.push('history', { spaceId, noteId }), true)
+            })}
+          />
+          <MenuItem icon={Info} label="Note info" onPress={openSheet} />
+          {writable && (
+            <>
+              <MenuItem icon={SquarePen} label="Rename" onPress={runMenuAction(focusTitle)} />
+              <MenuItem icon={Copy} label="Duplicate" onPress={runMenuAction(() => void duplicateNote())} />
+            </>
+          )}
+          <MenuItem icon={FileDown} label="Export Markdown" onPress={runMenuAction(() => void shareNote(true))} />
+          {writable && <MenuItem icon={Trash2} label="Delete" onPress={runMenuAction(deleteNote)} danger />}
+        </ActionSheet>
+      )}
+      {moveOpen && note !== null && (
+        <ActionSheet title="Move note" bottomInset={insets.bottom} onClose={() => setMoveOpen(false)}>
+          {folders
+            .filter((folder) => folder.folderId !== note.folderId)
+            .map((folder) => (
+              <MenuItem
+                key={folder.folderId}
+                label={folderPath(folderNames, folder.folderId)}
+                icon={FolderInput}
+                onPress={() => void moveNote(folder.folderId)}
+              />
+            ))}
+          {!folders.some((folder) => folder.folderId !== note.folderId) && (
+            <Text style={[styles.emptyFolders, { color: theme.colors.textMuted }]}>No other folders.</Text>
+          )}
+        </ActionSheet>
+      )}
+      {sheetOpen && (
         <NoteSheet
           open={sheetOpen}
           spaceId={spaceId}
@@ -1489,139 +1942,309 @@ export default function Editor(_props: EditorProps) {
           onAfterDelete={afterSheetDelete}
           onJumpToLine={jumpToLine}
         />
-      ) : null}
+      )}
+      <TypographySheet open={typographyOpen} onClose={closeTypography} />
     </SafeAreaView>
   )
 }
 
-function useStyles() {
-  return useMemo(
-    () =>
-      StyleSheet.create({
-        container: {
-          flex: 1
-        },
-        keyboard: {
-          flex: 1
-        },
-        header: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          paddingHorizontal: 16,
-          paddingTop: 8,
-          paddingBottom: 4,
-          minHeight: 52
-        },
-        headerRight: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 4
-        },
-        headerButton: {
-          width: 44,
-          height: 44,
-          alignItems: 'center',
-          justifyContent: 'center'
-        },
-        back: {
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold
-        },
-        banner: {
-          borderRadius: corner.card,
-          paddingVertical: 8,
-          paddingHorizontal: 12,
-          marginHorizontal: 16,
-          marginTop: 8
-        },
-        bannerText: {
-          fontSize: textSize.small,
-          lineHeight: 17
-        },
-        missing: {
-          flex: 1,
-          justifyContent: 'center',
-          alignItems: 'center',
-          padding: 24,
-          gap: 16
-        },
-        missingText: {
-          fontSize: textSize.body,
-          textAlign: 'center'
-        },
-        missingButton: {
-          borderWidth: 1,
-          borderRadius: corner.card,
-          paddingVertical: 8,
-          paddingHorizontal: 16
-        },
-        missingButtonText: {
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold
-        },
-        titleInput: {
-          flex: 1,
-          marginHorizontal: 12,
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold,
-          paddingVertical: 4,
-          paddingHorizontal: 8,
-          borderBottomWidth: StyleSheet.hairlineWidth,
-          textAlign: 'center'
-        },
-        webWrap: {
-          flex: 1
-        },
-        web: {
-          flex: 1
-        },
-        footer: {
-          borderTopWidth: StyleSheet.hairlineWidth,
-          paddingHorizontal: 16,
-          paddingVertical: spacing.md,
-          gap: 8
-        },
-        footerTap: {
-          minHeight: 20,
-          justifyContent: 'center'
-        },
-        footerMeta: {
-          fontSize: textSize.small
-        },
-        menuLayer: {
-          ...StyleSheet.absoluteFill,
-          zIndex: 40,
-          elevation: 40
-        },
-        menu: {
-          position: 'absolute',
-          top: 56,
-          right: 12,
-          minWidth: 180,
-          borderRadius: corner.card,
-          borderWidth: StyleSheet.hairlineWidth,
-          paddingVertical: 4
-        },
-        menuItem: {
-          minHeight: 44,
-          justifyContent: 'center',
-          paddingHorizontal: 16
-        },
-        menuItemText: {
-          fontSize: textSize.body
-        }
-      }),
-    []
+type EditorIcon = typeof ArrowLeft
+type Tool = { label: string; icon: EditorIcon; command?: string; arg?: string }
+
+const KEYBOARD_TOOLS: Record<BarItemId, Tool> = {
+  plus: { label: 'More options', icon: Plus },
+  checklist: { label: 'Checklist', icon: ListChecks, command: 'checklist' },
+  bullet: { label: 'Bullet list', icon: List, command: 'list' },
+  heading: { label: 'Heading', icon: Heading, command: 'heading' },
+  photo: { label: 'Photo or file', icon: Image },
+  undo: { label: 'Undo (long-press for redo)', icon: Undo2, command: 'undo' },
+  hide: { label: 'Hide keyboard', icon: KeyboardOff },
+  outdent: { label: 'Outdent', icon: Outdent, command: 'outdent' },
+  indent: { label: 'Indent', icon: Indent, command: 'indent' },
+  numbered: { label: 'Numbered list', icon: ListOrdered, command: 'numbered' },
+  bold: { label: 'Bold', icon: Bold, command: 'bold' },
+  italic: { label: 'Italic', icon: Italic, command: 'italic' },
+  highlight: { label: 'Highlight', icon: Highlighter, command: 'highlight' },
+  link: { label: 'Link', icon: Link, command: 'link' },
+  strike: { label: 'Strike', icon: Strikethrough, command: 'strike' }
+}
+
+const INSERT_TOOLS: Record<PlusItemId, Tool> = {
+  h1: { label: 'Heading 1', icon: Heading1, command: 'heading', arg: '1' },
+  h2: { label: 'Heading 2', icon: Heading2, command: 'heading', arg: '2' },
+  h3: { label: 'Heading 3', icon: Heading3, command: 'heading', arg: '3' },
+  numbered: KEYBOARD_TOOLS.numbered,
+  quote: { label: 'Quote', icon: Quote, command: 'quote' },
+  table: { label: 'Table', icon: Table, command: 'table' },
+  divider: { label: 'Divider', icon: Minus, command: 'divider' },
+  codeblock: { label: 'Code block', icon: SquareCode, command: 'codeblock' },
+  callout: { label: 'Callout', icon: MessageSquareText, command: 'callout' },
+  date: { label: 'Today', icon: CalendarDays, command: 'date' },
+  linkNote: { label: 'Link note', icon: FileSymlink, command: 'linkNote' },
+  photo: { label: 'Photo', icon: Image },
+  camera: { label: 'Camera', icon: Camera },
+  file: { label: 'File', icon: Paperclip },
+  pasteImage: { label: 'Paste image', icon: ClipboardPaste }
+}
+const INSERT_ITEM_IDS = Object.keys(INSERT_TOOLS) as PlusItemId[]
+const ICON_STROKE = 1.75
+const EDITOR_SOURCE = { html: editorHtml }
+
+function folderPath(folders: Map<string, Folder>, folderId?: string): string {
+  const names: string[] = []
+  const seen = new Set<string>()
+  let id = folderId
+  while (id && !seen.has(id)) {
+    const folder = folders.get(id)
+    if (!folder) break
+    seen.add(id)
+    names.unshift(folder.name)
+    id = folder.parentId ?? undefined
+  }
+  return names.join(' › ')
+}
+
+function ChromeButton({
+  label,
+  icon: Icon,
+  glyph,
+  onPress,
+  onLongPress,
+  showLabel,
+  accent,
+  active,
+  expanded,
+  disabled,
+  iconSize = 20,
+  style
+}: {
+  label: string
+  icon?: EditorIcon
+  glyph?: string
+  onPress: () => void
+  onLongPress?: () => void
+  showLabel?: boolean
+  accent?: boolean
+  active?: boolean
+  expanded?: boolean
+  disabled?: boolean
+  iconSize?: number
+  style?: StyleProp<ViewStyle>
+}) {
+  const theme = useTheme()
+  const color = disabled ? theme.colors.textHint : accent ? theme.colors.accent : theme.colors.text
+  return (
+    <Pressable
+      style={({ pressed }) => [styles.button, style, (pressed || active) && { backgroundColor: theme.colors.selected }]}
+      onPress={onPress}
+      onLongPress={onLongPress}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled, expanded: expanded ?? active }}
+      accessibilityActions={onLongPress ? [{ name: 'redo', label: 'Redo' }] : undefined}
+      onAccessibilityAction={(event) => {
+        if (event.nativeEvent.actionName === 'redo') onLongPress?.()
+      }}
+    >
+      {Icon && <Icon size={iconSize} strokeWidth={ICON_STROKE} color={color} />}
+      {glyph && <Text style={[styles.glyph, { color }]}>{glyph}</Text>}
+      {showLabel && (
+        <Text
+          style={[
+            styles.buttonLabel,
+            { color: accent || disabled ? color : theme.colors.textMuted },
+            accent && styles.emphasis
+          ]}
+        >
+          {label}
+        </Text>
+      )}
+    </Pressable>
   )
 }
 
-function MenuItem({ label, onPress }: { label: string; onPress: () => void }) {
+function ActionSheet({
+  title,
+  onClose,
+  bottomInset,
+  children
+}: {
+  title: string
+  onClose: () => void
+  bottomInset: number
+  children: React.ReactNode
+}) {
   const theme = useTheme()
-  const styles = useStyles()
   return (
-    <TouchableOpacity style={styles.menuItem} onPress={onPress} accessibilityRole="menuitem" accessibilityLabel={label}>
-      <Text style={[styles.menuItemText, { color: theme.colors.text }]}>{label}</Text>
-    </TouchableOpacity>
+    <View style={styles.menuLayer} accessibilityViewIsModal>
+      <Pressable
+        style={[StyleSheet.absoluteFill, { backgroundColor: theme.colors.scrim }]}
+        accessibilityRole="button"
+        accessibilityLabel="Close menu"
+        onPress={onClose}
+      />
+      <View style={[styles.menu, { backgroundColor: theme.colors.paper, paddingBottom: bottomInset }]}>
+        <View style={[styles.handle, { backgroundColor: theme.colors.borderStrong }]} />
+        <View style={[styles.menuHeader, { borderBottomColor: theme.colors.border }]}>
+          <Text style={[styles.menuTitle, { color: theme.colors.text }]} accessibilityRole="header">
+            {title}
+          </Text>
+          <ChromeButton label="Close" icon={X} onPress={onClose} />
+        </View>
+        <ScrollView style={styles.actionScroll} keyboardShouldPersistTaps="handled">
+          {children}
+        </ScrollView>
+      </View>
+    </View>
   )
 }
+
+function MenuItem({
+  label,
+  icon: Icon,
+  onPress,
+  danger
+}: {
+  label: string
+  icon: EditorIcon
+  onPress: () => void
+  danger?: boolean
+}) {
+  const theme = useTheme()
+  return (
+    <Pressable
+      style={({ pressed }) => [
+        styles.menuItem,
+        danger && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+        pressed && { backgroundColor: theme.colors.selected }
+      ]}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+    >
+      <Icon size={20} strokeWidth={ICON_STROKE} color={danger ? theme.colors.danger : theme.colors.textMuted} />
+      <Text style={[styles.menuItemText, { color: danger ? theme.colors.danger : theme.colors.text }]}>{label}</Text>
+    </Pressable>
+  )
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: BAR_HEIGHT,
+    borderBottomWidth: StyleSheet.hairlineWidth
+  },
+  button: {
+    minWidth: spacing.xxxl,
+    minHeight: spacing.xxxl,
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
+  glyph: { fontSize: textSize.title, fontWeight: textWeight.semibold },
+  identity: { flex: 1, minWidth: 0, gap: spacing.tight },
+  breadcrumb: { fontSize: textSize.ui, fontWeight: textWeight.semibold, lineHeight: 20 },
+  receipt: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  receiptText: { fontSize: textSize.small, lineHeight: 16, flexShrink: 1 },
+  retryReceipt: { minHeight: spacing.xxxl },
+  findInput: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: spacing.xxxl,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: corner.control,
+    fontSize: textSize.body
+  },
+  matchCount: { fontSize: textSize.small, marginHorizontal: spacing.sm, flexShrink: 1 },
+  banner: {
+    borderRadius: corner.card,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.sm
+  },
+  bannerText: { fontSize: textSize.ui, lineHeight: 20 },
+  missing: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: spacing.xl,
+    gap: spacing.lg
+  },
+  missingText: { fontSize: textSize.body, textAlign: 'center' },
+  missingButton: {
+    minHeight: spacing.xxxl,
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderRadius: corner.control,
+    paddingHorizontal: spacing.lg
+  },
+  readingBar: {
+    flexDirection: 'row',
+    minHeight: BAR_HEIGHT,
+    borderTopWidth: StyleSheet.hairlineWidth
+  },
+  readingButton: { flex: 1, paddingVertical: spacing.xs, paddingHorizontal: spacing.xs, gap: spacing.tight },
+  buttonLabel: { fontSize: textSize.small, textAlign: 'center' },
+  emphasis: { fontWeight: textWeight.semibold },
+  accessory: { height: TOOLBAR_HEIGHT, flexGrow: 0, flexShrink: 0, borderTopWidth: StyleSheet.hairlineWidth },
+  accessoryCells: { flexGrow: 1, justifyContent: 'space-evenly' },
+  accessoryButton: { flexGrow: 1, borderRadius: corner.control },
+  insertPanel: { flexGrow: 0, maxHeight: '55%' },
+  recents: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: TOOLBAR_HEIGHT,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: spacing.md,
+    gap: spacing.sm
+  },
+  recentButton: { minHeight: spacing.xxxl, minWidth: spacing.xxxl, justifyContent: 'center' },
+  recentLabel: {
+    fontSize: textSize.ui,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderRadius: corner.control,
+    borderWidth: StyleSheet.hairlineWidth
+  },
+  insertGrid: { flexDirection: 'row', flexWrap: 'wrap' },
+  insertCell: { width: '25%', minHeight: 64, gap: spacing.xs, padding: spacing.xs },
+  menuLayer: { ...StyleSheet.absoluteFill, justifyContent: 'flex-end', zIndex: 40, elevation: 40 },
+  menu: {
+    maxHeight: '90%',
+    overflow: 'hidden',
+    borderTopLeftRadius: corner.dialog,
+    borderTopRightRadius: corner.dialog
+  },
+  handle: {
+    alignSelf: 'center',
+    width: spacing.xxl,
+    height: spacing.xs,
+    borderRadius: corner.pill,
+    marginTop: spacing.sm
+  },
+  menuHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: BAR_HEIGHT,
+    paddingLeft: spacing.lg,
+    borderBottomWidth: StyleSheet.hairlineWidth
+  },
+  menuTitle: { flex: 1, fontSize: textSize.title, fontWeight: textWeight.semibold },
+  actionScroll: { flexGrow: 0 },
+  actionTrio: { flexDirection: 'row', padding: spacing.md, gap: spacing.sm },
+  actionTile: { flex: 1, minHeight: 64, borderRadius: corner.control, padding: spacing.xs, gap: spacing.xs },
+  menuItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: spacing.xxxl,
+    paddingHorizontal: spacing.lg,
+    gap: spacing.md
+  },
+  menuItemText: { fontSize: textSize.body, flexShrink: 1 },
+  emptyFolders: { fontSize: textSize.ui, padding: spacing.lg }
+})

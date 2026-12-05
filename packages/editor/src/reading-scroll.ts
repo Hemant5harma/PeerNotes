@@ -1,0 +1,58 @@
+export type ScrollDirection = 'up' | 'down'
+const SCROLL_REPORT_MS = 150
+
+/** Coalesce reversals during the interval and report the latest direction. */
+export function watchReadingScroll(pane: HTMLElement, report: (direction: ScrollDirection) => void) {
+  let top = Math.max(0, pane.scrollTop)
+  let height = pane.clientHeight
+  let direction: ScrollDirection | undefined
+  let reported: ScrollDirection | undefined
+  let lastReport = -Infinity
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  function send() {
+    timer = undefined
+    if (!direction || direction === reported) return
+    const elapsed = performance.now() - lastReport
+    if (elapsed < SCROLL_REPORT_MS) {
+      timer = setTimeout(send, Math.ceil(SCROLL_REPORT_MS - elapsed))
+      return
+    }
+    lastReport = performance.now()
+    reported = direction
+    report(direction)
+  }
+
+  function onScroll() {
+    const next = Math.max(0, pane.scrollTop)
+    // Hiding the native bar expands the pane and can clamp scrollTop near
+    // the end of a note. That viewport change is not a reversal by the reader.
+    if (height !== pane.clientHeight) {
+      height = pane.clientHeight
+      top = next
+      return
+    }
+    if (next === top) return
+    direction = next > top ? 'down' : 'up'
+    top = next
+    if (timer === undefined) send()
+  }
+
+  function reset() {
+    if (timer !== undefined) clearTimeout(timer)
+    timer = undefined
+    top = Math.max(0, pane.scrollTop)
+    height = pane.clientHeight
+    direction = undefined
+    reported = undefined
+  }
+
+  pane.addEventListener('scroll', onScroll, { passive: true })
+  return {
+    reset,
+    destroy() {
+      reset()
+      pane.removeEventListener('scroll', onScroll)
+    }
+  }
+}

@@ -1,7 +1,28 @@
-// Pure helpers for the editor right-sheet (note info) tab state and back-handling priority.
+// Pure helpers for Details layout, gestures, tab state and back-handling priority.
 // Kept outside components so it can be unit-tested without React Native.
 
 export type NoteInfoTab = 'outline' | 'links' | 'history' | 'info'
+
+export const DETAILS_INITIAL_TAB: NoteInfoTab = 'outline'
+export const DETAILS_PANE_WIDTH = 320
+
+export function detailsLayout(width: number, availableHeight: number) {
+  const expandedHeight = Math.round(Math.max(0, availableHeight) * 0.92)
+  return {
+    pane: width >= 600,
+    compactHeight: Math.min(400, expandedHeight),
+    expandedHeight
+  }
+}
+
+export type DetailsSnap = 'compact' | 'expanded' | 'closed'
+
+export function detailsDragSnap(expanded: boolean, distance: number, velocity: number): DetailsSnap {
+  const direction = Math.abs(distance) > 48 ? Math.sign(distance) : Math.abs(velocity) > 0.5 ? Math.sign(velocity) : 0
+  if (direction < 0) return 'expanded'
+  if (direction > 0) return expanded ? 'compact' : 'closed'
+  return expanded ? 'expanded' : 'compact'
+}
 
 export const NOTE_INFO_TABS: NoteInfoTab[] = ['outline', 'links', 'history', 'info']
 
@@ -10,22 +31,6 @@ export const NOTE_INFO_TAB_LABELS: Record<NoteInfoTab, string> = {
   links: 'Links',
   history: 'History',
   info: 'Info'
-}
-
-export type NoteInfoCounts = Partial<Record<NoteInfoTab, number>>
-
-/**
- * Pick the default tab for the right sheet. Prefer the first tab that has
- * content; always fall back to Info so every note has a visible tab.
- */
-export function noteInfoDefaultTab(counts: NoteInfoCounts): NoteInfoTab {
-  const order: NoteInfoTab[] = ['outline', 'links', 'history', 'info']
-  for (const tab of order) {
-    if (tab === 'info') return 'info'
-    const count = counts[tab] ?? 0
-    if (count > 0) return tab
-  }
-  return 'info'
 }
 
 export type EditorChromeLayer = 'sheet' | 'menu' | 'none'

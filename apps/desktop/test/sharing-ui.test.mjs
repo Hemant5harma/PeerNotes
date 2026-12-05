@@ -359,7 +359,14 @@ const native = {
   KeyboardAvoidingView: 'KeyboardAvoidingView',
   TouchableOpacity: 'TouchableOpacity'
 }
-const mobileUi = { Body: 'Body', Button: 'Button', Header: 'Header', Notice: 'Notice', Screen: 'Screen' }
+const mobileUi = {
+  Body: 'Body',
+  Button: 'Button',
+  Header: 'Header',
+  Notice: 'Notice',
+  Screen: 'Screen',
+  Title: 'Title'
+}
 const account = {
   LINK_TIMEOUT_MS: 300000,
   defaultDeviceName: () => 'Phone',
@@ -368,6 +375,13 @@ const account = {
 }
 const mobileMocks = {
   'react-native': native,
+  'lucide-react-native': {
+    Circle: 'Circle',
+    CircleCheck: 'CircleCheck',
+    Link: 'Link',
+    LockKeyhole: 'LockKeyhole',
+    ScanLine: 'ScanLine'
+  },
   '../api': api,
   '../account': account,
   '../account/ui': mobileUi,
@@ -462,36 +476,43 @@ for (const file of ['../src/labels.ts', '../../mobile/src/labels.ts']) {
 // Mobile outgoing QRs use only digits; sharing a space includes its actual name.
 for (const screen of ['Invite', 'LinkDevice']) {
   const shares = []
-  const ui = component(`../../mobile/src/screens/${screen}.tsx`, {
-    ...mobileMocks,
-    'react-native': { ...native, Share: { share: async (message) => shares.push(message) } },
-    '../api': {
-      call: async (method) =>
-        method.endsWith('link.create')
-          ? link
-          : method === 'spaces.list'
-            ? [{ spaceId: 'team', name: 'Team Notes' }]
-            : []
+  const ui = component(
+    `../../mobile/src/screens/${screen}.tsx`,
+    {
+      ...mobileMocks,
+      'react-native': { ...native, Share: { share: async (message) => shares.push(message) } },
+      '../api': {
+        call: async (method) =>
+          method.endsWith('link.create')
+            ? link
+            : method === 'spaces.list'
+              ? [{ spaceId: 'team', name: 'Team Notes' }]
+              : []
+      },
+      '../nav': { useNav: () => ({ current: { params: { spaceId: 'team' } }, pop: () => {} }) },
+      '../qr': { LINK_QR_PREFIX },
+      'react-native-qrcode-svg': 'QRCode',
+      'expo-clipboard': { setStringAsync: async () => {} }
     },
-    '../nav': { useNav: () => ({ current: { params: { spaceId: 'team' } }, pop: () => {} }) },
-    '../qr': { LINK_QR_PREFIX },
-    '../format': { formatTime: () => '' },
-    'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
-    'react-native-qrcode-svg': 'QRCode',
-    'expo-clipboard': { setStringAsync: async () => {} }
-  })
-  let tree = ui.render()
+    screen === 'Invite' ? 'InviteCode' : 'default'
+  )
+  ui.render()
   ui.effects()
   await flush()
-  tree = ui.render()
+  let tree = ui.render()
   if (screen === 'Invite') {
-    await find(tree, (n) => n.type === 'TouchableOpacity' && text(n).includes('Create code')).props.onPress()
+    find(tree, (n) => n.props.accessibilityLabel === 'Create code').props.onPress()
+    await flush()
     tree = ui.render()
-    await find(tree, (n) => n.type === 'TouchableOpacity' && text(n) === 'Share code').props.onPress()
+    await find(tree, (n) => n.type === 'Button' && n.props.label === 'Share code').props.onPress()
     assert.deepEqual(shares, [{ message: 'Join my PeerNotes space "Team Notes" with code 1234 5678' }])
   } else {
     assert.equal(
-      nodes(tree).some((n) => n.type === 'TouchableOpacity' && text(n) === 'Share'),
+      nodes(tree).some(
+        (n) =>
+          (n.type === 'Button' && /share/i.test(n.props.label)) ||
+          (n.type === 'TouchableOpacity' && text(n) === 'Share')
+      ),
       false
     )
   }

@@ -31,3 +31,30 @@ export function flattenFolders(folders: Folder[]): FolderRow[] {
   walk(roots, 0)
   return out
 }
+
+export function indexFolderTree(folders: Folder[]) {
+  const byId = new Map<string, Folder>()
+  const children = new Map<string | null, Folder[]>()
+  for (const folder of folders) {
+    if (folder.deleted) continue
+    byId.set(folder.folderId, folder)
+    const siblings = children.get(folder.parentId)
+    if (siblings) siblings.push(folder)
+    else children.set(folder.parentId, [folder])
+  }
+  return { byId, children }
+}
+
+/** Return a live path from the root, or an empty path if the branch is no longer reachable. */
+export function folderTrail(byId: ReadonlyMap<string, Folder>, folderId: string | null): Folder[] {
+  const trail: Folder[] = []
+  const visited = new Set<string>()
+  while (folderId !== null) {
+    const folder = byId.get(folderId)
+    if (!folder || visited.has(folderId)) return []
+    trail.push(folder)
+    visited.add(folderId)
+    folderId = folder.parentId
+  }
+  return trail.reverse()
+}

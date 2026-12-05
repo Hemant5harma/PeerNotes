@@ -1,19 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { AppState, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
+import { Alert, AppState, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import type { AppStateStatus } from 'react-native'
 import { SafeAreaProvider, useSafeAreaInsets, SafeAreaView } from 'react-native-safe-area-context'
 import { StatusBar } from 'expo-status-bar'
 import NetInfo from '@react-native-community/netinfo'
 import type { NetInfoState } from '@react-native-community/netinfo'
-import { CalendarClock, FolderOpen, Search } from 'lucide-react-native'
+import { CalendarDays, PanelsTopLeft, Search, SquarePen } from 'lucide-react-native'
 
 import { backend, call, onEvent } from './src/api'
 import { flushAll } from './src/lifecycle'
 import { isBackgroundSyncEnabled, onBackgroundSyncEnabledChanged } from './src/foreground'
-import { NavProvider, useNav } from './src/nav'
+import { NavProvider, useNav, type Route } from './src/nav'
 import { useDeepLinks } from './src/deeplinks'
 import { SettingsProvider } from './src/settings'
-import { ThemeProvider, useTheme, type Theme } from './src/theme'
+import { ThemeProvider, useTheme } from './src/theme'
 import Starting from './src/screens/Starting'
 import Home from './src/screens/Home'
 import Spaces from './src/screens/Spaces'
@@ -41,6 +41,12 @@ import Members from './src/screens/Members'
 import NoteInfo from './src/screens/NoteInfo'
 import Invite from './src/screens/Invite'
 import LinkApprovalPrompt from './src/screens/LinkApprovalPrompt'
+import FabMenu from './src/screens/FabMenu'
+import { resolveCurrentSpace } from './src/currentSpace'
+import { userMessage } from './src/labels'
+import { createNewNote, type NewNoteKind } from './src/newNote'
+import { loadSelectedSpace } from './src/selectedSpace'
+import type { Space } from './src/types'
 
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from './src/theme/tokens'
 function UnknownRoute({ route }: { route: string }) {
@@ -53,64 +59,163 @@ function UnknownRoute({ route }: { route: string }) {
 }
 
 const TABS = [
-  { route: 'home', icon: FolderOpen, label: 'Spaces' },
+  { route: 'home', icon: PanelsTopLeft, label: 'Spaces' },
   { route: 'search', icon: Search, label: 'Search' },
-  { route: 'today', icon: CalendarClock, label: 'Today' }
+  { route: 'today', icon: CalendarDays, label: 'Today' }
 ]
 
-function isTopLevel(name: string): boolean {
-  return TABS.some((tab) => tab.route === name)
+const BROWSING_BAR_HEIGHT = 64
+
+function showsTabBar(name: string): boolean {
+  return name === 'folderNotes' || TABS.some((tab) => tab.route === name)
+}
+
+function useTabSpace(route: Route, homeSpace: Space | null) {
+  const [resolved, setResolved] = useState<{ route: Route; space: Space | null } | null>(null)
+
+  useEffect(() => {
+    if (route.name === 'home') return
+    let latest = 0
+    let live = true
+    const refresh = async () => {
+      const request = ++latest
+      try {
+        const [spaces, selected] = await Promise.all([call<Space[]>('spaces.list', {}), loadSelectedSpace()])
+        const space =
+          route.name === 'folderNotes'
+            ? (spaces.find((item) => item.spaceId === route.params?.spaceId) ?? null)
+            : resolveCurrentSpace(spaces, selected)
+        if (live && request === latest) setResolved({ route, space })
+      } catch {
+        if (live && request === latest) setResolved({ route, space: null })
+      }
+    }
+    void refresh()
+    const off = onEvent((name) => {
+      if (name === 'spaces.changed' || name === 'space.changed') void refresh()
+    })
+    return () => {
+      live = false
+      off()
+    }
+  }, [route])
+
+  if (route.name === 'home') return homeSpace
+  return resolved?.route === route ? resolved.space : null
 }
 
 function TabBar({
-  active,
-  onSelect,
+  homeSpace,
+  onLibraryChange,
   bottomInset
 }: {
-  active: string
-  onSelect: (route: string) => void
+  homeSpace: Space | null
+  onLibraryChange: (open: boolean) => void
   bottomInset: number
 }) {
   const theme = useTheme()
+  const { current, push, reset } = useNav()
+  const { name } = current
+  const active = name === 'folderNotes' ? 'home' : name
+  const space = useTabSpace(current, homeSpace)
+  const [creating, setCreating] = useState(false)
+  const [menuRoute, setMenuRoute] = useState<Route | null>(null)
+  const creatingRef = useRef(false)
 
+  const create = async (kind: NewNoteKind) => {
+    if (creatingRef.current || !space?.writable) return
+    creatingRef.current = true
+    setCreating(true)
+    setMenuRoute(null)
+    try {
+      const folderId = name === 'folderNotes' ? (current.params?.folderId ?? null) : null
+      const target = await createNewNote(space.spaceId, folderId, kind)
+      await push('editor', target)
+    } catch (error) {
+      Alert.alert('Couldn’t create note', userMessage(error))
+    } finally {
+      creatingRef.current = false
+      setCreating(false)
+    }
+  }
+
+  const disabled = creating || !space?.writable
   return (
     <View
       style={[
         styles.tabBar,
         {
-          backgroundColor: theme.colors.bgElevated,
+          backgroundColor: theme.colors.paper,
           borderTopColor: theme.colors.border,
           paddingBottom: bottomInset,
-          height: 56 + bottomInset
+          minHeight: BROWSING_BAR_HEIGHT + bottomInset
         }
       ]}
     >
       {TABS.map((tab) => {
         const isActive = tab.route === active
-        const color = isActive ? theme.colors.primary : theme.colors.textMuted
+        const color = isActive ? theme.colors.text : theme.colors.textMuted
         const Icon = tab.icon
         return (
           <TouchableOpacity
             key={tab.route}
             style={styles.tabItem}
             activeOpacity={0.7}
+            accessibilityRole="tab"
+            accessibilityLabel={tab.label}
+            accessibilityState={{ selected: isActive }}
+            accessibilityHint={isActive && tab.route === 'home' ? 'Opens Library' : undefined}
             onPress={() => {
-              if (tab.route !== active) onSelect(tab.route)
-            }}
-            onLongPress={() => {
-              if (tab.route === 'home') {
-                // Long-pressing Spaces opens the space switcher on Home.
-                // The Home screen listens for a nav param via a side-channel
-                // event; here we just re-select the Spaces tab to surface it.
-                onSelect('home')
+              if (tab.route !== active) {
+                onLibraryChange(false)
+                void reset(tab.route)
+              } else if (tab.route === 'home') {
+                if (name === 'home') onLibraryChange(true)
+                else void reset('home').then(() => onLibraryChange(true))
               }
             }}
+            onLongPress={
+              tab.route === 'home'
+                ? () => {
+                    onLibraryChange(false)
+                    void reset('home')
+                  }
+                : undefined
+            }
           >
-            <Icon size={20} color={color} strokeWidth={1.75} />
-            <Text style={[styles.tabLabel, { color }]}>{tab.label}</Text>
+            <View style={[styles.tabIcon, isActive && { backgroundColor: theme.colors.selected }]}>
+              <Icon size={20} color={color} strokeWidth={1.75} />
+            </View>
+            <Text style={[styles.tabLabel, { color, fontWeight: isActive ? textWeight.semibold : textWeight.regular }]}>
+              {tab.label}
+            </Text>
           </TouchableOpacity>
         )
       })}
+      <TouchableOpacity
+        style={[styles.newNote, { backgroundColor: disabled ? theme.colors.paper2 : theme.colors.accent }]}
+        disabled={disabled}
+        activeOpacity={0.75}
+        accessibilityRole="button"
+        accessibilityLabel="New note"
+        accessibilityHint="Long-press for more options"
+        accessibilityState={{ disabled, busy: creating }}
+        onPress={() => void create('note')}
+        onLongPress={() => {
+          if (!disabled) setMenuRoute(current)
+        }}
+      >
+        <SquarePen size={20} color={disabled ? theme.colors.textMuted : theme.colors.onAccent} strokeWidth={1.75} />
+        <Text style={[styles.newNoteLabel, { color: disabled ? theme.colors.textMuted : theme.colors.onAccent }]}>
+          New note
+        </Text>
+      </TouchableOpacity>
+      <FabMenu
+        visible={menuRoute === current && !disabled}
+        onPick={(kind) => void create(kind)}
+        onClose={() => setMenuRoute(null)}
+        bottomOffset={BROWSING_BAR_HEIGHT + bottomInset}
+      />
     </View>
   )
 }
@@ -137,12 +242,14 @@ function useEraseRestart() {
 }
 
 function Root() {
-  const { current, reset } = useNav()
+  const { current } = useNav()
   useDeepLinks()
   useEraseRestart()
   const theme = useTheme()
   const insets = useSafeAreaInsets()
-  const showTabBar = isTopLevel(current.name)
+  const showTabBar = showsTabBar(current.name)
+  const [homeSpace, setHomeSpace] = useState<Space | null>(null)
+  const [libraryOpen, setLibraryOpen] = useState(false)
 
   let screen: React.ReactNode = null
   switch (current.name) {
@@ -150,7 +257,7 @@ function Root() {
       screen = <Starting {...current.params} />
       break
     case 'home':
-      screen = <Home {...current.params} />
+      screen = <Home drawerOpen={libraryOpen} onDrawerOpenChange={setLibraryOpen} onCurrentSpaceChange={setHomeSpace} />
       break
     case 'spaces':
       screen = <Spaces {...current.params} />
@@ -240,13 +347,7 @@ function Root() {
     >
       {screen}
       {showTabBar ? (
-        <TabBar
-          active={current.name}
-          onSelect={(route) => {
-            reset(route)
-          }}
-          bottomInset={insets.bottom}
-        />
+        <TabBar homeSpace={homeSpace} onLibraryChange={setLibraryOpen} bottomInset={insets.bottom} />
       ) : null}
     </View>
   )
@@ -390,17 +491,46 @@ const styles = StyleSheet.create({
   },
   tabBar: {
     flexDirection: 'row',
-    height: 56,
-    borderTopWidth: StyleSheet.hairlineWidth
+    alignItems: 'center',
+    paddingHorizontal: spacing.sm,
+    borderTopWidth: 1
   },
   tabItem: {
     flex: 1,
+    minWidth: 48,
+    minHeight: 52,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 2
+    gap: spacing.tight
+  },
+  tabIcon: {
+    width: 48,
+    minHeight: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: corner.pill
   },
   tabLabel: {
     fontSize: textSize.small,
+    lineHeight: 16,
+    textAlign: 'center'
+  },
+  newNote: {
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 1,
+    marginLeft: spacing.sm,
+    paddingVertical: spacing.xs,
+    paddingHorizontal: spacing.lg,
+    gap: spacing.sm,
+    borderRadius: corner.card
+  },
+  newNoteLabel: {
+    flexShrink: 1,
+    fontSize: textSize.ui,
+    lineHeight: 20,
     fontWeight: textWeight.semibold
   },
   placeholder: {

@@ -59,7 +59,7 @@ export default function Join() {
 
   const inputStyle = [
     s.input,
-    { backgroundColor: theme.colors.inputBg, borderColor: theme.colors.borderStrong, color: theme.colors.text }
+    { backgroundColor: theme.colors.paper, borderColor: theme.colors.borderStrong, color: theme.colors.text }
   ]
 
   return (
@@ -130,17 +130,22 @@ export default function Join() {
 
 const s = StyleSheet.create({
   flex: { flex: 1 },
-  content: { padding: spacing.lg, paddingBottom: 48, flexGrow: 1 },
-  stack: { gap: 16 },
+  content: { paddingHorizontal: spacing.lg, paddingVertical: spacing.xl, flexGrow: 1 },
+  stack: { gap: spacing.lg },
   progress: { alignItems: 'center', gap: 16, paddingTop: 48 },
   progressText: { fontSize: textSize.title, fontWeight: textWeight.semibold, textAlign: 'center' },
-  label: { fontSize: textSize.ui, fontWeight: textWeight.semibold },
-  input: { minHeight: 48, borderWidth: 1, borderRadius: corner.card, paddingHorizontal: 12, fontSize: textSize.body },
+  label: { fontSize: textSize.ui, marginBottom: -spacing.md },
+  input: {
+    minHeight: 50,
+    borderWidth: 1,
+    borderRadius: corner.control,
+    paddingHorizontal: spacing.md,
+    fontSize: textSize.body
+  },
   code: {
     fontSize: textSize.display,
     fontWeight: textWeight.semibold,
-    letterSpacing: 2,
-    textAlign: 'center',
-    minHeight: 64
+    fontVariant: ['tabular-nums'],
+    letterSpacing: 2
   }
 })

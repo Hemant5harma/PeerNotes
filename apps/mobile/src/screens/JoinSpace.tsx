@@ -10,6 +10,8 @@ import {
   View
 } from 'react-native'
 
+import { ScanLine } from 'lucide-react-native'
+
 import { ApiError, call } from '../api'
 import { LINK_TIMEOUT_MS, formatCodeInput } from '../account'
 import { Body, Button, Header, Notice, Screen } from '../account/ui'
@@ -64,7 +66,7 @@ export default function JoinSpace() {
 
   const inputStyle = [
     s.input,
-    { backgroundColor: theme.colors.inputBg, borderColor: theme.colors.borderStrong, color: theme.colors.text }
+    { backgroundColor: theme.colors.paper, borderColor: theme.colors.borderStrong, color: theme.colors.text }
   ]
 
   return (
@@ -108,13 +110,16 @@ export default function JoinSpace() {
                 autoFocus
                 accessibilityLabel="8-digit code"
               />
-              <Text style={[s.note, { color: theme.colors.textMuted }]}>
-                The person who invited you must have PeerNotes open and be online.
-              </Text>
+              <View style={[s.notice, { backgroundColor: theme.colors.paper2, borderColor: theme.colors.border }]}>
+                <ScanLine size={20} strokeWidth={1.75} color={theme.colors.textMuted} />
+                <Text style={[s.note, { color: theme.colors.textMuted }]}>
+                  The person who invited you must have PeerNotes open and be online.
+                </Text>
+              </View>
               {error !== '' ? <Notice tone="danger" text={error} /> : null}
               <Button label="Join space" onPress={join} disabled={!ready} />
               <Button
-                kind="secondary"
+                kind="link"
                 label="Scan QR code"
                 onPress={() => {
                   nav.push('scanQr', { space: true })
@@ -130,18 +135,31 @@ export default function JoinSpace() {
 
 const s = StyleSheet.create({
   flex: { flex: 1 },
-  content: { padding: spacing.lg, paddingBottom: 48, flexGrow: 1 },
-  stack: { gap: 16 },
+  content: { paddingHorizontal: spacing.lg, paddingVertical: spacing.xl, flexGrow: 1 },
+  stack: { gap: spacing.lg },
   progress: { alignItems: 'center', gap: 16, paddingTop: 48 },
   progressText: { fontSize: textSize.title, fontWeight: textWeight.semibold, textAlign: 'center' },
-  label: { fontSize: textSize.ui, fontWeight: textWeight.semibold },
-  input: { minHeight: 48, borderWidth: 1, borderRadius: corner.card, paddingHorizontal: 12, fontSize: textSize.body },
+  label: { fontSize: textSize.ui, marginBottom: -spacing.md },
+  input: {
+    minHeight: 50,
+    borderWidth: 1,
+    borderRadius: corner.control,
+    paddingHorizontal: spacing.md,
+    fontSize: textSize.body
+  },
   code: {
     fontSize: textSize.display,
     fontWeight: textWeight.semibold,
-    letterSpacing: 2,
-    textAlign: 'center',
-    minHeight: 64
+    fontVariant: ['tabular-nums'],
+    letterSpacing: 2
   },
-  note: { fontSize: textSize.ui, lineHeight: 18 }
+  notice: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.md,
+    padding: spacing.md,
+    borderWidth: 1,
+    borderRadius: corner.card
+  },
+  note: { flexShrink: 1, fontSize: textSize.ui, lineHeight: 20 }
 })

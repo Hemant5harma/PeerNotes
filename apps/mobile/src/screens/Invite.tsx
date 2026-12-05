@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { Share, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
+import { ActivityIndicator, ScrollView, Share, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import QRCode from 'react-native-qrcode-svg'
 import * as Clipboard from 'expo-clipboard'
+import { Circle, CircleCheck, Link } from 'lucide-react-native'
 
 import { call } from '../api'
-import { Body, Button, Notice, Title } from '../account/ui'
+import { Body, Button, Header, Notice, Screen, Title } from '../account/ui'
 import { useBackendEvent } from '../hooks/useBackendEvent'
 import { userMessage } from '../labels'
 import { useNav } from '../nav'
@@ -23,7 +24,7 @@ const ROLES: { role: SpaceRole; label: string; description: string }[] = [
 
 const noop = () => {}
 
-// Reused inline by Share & members. Route params keep existing code/QR callers working.
+// Reused by Share & members and the standalone route.
 export function InviteCode(props: { spaceId?: string; spaceName?: string; onMembersChanged?: () => void } = {}) {
   const nav = useNav()
   const [params] = useState(() => (nav.current.params ?? {}) as { spaceId?: string })
@@ -191,137 +192,199 @@ export function InviteCode(props: { spaceId?: string; spaceName?: string; onMemb
   }
 
   return (
-    <View style={s.stack}>
-      <Title>Role for new invites</Title>
-      {ROLES.map((r) => (
-        <TouchableOpacity
-          key={r.role}
-          accessibilityRole="radio"
-          accessibilityLabel={r.label}
-          accessibilityState={{ selected: role === r.role, disabled: locked }}
-          disabled={locked}
-          style={[s.role, { borderColor: role === r.role ? theme.colors.primary : theme.colors.border }]}
-          onPress={() => {
-            if (locked || r.role === role) return
-            if (link) void create(r.role)
-            else setRole(r.role)
-          }}
-        >
-          <Text style={[s.roleLabel, { color: theme.colors.text }]}>{r.label}</Text>
-          <Body>{r.description}</Body>
-        </TouchableOpacity>
-      ))}
-      {!link ? (
-        <TouchableOpacity
-          accessibilityRole="button"
-          accessibilityState={{ disabled: busy, busy }}
-          disabled={busy}
-          style={[s.action, { backgroundColor: theme.colors.primary }]}
-          onPress={() => {
-            void create(role)
-          }}
-        >
-          <Text style={[s.roleLabel, { color: theme.colors.onPrimary }]}>
-            {busy ? 'Creating a code…' : 'Create code'}
-          </Text>
-        </TouchableOpacity>
-      ) : expired ? (
-        <>
-          <Body>This code is no longer active.</Body>
-          <Button
-            label="New code"
-            busy={busy}
-            onPress={() => {
-              void create(role)
-            }}
-          />
-        </>
-      ) : (
-        <>
-          {/* Dark on white in every theme: inverted QR codes fail on many scanners. */}
-          <View style={[s.qr, { backgroundColor: QR_LIGHT }]}>
-            <QRCode
-              value={LINK_QR_PREFIX + link.code.replace(/\D/g, '')}
-              size={220}
-              ecl={QR_ECL}
-              color={QR_DARK}
-              backgroundColor={QR_LIGHT}
-              logoSVG={QR_LOGO_SVG}
-              logoSize={qrLogoLayout(220).logo}
-              logoMargin={qrLogoLayout(220).pad}
-              logoBackgroundColor={QR_LIGHT}
-              logoBorderRadius={qrLogoLayout(220).radius}
-            />
-          </View>
-          <Text selectable style={[s.code, { color: theme.colors.text }]}>
-            {link.code}
-          </Text>
-          <Body>
-            Expires in {Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, '0')}. It works once.
-          </Body>
-          <Button
-            kind="secondary"
-            label="Copy code"
-            onPress={() => {
-              void copy()
-            }}
-          />
+    <View>
+      <View style={s.intro}>
+        {spaceName !== '' ? <Title>{spaceName}</Title> : null}
+        <Text style={[s.secondary, { color: theme.colors.textMuted }]}>
+          Choose what the person can do in this space.
+        </Text>
+      </View>
+      <Text accessibilityRole="header" style={[s.sectionTitle, { color: theme.colors.text }]}>
+        Role for new invites
+      </Text>
+      {ROLES.map((r) => {
+        const selected = role === r.role
+        const Icon = selected ? CircleCheck : Circle
+        return (
           <TouchableOpacity
-            accessibilityRole="button"
-            style={[s.action, { borderWidth: 1, borderColor: theme.colors.borderStrong }]}
+            key={r.role}
+            accessibilityRole="radio"
+            accessibilityLabel={r.label}
+            accessibilityHint={r.description}
+            accessibilityState={{ selected, disabled: locked }}
+            disabled={locked}
+            style={[s.role, selected && { backgroundColor: theme.colors.selected }]}
             onPress={() => {
-              void share()
+              if (locked || selected) return
+              if (link) void create(r.role)
+              else setRole(r.role)
             }}
           >
-            <Text style={[s.roleLabel, { color: theme.colors.text }]}>Share code</Text>
+            <Icon size={20} strokeWidth={1.75} color={theme.colors.textMuted} />
+            <View style={s.rowCopy}>
+              <Text style={[s.roleLabel, selected && s.selected, { color: theme.colors.text }]}>{r.label}</Text>
+              <Text style={[s.secondary, { color: theme.colors.textMuted }]}>{r.description}</Text>
+            </View>
           </TouchableOpacity>
-          <Button
-            kind="secondary"
-            label="Cancel code"
-            busy={busy}
-            onPress={() => {
-              void cancel()
-            }}
-          />
-          <Body>Cancel this code before choosing another role.</Body>
-          <Body>An admin must approve each join. Keep PeerNotes open on this device until they have joined.</Body>
-        </>
-      )}
-      {error !== '' ? <Notice tone="danger" text={error} /> : null}
-      <Title>Active invites ({invites.length})</Title>
-      {invites.length === 0 ? <Body>No active invites.</Body> : null}
-      {invites.map((i) => (
-        <View key={i.inviteId} style={s.stack}>
-          <Body>
-            {ROLES.find((r) => r.role === i.role)?.label} · Expires {new Date(i.expires).toLocaleString()}
-          </Body>
-          <Button
-            label="Revoke"
-            kind="danger"
-            disabled={busy}
-            onPress={() => {
-              void revoke(i.inviteId)
-            }}
-          />
-        </View>
-      ))}
+        )
+      })}
+      <View style={s.actions}>
+        {!link ? (
+          <>
+            <Text style={[s.secondary, { color: theme.colors.textMuted }]}>Single-use</Text>
+            {busy ? (
+              <Text accessibilityLiveRegion="polite" style={[s.secondary, { color: theme.colors.textMuted }]}>
+                Creating a code…
+              </Text>
+            ) : null}
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Create code"
+              accessibilityState={{ disabled: busy, busy }}
+              disabled={busy}
+              style={[s.primary, { backgroundColor: theme.colors.accent }]}
+              onPress={() => {
+                void create(role)
+              }}
+            >
+              {busy ? (
+                <ActivityIndicator color={theme.colors.onAccent} />
+              ) : (
+                <Text style={[s.roleLabel, s.selected, { color: theme.colors.onAccent }]}>Create code</Text>
+              )}
+            </TouchableOpacity>
+          </>
+        ) : expired ? (
+          <>
+            <Body>This code is no longer active.</Body>
+            <Button
+              label="New code"
+              busy={busy}
+              onPress={() => {
+                void create(role)
+              }}
+            />
+          </>
+        ) : (
+          <>
+            {/* Dark on white in every theme: inverted QR codes fail on many scanners. */}
+            <View style={[s.qr, { backgroundColor: QR_LIGHT }]}>
+              <QRCode
+                value={LINK_QR_PREFIX + link.code.replace(/\D/g, '')}
+                size={220}
+                ecl={QR_ECL}
+                color={QR_DARK}
+                backgroundColor={QR_LIGHT}
+                logoSVG={QR_LOGO_SVG}
+                logoSize={qrLogoLayout(220).logo}
+                logoMargin={qrLogoLayout(220).pad}
+                logoBackgroundColor={QR_LIGHT}
+                logoBorderRadius={qrLogoLayout(220).radius}
+              />
+            </View>
+            <Text selectable style={[s.code, { color: theme.colors.text }]}>
+              {link.code}
+            </Text>
+            <Body>
+              Expires in {Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, '0')}. It works once.
+            </Body>
+            <View style={s.inlineActions}>
+              <Button kind="link" label="Cancel code" busy={busy} onPress={cancel} />
+              <Button kind="link" label="Share code" onPress={share} />
+              <Button kind="link" label="Copy code" onPress={copy} />
+            </View>
+            <Body>Cancel this code before choosing another role.</Body>
+            <Body>An admin must approve each join. Keep PeerNotes open on this device until they have joined.</Body>
+          </>
+        )}
+        {error !== '' ? <Notice tone="danger" text={error} /> : null}
+      </View>
+      <View style={[s.invites, { borderTopColor: theme.colors.border }]}>
+        <Text accessibilityRole="header" style={[s.sectionTitle, { color: theme.colors.text }]}>
+          Active invites ({invites.length})
+        </Text>
+        {invites.length === 0 ? (
+          <Text style={[s.empty, s.secondary, { color: theme.colors.textMuted }]}>No active invites.</Text>
+        ) : null}
+        {invites.map((i) => (
+          <View key={i.inviteId} style={s.inviteRow}>
+            <Link size={20} strokeWidth={1.75} color={theme.colors.textMuted} />
+            <View style={s.rowCopy}>
+              <Text style={[s.roleLabel, { color: theme.colors.text }]}>
+                {ROLES.find((r) => r.role === i.role)?.label}
+              </Text>
+              <Text style={[s.secondary, { color: theme.colors.textMuted }]}>
+                Expires {new Date(i.expires).toLocaleString()}
+              </Text>
+            </View>
+            <Button
+              label="Revoke"
+              kind="link"
+              disabled={busy}
+              onPress={() => {
+                void revoke(i.inviteId)
+              }}
+            />
+          </View>
+        ))}
+      </View>
     </View>
   )
 }
 
+export default function Invite() {
+  const nav = useNav()
+  return (
+    <Screen>
+      <Header title="Invite someone" onBack={nav.pop} />
+      <ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled">
+        <InviteCode />
+      </ScrollView>
+    </Screen>
+  )
+}
+
 const s = StyleSheet.create({
-  action: {
+  page: { paddingBottom: spacing.xl },
+  intro: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.lg, gap: spacing.xs },
+  sectionTitle: {
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+    fontSize: textSize.body,
+    lineHeight: 22,
+    fontWeight: textWeight.semibold
+  },
+  role: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+    minHeight: 56,
+    gap: spacing.md
+  },
+  rowCopy: { flex: 1, gap: spacing.tight },
+  roleLabel: { fontSize: textSize.body, lineHeight: 22 },
+  selected: { fontWeight: textWeight.semibold },
+  secondary: { fontSize: textSize.ui, lineHeight: 20 },
+  actions: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.sm, gap: spacing.sm },
+  primary: {
     minHeight: 48,
     borderRadius: corner.card,
-    paddingHorizontal: spacing.lg,
+    padding: spacing.sm,
     alignItems: 'center',
     justifyContent: 'center'
   },
-  stack: { gap: 12 },
-  role: { borderWidth: 1, borderRadius: corner.card, padding: 12, minHeight: 48, gap: 4 },
-  roleLabel: { fontSize: textSize.body, fontWeight: textWeight.semibold },
-  qr: { alignSelf: 'center', padding: 12, borderRadius: corner.card },
-  code: { fontSize: textSize.display, fontWeight: textWeight.semibold, textAlign: 'center', fontFamily: 'monospace' }
+  inlineActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: spacing.xs },
+  qr: { alignSelf: 'center', padding: spacing.md, borderRadius: corner.card },
+  code: {
+    fontSize: textSize.display,
+    lineHeight: 36,
+    fontWeight: textWeight.semibold,
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
+    letterSpacing: 2
+  },
+  invites: { borderTopWidth: 1, paddingTop: spacing.xs },
+  inviteRow: { minHeight: 64, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingLeft: spacing.lg },
+  empty: { paddingHorizontal: spacing.lg }
 })
-
-export default InviteCode

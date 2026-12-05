@@ -1,10 +1,9 @@
-// Settings, Account: the first section of Settings.
-import React, { useState } from 'react'
-import { Alert, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native'
-import { ChevronRight, KeyRound, LogOut, Pencil, UserPlus } from 'lucide-react-native'
+import React, { useMemo, useState } from 'react'
+import { Alert, StyleSheet, Text, TextInput, TouchableOpacity, View, type LayoutChangeEvent } from 'react-native'
+import { ArrowLeft, ChevronRight, CircleUserRound, KeyRound, LogOut, Pencil, UserPlus } from 'lucide-react-native'
 
 import { call } from '../api'
-import { lastSeenText, unnamedLabel, useAccountStatus } from '../account'
+import { lastSeenText, unnamedLabel, type AccountStatus } from '../account'
 import { PhraseReminder } from '../account/Reminder'
 import { DeviceKindIcon } from '../components/DeviceKindIcon'
 import { Button, Notice } from '../account/ui'
@@ -15,40 +14,135 @@ import { DROP_KEY_DETAIL, DROP_KEY_DONE, DROP_KEY_LABEL } from '@peernotes/share
 
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
 type RowProps = {
-  icon: React.ReactNode
+  icon?: React.ReactNode
   label: string
   detail?: string
-  onPress: () => void
+  value?: string
+  action?: string
+  onPress?: () => void
+  accessibilityLabel?: string
+  onLayout?: (event: LayoutChangeEvent) => void
+  highlighted?: boolean
+  danger?: boolean
 }
 
-function Row({ icon, label, detail, onPress }: RowProps) {
-  const theme = useTheme()
+export function SettingsHeading({ children, count }: { children: React.ReactNode; count?: number }) {
+  const { colors } = useTheme()
   return (
-    <TouchableOpacity
-      style={[s.row, { borderTopColor: theme.colors.border }]}
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-    >
-      {icon}
-      <View style={s.flex}>
-        <Text style={[s.label, { color: theme.colors.text }]}>{label}</Text>
-        {detail !== undefined ? <Text style={[s.detail, { color: theme.colors.textMuted }]}>{detail}</Text> : null}
-      </View>
-      <ChevronRight size={20} color={theme.colors.textHint} strokeWidth={1.75} />
-    </TouchableOpacity>
+    <View style={s.heading}>
+      <Text accessibilityRole="header" style={[s.title, { color: colors.text }]}>
+        {children}
+      </Text>
+      {count === undefined ? null : <Text style={[s.detail, { color: colors.textMuted }]}>{count}</Text>}
+    </View>
   )
 }
 
-export default function AccountSection() {
+export function SettingsHeader({ title, onBack }: { title: string; onBack: () => void }) {
+  const { colors } = useTheme()
+  return (
+    <View style={[s.header, { borderBottomColor: colors.border }]}>
+      <TouchableOpacity style={s.back} accessibilityRole="button" accessibilityLabel="Back" onPress={onBack}>
+        <ArrowLeft size={20} color={colors.text} strokeWidth={1.75} />
+      </TouchableOpacity>
+      <Text accessibilityRole="header" style={[s.headerTitle, { color: colors.text }]}>
+        {title}
+      </Text>
+    </View>
+  )
+}
+
+export function SettingsRow({
+  icon,
+  label,
+  detail,
+  value,
+  action,
+  onPress,
+  accessibilityLabel,
+  onLayout,
+  highlighted,
+  danger
+}: RowProps) {
+  const { colors } = useTheme()
+  const content = (
+    <>
+      {icon}
+      <View style={s.flex}>
+        <Text style={[s.label, { color: danger ? colors.danger : colors.text }]}>{label}</Text>
+        {detail ? <Text style={[s.detail, { color: colors.textMuted }]}>{detail}</Text> : null}
+      </View>
+      {value ? (
+        <Text numberOfLines={1} style={[s.value, { color: colors.textMuted }]}>
+          {value}
+        </Text>
+      ) : null}
+      {action ? <Text style={[s.action, { color: colors.accent }]}>{action}</Text> : null}
+      {onPress && !action ? <ChevronRight size={18} color={colors.textMuted} strokeWidth={1.75} /> : null}
+    </>
+  )
+  const style = [s.row, highlighted ? { backgroundColor: colors.selected } : null]
+  return onPress ? (
+    <TouchableOpacity
+      style={style}
+      onPress={onPress}
+      onLayout={onLayout}
+      activeOpacity={0.7}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityHint={[detail, value].filter(Boolean).join('. ') || undefined}
+    >
+      {content}
+    </TouchableOpacity>
+  ) : (
+    <View style={style} onLayout={onLayout}>
+      {content}
+    </View>
+  )
+}
+
+export const accountRows = [
+  { id: 'account-name', label: 'Your name', description: 'Change your display name' },
+  { id: 'account-rename', label: 'Rename or remove a device', description: 'Manage linked devices' },
+  { id: 'account-add', label: 'Add a device', description: 'Link devices to your account' },
+  { id: 'account-phrase', label: 'View recovery phrase', description: 'Save your recovery phrase' },
+  { id: 'account-key', label: DROP_KEY_LABEL, description: DROP_KEY_DETAIL },
+  {
+    id: 'account-logout',
+    label: 'Log out of this device',
+    description: 'Removes this phone from your account and erases its notes'
+  }
+] as const
+
+type AccountSectionProps = {
+  status: AccountStatus | null
+  refresh: () => Promise<void>
+  target?: string
+  onTargetLayout?: (event: LayoutChangeEvent) => void
+}
+
+export default function AccountSection({ status, refresh, target, onTargetLayout }: AccountSectionProps) {
   const nav = useNav()
   const theme = useTheme()
-  const { status, refresh } = useAccountStatus(30000)
 
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const iconColor = theme.colors.textMuted
+  const devices = status?.devices
+  const deviceRows = useMemo(
+    () =>
+      devices?.map((device) => (
+        <SettingsRow
+          key={device.deviceId}
+          icon={<DeviceKindIcon kind={device.kind} color={iconColor} />}
+          label={device.name.trim() || unnamedLabel(device.deviceId)}
+          detail={lastSeenText(device)}
+        />
+      )),
+    [devices, iconColor]
+  )
 
   if (status === null) return null
 
@@ -68,11 +162,11 @@ export default function AccountSection() {
     }
   }
 
-  const iconColor = theme.colors.textMuted
+  const [nameRow, rename, add, phrase, key, logout] = accountRows
+  const anchor = (id: string) => (target === id ? { highlighted: true, onLayout: onTargetLayout } : {})
 
   return (
-    <View style={[s.section, { borderBottomColor: theme.colors.border }]}>
-      <Text style={[s.title, { color: theme.colors.textMuted }]}>Your account &amp; devices</Text>
+    <View>
       <Text style={[s.pad, s.detail, { color: theme.colors.textMuted }]}>
         Add and manage your own devices. Never use this to give someone else access — share a space instead.
       </Text>
@@ -87,14 +181,21 @@ export default function AccountSection() {
         </View>
       ) : null}
 
-      <View style={[s.name, { borderTopColor: theme.colors.border }]}>
-        <Text style={[s.detail, { color: theme.colors.textMuted }]}>Your name</Text>
+      <View
+        onLayout={target === nameRow.id ? onTargetLayout : undefined}
+        style={target === nameRow.id ? { backgroundColor: theme.colors.selected } : undefined}
+      >
+        <SettingsHeading>{nameRow.label}</SettingsHeading>
         {editing ? (
           <View style={s.edit}>
             <TextInput
               style={[
                 s.input,
-                { color: theme.colors.text, backgroundColor: theme.colors.inputBg, borderColor: theme.colors.primary }
+                {
+                  color: theme.colors.text,
+                  backgroundColor: theme.colors.paper2,
+                  borderColor: theme.colors.borderStrong
+                }
               ]}
               value={draft}
               onChangeText={setDraft}
@@ -128,66 +229,54 @@ export default function AccountSection() {
             </View>
           </View>
         ) : (
-          <TouchableOpacity
-            style={s.nameRow}
+          <SettingsRow
+            icon={<CircleUserRound size={20} color={iconColor} strokeWidth={1.75} />}
+            label={status.displayName || 'Add your name'}
+            action="Change"
             onPress={() => {
               setDraft(status.displayName)
               setEditing(true)
             }}
-            accessibilityRole="button"
             accessibilityLabel="Change your name"
-          >
-            <Text style={[s.label, { color: status.displayName ? theme.colors.text : theme.colors.textMuted }]}>
-              {status.displayName || 'Add your name'}
-            </Text>
-            <Text style={[s.change, { color: theme.colors.primary }]}>Change</Text>
-          </TouchableOpacity>
+          />
         )}
         {error !== '' ? <Notice tone="danger" text={error} /> : null}
       </View>
 
-      {status.devices.map((d) => (
-        <View key={d.deviceId} style={[s.row, { borderTopColor: theme.colors.border }]}>
-          <DeviceKindIcon kind={d.kind} color={iconColor} />
-          <View style={s.flex}>
-            <Text
-              style={[s.label, { color: d.name.trim() ? theme.colors.text : theme.colors.textMuted }]}
-              numberOfLines={1}
-            >
-              {d.name.trim() ? d.name : unnamedLabel(d.deviceId)}
-            </Text>
-            <Text style={[s.detail, { color: theme.colors.textMuted }]}>{lastSeenText(d)}</Text>
-          </View>
-        </View>
-      ))}
-
-      <Row
+      <SettingsHeading count={status.devices.length}>Your devices</SettingsHeading>
+      {deviceRows}
+      <SettingsRow
         icon={<Pencil size={20} color={iconColor} strokeWidth={1.75} />}
-        label="Rename or remove a device"
+        label={rename.label}
+        {...anchor(rename.id)}
         onPress={() => {
           nav.push('devices')
         }}
       />
-      <Row
+      <SettingsRow
         icon={<UserPlus size={20} color={iconColor} strokeWidth={1.75} />}
-        label="Add a device"
+        label={add.label}
+        {...anchor(add.id)}
         onPress={() => {
           nav.push('linkDevice')
         }}
       />
-      <Row
+      <SettingsHeading>Recovery and security</SettingsHeading>
+      <SettingsRow
         icon={<KeyRound size={20} color={iconColor} strokeWidth={1.75} />}
-        label="View recovery phrase"
+        label={phrase.label}
+        {...anchor(phrase.id)}
         detail={status.hasAccountKey === false ? 'Not on this device' : status.phraseSaved ? 'Saved' : 'Not saved yet'}
         onPress={() => {
           nav.push('phrase')
         }}
       />
       {status.hasAccountKey === false ? null : (
-        <Row
+        <SettingsRow
           icon={<KeyRound size={20} color={iconColor} strokeWidth={1.75} />}
-          label={DROP_KEY_LABEL}
+          label={key.label}
           detail={DROP_KEY_DETAIL}
+          {...anchor(key.id)}
           onPress={() => {
             Alert.alert(DROP_KEY_LABEL, DROP_KEY_DETAIL + ' Keep your recovery phrase or a recovery file safe.', [
               { text: 'Cancel', style: 'cancel' },
@@ -209,10 +298,12 @@ export default function AccountSection() {
           }}
         />
       )}
-      <Row
-        icon={<LogOut size={20} color={iconColor} strokeWidth={1.75} />}
-        label="Log out of this device"
-        detail="Removes this phone from your account and erases its notes"
+      <SettingsRow
+        icon={<LogOut size={20} color={theme.colors.danger} strokeWidth={1.75} />}
+        label={logout.label}
+        detail={logout.description}
+        danger
+        {...anchor(logout.id)}
         onPress={() => {
           nav.push('logout')
         }}
@@ -222,24 +313,39 @@ export default function AccountSection() {
 }
 
 const s = StyleSheet.create({
-  flex: { flex: 1 },
-  section: { paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
-  title: { fontSize: textSize.ui, fontWeight: textWeight.semibold, paddingHorizontal: 16, marginBottom: spacing.sm },
-  pad: { paddingHorizontal: 16, paddingBottom: 8 },
+  header: { flexDirection: 'row', alignItems: 'center', minHeight: 56, paddingRight: spacing.lg, borderBottomWidth: 1 },
+  back: { minWidth: 48, minHeight: 48, justifyContent: 'center', alignItems: 'center' },
+  headerTitle: { flex: 1, fontSize: textSize.title, lineHeight: 28, fontWeight: textWeight.semibold },
+  flex: { flex: 1, minWidth: 0, gap: spacing.tight },
+  heading: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.lg,
+    paddingBottom: spacing.sm
+  },
+  title: { fontSize: textSize.body, fontWeight: textWeight.semibold, flexShrink: 1 },
+  pad: { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: spacing.md,
     minHeight: 56,
-    paddingHorizontal: 16,
-    borderTopWidth: StyleSheet.hairlineWidth
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm
   },
   label: { fontSize: textSize.body, fontWeight: textWeight.regular },
-  detail: { fontSize: textSize.small, lineHeight: 17 },
-  name: { paddingHorizontal: 16, paddingVertical: 8, borderTopWidth: StyleSheet.hairlineWidth, gap: 4 },
-  nameRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 48 },
-  change: { fontSize: textSize.ui, fontWeight: textWeight.semibold },
-  edit: { gap: 8 },
-  input: { minHeight: 48, borderWidth: 2, borderRadius: corner.card, paddingHorizontal: 12, fontSize: textSize.body },
-  buttons: { flexDirection: 'row', gap: 8 }
+  detail: { fontSize: textSize.ui, lineHeight: 20 },
+  value: { fontSize: textSize.ui, flexShrink: 1, maxWidth: '42%', textAlign: 'right' },
+  action: { fontSize: textSize.ui, fontWeight: textWeight.semibold, flexShrink: 1, textAlign: 'right' },
+  edit: { paddingHorizontal: spacing.lg, gap: spacing.sm },
+  input: {
+    minHeight: 48,
+    borderWidth: 1,
+    borderRadius: corner.control,
+    paddingHorizontal: spacing.md,
+    fontSize: textSize.body
+  },
+  buttons: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }
 })

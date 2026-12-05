@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import { FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
+import { ChevronRight, LockKeyhole, Plus, UsersRound } from 'lucide-react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { call } from '../api'
@@ -21,10 +22,33 @@ function spaceMeta(space: Space): string {
   return kind
 }
 
+const SpaceRow = React.memo(function SpaceRow({ item, open }: { item: Space; open: (item: Space) => void }) {
+  const { colors } = useTheme()
+  const Icon = item.kind === 'personal' ? LockKeyhole : UsersRound
+  return (
+    <TouchableOpacity
+      style={[styles.row, { borderColor: colors.border }]}
+      accessibilityRole="button"
+      accessibilityLabel={item.name + ', ' + spaceMeta(item)}
+      onPress={() => open(item)}
+    >
+      <Icon size={20} color={colors.textMuted} strokeWidth={1.75} />
+      <View style={styles.rowText}>
+        <Text style={[styles.name, { color: colors.text }]} numberOfLines={1}>
+          {item.name}
+        </Text>
+        <Text style={[styles.meta, { color: colors.textMuted }]} numberOfLines={1}>
+          {spaceMeta(item)}
+        </Text>
+      </View>
+      <ChevronRight size={20} color={colors.textMuted} strokeWidth={1.75} />
+    </TouchableOpacity>
+  )
+})
+
 export default function Spaces(_props: SpacesProps) {
   const nav = useNav()
   const theme = useTheme()
-  const styles = useStyles(theme)
 
   const [list, setList] = useState<Space[]>([])
   const [loading, setLoading] = useState(true)
@@ -52,40 +76,34 @@ export default function Spaces(_props: SpacesProps) {
     void fetchSpaces()
   })
 
-  const renderItem = useCallback(
-    ({ item }: { item: Space }) => (
-      <TouchableOpacity
-        style={[styles.row, { borderBottomColor: theme.colors.border }]}
-        onPress={() => nav.push('folders', { spaceId: item.spaceId, spaceName: item.name })}
-        activeOpacity={0.7}
-      >
-        <Text style={[styles.rowIcon, { color: theme.colors.primary }]}>{item.kind === 'personal' ? '👤' : '👥'}</Text>
-        <View style={styles.rowText}>
-          <Text style={[styles.name, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="tail">
-            {item.name}
-          </Text>
-          <Text style={[styles.meta, { color: theme.colors.textMuted }]} numberOfLines={1}>
-            {spaceMeta(item)}
-          </Text>
-        </View>
-      </TouchableOpacity>
-    ),
-    [nav, styles, theme]
+  const open = useCallback(
+    (item: Space) => {
+      nav.push('folders', { spaceId: item.spaceId, spaceName: item.name })
+    },
+    [nav]
   )
+  const renderItem = useCallback(({ item }: { item: Space }) => <SpaceRow item={item} open={open} />, [open])
 
   const keyExtractor = useCallback((item: Space) => item.spaceId, [])
 
   return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.bg }]}>
-      <View style={styles.header}>
-        <Text style={[styles.headerTitle, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="tail">
+    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.paper }]}>
+      <View style={[styles.header, { borderColor: theme.colors.border }]}>
+        <Text
+          accessibilityRole="header"
+          style={[styles.headerTitle, { color: theme.colors.text }]}
+          numberOfLines={1}
+          ellipsizeMode="tail"
+        >
           Spaces
         </Text>
         <TouchableOpacity
-          style={[styles.actionButton, { borderColor: theme.colors.border }]}
+          style={styles.actionButton}
+          accessibilityRole="button"
+          accessibilityLabel="New space"
           onPress={() => nav.push('createSpace')}
         >
-          <Text style={[styles.actionText, { color: theme.colors.primary }]}>+</Text>
+          <Plus size={22} color={theme.colors.accent} strokeWidth={1.75} />
         </TouchableOpacity>
       </View>
 
@@ -100,10 +118,12 @@ export default function Spaces(_props: SpacesProps) {
           <View style={styles.empty}>
             <Text style={[styles.emptyText, { color: theme.colors.textMuted }]}>No spaces yet.</Text>
             <TouchableOpacity
-              style={[styles.emptyButton, { backgroundColor: theme.colors.primary }]}
+              style={[styles.emptyButton, { backgroundColor: theme.colors.accent }]}
+              accessibilityRole="button"
+              accessibilityLabel="New space"
               onPress={() => nav.push('createSpace')}
             >
-              <Text style={styles.emptyButtonText}>+ New space</Text>
+              <Text style={[styles.emptyButtonText, { color: theme.colors.onAccent }]}>+ New space</Text>
             </TouchableOpacity>
           </View>
         }
@@ -112,83 +132,46 @@ export default function Spaces(_props: SpacesProps) {
   )
 }
 
-function useStyles(theme: { colors: { text: string } }) {
-  return useMemo(
-    () =>
-      StyleSheet.create({
-        container: {
-          flex: 1
-        },
-        header: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          paddingHorizontal: 16,
-          paddingVertical: 12
-        },
-        headerTitle: {
-          flex: 1,
-          minWidth: 0,
-          fontSize: textSize.title,
-          fontWeight: textWeight.semibold
-        },
-        actionButton: {
-          paddingVertical: spacing.sm,
-          paddingHorizontal: 12,
-          borderRadius: corner.card,
-          borderWidth: 1
-        },
-        actionText: {
-          fontSize: textSize.ui,
-          fontWeight: textWeight.semibold
-        },
-        listContent: {
-          flexGrow: 1
-        },
-        row: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          paddingHorizontal: 16,
-          paddingVertical: spacing.lg,
-          borderBottomWidth: StyleSheet.hairlineWidth
-        },
-        rowIcon: {
-          fontSize: textSize.title,
-          marginRight: 12
-        },
-        rowText: {
-          flex: 1,
-          minWidth: 0,
-          gap: 2
-        },
-        name: {
-          fontSize: textSize.body,
-          fontWeight: textWeight.regular
-        },
-        meta: {
-          fontSize: textSize.ui
-        },
-        empty: {
-          flex: 1,
-          justifyContent: 'center',
-          alignItems: 'center',
-          padding: 24,
-          gap: 16
-        },
-        emptyText: {
-          fontSize: textSize.body
-        },
-        emptyButton: {
-          paddingVertical: spacing.md,
-          paddingHorizontal: spacing.lg,
-          borderRadius: corner.card
-        },
-        emptyButtonText: {
-          color: 'white',
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold
-        }
-      }),
-    [theme.colors.text]
-  )
-}
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  header: {
+    minHeight: 56,
+    paddingLeft: spacing.lg,
+    paddingRight: spacing.xs,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderBottomWidth: 1
+  },
+  headerTitle: { flex: 1, fontSize: textSize.title, fontWeight: textWeight.semibold },
+  actionButton: { minHeight: 48, minWidth: 48, alignItems: 'center', justifyContent: 'center' },
+  listContent: { flexGrow: 1 },
+  row: {
+    minHeight: 64,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+    borderBottomWidth: 1
+  },
+  rowText: { flex: 1, gap: spacing.tight },
+  name: { fontSize: textSize.body },
+  meta: { fontSize: textSize.ui },
+  empty: {
+    minHeight: 144,
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: spacing.xl,
+    gap: spacing.md
+  },
+  emptyText: { fontSize: textSize.body },
+  emptyButton: {
+    minHeight: 48,
+    minWidth: 48,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.lg,
+    borderRadius: corner.control
+  },
+  emptyButtonText: { fontSize: textSize.body, fontWeight: textWeight.semibold }
+})
