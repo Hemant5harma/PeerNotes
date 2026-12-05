@@ -1,70 +1,212 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, FlatList, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native'
+import {
+  ActivityIndicator,
+  FlatList,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View
+} from 'react-native'
+import { ArrowUpLeft, Check, ChevronDown, History, Layers2, Search as SearchIcon, X } from 'lucide-react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { call } from '../api'
-import { formatRelativeTime } from '../format'
-import { useNav } from '../nav'
+import { folderTrail, indexFolderTree } from '../folderTree'
+import { useBackHandler, useNav } from '../nav'
 import { getLastSearchQuery, setLastSearchQuery } from '../screenMemory'
+import { getSelectedSpace } from '../selectedSpace'
 import { useTheme } from '../theme'
-import type { NoteSummary, Space } from '../types'
+import { radii, space, type, weight } from '../theme/tokens'
+import type { Folder, NoteSummary, Space } from '../types'
 
-import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
-type SearchProps = Record<string, unknown>
-
-type ResultRow = {
+type Result = {
   noteId: string
   name: string
+  excerpt: string
   updatedAt: number
+  pinned: boolean
   spaceId: string
-  spaceName: string
+  folderId: string
+  path: string
 }
+
+type Destination = Pick<Result, 'spaceId' | 'folderId' | 'path'>
+type Filters = { allSpaces: boolean; folder: Destination | null; pinned: boolean; recent: boolean }
 
 const DEBOUNCE_MS = 350
+const RECENT_MS = 7 * 24 * 60 * 60 * 1000
 const pendingQueries = new Map<string, Promise<{ noteIds: string[] }>>()
+let recents: string[] = []
+let rememberedFilters: Filters = { allSpaces: true, folder: null, pinned: false, recent: false }
+let rememberedOffset = 0
 
-function personalFirst(a: Space, b: Space): number {
-  if (a.kind === 'personal' && b.kind !== 'personal') return -1
-  if (b.kind === 'personal' && a.kind !== 'personal') return 1
-  return a.name.localeCompare(b.name)
+function rememberQuery(query: string) {
+  if (query) recents = [query, ...recents.filter((entry) => entry !== query)].slice(0, 8)
 }
 
-// Search each space and join ranked note ids to its note summaries.
-export default function Search(_props: SearchProps) {
+function emphasise(value: string, query: string, accent: string, selected: string) {
+  const needle = query.toLowerCase()
+  const lower = value.toLowerCase()
+  const parts: React.ReactNode[] = []
+  let from = 0
+  for (let match = needle ? lower.indexOf(needle) : -1; match !== -1; match = lower.indexOf(needle, from)) {
+    parts.push(value.slice(from, match))
+    from = match + needle.length
+    parts.push(
+      <Text key={match} style={{ color: accent, backgroundColor: selected, fontWeight: weight.semibold }}>
+        {value.slice(match, from)}
+      </Text>
+    )
+  }
+  parts.push(value.slice(from))
+  return parts
+}
+
+function ResultContent({ item, query, open }: { item: Result; query: string; open: (item: Result) => void }) {
+  const { colors } = useTheme()
+  const name = item.name || 'Untitled'
+  return (
+    <TouchableOpacity
+      style={[styles.row, { borderColor: colors.border }]}
+      accessibilityRole="button"
+      accessibilityLabel={name + ', ' + item.path}
+      onPress={() => open(item)}
+    >
+      <Text style={[styles.rowTitle, { color: colors.text }]} numberOfLines={1}>
+        {emphasise(name, query, colors.accent, colors.selected)}
+      </Text>
+      {item.excerpt ? (
+        <Text style={[styles.secondary, { color: colors.textMuted }]} numberOfLines={2}>
+          {emphasise(item.excerpt, query, colors.accent, colors.selected)}
+        </Text>
+      ) : null}
+      <Text style={[styles.meta, { color: colors.textMuted }]} numberOfLines={1}>
+        {item.path}
+      </Text>
+    </TouchableOpacity>
+  )
+}
+
+const SearchResult = React.memo?.(ResultContent) ?? ResultContent
+
+function renderChip({
+  label,
+  id = label,
+  active,
+  onPress,
+  colors
+}: {
+  label: string
+  id?: string
+  active: boolean
+  onPress: () => void
+  colors: ReturnType<typeof useTheme>['colors']
+}) {
+  return (
+    <TouchableOpacity
+      key={id}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ selected: active }}
+      style={styles.chipTarget}
+      onPress={onPress}
+    >
+      <View
+        style={[
+          styles.chipFace,
+          {
+            backgroundColor: active ? colors.selected : colors.paper,
+            borderColor: active ? colors.accent : colors.borderStrong
+          }
+        ]}
+      >
+        {active ? <Check size={16} color={colors.accent} /> : null}
+        <Text style={[styles.secondary, { color: active ? colors.accent : colors.text }]}>{label}</Text>
+      </View>
+    </TouchableOpacity>
+  )
+}
+
+export default function Search() {
   const nav = useNav()
-  const theme = useTheme()
-  const styles = useStyles()
-
+  const { colors } = useTheme()
   const [spaces, setSpaces] = useState<Space[]>([])
-  // The screen unmounts when a result is opened (App.tsx renders only the top
-  // route), so the query lives in screenMemory and survives the return.
-  // Keep the input identity distinct even if batched edits return to the same text.
   const [input, setInput] = useState(() => ({ text: getLastSearchQuery() }))
-  const query = input.text
-  // Focus the field only on a fresh search: coming back to a restored query
-  // with the keyboard popping up would be jarring.
-  const [autoFocus] = useState(() => getLastSearchQuery() === '')
-  const [results, setResults] = useState<ResultRow[]>([])
+  const [filters, setFilters] = useState(() => rememberedFilters)
+  const [menu, setMenu] = useState<'scope' | 'folder' | null>(null)
+  const [destinations, setDestinations] = useState<Destination[]>([])
+  const [loadingFolders, setLoadingFolders] = useState(false)
+  const [results, setResults] = useState<Result[]>([])
   const [searching, setSearching] = useState(false)
-
-  // Dropped-query guard: a slower, older search must not overwrite the
-  // results of a newer one.
   const runId = useRef<symbol | null>(null)
+  const list = useRef<FlatList<Result>>(null)
+  const restoreOffset = useRef(rememberedOffset)
+  const query = input.text.trim()
+  const selectedSpaceId = getSelectedSpace()
+  const currentSpace = spaces.find((item) => item.spaceId === selectedSpaceId) ?? spaces[0]
+  const isCurrent = nav.current.name === 'search'
+  const scopePath = filters.folder?.path ?? (!filters.allSpaces ? currentSpace?.name : undefined)
+
+  useBackHandler(() => {
+    if (menu === null) return false
+    setMenu(null)
+    return true
+  })
 
   useEffect(() => {
     let active = true
-    void (async () => {
-      try {
-        const list = await call<Space[]>('spaces.list', {})
-        if (active) setSpaces([...list].sort(personalFirst))
-      } catch {
-        // ignore — search stays empty until spaces load
-      }
-    })()
+    void call<Space[]>('spaces.list', {})
+      .then((items) => {
+        if (!active) return
+        setSpaces(
+          [...items].sort(
+            (a, b) => Number(b.kind === 'personal') - Number(a.kind === 'personal') || a.name.localeCompare(b.name)
+          )
+        )
+      })
+      .catch(() => {
+        // Search remains empty while spaces are unavailable.
+      })
     return () => {
       active = false
     }
   }, [])
+
+  const scopedSpaces = useMemo(
+    () => (filters.allSpaces ? spaces : spaces.filter((item) => item.spaceId === currentSpace?.spaceId)),
+    [currentSpace, filters.allSpaces, spaces]
+  )
+
+  useEffect(() => {
+    if (menu !== 'folder') return
+    let active = true
+    setLoadingFolders(true)
+    void Promise.all(
+      scopedSpaces.map(async ({ spaceId, name }) => {
+        try {
+          const folders = (await call<Folder[]>('folders.list', { spaceId })).filter((folder) => !folder.deleted)
+          const { byId } = indexFolderTree(folders)
+          return folders.map(({ folderId }) => ({
+            spaceId,
+            folderId,
+            path: [name, ...folderTrail(byId, folderId).map((folder) => folder.name)].join(' › ')
+          }))
+        } catch {
+          return []
+        }
+      })
+    ).then((batches) => {
+      if (active) {
+        setDestinations(batches.flat().sort((a, b) => a.path.localeCompare(b.path)))
+        setLoadingFolders(false)
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [menu, scopedSpaces])
 
   const runSearch = useCallback(
     async (text: string, id: symbol) => {
@@ -72,11 +214,9 @@ export default function Search(_props: SearchProps) {
       setSearching(true)
       try {
         const batches = await Promise.all(
-          spaces.map(async (space): Promise<ResultRow[]> => {
-            const { spaceId, name: spaceName } = space
+          scopedSpaces.map(async ({ spaceId, name: spaceName }): Promise<Result[]> => {
             try {
-              // The backend caches the index before its first build finishes.
-              // A replacement query in this space must wait for that build.
+              // A replacement query must wait for the backend's first index build.
               const pending = pendingQueries.get(spaceId)
               if (pending) await pending.catch(() => {})
               if (runId.current !== id) return []
@@ -90,197 +230,362 @@ export default function Search(_props: SearchProps) {
               const notes = await call<NoteSummary[]>('notes.list', { spaceId })
               if (runId.current !== id) return []
               const byId = new Map(notes.map((note) => [note.noteId, note]))
-              return noteIds.flatMap((noteId) => {
+              const hits = noteIds.flatMap((noteId) => {
                 const note = byId.get(noteId)
-                if (!note || note.deleted) return []
-                return [{ noteId, name: note.name, updatedAt: note.updatedAt, spaceId, spaceName }]
+                return note && !note.deleted ? [note] : []
               })
+              const folders = hits.some((note) => note.folderId)
+                ? await call<Folder[]>('folders.list', { spaceId }).catch(() => [])
+                : []
+              const { byId: byFolderId } = indexFolderTree(folders)
+              return hits.map(({ noteId, name, excerpt, folderId, pinned, updatedAt }) => ({
+                noteId,
+                name,
+                excerpt,
+                folderId,
+                pinned,
+                updatedAt,
+                spaceId,
+                path: [spaceName, ...folderTrail(byFolderId, folderId ?? null).map((folder) => folder.name)].join(' › ')
+              }))
             } catch {
               // An unsearchable space shouldn't break the rest.
               return []
             }
           })
         )
-        if (runId.current !== id) return
-        const rows = batches.flat()
-        rows.sort((a, b) => b.updatedAt - a.updatedAt)
-        setResults(rows)
+        if (runId.current === id) setResults(batches.flat().sort((a, b) => b.updatedAt - a.updatedAt))
       } finally {
         if (runId.current === id) setSearching(false)
       }
     },
-    [spaces]
+    [scopedSpaces]
   )
 
-  // Every query change goes through here so the restored query on a remount
-  // is the last one the user typed.
-  const onQueryChange = useCallback((text: string) => {
-    runId.current = null
-    setLastSearchQuery(text)
-    setInput({ text })
-  }, [])
-
-  // Re-run whenever Search is (or becomes) the top screen — results go
-  // stale while the editor sits on top of the stack.
-  const isCurrent = nav.current.name === 'search'
   useEffect(() => {
-    if (!isCurrent) return
-    const text = input.text.trim()
-    if (text === '') {
-      setResults([])
-      setSearching(false)
-      return
-    }
+    if (!isCurrent || !query) return
     const id = Symbol()
     runId.current = id
-    const timer = setTimeout(() => {
-      void runSearch(text, id)
-    }, DEBOUNCE_MS)
+    setSearching(true)
+    const timer = setTimeout(() => void runSearch(input.text.trim(), id), DEBOUNCE_MS)
     return () => {
       runId.current = null
       clearTimeout(timer)
     }
-  }, [isCurrent, input, runSearch])
+  }, [isCurrent, input, query, runSearch])
 
-  const renderItem = useCallback(
-    ({ item }: { item: ResultRow }) => (
-      <TouchableOpacity
-        style={[styles.row, { borderBottomColor: theme.colors.border }]}
-        onPress={() => {
-          nav.push('editor', { spaceId: item.spaceId, noteId: item.noteId })
-        }}
-        activeOpacity={0.7}
-      >
-        <Text style={[styles.name, { color: theme.colors.text }]} numberOfLines={1}>
-          {item.name || 'Untitled'}
-        </Text>
-        <Text style={[styles.meta, { color: theme.colors.textMuted }]} numberOfLines={1}>
-          {formatRelativeTime(item.updatedAt)} · {item.spaceName}
-        </Text>
-      </TouchableOpacity>
-    ),
-    [nav, styles, theme]
+  const resetOffset = useCallback(() => {
+    rememberedOffset = 0
+    restoreOffset.current = 0
+    list.current?.scrollToOffset({ offset: 0, animated: false })
+  }, [])
+
+  const changeQuery = useCallback(
+    (value: string) => {
+      runId.current = null
+      resetOffset()
+      setLastSearchQuery(value)
+      setResults([])
+      setSearching(Boolean(value.trim()))
+      setInput({ text: value })
+    },
+    [resetOffset]
   )
 
-  const keyExtractor = useCallback((item: ResultRow) => `${item.spaceId}/${item.noteId}`, [])
+  function changeFilters(next: Filters) {
+    resetOffset()
+    if (next.allSpaces !== filters.allSpaces) {
+      runId.current = null
+      setResults([])
+      setSearching(Boolean(query))
+    }
+    rememberedFilters = next
+    setFilters(next)
+  }
 
-  const trimmed = query.trim()
+  const open = useCallback(
+    (item: Result) => {
+      rememberQuery(query)
+      nav.push('editor', { spaceId: item.spaceId, noteId: item.noteId })
+    },
+    [nav, query]
+  )
+
+  const visibleResults = useMemo(() => {
+    const cutoff = Date.now() - RECENT_MS
+    return results.filter(
+      (item) =>
+        (!filters.folder || (filters.folder.folderId === item.folderId && filters.folder.spaceId === item.spaceId)) &&
+        (!filters.pinned || item.pinned) &&
+        (!filters.recent || item.updatedAt >= cutoff)
+    )
+  }, [filters, results])
+  const renderItem = useCallback(
+    ({ item }: { item: Result }) => <SearchResult item={item} query={query} open={open} />,
+    [open, query]
+  )
+
+  function chooseScope(allSpaces: boolean) {
+    changeFilters({
+      ...filters,
+      allSpaces
+    })
+    setMenu(null)
+  }
 
   return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.bg }]}>
-      <View style={styles.header}>
-        <TextInput
-          style={[
-            styles.input,
-            {
-              backgroundColor: theme.colors.inputBg,
-              borderColor: theme.colors.border,
-              color: theme.colors.text
-            }
-          ]}
-          value={query}
-          onChangeText={onQueryChange}
-          placeholder="Search notes"
-          placeholderTextColor={theme.colors.textMuted}
-          returnKeyType="search"
-          autoCorrect={false}
-          autoFocus={autoFocus}
-        />
-        {query !== '' ? (
+    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: colors.paper }]}>
+      <View style={[styles.header, { borderColor: colors.border }]}>
+        <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>
+          Search
+        </Text>
+        <View style={[styles.field, { borderColor: colors.borderStrong }]}>
+          <SearchIcon size={20} color={colors.textMuted} strokeWidth={1.75} />
+          <TextInput
+            style={[styles.input, { color: colors.text }]}
+            accessibilityLabel="Search notes"
+            value={input.text}
+            onChangeText={changeQuery}
+            onSubmitEditing={() => rememberQuery(query)}
+            placeholder="Search notes"
+            placeholderTextColor={colors.textMuted}
+            returnKeyType="search"
+            autoCorrect={false}
+          />
+          {input.text ? (
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Clear search"
+              style={styles.iconButton}
+              onPress={() => {
+                rememberQuery(query)
+                changeQuery('')
+              }}
+            >
+              <X size={20} color={colors.textMuted} strokeWidth={1.75} />
+            </TouchableOpacity>
+          ) : null}
+        </View>
+        <View style={styles.scope}>
           <TouchableOpacity
-            style={styles.clear}
-            onPress={() => {
-              onQueryChange('')
-            }}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            style={[styles.scopeButton, { backgroundColor: colors.paper2, borderColor: colors.border }]}
+            accessibilityRole="button"
+            accessibilityLabel={'Search scope, ' + (filters.allSpaces ? 'All spaces' : 'This space')}
+            accessibilityState={{ expanded: menu === 'scope' }}
+            onPress={() => setMenu(menu === 'scope' ? null : 'scope')}
           >
-            <Text style={[styles.clearText, { color: theme.colors.textMuted }]}>×</Text>
+            <Layers2 size={20} color={colors.text} strokeWidth={1.75} />
+            <Text style={[styles.controlText, { color: colors.text }]}>
+              {filters.allSpaces ? 'All spaces' : 'This space'}
+            </Text>
+            <ChevronDown size={16} color={colors.text} strokeWidth={1.75} />
           </TouchableOpacity>
-        ) : null}
+          {scopePath ? (
+            <Text style={[styles.scopeName, { color: colors.textMuted }]} numberOfLines={1}>
+              {scopePath}
+            </Text>
+          ) : null}
+        </View>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={styles.chips}
+        >
+          {renderChip({
+            colors,
+            label: 'Folder',
+            active: filters.folder !== null,
+            onPress: () => setMenu(menu === 'folder' ? null : 'folder')
+          })}
+          {renderChip({
+            colors,
+            label: 'Pinned',
+            active: filters.pinned,
+            onPress: () => changeFilters({ ...filters, pinned: !filters.pinned })
+          })}
+          {renderChip({
+            colors,
+            label: 'Edited recently',
+            active: filters.recent,
+            onPress: () => changeFilters({ ...filters, recent: !filters.recent })
+          })}
+        </ScrollView>
       </View>
 
-      {searching ? <ActivityIndicator style={styles.spinner} color={theme.colors.primary} /> : null}
+      {menu !== null ? (
+        <ScrollView style={[styles.menu, { backgroundColor: colors.paper2 }]} keyboardShouldPersistTaps="handled">
+          {menu === 'scope' ? (
+            <>
+              {renderChip({
+                colors,
+                label: 'This space',
+                active: !filters.allSpaces,
+                onPress: () => chooseScope(false)
+              })}
+              {renderChip({ colors, label: 'All spaces', active: filters.allSpaces, onPress: () => chooseScope(true) })}
+            </>
+          ) : loadingFolders ? (
+            <ActivityIndicator accessibilityLabel="Loading folders" color={colors.accent} />
+          ) : (
+            <>
+              {renderChip({
+                colors,
+                label: 'Any folder',
+                active: filters.folder === null,
+                onPress: () => {
+                  changeFilters({ ...filters, folder: null })
+                  setMenu(null)
+                }
+              })}
+              {destinations.map((folder) =>
+                renderChip({
+                  colors,
+                  label: folder.path,
+                  id: folder.spaceId + '/' + folder.folderId,
+                  active: filters.folder?.spaceId === folder.spaceId && filters.folder.folderId === folder.folderId,
+                  onPress: () => {
+                    changeFilters({ ...filters, folder })
+                    setMenu(null)
+                  }
+                })
+              )}
+            </>
+          )}
+        </ScrollView>
+      ) : null}
 
-      <FlatList
-        data={results}
-        renderItem={renderItem}
-        keyExtractor={keyExtractor}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={styles.listContent}
-        ListEmptyComponent={
-          <View style={styles.empty}>
-            <Text style={[styles.emptyText, { color: theme.colors.textMuted }]}>
-              {trimmed === ''
-                ? 'Search across every space — note titles and contents.'
-                : `No notes contain "${trimmed}".`}
-            </Text>
-          </View>
-        }
-      />
+      {searching ? (
+        <ActivityIndicator accessibilityLabel="Searching notes" style={styles.spinner} color={colors.accent} />
+      ) : null}
+
+      {query ? (
+        <FlatList
+          ref={list}
+          data={visibleResults}
+          renderItem={renderItem}
+          keyExtractor={(item) => item.spaceId + '/' + item.noteId}
+          keyboardShouldPersistTaps="handled"
+          scrollEventThrottle={16}
+          onScroll={(event) => {
+            if (!restoreOffset.current) rememberedOffset = event.nativeEvent.contentOffset.y
+          }}
+          onContentSizeChange={() => {
+            if (!visibleResults.length || !restoreOffset.current || !list.current) return
+            list.current.scrollToOffset({ offset: restoreOffset.current, animated: false })
+            restoreOffset.current = 0
+          }}
+          ListHeaderComponent={
+            !searching ? (
+              <Text accessibilityRole="header" style={[styles.section, { color: colors.text }]}>
+                {visibleResults.length === 1 ? '1 result' : visibleResults.length + ' results'}
+              </Text>
+            ) : undefined
+          }
+          ListEmptyComponent={
+            !searching ? (
+              <Text style={[styles.empty, { color: colors.textMuted }]}>No notes match this search.</Text>
+            ) : undefined
+          }
+        />
+      ) : (
+        <ScrollView keyboardShouldPersistTaps="handled">
+          <Text accessibilityRole="header" style={[styles.section, { color: colors.text }]}>
+            Recent searches
+          </Text>
+          {recents.length ? (
+            recents.map((entry) => (
+              <TouchableOpacity
+                key={entry}
+                accessibilityRole="button"
+                accessibilityLabel={'Search for ' + entry}
+                style={[styles.recent, { borderColor: colors.border }]}
+                onPress={() => changeQuery(entry)}
+              >
+                <History size={20} color={colors.textMuted} strokeWidth={1.75} />
+                <Text style={[styles.recentText, { color: colors.text }]}>{entry}</Text>
+                <ArrowUpLeft size={16} color={colors.textMuted} strokeWidth={1.75} />
+              </TouchableOpacity>
+            ))
+          ) : (
+            <Text style={[styles.empty, { color: colors.textMuted }]}>Search note titles and contents.</Text>
+          )}
+        </ScrollView>
+      )}
     </SafeAreaView>
   )
 }
 
-function useStyles() {
-  return useMemo(
-    () =>
-      StyleSheet.create({
-        container: {
-          flex: 1
-        },
-        header: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          paddingHorizontal: 16,
-          paddingTop: spacing.md,
-          paddingBottom: 8,
-          gap: 4
-        },
-        input: {
-          flex: 1,
-          height: 40,
-          paddingHorizontal: 12,
-          borderRadius: corner.card,
-          borderWidth: 1,
-          fontSize: textSize.body
-        },
-        clear: {
-          padding: spacing.sm
-        },
-        clearText: {
-          fontSize: textSize.title,
-          fontWeight: textWeight.semibold
-        },
-        spinner: {
-          marginTop: 8
-        },
-        listContent: {
-          flexGrow: 1
-        },
-        row: {
-          paddingHorizontal: 16,
-          paddingVertical: 12,
-          borderBottomWidth: StyleSheet.hairlineWidth,
-          gap: spacing.xs
-        },
-        name: {
-          fontSize: textSize.body,
-          fontWeight: textWeight.regular
-        },
-        meta: {
-          fontSize: textSize.small
-        },
-        empty: {
-          flex: 1,
-          justifyContent: 'center',
-          alignItems: 'center',
-          padding: 24
-        },
-        emptyText: {
-          fontSize: textSize.body,
-          textAlign: 'center'
-        }
-      }),
-    []
-  )
-}
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  header: { paddingHorizontal: space.lg, paddingTop: space.lg, borderBottomWidth: 1 },
+  heading: { fontSize: type.display, fontWeight: weight.semibold, marginBottom: space.md },
+  field: {
+    minHeight: 50,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    paddingLeft: space.md,
+    borderWidth: 1,
+    borderRadius: radii.control
+  },
+  input: { flex: 1, minHeight: 48, paddingVertical: space.sm, paddingRight: space.sm, fontSize: type.body },
+  iconButton: { minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
+  scope: { flexDirection: 'row', alignItems: 'center', gap: space.md, marginTop: space.sm },
+  scopeButton: {
+    minHeight: 48,
+    flexShrink: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    paddingHorizontal: space.md,
+    borderWidth: 1,
+    borderRadius: radii.control
+  },
+  scopeName: { flex: 1, fontSize: type.ui },
+  controlText: { flexShrink: 1, fontSize: type.ui, fontWeight: weight.semibold },
+  chips: { gap: space.xs, paddingVertical: space.xs },
+  chipTarget: { minHeight: 48, minWidth: 48, justifyContent: 'center' },
+  chipFace: {
+    minHeight: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: space.xs,
+    borderWidth: 1,
+    borderRadius: radii.pill,
+    paddingHorizontal: space.md,
+    paddingVertical: space.xs
+  },
+  menu: { flexGrow: 0, maxHeight: 192, paddingHorizontal: space.lg },
+  section: {
+    paddingHorizontal: space.lg,
+    paddingTop: space.lg,
+    paddingBottom: space.sm,
+    fontSize: type.body,
+    fontWeight: weight.semibold
+  },
+  row: {
+    minHeight: 96,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md,
+    gap: space.xs,
+    borderBottomWidth: 1,
+    justifyContent: 'center'
+  },
+  rowTitle: { fontSize: type.body, fontWeight: weight.semibold },
+  secondary: { fontSize: type.ui },
+  meta: { fontSize: type.small },
+  spinner: { marginVertical: space.sm },
+  empty: { padding: space.lg, fontSize: type.ui },
+  recent: {
+    minHeight: 48,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm,
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: space.md,
+    borderBottomWidth: 1
+  },
+  recentText: { flex: 1, fontSize: type.body }
+})

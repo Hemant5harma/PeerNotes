@@ -1,206 +1,193 @@
-// Shared compact note row (mobile redesign 8b), extracted from
-// FolderNotes.tsx so Home and FolderNotes render identical rows: a 1-line
-// title with the relative time on the right, a 1-line excerpt, an optional
-// small muted folder name and an optional "edited by another device" dot.
-// Keeps the swipe actions: drag right = pin/unpin (green reveal), drag
-// left = delete (red reveal). The row always springs back to rest — the
-// actions themselves fire through the parent's callbacks.
-import React, { useRef } from 'react'
+import React, { useMemo, useRef } from 'react'
 import { Animated, PanResponder, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import { Pin } from 'lucide-react-native'
+import { deviceColorIds } from '@peernotes/shared/palette'
 
 import { formatRelativeTime } from '../format'
 import type { Theme } from '../theme'
 import type { NoteSummary } from '../types'
-
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
-// Swipe distances: the row drags at most SWIPE_MAX and an action fires
-// on release past SWIPE_TRIGGER.
+
 const SWIPE_TRIGGER = 72
 const SWIPE_MAX = 96
 
 export interface NoteRowProps {
   note: NoteSummary
-  /** false in read-only spaces: no swipe actions, no long-press. */
+  /** Read-only rows still open, with no mutation actions. */
   interactive: boolean
   theme: Theme
-  /** This device's writer id in the space; shows a dot when another device wrote the note. */
   selfId?: string | null
-  /** Shown in small muted text under the excerpt (Home lists a whole space). */
   folderName?: string | null
-  onOpen: () => void
-  onTogglePin: () => void
-  onDelete: () => void
-  onLongPress: () => void
+  writerName?: string | null
+  compact?: boolean
+  onOpen: (note: NoteSummary) => void
+  onTogglePin: (note: NoteSummary) => void
+  onDelete: (note: NoteSummary) => void
+  onLongPress: (note: NoteSummary) => void
 }
 
-// Built on RN's core PanResponder (no gesture-handler/reanimated dependency).
-// Vertical drags fall through to the parent list's scroll; only clearly
-// horizontal drags claim the responder.
+function writerColor(theme: Theme, writer: string) {
+  let hash = 0
+  for (const c of writer) hash = (Math.imul(31, hash) + c.charCodeAt(0)) | 0
+  return theme.colors.devices[writer] ?? theme.colors.devices[deviceColorIds[Math.abs(hash) % deviceColorIds.length]]
+}
+
 export function NoteRow({
   note,
   interactive,
   theme,
   selfId = null,
   folderName = null,
+  writerName = null,
+  compact = false,
   onOpen,
   onTogglePin,
   onDelete,
   onLongPress
 }: NoteRowProps) {
-  const styles = useStyles()
-  const translateX = useRef(new Animated.Value(0)).current
+  const translateX = useMemo(() => new Animated.Value(0), [])
   const lastDx = useRef(0)
+  const actions = useRef({ interactive, note, onTogglePin, onDelete })
+  actions.current = { interactive, note, onTogglePin, onDelete }
 
-  // Stable refs so the PanResponder is created exactly once per row while
-  // the callbacks stay fresh.
-  const actionsRef = useRef({ interactive, onTogglePin, onDelete })
-  actionsRef.current = { interactive, onTogglePin, onDelete }
-
-  const panResponder = useRef(
-    PanResponder.create({
+  const panResponder = useMemo(() => {
+    const resetSwipe = () => {
+      lastDx.current = 0
+      Animated.spring(translateX, { toValue: 0, friction: 8, tension: 40, useNativeDriver: true }).start()
+    }
+    return PanResponder.create({
       onStartShouldSetPanResponder: () => false,
-      onMoveShouldSetPanResponder: (_e, g) =>
-        actionsRef.current.interactive && Math.abs(g.dx) > 12 && Math.abs(g.dy) < 12,
+      onMoveShouldSetPanResponder: (_e, g) => actions.current.interactive && Math.abs(g.dx) > 12 && Math.abs(g.dy) < 12,
       onPanResponderMove: (_e, g) => {
-        let x = g.dx
-        if (x > SWIPE_MAX) x = SWIPE_MAX
-        if (x < -SWIPE_MAX) x = -SWIPE_MAX
+        const x = Math.max(-SWIPE_MAX, Math.min(SWIPE_MAX, g.dx))
         lastDx.current = x
         translateX.setValue(x)
       },
       onPanResponderRelease: () => {
         const x = lastDx.current
-        lastDx.current = 0
-        Animated.spring(translateX, { toValue: 0, friction: 8, tension: 40, useNativeDriver: true }).start()
-        if (x > SWIPE_TRIGGER) actionsRef.current.onTogglePin()
-        else if (x < -SWIPE_TRIGGER) actionsRef.current.onDelete()
+        resetSwipe()
+        const { interactive, note, onTogglePin, onDelete } = actions.current
+        if (!interactive) return
+        if (x > SWIPE_TRIGGER) onTogglePin(note)
+        else if (x < -SWIPE_TRIGGER) onDelete(note)
       },
-      onPanResponderTerminate: () => {
-        lastDx.current = 0
-        Animated.spring(translateX, { toValue: 0, friction: 8, tension: 40, useNativeDriver: true }).start()
-      }
+      onPanResponderTerminate: resetSwipe
     })
-  ).current
+  }, [translateX])
 
-  const showDeviceDot = selfId !== null && note.updatedBy !== '' && note.updatedBy !== selfId
-  const deviceColor = note.updatedBy ? (theme.colors.devices[note.updatedBy] ?? null) : null
+  const title = note.name || 'Untitled'
+  const time = formatRelativeTime(note.updatedAt)
+  const writer = note.updatedBy && note.updatedBy === selfId ? 'You' : writerName
 
-  return (
-    <View style={styles.swipeWrap}>
-      <View style={[styles.revealAction, styles.pinReveal, { backgroundColor: theme.sync.green }]} pointerEvents="none">
-        <Text style={styles.revealText}>{note.pinned ? 'Unpin' : 'Pin'}</Text>
-      </View>
-      <View
-        style={[styles.revealAction, styles.deleteReveal, { backgroundColor: theme.colors.danger }]}
-        pointerEvents="none"
-      >
-        <Text style={styles.revealText}>Delete</Text>
-      </View>
-      <Animated.View
-        style={[styles.swipeRow, { backgroundColor: theme.colors.bg, transform: [{ translateX }] }]}
-        {...panResponder.panHandlers}
-      >
-        <TouchableOpacity
-          style={[styles.noteItem, { borderBottomColor: theme.colors.border }]}
-          onPress={onOpen}
-          onLongPress={interactive ? onLongPress : undefined}
-          activeOpacity={0.7}
-        >
-          <View style={styles.noteTop}>
-            {showDeviceDot && deviceColor !== null ? (
-              <View style={[styles.deviceDot, { backgroundColor: deviceColor }]} />
+  return useMemo(() => {
+    const c = theme.colors
+    return (
+      <View style={styles.swipeWrap}>
+        {interactive ? (
+          <>
+            <View
+              style={[styles.revealAction, styles.pinReveal, { backgroundColor: c.successSoft }]}
+              pointerEvents="none"
+              importantForAccessibility="no-hide-descendants"
+              accessibilityElementsHidden
+            >
+              <Text style={[styles.revealText, { color: c.success }]}>{note.pinned ? 'Unpin' : 'Pin'}</Text>
+            </View>
+            <View
+              style={[styles.revealAction, styles.deleteReveal, { backgroundColor: c.dangerSoft }]}
+              pointerEvents="none"
+              importantForAccessibility="no-hide-descendants"
+              accessibilityElementsHidden
+            >
+              <Text style={[styles.revealText, { color: c.danger }]}>Delete</Text>
+            </View>
+          </>
+        ) : null}
+        <Animated.View style={{ backgroundColor: c.paper, transform: [{ translateX }] }} {...panResponder.panHandlers}>
+          <TouchableOpacity
+            style={[styles.noteItem, compact && styles.compact, { borderBottomColor: c.border }]}
+            onPress={() => onOpen(note)}
+            onLongPress={interactive ? () => onLongPress(note) : undefined}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={[title, note.pinned && 'Pinned', time, !compact && note.excerpt, folderName, writer]
+              .filter(Boolean)
+              .join(', ')}
+            accessibilityHint={interactive ? 'Long-press for note actions' : undefined}
+          >
+            <View style={styles.noteTop}>
+              <Text style={[styles.noteTitle, { color: c.text }]} numberOfLines={1}>
+                {title}
+              </Text>
+              {note.pinned ? <Pin size={14} color={c.textMuted} strokeWidth={1.75} /> : null}
+              <Text style={[styles.noteTime, { color: c.textHint }]} numberOfLines={1}>
+                {time}
+              </Text>
+            </View>
+            {!compact ? (
+              <Text style={[styles.noteExcerpt, { color: c.textMuted }]} numberOfLines={1}>
+                {note.excerpt || ' '}
+              </Text>
             ) : null}
-            <Text style={[styles.noteTitle, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="tail">
-              {note.name || 'Untitled'}
-            </Text>
-            {note.pinned ? <Pin size={14} color={theme.colors.textMuted} strokeWidth={2} /> : null}
-            <Text style={[styles.noteTime, { color: theme.colors.textHint }]} numberOfLines={1}>
-              {formatRelativeTime(note.updatedAt)}
-            </Text>
-          </View>
-          <Text style={[styles.noteExcerpt, { color: theme.colors.textMuted }]} numberOfLines={1}>
-            {note.excerpt || ' '}
-          </Text>
-          {folderName !== null ? (
-            <Text style={[styles.noteFolder, { color: theme.colors.textHint }]} numberOfLines={1}>
-              {folderName}
-            </Text>
-          ) : null}
-        </TouchableOpacity>
-      </Animated.View>
-    </View>
-  )
+            {folderName || writer ? (
+              <View style={styles.metadata}>
+                {folderName ? (
+                  <Text style={[styles.noteFolder, { color: c.textHint }]} numberOfLines={1}>
+                    {folderName}
+                  </Text>
+                ) : null}
+                {writer ? (
+                  <View style={styles.writer}>
+                    <View style={[styles.deviceDot, { backgroundColor: writerColor(theme, note.updatedBy) }]} />
+                    <Text style={[styles.noteMeta, { color: c.textHint }]} numberOfLines={1}>
+                      {writer}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+          </TouchableOpacity>
+        </Animated.View>
+      </View>
+    )
+  }, [
+    theme,
+    note,
+    interactive,
+    compact,
+    title,
+    time,
+    folderName,
+    writer,
+    translateX,
+    panResponder,
+    onOpen,
+    onLongPress
+  ])
 }
 
-function useStyles() {
-  return React.useMemo(
-    () =>
-      StyleSheet.create({
-        swipeWrap: {
-          position: 'relative',
-          overflow: 'hidden'
-        },
-        revealAction: {
-          position: 'absolute',
-          top: 0,
-          bottom: 0,
-          width: 80,
-          justifyContent: 'center'
-        },
-        pinReveal: {
-          left: 0,
-          alignItems: 'flex-start',
-          paddingLeft: 16
-        },
-        deleteReveal: {
-          right: 0,
-          alignItems: 'flex-end',
-          paddingRight: 16
-        },
-        revealText: {
-          color: 'white',
-          fontSize: textSize.ui,
-          fontWeight: textWeight.semibold
-        },
-        swipeRow: {
-          // The row's opaque background comes from the inline theme style so
-          // the reveals stay hidden until the row is dragged.
-        },
-        noteItem: {
-          paddingHorizontal: 16,
-          paddingVertical: spacing.md,
-          borderBottomWidth: StyleSheet.hairlineWidth,
-          gap: 2
-        },
-        noteTop: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 8
-        },
-        deviceDot: {
-          width: 8,
-          height: 8,
-          borderRadius: corner.control
-        },
-        noteTitle: {
-          flex: 1,
-          minWidth: 0,
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold
-        },
-        noteExcerpt: {
-          fontSize: textSize.ui,
-          lineHeight: 18
-        },
-        noteTime: {
-          fontSize: textSize.small,
-          flexShrink: 0
-        },
-        noteFolder: {
-          fontSize: textSize.small
-        }
-      }),
-    []
-  )
-}
+const styles = StyleSheet.create({
+  swipeWrap: { position: 'relative', overflow: 'hidden' },
+  revealAction: { position: 'absolute', top: 0, bottom: 0, width: SWIPE_MAX, justifyContent: 'center' },
+  pinReveal: { left: 0, alignItems: 'flex-start', paddingLeft: spacing.lg },
+  deleteReveal: { right: 0, alignItems: 'flex-end', paddingRight: spacing.lg },
+  revealText: { fontSize: textSize.ui, fontWeight: textWeight.semibold },
+  noteItem: {
+    minHeight: 80,
+    justifyContent: 'center',
+    borderBottomWidth: 1,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+    gap: spacing.tight
+  },
+  compact: { minHeight: 56, paddingVertical: spacing.xs },
+  noteTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  noteTitle: { flex: 1, minWidth: 0, fontSize: textSize.body, lineHeight: 22, fontWeight: textWeight.semibold },
+  noteExcerpt: { fontSize: textSize.ui, lineHeight: 20 },
+  noteTime: { fontSize: textSize.small, lineHeight: 16, maxWidth: '45%', textAlign: 'right' },
+  metadata: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  noteFolder: { flexShrink: 1, fontSize: textSize.small, lineHeight: 16 },
+  writer: { flexDirection: 'row', flexShrink: 1, alignItems: 'center', gap: spacing.xs },
+  noteMeta: { flexShrink: 1, fontSize: textSize.small, lineHeight: 16 },
+  deviceDot: { width: 8, height: 8, borderRadius: corner.pill }
+})

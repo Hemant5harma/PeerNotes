@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import {
   KeyboardAvoidingView,
   Platform,
@@ -9,6 +9,7 @@ import {
   TouchableOpacity,
   View
 } from 'react-native'
+import { X } from 'lucide-react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { call } from '../api'
@@ -40,7 +41,6 @@ function validateFolderName(name: string): string | null {
 export default function CreateFolder(_props: CreateFolderProps) {
   const nav = useNav()
   const theme = useTheme()
-  const styles = useStyles(theme)
 
   const [params] = useState(() => (nav.current.params ?? {}) as CreateFolderParams)
   const spaceId = params.spaceId ?? ''
@@ -94,16 +94,25 @@ export default function CreateFolder(_props: CreateFolderProps) {
   }
 
   return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.bg }]}>
+    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.paper }]}>
       <KeyboardAvoidingView style={styles.keyboard} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-          <TouchableOpacity onPress={nav.pop}>
-            <Text style={[styles.cancelText, { color: theme.colors.primary }]}>Cancel</Text>
+          <TouchableOpacity
+            style={styles.close}
+            onPress={nav.pop}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel"
+          >
+            <X size={20} color={theme.colors.text} strokeWidth={1.75} />
           </TouchableOpacity>
-          <Text style={[styles.headerTitle, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="tail">
+          <Text
+            accessibilityRole="header"
+            style={[styles.headerTitle, { color: theme.colors.text }]}
+            numberOfLines={1}
+            ellipsizeMode="tail"
+          >
             {renaming ? 'Rename folder' : 'New folder'}
           </Text>
-          <View style={styles.headerSpacer} />
         </View>
 
         <ScrollView style={styles.scroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
@@ -112,11 +121,12 @@ export default function CreateFolder(_props: CreateFolderProps) {
             style={[
               styles.input,
               {
-                backgroundColor: theme.colors.inputBg,
-                borderColor: theme.colors.border,
+                backgroundColor: theme.colors.paper2,
+                borderColor: theme.colors.borderStrong,
                 color: theme.colors.text
               }
             ]}
+            accessibilityLabel="Folder name"
             value={name}
             onChangeText={(value) => {
               setName(value)
@@ -144,12 +154,21 @@ export default function CreateFolder(_props: CreateFolderProps) {
             <TouchableOpacity
               style={[
                 styles.button,
-                { backgroundColor: busy || validationError ? theme.colors.border : theme.colors.primary }
+                { backgroundColor: busy || validationError ? theme.colors.border : theme.colors.accent }
               ]}
+              accessibilityRole="button"
+              accessibilityLabel={renaming ? 'Save' : 'Create'}
               onPress={submit}
               disabled={busy || validationError !== null}
             >
-              <Text style={styles.buttonText}>{renaming ? 'Save' : 'Create'}</Text>
+              <Text
+                style={[
+                  styles.buttonText,
+                  { color: busy || validationError ? theme.colors.textMuted : theme.colors.onAccent }
+                ]}
+              >
+                {renaming ? 'Save' : 'Create'}
+              </Text>
             </TouchableOpacity>
           ) : null}
         </ScrollView>
@@ -158,73 +177,39 @@ export default function CreateFolder(_props: CreateFolderProps) {
   )
 }
 
-function useStyles(theme: { colors: { text: string } }) {
-  return useMemo(
-    () =>
-      StyleSheet.create({
-        container: {
-          flex: 1
-        },
-        keyboard: {
-          flex: 1
-        },
-        header: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          paddingHorizontal: 16,
-          paddingVertical: 12,
-          borderBottomWidth: StyleSheet.hairlineWidth
-        },
-        cancelText: {
-          fontSize: textSize.body
-        },
-        headerTitle: {
-          flex: 1,
-          minWidth: 0,
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold,
-          textAlign: 'center'
-        },
-        headerSpacer: {
-          width: 50
-        },
-        scroll: {
-          flex: 1
-        },
-        content: {
-          padding: 24
-        },
-        label: {
-          fontSize: textSize.ui,
-          fontWeight: textWeight.semibold,
-          marginBottom: spacing.sm
-        },
-        input: {
-          height: 48,
-          borderWidth: 1,
-          borderRadius: corner.card,
-          paddingHorizontal: 12,
-          fontSize: textSize.body,
-          marginBottom: 16
-        },
-        error: {
-          fontSize: textSize.ui,
-          marginBottom: 16,
-          lineHeight: 20
-        },
-        button: {
-          paddingVertical: spacing.lg,
-          borderRadius: corner.card,
-          alignItems: 'center',
-          justifyContent: 'center'
-        },
-        buttonText: {
-          color: 'white',
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold
-        }
-      }),
-    [theme.colors.text]
-  )
-}
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  keyboard: { flex: 1 },
+  header: {
+    minHeight: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    paddingHorizontal: spacing.xs,
+    borderBottomWidth: 1
+  },
+  close: { minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
+  headerTitle: { flex: 1, fontSize: textSize.title, fontWeight: textWeight.semibold },
+  scroll: { flex: 1 },
+  content: { paddingHorizontal: spacing.lg, paddingVertical: spacing.xl },
+  label: { fontSize: textSize.ui, fontWeight: textWeight.semibold, marginBottom: spacing.xs },
+  input: {
+    minHeight: 50,
+    borderWidth: 1,
+    borderRadius: corner.control,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    fontSize: textSize.body,
+    marginBottom: spacing.lg
+  },
+  error: { fontSize: textSize.ui, marginBottom: spacing.lg, lineHeight: 20 },
+  button: {
+    minHeight: 48,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: corner.control,
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
+  buttonText: { fontSize: textSize.body, fontWeight: textWeight.semibold }
+})

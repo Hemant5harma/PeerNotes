@@ -15,7 +15,7 @@ export const settingPlatforms = ['desktop', 'mobile'] as const
 export type SettingPlatform = (typeof settingPlatforms)[number]
 
 /** How the Settings UI renders a setting. */
-export const settingControls = ['segmented', 'cards', 'toggle', 'dots', 'multiselect'] as const
+export const settingControls = ['segmented', 'cards', 'toggle', 'dots', 'multiselect', 'stepper'] as const
 
 const entryBase = {
   /** Setting identifier; matches the entry's key in the registry. */
@@ -53,10 +53,14 @@ export const settingEntrySchema = z.discriminatedUnion('type', [
       type: z.literal('number'),
       default: z.number(),
       min: z.number().optional(),
-      max: z.number().optional()
+      max: z.number().optional(),
+      allowedValues: z.array(z.number()).nonempty().readonly().optional()
     })
     .refine((e) => e.min === undefined || e.max === undefined || e.max >= e.min, {
       message: 'max must be >= min'
+    })
+    .refine((e) => e.allowedValues === undefined || e.allowedValues.includes(e.default), {
+      message: 'default must be one of allowedValues'
     }),
   z.object({ ...entryBase, type: z.literal('string'), default: z.string() }),
   z.object({ ...entryBase, type: z.literal('stringList'), default: z.array(z.string()).readonly() }),
@@ -156,6 +160,19 @@ export const settingsSchema = {
     description: 'Makes the editor and the rest of the app larger or smaller.',
     mcp: 'write'
   },
+  'appearance.mobileTextSize': {
+    key: 'appearance.mobileTextSize',
+    type: 'number',
+    default: 17,
+    allowedValues: [14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24],
+    control: 'stepper',
+    platforms: ['mobile'],
+    scope: 'device',
+    category: 'Appearance',
+    label: 'Text size',
+    description: 'Changes the size of text in your notes.',
+    mcp: 'write'
+  },
   'appearance.writingFont': {
     key: 'appearance.writingFont',
     type: 'enum',
@@ -163,11 +180,37 @@ export const settingsSchema = {
     options: ['serif', 'sans', 'mono'],
     optionLabels: { serif: 'Serif', sans: 'Sans', mono: 'Mono' },
     control: 'cards',
-    platforms: ['desktop'],
+    platforms: ['desktop', 'mobile'],
     scope: 'synced',
     category: 'Appearance',
     label: 'Writing font',
     description: 'The font your notes are written in.',
+    mcp: 'write'
+  },
+  'appearance.lineSpacing': {
+    key: 'appearance.lineSpacing',
+    type: 'number',
+    default: 1.6,
+    allowedValues: [1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2],
+    control: 'stepper',
+    platforms: ['mobile'],
+    scope: 'device',
+    category: 'Appearance',
+    label: 'Line spacing',
+    description: 'Changes the space between lines in your notes.',
+    mcp: 'write'
+  },
+  'appearance.margins': {
+    key: 'appearance.margins',
+    type: 'number',
+    default: 16,
+    allowedValues: [12, 16, 20, 24, 32],
+    control: 'stepper',
+    platforms: ['mobile'],
+    scope: 'device',
+    category: 'Appearance',
+    label: 'Margins',
+    description: 'Changes the space on either side of your notes.',
     mcp: 'write'
   },
   'appearance.lineWidth': {
@@ -220,6 +263,30 @@ export const settingsSchema = {
     category: 'Editor',
     label: 'Spell check',
     description: 'Underline misspelled words while you type.',
+    mcp: 'write'
+  },
+  'editor.typewriterScrolling': {
+    key: 'editor.typewriterScrolling',
+    type: 'boolean',
+    default: false,
+    control: 'toggle',
+    platforms: ['mobile'],
+    scope: 'device',
+    category: 'Editor',
+    label: 'Typewriter scrolling',
+    description: 'Keep the current line near the centre.',
+    mcp: 'write'
+  },
+  'editor.focusMode': {
+    key: 'editor.focusMode',
+    type: 'boolean',
+    default: false,
+    control: 'toggle',
+    platforms: ['mobile'],
+    scope: 'device',
+    category: 'Editor',
+    label: 'Focus mode',
+    description: 'Dim the rest of the note while you write.',
     mcp: 'write'
   },
   'editor.showCursors': {
@@ -328,7 +395,8 @@ export function isValidSettingValue(entry: SettingEntry, value: unknown): boolea
         typeof value === 'number' &&
         Number.isFinite(value) &&
         (entry.min === undefined || value >= entry.min) &&
-        (entry.max === undefined || value <= entry.max)
+        (entry.max === undefined || value <= entry.max) &&
+        (entry.allowedValues === undefined || entry.allowedValues.includes(value))
       )
     case 'enum':
       return typeof value === 'string' && (entry.options as readonly string[]).includes(value)

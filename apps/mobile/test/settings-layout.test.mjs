@@ -1,187 +1,409 @@
-// Regression tests for fix-mobile-settings-scroll: the mobile Settings screen
-// is one scrolling page with search pinned on top, the theme picker gets the
-// full width, the recovery reminder says "Save it now" once, and device rows
-// show their kind.
 import assert from 'node:assert/strict'
-import { component, nodes, find, text, read } from './component-harness.mjs'
+import { register } from 'node:module'
+import { component, nodes, find, text, read, flush } from './component-harness.mjs'
+
+register('../../../packages/shared/test/ts-extension-loader.mjs', import.meta.url)
+const schema = await import('@peernotes/shared/settings')
+const palette = await import('@peernotes/shared/palette')
+const tokens = await import('@peernotes/shared/tokens')
 
 const theme = {
-  colors: new Proxy({}, { get: () => 'theme-color' }),
+  colors: new Proxy({}, { get: (_, role) => String(role) }),
   elevation: { raised: {}, overlay: {} },
   accent: 'teal',
   family: 'default',
   variant: 'light'
 }
+const assignments = []
+const calls = []
+const share = []
+let update = { status: { state: 'idle' }, available: { version: '0.1.1' }, enabled: true, lastCheck: null }
+const status = {
+  phraseSaved: false,
+  displayName: 'Alex',
+  devices: [
+    { deviceId: 'pc', name: 'Windows PC', kind: 'desktop', thisDevice: false },
+    { deviceId: 'ph', name: 'My Phone', kind: 'phone', thisDevice: true }
+  ]
+}
+const values = new Map(Object.values(schema.settingsSchema).map((entry) => [entry.key, entry.default]))
+const storeSetting = async (key, value) => {
+  assignments.push([key, value])
+  values.set(key, value)
+}
 const native = Object.fromEntries(
-  ['View', 'Text', 'TextInput', 'TouchableOpacity', 'ScrollView', 'Switch'].map((n) => [n, n])
+  ['View', 'Text', 'TextInput', 'TouchableOpacity', 'ScrollView', 'Switch', 'ActivityIndicator'].map((name) => [
+    name,
+    name
+  ])
 )
-Object.assign(native, { StyleSheet: { create: (s) => s, hairlineWidth: 1 }, Platform: { OS: 'android' } })
-const icons = new Proxy({}, { get: (_, k) => k })
-const nav = { useNav: () => ({ pop() {}, push() {} }), useBackHandler: () => {} }
+Object.assign(native, {
+  StyleSheet: { create: (styles) => styles, hairlineWidth: 1 },
+  Platform: { OS: 'android' },
+  Keyboard: { dismiss() {} },
+  Alert: { alert: (...args) => calls.push(['alert', ...args]) },
+  Share: {
+    share: async (snapshot) => {
+      share.push(snapshot)
+    }
+  }
+})
+let back
+const navigation = []
+let current = { name: 'settings', params: {} }
+const nav = {
+  useNav: () => ({
+    current,
+    pop: () => navigation.push(['pop']),
+    push: (...args) => navigation.push(args)
+  }),
+  useBackHandler: (handler) => {
+    back = handler
+  }
+}
+const icons = new Proxy({}, { get: (_, key) => key })
+const byCategory = new Map()
+for (const entry of schema.settingsFor('mobile')) {
+  if (!byCategory.has(entry.category)) byCategory.set(entry.category, [])
+  byCategory.get(entry.category).push(entry)
+}
+const sync = [{ spaceId: 'family', name: 'Family', state: 'update-required' }]
 const common = {
   'react-native': native,
   'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
   'lucide-react-native': icons,
   '../nav': nav,
-  '../theme': { useTheme: () => theme }
-}
-const styleOf = (node) =>
-  [node.props?.style]
-    .flat(Infinity)
-    .filter(Boolean)
-    .reduce((a, s) => ({ ...a, ...s }), {})
-
-// ---------- Settings: one scrolling page ----------
-const byCategory = [
-  [
-    'Appearance',
-    [
-      { key: 'appearance.theme', label: 'Theme', description: 'Colours of the app', type: 'enum', control: 'cards' },
-      { key: 'appearance.mode', label: 'Mode', description: 'Light or dark', type: 'enum', control: 'segmented' },
-      { key: 'appearance.density', label: 'Density', description: 'Spacing', type: 'enum', control: 'segmented' }
-    ]
-  ],
-  ['Editor', [{ key: 'editor.spellcheck', label: 'Spell check', description: 'Underline typos', type: 'boolean' }]]
-]
-const settings = component('../src/screens/Settings.tsx', {
-  ...common,
+  '../theme': { useTheme: () => theme },
+  '../api': {
+    call: async (...args) => {
+      calls.push(args)
+      return args[0] === 'sync.status' ? sync : {}
+    }
+  },
+  '../account': {
+    lastSeenText: () => 'Last seen',
+    unnamedLabel: () => 'Unnamed',
+    useAccountStatus: () => ({ status, refresh: async () => {}, error: null })
+  },
+  '../labels': { userMessage: String },
+  '../hooks/useBackendEvent': { useBackendEvent() {} },
+  '../components/DeviceKindIcon': { DeviceKindIcon: 'DeviceKindIcon' },
+  '../account/Reminder': { PhraseReminder: 'PhraseReminder' },
+  '../account/ui': { Button: 'Button', Notice: 'Notice' },
+  '../foreground': { isBackgroundSyncEnabled: () => true, onBackgroundSyncEnabledChanged: () => () => {} },
+  '../updates': {
+    installedVersion: '0.1.0',
+    useUpdates: () => update,
+    updateResult: () => '',
+    updates: Object.fromEntries(['check', 'download', 'install'].map((action) => [action, () => calls.push([action])]))
+  },
   '../settings': {
-    useSetting: () => [undefined, async () => {}],
+    useSetting: (key, fallback) => [values.get(key) ?? fallback, (value) => storeSetting(key, value)],
     useSettingsEntries: () => ({ byCategory }),
-    setSetting: async () => {}
+    setSetting: storeSetting
   },
-  '@peernotes/shared/settings': { settingsSchema: {} },
-  '@peernotes/shared/tokens': { accentIds: [], fontIds: [] },
-  '@peernotes/shared/palette': {
-    themeFamilyList: [],
-    hasVariant: () => true,
-    resolveVariant: () => ({}),
-    resolveFamilyAccent: () => ({})
+  '@peernotes/shared/settings': schema,
+  '@peernotes/shared/tokens': tokens,
+  '@peernotes/shared/palette': palette,
+  './AccountSection': {
+    __esModule: true,
+    default: 'AccountSection',
+    SettingsHeader: 'SettingsHeader',
+    SettingsHeading: 'SettingsHeading',
+    SettingsRow: 'SettingsRow',
+    accountRows: [
+      { id: 'account-logout', label: 'Log out of this device', description: 'Erase local notes from this phone' }
+    ]
   },
-  './AccountSection': { __esModule: true, default: 'AccountSection' },
-  '../updates/UpdatesSection': { __esModule: true, default: 'UpdatesSection', matchesUpdatesQuery: () => false }
-})
-
-let tree = settings.render()
-const scroll = find(tree, (n) => n.type === 'ScrollView')
-const inScroll = new Set(nodes(scroll))
-const outside = nodes(tree).filter((n) => !inScroll.has(n))
-
-// Nothing but the header sits outside the ScrollView: no fixed account block or search.
-for (const n of outside) {
-  assert.notEqual(n.type, 'AccountSection', 'account section must scroll with the page')
-  assert.notEqual(n.type, 'TextInput', 'search box must be inside the scrolling page')
-  assert.notEqual(n.props?.accessibilityLabel, 'Profile', 'Profile row must scroll with the page')
+  './Profile': {
+    ProfileSyncRows: 'ProfileSyncRows',
+    useProfileSync: () => ({ sync, syncError: null })
+  }
 }
-assert.ok(
-  nodes(scroll).some((n) => n.type === 'AccountSection'),
-  'account section is in the page'
-)
-assert.ok(
-  nodes(scroll).some((n) => n.props?.accessibilityLabel === 'Profile'),
-  'Profile row is in the page'
-)
-assert.ok(
-  nodes(scroll).some((n) => n.type === 'UpdatesSection'),
-  'Updates is in the page'
-)
+const settingsFile = '../src/screens/Settings.tsx'
+const styleOf = (node) => Object.assign({}, ...[node.props?.style].flat(Infinity).filter(Boolean))
+const local = (name) => component(settingsFile, common, name, true)
+const has = (tree, predicate) => nodes(tree).some(predicate)
+const labelled = (tree, label) => find(tree, (node) => node.props?.accessibilityLabel === label)
+const row = (tree, label) => find(tree, (node) => node.props?.label === label)
+const header = (tree) => find(tree, (node) => node.type === 'SettingsHeader')
+const search = (tree) => labelled(tree, 'Search settings')
+const entries = (tree) => nodes(tree).flatMap((node) => node.props?.entry?.key ?? [])
 
-// Search is the first child and pinned.
+const settings = component(settingsFile, common)
+let tree = settings.render()
+let scroll = find(tree, (node) => node.type === 'ScrollView')
 assert.deepEqual(scroll.props.stickyHeaderIndices, [0])
-const firstChild = scroll.props.children.flat().find((c) => c && typeof c === 'object')
-assert.ok(
-  nodes(firstChild).some((n) => n.type === 'TextInput' && n.props.placeholder === 'Search settings'),
-  'search box is the pinned first child'
+assert.ok(nodes(scroll.props.children[0]).includes(search(tree)), 'search is pinned above the group rows')
+assert.ok(styleOf(search(tree)).minHeight >= 48)
+assert.equal(styleOf(search(tree)).height, undefined, 'search can grow with system text size')
+assert.deepEqual(
+  nodes(tree)
+    .filter((node) => node.type === 'SettingsRow')
+    .map((node) => node.props.label),
+  ['Profile', 'Account & devices', 'Appearance', 'Editor', 'Devices & sync', 'Privacy', 'Updates', 'About']
 )
-// A fixed height clipped the top of the search text on a phone; it must grow with the font.
-const searchStyle = styleOf(find(tree, (n) => n.type === 'TextInput' && n.props.placeholder === 'Search settings'))
-assert.equal(searchStyle.height, undefined, 'search box has no fixed height')
-assert.ok(searchStyle.minHeight >= 44, 'search box is at least 44px tall')
+assert.equal(row(tree, 'Profile').props.value, 'Alex')
+assert.equal(row(tree, 'Account & devices').props.value, '2 devices')
+assert.equal(row(tree, 'Updates').props.value, 'Stable')
+assert.equal(row(tree, 'About').props.value, '0.1.0')
+assert.deepEqual(entries(tree), [], 'the root renders links rather than live form controls')
+assert.ok(!has(tree, (node) => node.type === 'AccountSection' || node.type === 'UpdatesSection'))
 
-// Wide controls (theme cards, segmented buttons) stack under the label at full
-// width. Beside the label they squeezed it to zero width and the row became a
-// tall empty block on a phone (seen on a Redmi Note 10, 2026-12-01). Switch rows
-// stay side by side.
-const rowWith = (key) =>
-  nodes(tree).find(
-    (n) => n.type === 'View' && [n.props?.children].flat(Infinity).some((c) => c?.props?.entry?.key === key)
-  )
-assert.equal(styleOf(rowWith('appearance.theme')).flexDirection, 'column', 'theme row is stacked')
-assert.equal(styleOf(rowWith('appearance.mode')).flexDirection, 'column', 'segmented mode row is stacked')
-assert.equal(styleOf(rowWith('appearance.density')).flexDirection, 'column', 'every segmented row is stacked')
+row(tree, 'Profile').props.onPress()
+assert.deepEqual(navigation.pop(), ['profile'])
+
+row(tree, 'Appearance').props.onPress()
+tree = settings.render()
+assert.equal(header(tree).props.title, 'Appearance')
+assert.ok(!has(tree, (node) => node.type === 'TextInput'), 'page scroll has no root search field')
+assert.deepEqual(
+  entries(tree).filter((key) => key !== 'appearance.accent'),
+  byCategory
+    .get('Appearance')
+    .filter((entry) => entry.key !== 'appearance.accent')
+    .map((entry) => entry.key)
+)
+assert.ok(entries(tree).includes('appearance.accent'))
+labelled(tree, 'Reset Appearance settings').props.onPress()
+assert.deepEqual(
+  assignments.splice(0),
+  byCategory
+    .get('Appearance')
+    .filter((entry) => entry.key !== 'appearance.accent')
+    .map((entry) => [entry.key, entry.default])
+)
+header(tree).props.onBack()
+assert.equal(header(settings.render()).props.title, 'Settings')
+
+for (const [query, label, page, key] of [
+  ['accent', 'Accent colour', 'Appearance', 'appearance.accent'],
+  ['misspelled', 'Spell check', 'Editor', 'editor.spellCheck'],
+  ['line spacing', 'Line spacing', 'Appearance', 'appearance.lineSpacing']
+]) {
+  search(settings.render()).props.onChangeText(query)
+  tree = settings.render()
+  assert.ok(!has(tree, (node) => node.props?.label === 'Profile'))
+  row(tree, label).props.onPress()
+  tree = settings.render()
+  assert.equal(header(tree).props.title, page)
+  const match = find(tree, (node) => node.props?.entry?.key === key)
+  assert.equal(match.props.highlighted, true)
+  scroll = find(tree, (node) => node.type === 'ScrollView')
+  const jumps = []
+  scroll.props.ref.current = { scrollTo: (position) => jumps.push(position) }
+  match.props.onLayout({ nativeEvent: { layout: { y: 180 } } })
+  assert.deepEqual(jumps, [{ y: 180, animated: false }])
+  assert.equal(back(), true, 'hardware Back clears the pending search before changing pages')
+  assert.equal(header(settings.render()).props.title, page)
+  header(settings.render()).props.onBack()
+  assert.equal(search(settings.render()).props.value, '')
+}
+
+search(settings.render()).props.onChangeText('log out')
+row(settings.render(), 'Log out of this device').props.onPress()
+tree = settings.render()
+assert.equal(header(tree).props.title, 'Account & devices')
+assert.equal(find(tree, (node) => node.type === 'AccountSection').props.target, 'account-logout')
+header(tree).props.onBack()
+assert.equal(header(settings.render()).props.title, 'Account & devices')
+assert.equal(back(), true)
+assert.equal(header(settings.render()).props.title, 'Settings')
+assert.equal(back(), false, 'hardware Back leaves an unfiltered root to the router')
+header(settings.render()).props.onBack()
+assert.deepEqual(navigation.pop(), ['pop'])
+
+search(settings.render()).props.onChangeText('no such setting')
+assert.match(text(settings.render()), /No settings match/)
+labelled(settings.render(), 'Clear search').props.onPress()
+assert.equal(search(settings.render()).props.value, '')
+search(settings.render()).props.onChangeText('profile')
+assert.ok(row(settings.render(), 'Profile'))
+assert.doesNotMatch(text(settings.render()), /No settings match/)
+assert.equal(back(), true)
+for (const page of ['Editor', 'Devices & sync', 'Privacy', 'Updates', 'About']) {
+  row(settings.render(), page).props.onPress()
+  assert.equal(header(settings.render()).props.title, page)
+  header(settings.render()).props.onBack()
+}
+search(settings.render()).props.onChangeText('mobile data')
+row(settings.render(), 'Download over mobile data').props.onPress()
+assert.equal(header(settings.render()).props.title, 'Updates')
+assert.equal(find(settings.render(), (node) => node.props?.target === 'update-data').props.target, 'update-data')
+assert.equal(back(), true)
+assert.equal(header(settings.render()).props.title, 'Updates')
+assert.equal(back(), true)
+
+const rootRoute = current
+row(settings.render(), 'Account & devices').props.onPress()
+current = { name: 'settings', params: { page: 'updates' } }
 assert.equal(
-  styleOf(rowWith('editor.spellcheck')).flexDirection,
-  'row',
-  'switch rows keep label and control side by side'
+  header(settings.render()).props.title,
+  'Updates',
+  'a Settings deep link can open over another Settings page'
 )
+current = rootRoute
+assert.equal(header(settings.render()).props.title, 'Account & devices', 'Back restores the earlier Settings page')
+header(settings.render()).props.onBack()
+current = { name: 'settings', params: { page: 'account' } }
+assert.equal(header(settings.render()).props.title, 'Account & devices')
+current = rootRoute
 
-// Searching for something unrelated hides Profile and the account section.
-find(tree, (n) => n.type === 'TextInput').props.onChangeText('spell')
-tree = settings.render()
-assert.ok(!nodes(tree).some((n) => n.type === 'AccountSection'), 'account hidden for unrelated query')
-assert.ok(!nodes(tree).some((n) => n.props?.accessibilityLabel === 'Profile'), 'Profile hidden for unrelated query')
-assert.ok(text(tree).includes('Spell check'), 'matching setting still shown')
-find(tree, (n) => n.type === 'TextInput').props.onChangeText('devices')
-tree = settings.render()
-assert.ok(
-  nodes(tree).some((n) => n.type === 'AccountSection'),
-  'account shown when the query matches'
+const controls = local('Control')
+const rowLayout = local('SettingRow')
+for (const [key, direction] of [
+  ['appearance.theme', 'column'],
+  ['appearance.mode', 'column'],
+  ['appearance.writingFont', 'column'],
+  ['editor.spellCheck', 'row']
+]) {
+  assert.equal(styleOf(rowLayout.render({ entry: schema.settingsSchema[key] })).flexDirection, direction)
+}
+const spell = labelled(
+  local('SettingToggle').render(
+    find(
+      controls.render({ entry: schema.settingsSchema['editor.spellCheck'] }),
+      (node) => node.props?.label === 'Spell check'
+    ).props
+  ),
+  'Spell check'
 )
+assert.equal(spell.props.accessibilityRole, 'switch')
+assert.ok(styleOf(spell).minHeight >= 48 && styleOf(spell).minWidth >= 48)
+spell.props.onPress()
+assert.deepEqual(assignments.pop(), ['editor.spellCheck', false])
 
-// ---------- Device kind icons ----------
+const gallery = local('ThemeGallery').render({ value: 'default', select() {} })
+const themeCards = nodes(gallery).filter((node) => node.props?.accessibilityRole === 'radio')
+assert.equal(themeCards.length, palette.themeFamilyList.length)
+assert.equal(themeCards.filter((node) => node.props.accessibilityState.checked).length, 1)
+assert.ok(themeCards.every((node) => styleOf(node).minHeight >= 48))
+
+const updatesPage = local('UpdatesPage')
+const updateProps = { scroll: { current: null }, onTargetLayout() {}, onContentSizeChange() {} }
+const updateTree = updatesPage.render(updateProps)
+const updateScroll = find(updateTree, (node) => node.type === 'ScrollView')
+assert.equal(row(updateScroll, 'Installed version').props.value, '0.1.0')
+const download = labelled(updateTree, 'Download update')
+assert.ok(!nodes(updateScroll).includes(download), 'actions sit below the scrollable updater settings')
+download.props.onPress()
+assert.deepEqual(calls.pop(), ['download'])
+assert.ok(styleOf(download).minHeight >= 48)
+update = { ...update, status: { state: 'downloading', percent: 48 } }
+const downloading = updatesPage.render(updateProps)
+assert.equal(labelled(downloading, 'Check for updates').props.disabled, true)
+assert.equal(labelled(downloading, 'Download update').props.accessibilityValue.now, 48)
+update = { ...update, status: { state: 'ready' } }
+labelled(updatesPage.render(updateProps), 'Install update').props.onPress()
+assert.deepEqual(calls.pop(), ['install'])
+update = { ...update, enabled: false }
+assert.match(text(updatesPage.render(updateProps)), /managed by your app store/)
+assert.ok(!has(updatesPage.render(updateProps), (node) => node.props?.accessibilityLabel === 'Check for updates'))
+update = { ...update, enabled: true, status: { state: 'idle' } }
+
+const stepper = local('NumberStepper')
+for (const key of ['appearance.mobileTextSize', 'appearance.lineSpacing', 'appearance.margins']) {
+  const entry = schema.settingsSchema[key]
+  const changed = []
+  const stops = entry.allowedValues
+  const step = stepper.render({ entry, value: stops[0], select: (value) => changed.push(value) })
+  assert.equal(labelled(step, 'Decrease ' + entry.label).props.disabled, true)
+  labelled(step, 'Increase ' + entry.label).props.onPress()
+  assert.equal(changed[0], stops[1])
+  const max = stepper.render({ entry, value: stops.at(-1), select: (value) => changed.push(value) })
+  assert.equal(labelled(max, 'Increase ' + entry.label).props.disabled, true)
+  labelled(max, 'Decrease ' + entry.label).props.onPress()
+  assert.equal(changed[1], stops.at(-2))
+}
+
+const privacy = local('PrivacyDetails')
+const privacyProps = { onTargetLayout() {} }
+labelled(privacy.render(privacyProps), 'View diagnostics').props.onPress()
+assert.match(text(privacy.render(privacyProps)), /PeerNotes 0\.1\.0/)
+row(privacy.render(privacyProps), 'Export diagnostics').props.onPress()
+assert.match(share[0].message, /Platform · Android/)
+assert.doesNotMatch(share[0].message, /Alex|Windows PC|My Phone/)
+
+const accountFile = '../src/screens/AccountSection.tsx'
 const kindIcon = component('../src/components/DeviceKindIcon.tsx', { 'lucide-react-native': icons }, 'DeviceKindIcon')
 assert.equal(kindIcon.render({ kind: 'desktop', color: 'c' }).type, 'Monitor')
 assert.equal(kindIcon.render({ kind: 'server', color: 'c' }).type, 'Server')
 assert.equal(kindIcon.render({ kind: 'phone', color: 'c' }).type, 'Smartphone')
 assert.equal(kindIcon.render({ kind: undefined, color: 'c' }).type, 'Smartphone')
 
-const account = component('../src/screens/AccountSection.tsx', {
-  ...common,
-  '../api': { call: async () => ({}) },
-  '../account': {
-    lastSeenText: () => 'Last seen',
-    unnamedLabel: () => 'Unnamed',
-    useAccountStatus: () => ({
-      status: {
-        phraseSaved: false,
-        displayName: 'Alex',
-        devices: [
-          { deviceId: 'pc', name: 'Windows PC', kind: 'desktop', thisDevice: false },
-          { deviceId: 'ph', name: 'My Phone', kind: 'phone', thisDevice: true }
-        ]
-      },
-      refresh: async () => {}
-    })
-  },
-  '../account/Reminder': { PhraseReminder: 'PhraseReminder' },
-  '../components/DeviceKindIcon': { DeviceKindIcon: 'DeviceKindIcon' },
-  '../account/ui': { Button: 'Button', Notice: 'Notice' },
-  '../labels': { userMessage: String }
-})
-const accountTree = account.render()
-const kinds = nodes(accountTree)
-  .filter((n) => n.type === 'DeviceKindIcon')
-  .map((n) => n.props.kind)
-assert.deepEqual(kinds, ['desktop', 'phone'], 'each device row shows its own kind')
-const renameRow = nodes(accountTree).find((n) => n.props?.label === 'Rename or remove a device')
-assert.ok(renameRow, 'rename row present')
-assert.equal(renameRow.props.icon.type, 'Pencil', 'rename row uses an edit icon, not a device icon')
+const account = component(accountFile, common)
+const accountProps = { status, refresh: async () => {}, target: 'account-logout', onTargetLayout() {} }
+const accountTree = account.render(accountProps)
+assert.deepEqual(
+  nodes(accountTree)
+    .map((node) => node.props?.icon)
+    .filter((icon) => icon?.type === 'DeviceKindIcon')
+    .map((icon) => icon.props.kind),
+  ['desktop', 'phone']
+)
+assert.equal(row(accountTree, 'Rename or remove a device').props.icon.type, 'Pencil')
+assert.equal(row(accountTree, 'Log out of this device').props.highlighted, true)
+assert.equal(row(accountTree, 'Log out of this device').props.onLayout, accountProps.onTargetLayout)
+find(accountTree, (node) => node.type === 'PhraseReminder').props.onSave()
+assert.deepEqual(navigation.pop(), ['phrase'])
+row(accountTree, 'Log out of this device').props.onPress()
+assert.deepEqual(navigation.pop(), ['logout'])
+assert.ok(
+  !has(
+    account.render({ ...accountProps, status: { ...status, hasAccountKey: false } }),
+    (node) => node.props?.label === 'Remove the account key from this device'
+  )
+)
 
-// ---------- Reminder says "Save it now" once ----------
 const reminderText = /export const PHRASE_REMINDER = "([^"]+)"/.exec(read('../src/account/index.ts'))?.[1]
 assert.ok(reminderText, 'PHRASE_REMINDER found')
-assert.doesNotMatch(reminderText, /save it now/i, 'reminder text leaves the call to action to the button')
+assert.doesNotMatch(reminderText, /save it now/i)
 const reminder = component(
   '../src/account/Reminder.tsx',
   {
     ...common,
-    '../theme': { useTheme: () => theme },
-    './index': { PHRASE_REMINDER: reminderText, dismissReminder: () => {} }
+    './index': { PHRASE_REMINDER: reminderText, dismissReminder() {} }
   },
   'PhraseReminder'
 )
 const reminderTree = reminder.render({ onSave() {} })
-assert.equal(text(reminderTree).match(/Save it now/g)?.length, 1, '"Save it now" appears exactly once')
-assert.ok(text(reminderTree).includes("can't be recovered"), 'reminder still explains the risk')
+assert.equal(text(reminderTree).match(/Save it now/g)?.length, 1)
+assert.ok(text(reminderTree).includes("can't be recovered"))
+
+const profile = component('../src/screens/Profile.tsx', common)
+const profileTree = profile.render()
+assert.deepEqual(
+  nodes(profileTree)
+    .filter((node) => node.type === 'SettingsHeading')
+    .map(text),
+  ['Your name', 'Your devices', 'Recovery phrase', 'Sync']
+)
+assert.equal(row(profileTree, 'My Phone').props.detail, 'This device')
+row(profileTree, 'Account & devices').props.onPress()
+assert.deepEqual(navigation.pop(), ['settings', { page: 'account' }])
+row(profileTree, 'Not saved yet').props.onPress()
+assert.deepEqual(navigation.pop(), ['phrase'])
+labelled(profileTree, 'Change your name').props.onPress()
+const name = labelled(profile.render(), 'Your name')
+assert.equal(name.props.maxLength, 60)
+name.props.onChangeText('  Sam  ')
+labelled(profile.render(), 'Your name').props.onSubmitEditing()
+profile.effects()
+await flush()
+assert.ok(calls.some(([method, args]) => method === 'account.profile.set' && args.displayName === 'Sam'))
+const profileSync = find(profile.render(), (node) => node.props?.sync === sync)
+const synced = component('../src/screens/Profile.tsx', common, 'ProfileSyncRows').render(profileSync.props)
+assert.equal(row(synced, 'Family').props.detail, 'Update required')
+const syncAction = component('../src/screens/Profile.tsx', common, 'SyncUpdateAction', true)
+labelled(syncAction.render(), 'Update to keep syncing this space').props.onPress()
+assert.deepEqual(navigation.pop(), ['settings', { page: 'updates' }])
+assert.deepEqual(calls.pop(), ['check'])
+update = { ...update, status: { state: 'ready' } }
+labelled(syncAction.render(), 'Update to keep syncing this space').props.onPress()
+assert.deepEqual(calls.pop(), ['install'])
+labelled(profile.render(), 'Change your name').props.onPress()
+profile.render()
+assert.equal(back(), true)
+assert.ok(!has(profile.render(), (node) => node.type === 'TextInput'))
 
 console.log('settings-layout OK')

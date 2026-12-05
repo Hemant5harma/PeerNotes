@@ -727,6 +727,9 @@ function runtime(extra = {}, request) {
       'lucide-react-native': {},
       '../api': {},
       '../account': { unnamedLabel: () => 'Device', lastSeenText: () => 'Online' },
+      '../account/ui': { Header: 'Header', Screen: 'Screen' },
+      '../foreground': {},
+      '../settings': {},
       '../labels': {},
       '../nav': {},
       '../theme': {},
@@ -738,7 +741,7 @@ function runtime(extra = {}, request) {
     true
   )
   const props = { device: { name: 'Mac', deviceId: 'remote' }, theme, version: { app: '0.1.0', outdated: true } }
-  assert.ok(text(row.render(props)).includes('Version 0.1.0Update needed'))
+  assert.ok(text(row.render(props)).includes('Version 0.1.0 · Update needed'))
   assert.ok(!text(row.render({ ...props, version: undefined })).includes('Version '))
 }
 

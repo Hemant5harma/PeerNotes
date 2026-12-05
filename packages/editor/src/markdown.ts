@@ -58,6 +58,8 @@ export interface RenderOptions {
    * always render.
    */
   webImages?: boolean
+  /** Mobile-only block captions, horizontal table regions and source line anchors. */
+  mobileReading?: boolean
 }
 
 /** Front-matter parsed from the leading YAML block, or `null` if absent. */
@@ -96,10 +98,10 @@ function escapeHtml(text: string): string {
 // `- item` lines are ignored rather than guessed at.
 const FRONT_MATTER_DELIM_RE = /^-{3}[ \t]*\r?$/
 
-function splitFrontMatter(body: string): { frontMatter: FrontMatter; markdown: string } {
+function splitFrontMatter(body: string): { frontMatter: FrontMatter; markdown: string; skippedLines: number } {
   const lines = body.split('\n')
   if (!FRONT_MATTER_DELIM_RE.test(lines[0] ?? '')) {
-    return { frontMatter: null, markdown: body }
+    return { frontMatter: null, markdown: body, skippedLines: 0 }
   }
   let closeIdx = -1
   for (let i = 1; i < lines.length; i++) {
@@ -111,10 +113,11 @@ function splitFrontMatter(body: string): { frontMatter: FrontMatter; markdown: s
   if (closeIdx === -1) {
     // Leading `---` with no closing delimiter: it is a thematic break, not
     // front matter — render the body untouched.
-    return { frontMatter: null, markdown: body }
+    return { frontMatter: null, markdown: body, skippedLines: 0 }
   }
   const frontMatter = parseFrontMatterYaml(lines.slice(1, closeIdx))
-  return { frontMatter, markdown: lines.slice(closeIdx + 1).join('\n') }
+  const skippedLines = closeIdx + 1
+  return { frontMatter, markdown: lines.slice(skippedLines).join('\n'), skippedLines }
 }
 
 function parseFrontMatterYaml(lines: string[]): Record<string, unknown> {
@@ -540,6 +543,9 @@ function taskListRule(state: StateCore): void {
     const rest = first.content.slice(3)
     if (rest) first.content = rest
     else inline?.children?.splice(0, 1)
+    if ((state.env as RenderEnv).mobileLineOffset !== undefined) {
+      box.meta.label = renderInlineAsText(inline?.children ?? []).trim() || 'Task'
+    }
     inline?.children?.unshift(box)
   }
 }
@@ -617,6 +623,7 @@ function calloutRule(state: StateCore): void {
 // ---------------------------------------------------------------------------
 
 interface RenderEnv extends Env {
+  mobileLineOffset?: number
   peernotes?: { math: boolean; mermaid: boolean; webImages: boolean }
 }
 
@@ -657,11 +664,40 @@ md.core.ruler.push('peernotes_task_lists', taskListRule)
 md.core.ruler.push('peernotes_callouts', calloutRule)
 md.block.ruler.before('table', 'peernotes_table_meta', tableMetaRule, { alt: ['paragraph', 'reference', 'blockquote'] })
 md.core.ruler.push('peernotes_table_meta', tableMetaCoreRule)
+md.core.ruler.push('peernotes_mobile_reading', ({ env, tokens }) => {
+  const skippedLines = (env as RenderEnv).mobileLineOffset
+  if (skippedLines === undefined) return
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]
+    if (token.map && token.nesting === 1 && !token.hidden) {
+      token.attrSet('data-pn-line', String(token.map[0] + skippedLines + 1))
+    }
+    if (token.type !== 'paragraph_open' || token.hidden) continue
+    const children = tokens[i + 1]?.children
+    if (children?.length !== 1 || children[0].type !== 'image' || tokens[i + 2]?.type !== 'paragraph_close') continue
+    const image = children[0]
+    const alt = image.children?.length ? renderInlineAsText(image.children) : image.content
+    token.tag = 'figure'
+    const close = tokens[i + 2]
+    close.tag = 'figure'
+    close.meta = { caption: parseImageAlt(alt).text }
+  }
+})
+
+md.renderer.rules.paragraph_close = (tokens, idx, options, _env, self) => {
+  const caption = tokens[idx].meta?.caption
+  if (typeof caption === 'string' && caption) return `<figcaption>${escapeHtml(caption)}</figcaption></figure>\n`
+  return self.renderToken(tokens, idx, options)
+}
 
 md.renderer.rules.table_meta = () => ''
-md.renderer.rules.table_open = (tokens, idx, options, _env, self) => {
+md.renderer.rules.table_open = (tokens, idx, options, env, self) => {
+  const mobile = (env as RenderEnv).mobileLineOffset !== undefined
+  const wrapper = mobile
+    ? '<div class="pn-table-scroll" tabindex="0" role="region" aria-label="Horizontally scrollable table">'
+    : ''
   const meta = tokens[idx].meta as TableMeta | null | undefined
-  if (!meta) return self.renderToken(tokens, idx, options)
+  if (!meta) return wrapper + self.renderToken(tokens, idx, options)
   // Column count: the header row's cells.
   let cols = 0
   for (let i = idx + 1; i < tokens.length && tokens[i].type !== 'tr_close'; i++)
@@ -676,7 +712,11 @@ md.renderer.rules.table_open = (tokens, idx, options, _env, self) => {
     ? '<colgroup>' + widths.map((w) => (w === null ? '<col>' : `<col style="width:${w}px">`)).join('') + '</colgroup>\n'
     : ''
   const cls = meta.full ? ' class="table-full"' : ''
-  return `<table${cls}${style.length ? ` style="${style.join(';')}"` : ''}>\n${colgroup}`
+  const attrs = mobile ? self.renderAttrs(tokens[idx]) : ''
+  return `${wrapper}<table${attrs}${cls}${style.length ? ` style="${style.join(';')}"` : ''}>\n${colgroup}`
+}
+md.renderer.rules.table_close = (tokens, idx, options, env, self) => {
+  return self.renderToken(tokens, idx, options) + ((env as RenderEnv).mobileLineOffset !== undefined ? '</div>\n' : '')
 }
 
 // Fenced code: mermaid → inert placeholder div (drawn by mermaid-render.ts),
@@ -778,7 +818,8 @@ md.renderer.rules.embed = (tokens, idx) => {
 md.renderer.rules.task_checkbox = (tokens, idx) => {
   const meta = tokens[idx].meta ?? {}
   const checked = meta.checked === true
-  return `<input class="task-list-item-checkbox" type="checkbox" disabled${checked ? ' checked' : ''}>`
+  const label = typeof meta.label === 'string' ? ` aria-label="${escapeHtml(meta.label)}"` : ''
+  return `<input class="task-list-item-checkbox" type="checkbox"${label} disabled${checked ? ' checked' : ''}>`
 }
 
 // ---------------------------------------------------------------------------
@@ -796,8 +837,9 @@ md.renderer.rules.task_checkbox = (tokens, idx) => {
 export function renderMarkdown(body: string, options: RenderOptions = {}): RenderMarkdownResult {
   // A leading BOM would break front-matter detection and show up in output.
   const clean = body.charCodeAt(0) === 0xfeff ? body.slice(1) : body
-  const { frontMatter, markdown } = splitFrontMatter(clean)
+  const { frontMatter, markdown, skippedLines } = splitFrontMatter(clean)
   const env: RenderEnv = {
+    mobileLineOffset: options.mobileReading ? skippedLines : undefined,
     peernotes: {
       math: options.math !== false,
       mermaid: options.mermaid !== false,

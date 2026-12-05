@@ -55,6 +55,15 @@ import {
 import { beginImageResize, runFormatCommand, setImageSize, tableKeymap } from './commands.ts'
 import { createPresence, decodeBase64, type Presence } from './presence.ts'
 import { presenceLabels } from './presence-labels.ts'
+import {
+  applyTypography,
+  defaultTypography,
+  focusParagraph,
+  typewriterScrolling,
+  type Typography
+} from './mobile-typography.ts'
+import { findMarks, NoteFind, type FindDirection, type FindResult } from './note-find.ts'
+import { watchReadingScroll, type ScrollDirection } from './reading-scroll.ts'
 
 /** The Y.Text field inside the Y.Doc that holds the note body. */
 const MD_KEY = 'md'
@@ -65,6 +74,10 @@ const READING_REFRESH_MS = 100
 export type EditorMode = 'live' | 'source' | 'reading'
 
 export interface EditorOptions {
+  /** Installs the mobile WebView presentation and its host-driven controls. */
+  mobile?: boolean
+  onFindResult?: (result: FindResult) => void
+  onReadingScroll?: (direction: ScrollDirection) => void
   /** Initial mode. Defaults to 'live'. */
   mode?: EditorMode
   /**
@@ -144,6 +157,9 @@ export interface EditorHandle {
   getText(): string
   /** Switch between 'live', 'source' and 'reading'. */
   setMode(mode: EditorMode): void
+  setTypography(typography: Typography): void
+  find(query: string, direction: FindDirection): void
+  closeFind(): void
   /** Focus the editor (or the reading pane in reading mode). */
   focus(): void
   /** Tear the editor down. Destroys the internal Y.Doc if it owns one. */
@@ -385,6 +401,12 @@ export class Editor implements EditorHandle {
   private readonly ytext: Y.Text
   private readonly undoManager: Y.UndoManager
   private readonly readingEl: HTMLDivElement
+  private readonly mobile: boolean
+  private readonly noteFind?: NoteFind
+  private readonly readingScroll?: ReturnType<typeof watchReadingScroll>
+  private readonly typographyCompartment = new Compartment()
+  private typography = defaultTypography
+  private findRefreshQueued = false
   private readonly modeCompartment = new Compartment()
   private readonly spellCheckCompartment = new Compartment()
   private readonly readOnlyCompartment = new Compartment()
@@ -424,6 +446,12 @@ export class Editor implements EditorHandle {
     this.webImages = options.webImages === true
     const spellCheckOn = options.spellCheck === true
     this.titleProvider = options.getNoteTitles
+    this.mobile = options.mobile === true
+    if (this.mobile) {
+      this.parent.classList.add('pn-mobile-editor')
+      this.parent.classList.toggle('pn-source', this.mode === 'source')
+      applyTypography(this.parent, this.typography)
+    }
 
     // --- Yjs side ------------------------------------------------------
     this.ownsDoc = !params.doc
@@ -481,6 +509,16 @@ export class Editor implements EditorHandle {
           this.modeCompartment.of(modeExtensions(this.mode, this.webImages, this.resolveAttachment)),
           this.spellCheckCompartment.of(spellCheckExtension(spellCheckOn)),
           this.readOnlyCompartment.of(EditorState.readOnly.of(false)),
+          ...(this.mobile
+            ? [
+                findMarks,
+                this.typographyCompartment.of([]),
+                EditorView.contentAttributes.of({ 'aria-label': 'Note body' }),
+                EditorView.updateListener.of((update) => {
+                  if (update.docChanged && this.mode !== 'reading') this.scheduleFindRefresh()
+                })
+              ]
+            : []),
           contextReporting(this.undoManager, this.onContext)
         ]
       })
@@ -498,12 +536,26 @@ export class Editor implements EditorHandle {
     this.readingEl.style.overflow = 'auto'
     // Focusable via focus() only, not in the tab order.
     this.readingEl.tabIndex = -1
+    if (this.mobile) {
+      this.noteFind = new NoteFind(
+        this.view,
+        this.readingEl,
+        () => this.mode === 'reading',
+        options.onFindResult ?? (() => {})
+      )
+      if (options.onReadingScroll) {
+        this.readingScroll = watchReadingScroll(this.readingEl, options.onReadingScroll)
+      }
+    }
 
     this.onReadingClick = (event: MouseEvent) => {
       const target = event.target
       const a = target instanceof Element ? target.closest('a') : null
       if (!a) {
-        const img = target instanceof HTMLElement ? target.closest<HTMLElement>('img.peernotes-reading-image') : null
+        const img =
+          target instanceof HTMLElement
+            ? target.closest<HTMLElement>('.pn-attachment-open, img.peernotes-reading-image')
+            : null
         if (img?.dataset.peernotesAttachment) {
           event.preventDefault()
           this.readingEl.dispatchEvent(
@@ -573,6 +625,7 @@ export class Editor implements EditorHandle {
     if (this.mode === mode) return
     const prev = this.mode
     this.mode = mode
+    if (this.mobile) this.parent.classList.toggle('pn-source', mode === 'source')
     if (prev === 'reading') this.exitReading()
     if (mode === 'reading') this.enterReading()
     // Reconfigure only when the live <-> source/reading flavour changed.
@@ -581,6 +634,43 @@ export class Editor implements EditorHandle {
         effects: this.modeCompartment.reconfigure(modeExtensions(mode, this.webImages, this.resolveAttachment))
       })
     }
+    if (this.mobile) {
+      this.updateTypographyExtensions()
+      if (prev === 'reading') this.noteFind?.refresh()
+    }
+  }
+
+  setTypography(typography: Typography): void {
+    if (this.destroyed || !this.mobile) return
+    const { focus, typewriter } = this.typography
+    this.typography = typography
+    applyTypography(this.parent, typography)
+    if (focus !== typography.focus || typewriter !== typography.typewriter) this.updateTypographyExtensions()
+    this.view.requestMeasure()
+  }
+
+  find(query: string, direction: FindDirection): void {
+    if (!this.destroyed) this.noteFind?.search(query, direction)
+  }
+
+  closeFind(): void {
+    if (!this.destroyed) this.noteFind?.close()
+  }
+
+  private updateTypographyExtensions(): void {
+    const extensions: Extension[] = []
+    if (this.mode !== 'reading' && this.typography.typewriter) extensions.push(typewriterScrolling)
+    if (this.mode !== 'reading' && this.typography.focus) extensions.push(focusParagraph)
+    this.view.dispatch({ effects: this.typographyCompartment.reconfigure(extensions) })
+  }
+
+  private scheduleFindRefresh(): void {
+    if (this.findRefreshQueued) return
+    this.findRefreshQueued = true
+    queueMicrotask(() => {
+      this.findRefreshQueued = false
+      if (!this.destroyed && this.mode !== 'reading') this.noteFind?.refresh()
+    })
   }
 
   setWebImages(on: boolean): void {
@@ -657,6 +747,7 @@ export class Editor implements EditorHandle {
     this.view.contentDOM.removeEventListener('compositionend', this.onCompositionEnd)
     this.ytext.unobserve(this.observer)
     this.readingEl.removeEventListener('click', this.onReadingClick)
+    this.readingScroll?.destroy()
     this.readingEl.remove()
     this.view.destroy()
     this.undoManager.destroy()
@@ -670,19 +761,25 @@ export class Editor implements EditorHandle {
     // Attach first: diagrams pick their theme from the pane's background.
     if (!this.readingEl.isConnected) this.parent.appendChild(this.readingEl)
     this.renderReading()
+    this.readingScroll?.reset()
     // CodeMirror's base theme sets `display: flex !important`, so a plain inline
     // `display: none` loses; the editor would stay visible above the reading pane.
     this.view.dom.style.setProperty('display', 'none', 'important')
   }
 
   private exitReading(): void {
+    this.readingScroll?.reset()
     this.readingEl.remove()
     this.view.dom.style.removeProperty('display')
     this.view.requestMeasure()
   }
 
   private renderReading(): void {
-    this.readingEl.innerHTML = renderMarkdown(this.getText(), { webImages: this.webImages }).html
+    this.readingEl.innerHTML = renderMarkdown(this.getText(), {
+      webImages: this.webImages,
+      mobileReading: this.mobile
+    }).html
+    this.noteFind?.refresh()
     this.fillAttachmentPlaceholders()
     // Late diagram results from an older render, or after leaving Reading
     // mode, are dropped.
@@ -731,7 +828,8 @@ export class Editor implements EditorHandle {
       const img = document.createElement('img')
       img.className = 'peernotes-reading-image'
       img.src = url
-      img.alt = el.textContent ?? ''
+      const caption = el.closest('figure')?.querySelector('figcaption')?.textContent
+      img.alt = caption ?? el.textContent ?? ''
       img.loading = 'lazy'
       img.dataset.peernotesAttachment = hash
       const dw = el.dataset.w
@@ -744,7 +842,17 @@ export class Editor implements EditorHandle {
         img.style.aspectRatio = height === undefined ? '' : `${width} / ${height}`
         img.style.maxWidth = '100%'
       }
-      el.replaceWith(img)
+      if (this.mobile) {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.className = 'pn-attachment-open'
+        button.dataset.peernotesAttachment = hash
+        button.setAttribute('aria-label', caption ? `Open image: ${caption}` : 'Open image')
+        button.appendChild(img)
+        el.replaceWith(button)
+      } else {
+        el.replaceWith(img)
+      }
     }
   }
 
@@ -808,6 +916,16 @@ export class Editor implements EditorHandle {
 
   scrollToLine(line: number): void {
     if (this.destroyed) return
+    if (this.mobile && this.mode === 'reading') {
+      const blocks = this.readingEl.querySelectorAll<HTMLElement>('[data-pn-line]')
+      let target = blocks[0]
+      for (const block of Array.from(blocks)) {
+        if (Number(block.dataset.pnLine) > line) break
+        target = block
+      }
+      target?.scrollIntoView({ block: 'start', inline: 'nearest' })
+      return
+    }
     runFormatCommand(this.view, 'scrollToLine', String(Math.max(1, line)))
   }
 

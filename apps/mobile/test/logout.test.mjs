@@ -1,14 +1,22 @@
 // Log out of this device on Android: run the
 // real screen with the real shared step logic and a controlled account.logout.
 import assert from 'node:assert/strict'
-import { component, nodes, find, flush, compile, read } from './component-harness.mjs'
+import { component, nodes, find, flush, compile, read, text } from './component-harness.mjs'
 
 const logout = {}
 new Function('require', 'exports', compile(read('../../../packages/shared/src/logout.ts')))(() => ({}), logout)
 
 const theme = { colors: new Proxy({}, { get: () => 'theme-color' }), elevation: { raised: {}, overlay: {} } }
 const ui = Object.fromEntries(['Screen', 'Header', 'Body', 'Title', 'Button', 'Notice'].map((name) => [name, name]))
-const native = { ScrollView: 'ScrollView', StyleSheet: { create: (x) => x }, Text: 'Text', TextInput: 'TextInput' }
+const native = {
+  ActivityIndicator: 'ActivityIndicator',
+  ScrollView: 'ScrollView',
+  StyleSheet: { create: (x) => x },
+  Text: 'Text',
+  TextInput: 'TextInput',
+  TouchableOpacity: 'TouchableOpacity',
+  View: 'View'
+}
 
 function screen({ results, auth = 'ok' }) {
   const calls = []
@@ -16,6 +24,7 @@ function screen({ results, auth = 'ok' }) {
   const popped = []
   const ui2 = component('../src/screens/Logout.tsx', {
     'react-native': native,
+    'lucide-react-native': { Smartphone: 'Smartphone' },
     '../api': {
       call: async (method, params) => {
         calls.push({ method, params })
@@ -43,8 +52,20 @@ function screen({ results, auth = 'ok' }) {
   return { ui: ui2, calls, authAsked, popped }
 }
 
-const press = (tree, label) => find(tree, (n) => n.type === 'Button' && n.props.label === label).props.onPress()
-const buttonOf = (tree, label) => find(tree, (n) => n.type === 'Button' && n.props.label === label)
+const buttonOf = (tree, label) =>
+  find(tree, (n) => n.props.accessibilityLabel === label || (n.type === 'Button' && n.props.label === label))
+const press = (tree, label) => buttonOf(tree, label).props.onPress()
+
+{
+  const s = screen({ results: [] })
+  const tree = s.ui.render()
+  assert.ok(text(tree).includes('Logging out erases the notes, spaces, and account key stored on this phone.'))
+  assert.ok(text(tree).includes('Unsynced changes on this phone will be erased.'))
+  assert.equal(buttonOf(tree, 'Log out and erase').props.accessibilityRole, 'button')
+  press(tree, 'Cancel')
+  assert.equal(s.popped.length, 1)
+  assert.equal(s.authAsked.length, 0)
+}
 
 // Last device: asks for unlock, then for the typed word, then erases.
 {

@@ -1,231 +1,315 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
+import { ArrowLeft } from 'lucide-react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { call } from '../api'
-import { useNav } from '../nav'
 import { formatTime } from '../format'
 import { errorMessages, userMessage } from '../labels'
+import { useNav } from '../nav'
 import { useTheme } from '../theme'
-import type { NoteVersion, Space } from '../types'
+import { radii, space, type, weight } from '../theme/tokens'
+import type { Note, NoteVersion, Space } from '../types'
+import { versionLabel, VersionDevice } from './History'
 
-import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
-type RevisionParams = {
-  spaceId?: string
-  noteId?: string
-  versionId?: string
-}
-
+type RevisionParams = { spaceId?: string; noteId?: string; versionId?: string }
 type VersionWithText = NoteVersion & { text: string }
+
+function compare(before: string, after: string) {
+  const a = before.match(/\S+\s*|\s+/g) ?? []
+  const b = after.match(/\S+\s*|\s+/g) ?? []
+  let start = 0
+  let end = 0
+  const shared = Math.min(a.length, b.length)
+  while (start < shared && a[start] === b[start]) start++
+  if (start === a.length && start === b.length) return null
+  while (end < shared - start && a[a.length - end - 1] === b[b.length - end - 1]) end++
+
+  const left =
+    (start > 8 ? '…' : '') +
+    a
+      .slice(Math.max(0, start - 8), start)
+      .join('')
+      .slice(-180)
+  const right = end
+    ? a
+        .slice(a.length - end, a.length - end + Math.min(end, 8))
+        .join('')
+        .slice(0, 180)
+    : ''
+  const row = (words: string[]) => {
+    const changed = words.slice(start, Math.min(words.length - end, start + 48)).join('')
+    const shortened = changed.length > 640 || words.length - end > start + 48
+    return {
+      left,
+      change: changed.slice(0, 640).trimEnd(),
+      right: shortened ? '…' : changed.slice(changed.trimEnd().length) + right + (end > 8 ? '…' : '')
+    }
+  }
+  return { before: row(a), after: row(b) }
+}
 
 export default function Revision() {
   const nav = useNav()
-  const theme = useTheme()
-  const styles = useStyles()
-
-  // Params are captured once at mount.
+  const { colors } = useTheme()
   const [params] = useState(() => (nav.current.params ?? {}) as RevisionParams)
-  const spaceId = params.spaceId ?? ''
-  const noteId = params.noteId ?? ''
-  const versionId = params.versionId ?? ''
-
+  const { spaceId = '', noteId = '', versionId = '' } = params
   const [version, setVersion] = useState<VersionWithText | null>(null)
+  const [current, setCurrent] = useState<Note | null>(null)
+  const [comparisonLoading, setComparisonLoading] = useState(true)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [writable, setWritable] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const inFlight = useRef(false)
 
   useEffect(() => {
     let cancelled = false
-    void (async () => {
-      try {
-        const [v, spaces] = await Promise.all([
-          call<VersionWithText>('notes.version', { spaceId, noteId, versionId }),
-          call<Space[]>('spaces.list', {})
-        ])
-        if (cancelled) return
-        setVersion(v)
-        setWritable(spaces.find((s) => s.spaceId === spaceId)?.writable ?? false)
-      } catch (e) {
+    void call<VersionWithText>('notes.version', { spaceId, noteId, versionId })
+      .then((item) => {
+        if (!cancelled) setVersion(item)
+      })
+      .catch((e: unknown) => {
         if (!cancelled) setError(userMessage(e))
-      } finally {
+      })
+      .finally(() => {
         if (!cancelled) setLoading(false)
-      }
-    })()
+      })
+    void call<Note>('notes.get', { spaceId, noteId })
+      .then((note) => {
+        if (!cancelled) setCurrent(note)
+      })
+      .catch(() => {
+        // The snapshot is still available when the current note cannot be read.
+      })
+      .finally(() => {
+        if (!cancelled) setComparisonLoading(false)
+      })
+    void call<Space[]>('spaces.list', {})
+      .then((spaces) => {
+        const item = spaces.find((entry) => entry.spaceId === spaceId)
+        if (!cancelled) setWritable(item?.writable === true && item.role !== 'viewer')
+      })
+      .catch(() => {
+        // Actions stay disabled until write permission is known.
+      })
     return () => {
       cancelled = true
     }
   }, [spaceId, noteId, versionId])
 
-  const doRestore = useCallback(async () => {
-    setBusy(true)
-    setError('')
-    try {
-      await call('notes.restoreVersion', { spaceId, noteId, versionId })
-      nav.pop()
-      nav.pop()
-    } catch (e) {
-      setError(userMessage(e))
-      setBusy(false)
-    }
-  }, [nav, spaceId, noteId, versionId])
+  const act = useCallback(
+    async (action: 'copy' | 'restore') => {
+      if (!writable || inFlight.current) return
+      inFlight.current = true
+      setBusy(true)
+      setError('')
+      try {
+        if (action === 'restore') {
+          await call('notes.restoreVersion', { spaceId, noteId, versionId })
+          await nav.pop()
+          if (nav.stack.at(-2)?.name === 'history') await nav.pop()
+        } else {
+          const result = await call<{ noteId: string }>('notes.copyVersionAsNote', { spaceId, noteId, versionId })
+          nav.push('editor', { spaceId, noteId: result.noteId })
+        }
+      } catch (e) {
+        setError(userMessage(e))
+      } finally {
+        inFlight.current = false
+        setBusy(false)
+      }
+    },
+    [nav, noteId, spaceId, versionId, writable]
+  )
 
-  const restore = useCallback(() => {
+  function restore() {
     Alert.alert(
       'Restore this version?',
       'The note goes back to this version. Its current text is saved to history first, so you can undo this.',
       [
         { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Restore',
-          onPress: () => {
-            void doRestore()
-          }
-        }
+        { text: 'Restore', onPress: () => void act('restore') }
       ]
     )
-  }, [doRestore])
+  }
 
-  const copyAsNote = useCallback(async () => {
-    setBusy(true)
-    setError('')
-    try {
-      const r = await call<{ noteId: string; folderId: string }>('notes.copyVersionAsNote', {
-        spaceId,
-        noteId,
-        versionId
-      })
-      nav.push('editor', { spaceId, noteId: r.noteId })
-      setBusy(false)
-    } catch (e) {
-      setError(userMessage(e))
-      setBusy(false)
-    }
-  }, [nav, spaceId, noteId, versionId])
-
-  const heading = useMemo(() => {
-    if (version === null) return ''
-    if (version.kind === 'named' || version.kind === 'ai') return version.label ?? ''
-    if (version.kind === 'restore') return 'Restore'
-    return 'Auto'
-  }, [version])
+  const diff = useMemo(() => (version && current ? compare(version.text, current.body) : null), [current, version])
 
   return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.bg }]}>
-      <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-        <TouchableOpacity
-          onPress={() => {
-            nav.pop()
-          }}
-          hitSlop={{ top: 10, bottom: 10, left: 4, right: 12 }}
-        >
-          <Text style={[styles.back, { color: theme.colors.primary }]}>‹ Back</Text>
+    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: colors.paper }]}>
+      <View style={[styles.header, { borderColor: colors.border }]}>
+        <TouchableOpacity style={styles.back} accessibilityRole="button" accessibilityLabel="Back" onPress={nav.pop}>
+          <ArrowLeft size={20} color={colors.text} strokeWidth={1.75} />
         </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="tail">
+        <Text accessibilityRole="header" style={[styles.headerTitle, { color: colors.text }]}>
           Version
         </Text>
       </View>
 
       {loading ? (
-        <View style={styles.loading}>
-          <ActivityIndicator size="small" color={theme.colors.primary} />
-        </View>
+        <ActivityIndicator accessibilityLabel="Loading version" style={styles.state} color={colors.accent} />
       ) : (
         <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
-          {version !== null ? (
+          {version ? (
             <>
-              <Text style={[styles.title, { color: theme.colors.text }]}>{heading}</Text>
-              <Text style={[styles.meta, { color: theme.colors.textMuted }]}>
-                {formatTime(version.createdAt)}
-                {version.deviceName !== '' ? ` · ${version.deviceName}` : ''}
+              <View style={styles.heading}>
+                <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>
+                  {current?.name || 'Untitled'}
+                </Text>
+                <Text style={[styles.summary, { color: colors.text }]}>
+                  {versionLabel(version)} · {formatTime(version.createdAt)}
+                </Text>
+                <VersionDevice version={version} />
+              </View>
+              <Text accessibilityRole="header" style={[styles.headerTitle, { color: colors.text }]}>
+                Changes to the current version
               </Text>
-              <Text style={[styles.body, { color: theme.colors.text }]} selectable>
-                {version.text}
-              </Text>
-
-              {writable ? (
-                <>
-                  <TouchableOpacity
-                    style={[styles.primaryButton, { backgroundColor: theme.colors.primary }]}
-                    onPress={restore}
-                    disabled={busy}
-                    activeOpacity={0.85}
-                    accessibilityRole="button"
-                  >
-                    {busy ? (
-                      <ActivityIndicator size="small" color={theme.colors.onPrimary} />
-                    ) : (
-                      <Text style={[styles.buttonText, { color: theme.colors.onPrimary }]}>Restore this version</Text>
-                    )}
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.secondaryButton, { borderColor: theme.colors.border }]}
-                    onPress={() => {
-                      void copyAsNote()
-                    }}
-                    disabled={busy}
-                    activeOpacity={0.85}
-                    accessibilityRole="button"
-                  >
-                    <Text style={[styles.buttonText, { color: theme.colors.text }]}>Copy as new note</Text>
-                  </TouchableOpacity>
-                </>
+              {comparisonLoading ? (
+                <ActivityIndicator accessibilityLabel="Loading comparison" color={colors.accent} />
+              ) : diff ? (
+                <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.paper2 }]}>
+                  {[
+                    {
+                      change: diff.before,
+                      title: 'Before',
+                      action: 'Removed',
+                      tint: colors.danger,
+                      decoration: 'line-through'
+                    },
+                    {
+                      change: diff.after,
+                      title: 'After',
+                      action: 'Added',
+                      tint: colors.success,
+                      decoration: 'underline'
+                    }
+                  ].map(({ change, title, action, tint, decoration }, index) => (
+                    <View
+                      key={title}
+                      style={[styles.diffRow, index === 1 && { borderTopWidth: 1, borderColor: colors.border }]}
+                    >
+                      <Text style={[styles.diffLabel, { color: colors.textMuted }]}>
+                        {title}
+                        {change.change ? ' · ' + action : ''}
+                      </Text>
+                      <Text style={[styles.body, { color: colors.text }]}>
+                        {change.left}
+                        <Text style={{ color: tint, textDecorationLine: decoration as 'line-through' | 'underline' }}>
+                          {change.change}
+                        </Text>
+                        {change.right}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              ) : (
+                <Text style={[styles.secondary, { color: colors.textMuted }]}>
+                  {current ? 'No text changes.' : 'The current version is unavailable.'}
+                </Text>
+              )}
+              <TouchableOpacity
+                style={styles.toggle}
+                accessibilityRole="button"
+                accessibilityLabel={expanded ? 'Hide full version' : 'Show full version'}
+                accessibilityState={{ expanded }}
+                onPress={() => setExpanded(!expanded)}
+              >
+                <Text style={[styles.buttonText, { color: colors.accent }]}>
+                  {expanded ? 'Hide full version' : 'Show full version'}
+                </Text>
+              </TouchableOpacity>
+              {expanded ? (
+                <Text selectable style={[styles.body, { color: colors.text }]}>
+                  {version.text}
+                </Text>
               ) : null}
-
-              {error !== '' ? <Text style={[styles.error, { color: theme.colors.danger }]}>{error}</Text> : null}
+              {error ? (
+                <Text accessibilityRole="alert" style={[styles.secondary, { color: colors.danger }]}>
+                  {error}
+                </Text>
+              ) : null}
             </>
           ) : (
-            <Text style={[styles.emptyState, { color: theme.colors.textMuted }]}>
-              {error !== '' ? error : errorMessages.NOT_FOUND}
+            <Text accessibilityRole="alert" style={[styles.state, styles.secondary, { color: colors.textMuted }]}>
+              {error || errorMessages.NOT_FOUND}
             </Text>
           )}
         </ScrollView>
       )}
+
+      {version && writable ? (
+        <View style={[styles.footer, { borderColor: colors.border }]}>
+          <TouchableOpacity
+            style={styles.button}
+            accessibilityRole="button"
+            accessibilityLabel="Copy as new note"
+            onPress={() => void act('copy')}
+            disabled={busy}
+          >
+            <Text style={[styles.buttonText, { color: colors.accent }]}>Copy as new note</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.button, { backgroundColor: colors.accent }]}
+            accessibilityRole="button"
+            accessibilityLabel="Restore this version"
+            onPress={restore}
+            disabled={busy}
+          >
+            {busy ? (
+              <ActivityIndicator color={colors.onAccent} />
+            ) : (
+              <Text style={[styles.buttonText, { color: colors.onAccent }]}>Restore this version</Text>
+            )}
+          </TouchableOpacity>
+        </View>
+      ) : null}
     </SafeAreaView>
   )
 }
 
-function useStyles() {
-  return useMemo(
-    () =>
-      StyleSheet.create({
-        container: { flex: 1 },
-        header: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 12,
-          paddingHorizontal: 16,
-          paddingVertical: spacing.md,
-          borderBottomWidth: StyleSheet.hairlineWidth
-        },
-        back: { fontSize: textSize.body, fontWeight: textWeight.semibold },
-        headerTitle: { flex: 1, minWidth: 0, fontSize: textSize.body, fontWeight: textWeight.semibold },
-        loading: { padding: 24, alignItems: 'center' },
-        scroll: { flex: 1 },
-        content: { padding: 16, paddingBottom: spacing.xxxl },
-        title: { fontSize: textSize.title, fontWeight: textWeight.semibold, marginBottom: spacing.sm },
-        meta: { fontSize: textSize.ui, marginBottom: 16 },
-        body: { fontSize: textSize.body, lineHeight: 22, marginBottom: 24 },
-        primaryButton: {
-          borderRadius: corner.card,
-          paddingVertical: spacing.lg,
-          minHeight: 48,
-          alignItems: 'center',
-          justifyContent: 'center'
-        },
-        secondaryButton: {
-          borderRadius: corner.card,
-          borderWidth: 1,
-          paddingVertical: spacing.lg,
-          minHeight: 48,
-          marginTop: 12,
-          alignItems: 'center',
-          justifyContent: 'center'
-        },
-        buttonText: { fontSize: textSize.body, fontWeight: textWeight.semibold },
-        error: { fontSize: textSize.ui, marginTop: 12, textAlign: 'center' },
-        emptyState: { paddingVertical: 32, textAlign: 'center', fontSize: textSize.ui }
-      }),
-    []
-  )
-}
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  header: {
+    minHeight: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    paddingHorizontal: space.xs,
+    borderBottomWidth: 1
+  },
+  back: { minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
+  headerTitle: { flexShrink: 1, fontSize: type.title, fontWeight: weight.semibold },
+  state: { padding: space.xl, textAlign: 'center' },
+  scroll: { flex: 1 },
+  content: { padding: space.lg, gap: space.sm },
+  heading: { gap: space.xs, marginBottom: space.xl },
+  title: { fontSize: type.display, fontWeight: weight.semibold, marginBottom: space.xs },
+  summary: { fontSize: type.body, fontWeight: weight.semibold },
+  card: { borderWidth: 1, borderRadius: radii.card, overflow: 'hidden' },
+  diffRow: { padding: space.md, gap: space.xs },
+  diffLabel: { fontSize: type.ui, fontWeight: weight.semibold },
+  body: { fontSize: type.body, lineHeight: 22 },
+  secondary: { fontSize: type.ui },
+  toggle: { alignSelf: 'flex-start', minWidth: 48, minHeight: 48, justifyContent: 'center' },
+  footer: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+    gap: space.sm,
+    borderTopWidth: 1,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm
+  },
+  button: {
+    minWidth: 48,
+    minHeight: 48,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderRadius: radii.control
+  },
+  buttonText: { fontSize: type.ui, fontWeight: weight.semibold, textAlign: 'center' }
+})

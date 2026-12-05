@@ -4,7 +4,13 @@
 // and the typed dispatch. Node ≥ 23.6 strips TypeScript types natively.
 
 import assert from 'node:assert/strict'
+import { mock } from 'node:test'
+import { EditorState } from '@codemirror/state'
 import * as Y from 'yjs'
+import { applyTypography } from '../src/mobile-typography.ts'
+import { findMarks, NoteFind } from '../src/note-find.ts'
+import { watchReadingScroll } from '../src/reading-scroll.ts'
+import { renderMarkdown } from '../src/markdown.ts'
 import {
   createBridge,
   createBridgeCore,
@@ -12,6 +18,152 @@ import {
   __encodeBase64ForTests,
   __decodeBase64ForTests
 } from '../src/bridge.ts'
+
+// Run the WebView messages through the transport and dispatch using a real
+// CodeMirror state. The WebView root and scroll surface need no browser.
+{
+  const messages = []
+  const ydoc = new Y.Doc()
+  const style = new Map()
+  const classes = new Set()
+  const root = {
+    style: { setProperty: (key, value) => style.set(key, value) },
+    classList: { toggle: (key, on) => (on ? classes.add(key) : classes.delete(key)) }
+  }
+  const pane = new EventTarget()
+  pane.scrollTop = 0
+  const view = {
+    state: EditorState.create({ doc: 'Ferry [draft] ferry [DRAFT] FERRY', extensions: [findMarks] }),
+    dispatch(spec) {
+      this.state = this.state.update(spec).state
+    }
+  }
+  const report = (type, payload) => messages.push({ type, payload })
+  const find = new NoteFind(
+    view,
+    pane,
+    () => false,
+    (result) => report('findResult', result)
+  )
+  const core = createBridgeCore({
+    editor: {
+      getYDoc: () => ydoc,
+      setTypography: (typography) => applyTypography(root, typography),
+      find: (query, direction) => find.search(query, direction),
+      closeFind: () => find.close()
+    },
+    postToHost: (message) => messages.push(message)
+  })
+  const incoming = createBridge({ onMessage: core.handle })
+  const send = (type, payload) => incoming.receive(JSON.stringify({ type, payload }))
+
+  send('typography', { font: 'sans', sizeSp: 20, lineHeight: 1.7, marginsDp: 24, typewriter: true, focus: true })
+  assert.match(style.get('--pn-writing-face'), /Atkinson Hyperlegible Next/)
+  assert.match(style.get('--pn-editor-mono'), /JetBrains Mono/)
+  assert.equal(style.get('--pn-writing-size'), '1.25rem')
+  assert.equal(style.get('--pn-reading-size'), '1.3125rem')
+  assert.equal(style.get('--pn-writing-leading'), '1.7')
+  assert.equal(style.get('--pn-reading-leading'), '1.8')
+  assert.equal(style.get('--pn-editor-gutter'), '24px')
+  assert.equal(classes.has('pn-typewriter'), true)
+  send('typography', { font: 'mono', sizeSp: -1, lineHeight: 0, marginsDp: 0, typewriter: false })
+  assert.match(style.get('--pn-writing-face'), /JetBrains Mono/)
+  assert.equal(style.get('--pn-writing-size'), '1.0625rem')
+  assert.equal(style.get('--pn-editor-gutter'), '0px')
+  assert.equal(classes.has('pn-typewriter'), false)
+
+  const expectFind = (query, direction, count, index, selection = '') => {
+    send('find', { query, direction })
+    assert.deepEqual(messages.at(-1), { type: 'findResult', payload: { count, index } })
+    assert.equal(view.state.field(findMarks).size, count)
+    const { from, to } = view.state.selection.main
+    if (count > 0) assert.equal(view.state.sliceDoc(from, to), selection)
+  }
+  expectFind('ferry', 'none', 3, 1, 'Ferry')
+  expectFind('ferry', 'next', 3, 2, 'ferry')
+  expectFind('ferry', 'prev', 3, 1, 'Ferry')
+  expectFind('ferry', 'prev', 3, 3, 'FERRY')
+  expectFind('ferry', 'next', 3, 1, 'Ferry')
+  expectFind('[draft]', 'prev', 2, 2, '[DRAFT]')
+  expectFind('missing', 'none', 0, 0)
+  assert.equal(view.state.selection.main.empty, true)
+  expectFind('ferry', 'none', 3, 1, 'Ferry')
+  send('findClose', {})
+  assert.deepEqual(messages.at(-1), { type: 'findResult', payload: { count: 0, index: 0 } })
+  assert.equal(view.state.field(findMarks).size, 0)
+  assert.equal(view.state.selection.main.empty, true)
+
+  messages.length = 0
+  let now = 0
+  const clock = mock.method(performance, 'now', () => now)
+  mock.timers.enable({ apis: ['setTimeout'] })
+  const scroll = watchReadingScroll(pane, (dir) => report('scrollDir', { dir }))
+  const scrollTo = (top) => {
+    pane.scrollTop = top
+    pane.dispatchEvent(new Event('scroll'))
+  }
+  const scrollDirections = () =>
+    messages.map(({ type, payload }) => {
+      assert.equal(type, 'scrollDir')
+      return payload.dir
+    })
+  try {
+    scrollTo(20)
+    scrollTo(40)
+    scrollTo(35)
+    scrollTo(50)
+    assert.deepEqual(scrollDirections(), ['down'])
+    now = 150
+    mock.timers.tick(150)
+    assert.deepEqual(scrollDirections(), ['down'])
+    scrollTo(30)
+    assert.deepEqual(scrollDirections(), ['down', 'up'])
+    scrollTo(60)
+    now = 299
+    mock.timers.tick(149)
+    assert.deepEqual(scrollDirections(), ['down', 'up'])
+    now = 300
+    mock.timers.tick(1)
+    assert.deepEqual(scrollDirections(), ['down', 'up', 'down'])
+    pane.clientHeight = 600
+    now = 450
+    scrollTo(45)
+    assert.deepEqual(scrollDirections(), ['down', 'up', 'down'])
+    now = 451
+    scrollTo(55)
+    scrollTo(40)
+    assert.deepEqual(scrollDirections(), ['down', 'up', 'down', 'up'])
+    scrollTo(55)
+    scroll.reset()
+    now = 601
+    mock.timers.tick(150)
+    assert.deepEqual(scrollDirections(), ['down', 'up', 'down', 'up'])
+  } finally {
+    scroll.destroy()
+    mock.timers.reset()
+    clock.mock.restore()
+    core.destroy()
+    ydoc.destroy()
+  }
+}
+
+// Mobile block markup is opt-in, and keeps Markdown source coordinates even
+// when front matter is hidden.
+{
+  const markdown =
+    '---\nkey: value\n---\n## The ferry\n\n> Keep this\n\n- [x] Tickets\n\n![View & water|240](attachment:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)\n\n| Port | Time |\n| --- | --- |\n| Lisbon | 08:00 |'
+  const mobile = renderMarkdown(markdown, { mobileReading: true }).html
+  assert.match(mobile, /<h2 data-pn-line="4">The ferry<\/h2>/)
+  assert.match(mobile, /<blockquote data-pn-line="6">/)
+  assert.match(mobile, /<input class="task-list-item-checkbox"[^>]+aria-label="Tickets" disabled checked>/)
+  assert.match(
+    mobile,
+    /<figure data-pn-line="10">.*attachment-placeholder.*<figcaption>View &amp; water<\/figcaption><\/figure>/
+  )
+  assert.match(mobile, /<div class="pn-table-scroll"[^>]+>\s*<table[^>]*>[\s\S]+<\/table>\s*<\/div>/)
+  const desktop = renderMarkdown(markdown).html
+  assert.doesNotMatch(desktop, /data-pn-line|<figure|<figcaption|pn-table-scroll/)
+}
 
 // --- Helpers: bridge messages encode/decode through JSON ---------------------
 const sampleMessage = {

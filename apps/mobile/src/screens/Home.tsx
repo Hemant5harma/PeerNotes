@@ -1,29 +1,55 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, Alert, FlatList, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
+import {
+  ActivityIndicator,
+  Alert,
+  AppState,
+  FlatList,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View
+} from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
-import { call } from '../api'
+import { call, onEvent } from '../api'
 import { useAccountStatus } from '../account'
-import { confirmDeleteNote } from '../confirm'
+import { confirmDeleteNote, confirmLeaveSpace } from '../confirm'
 import { PhraseReminder } from '../account/Reminder'
 import UpdateCard from '../updates/UpdateCard'
 import UpdateRequired from '../updates/UpdateRequired'
-import { useSpaceUpdateRequired } from '../updates/useSpaceUpdateRequired'
-import FabMenu from './FabMenu'
-import type { FabAction } from './FabMenu'
-import { userMessage } from '../labels'
-import { useNav, useBackHandler } from '../nav'
+import { syncLabels, userMessage } from '../labels'
+import { useNav, useBackHandler, type Route } from '../nav'
 import { PENDING_REMOVAL_MESSAGE } from '../spaceActions'
 import { Drawer } from '../components/Drawer'
+import { DeleteSpaceModal } from '../components/DeleteSpaceModal'
 import { NoteRow } from '../components/NoteRow'
-import { buildHomeList, type HomeListItem } from '../homeList'
+import { buildFolderPaths, buildHomeList, type HomeListItem } from '../homeList'
 import { resolveCurrentSpace } from '../currentSpace'
 import { getSelectedSpace, isSelectedSpaceLoaded, loadSelectedSpace, setSelectedSpace } from '../selectedSpace'
 import { useBackendEvent } from '../hooks/useBackendEvent'
 import { useLiveRefresh } from '../hooks/useLiveRefresh'
 import { useTheme } from '../theme'
-import type { Folder, NoteSummary, Space } from '../types'
-import { Folder as FolderIcon, Menu, Plus, Search } from 'lucide-react-native'
+import type { Folder, NoteSummary, Space, SyncStateName } from '../types'
+import {
+  CheckCheck,
+  ChevronDown,
+  CircleAlert,
+  EllipsisVertical,
+  Folder as FolderIcon,
+  FolderInput,
+  FolderTree,
+  Menu,
+  Pause,
+  Pin,
+  PinOff,
+  RefreshCw,
+  Smartphone,
+  Trash2,
+  WifiOff,
+  X
+} from 'lucide-react-native'
 
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
 function personalFirst(a: Space, b: Space): number {
@@ -32,11 +58,69 @@ function personalFirst(a: Space, b: Space): number {
   return a.name.localeCompare(b.name)
 }
 
-// Mobile redesign 8b: Home is a clean list of the current space's notes —
-// pinned on top, then recent. Spaces,
-// folders and space management live in the Drawer.
-export default function Home() {
+const syncIcons: Record<SyncStateName, typeof CheckCheck> = {
+  paused: Pause,
+  offline: WifiOff,
+  solo: Smartphone,
+  searching: RefreshCw,
+  'no-peers': WifiOff,
+  syncing: RefreshCw,
+  'up-to-date': CheckCheck,
+  'update-required': CircleAlert,
+  error: CircleAlert
+}
+
+// Share the existing update-required polling with the Home header.
+function useHomeSyncStatus(spaceId: string | null) {
+  const [status, setStatus] = useState<{ spaceId: string; state: SyncStateName } | null>(null)
+  useEffect(() => {
+    if (spaceId === null) return
+    let live = true
+    let busy = false
+    const refresh = async () => {
+      if (busy || AppState.currentState !== 'active') return
+      busy = true
+      try {
+        const statuses = await call<{ spaceId: string; state: SyncStateName }[]>('sync.status', {})
+        if (live) {
+          const next = statuses.find((entry) => entry.spaceId === spaceId) ?? null
+          setStatus((previous) =>
+            previous?.spaceId === next?.spaceId && previous?.state === next?.state ? previous : next
+          )
+        }
+      } catch {
+        // Retain the last known state while the backend is unavailable.
+      } finally {
+        busy = false
+      }
+    }
+    void refresh()
+    const timer = setInterval(() => void refresh(), 5000)
+    const off = onEvent((name) => {
+      if (name === 'space.changed' || name === 'spaces.changed') void refresh()
+    })
+    return () => {
+      live = false
+      clearInterval(timer)
+      off()
+    }
+  }, [spaceId])
+
+  return status?.spaceId === spaceId ? status.state : null
+}
+
+type HomeProps = {
+  drawerOpen: boolean
+  onDrawerOpenChange: (open: boolean) => void
+  onCurrentSpaceChange: (space: Space | null) => void
+}
+
+// A pushed screen unmounts Home, but the original route can still be revisited.
+const openedLibraryRoutes = new WeakSet<Route>()
+
+export default function Home({ drawerOpen, onDrawerOpenChange, onCurrentSpaceChange }: HomeProps) {
   const nav = useNav()
+  const { current, push } = nav
   const theme = useTheme()
   const styles = useStyles()
 
@@ -49,16 +133,17 @@ export default function Home() {
   // A left or removed space falls back to the personal space, then the first one.
   const currentSpace = useMemo(() => spaces && resolveCurrentSpace(spaces, selectedSpaceId), [spaces, selectedSpaceId])
   const currentSpaceId = currentSpace?.spaceId ?? null
-  const updateRequired = useSpaceUpdateRequired(currentSpaceId)
+  const syncState = useHomeSyncStatus(currentSpaceId)
+  const sync = syncState === null ? null : syncLabels[syncState]
+  const SyncIcon = sync === null || syncState === null ? null : syncIcons[syncState]
   const [notes, setNotes] = useState<NoteSummary[]>([])
   const [folders, setFolders] = useState<Folder[]>([])
   const [listSpaceId, setListSpaceId] = useState<string | null>(null)
   const [catalogueLoading, setCatalogueLoading] = useState(true)
   const [notesLoading, setNotesLoading] = useState(false)
-  const [creating, setCreating] = useState(false)
-  const [menuOpen, setMenuOpen] = useState(false)
-  const [drawerOpen, setDrawerOpen] = useState(false)
-  const [selfId, setSelfId] = useState<string | null>(null)
+  const [writers, setWriters] = useState<{ spaceId: string; names: Map<string, string> } | null>(null)
+  const [deletingSpace, setDeletingSpace] = useState<Space | null>(null)
+  const [actionNote, setActionNote] = useState<{ spaceId: string; noteId: string } | null>(null)
   const { status: accountStatus } = useAccountStatus(60000)
 
   // The last deleted note, shown in the undo bar until restored or dismissed.
@@ -119,7 +204,20 @@ export default function Home() {
     })
   }, [fetchSpaces, fetchNotes])
 
-  const isCurrent = nav.current.name === 'home'
+  const isCurrent = current.name === 'home'
+
+  useEffect(() => {
+    onCurrentSpaceChange(currentSpace)
+    return () => onCurrentSpaceChange(null)
+  }, [currentSpace, onCurrentSpaceChange])
+
+  useEffect(() => () => onDrawerOpenChange(false), [onDrawerOpenChange])
+
+  useEffect(() => {
+    if (!isCurrent || current.params?.openLibrary !== true || openedLibraryRoutes.has(current)) return
+    openedLibraryRoutes.add(current)
+    onDrawerOpenChange(true)
+  }, [current, isCurrent, onDrawerOpenChange])
 
   // If the remembered-space file was not read yet (Home mounted before startup
   // finished — Starting preloads it), wait for it so the first fetch already
@@ -181,23 +279,28 @@ export default function Home() {
     setSelectedSpace(currentSpaceId)
   }, [catalogueReady, currentSpaceId])
 
-  // This device's writer id in the current space (note.updatedBy is the writing
-  // device's writer key, which differs per space).
+  // The roster is loaded once per selected space. A note's updatedBy is a writer key.
   useEffect(() => {
-    if (currentSpaceId === null) {
-      setSelfId(null)
-      return
-    }
+    if (currentSpaceId === null) return
     let cancelled = false
     void (async () => {
       try {
-        const res = await call<{ devices: Array<{ writer: string; thisDevice: boolean }> }>('members.list', {
+        const res = await call<{
+          persons: { personId: string; displayName: string }[]
+          devices: { writer: string; person: string; label: string; thisDevice: boolean }[]
+        }>('members.list', {
           spaceId: currentSpaceId
         })
-        const me = res.devices.find((d) => d.thisDevice)
-        if (!cancelled) setSelfId(me?.writer ?? null)
+        if (cancelled) return
+        const people = new Map(res.persons.map((person) => [person.personId, person.displayName]))
+        const names = new Map<string, string>()
+        for (const device of res.devices) {
+          const name = device.thisDevice ? 'You' : people.get(device.person)?.trim() || device.label?.trim()
+          if (name) names.set(device.writer, name)
+        }
+        setWriters({ spaceId: currentSpaceId, names })
       } catch {
-        // ignore — the device dot just won't appear
+        // Attribution is optional when the roster is unavailable.
       }
     })()
     return () => {
@@ -214,15 +317,11 @@ export default function Home() {
 
   useBackHandler(() => {
     if (drawerOpen) {
-      setDrawerOpen(false)
+      onDrawerOpenChange(false)
       return true
     }
     if (moving !== null) {
       setMoving(null)
-      return true
-    }
-    if (menuOpen) {
-      setMenuOpen(false)
       return true
     }
     return false
@@ -232,48 +331,13 @@ export default function Home() {
   // other note of the space, both newest first.
   const listIsCurrent = listSpaceId === currentSpaceId
   const items = useMemo(() => buildHomeList(listIsCurrent ? notes : []), [listIsCurrent, notes])
-  const folderNames = useMemo(() => new Map(folders.map((f) => [f.folderId, f.name] as const)), [folders])
-
-  const resolveFolder = useCallback(async (spaceId: string): Promise<string> => {
-    const folders = await call<Folder[]>('folders.list', { spaceId })
-    const first = folders.find((f) => !f.deleted)
-    if (first !== undefined) return first.folderId
-    const created = await call<{ folderId: string }>('folders.create', { spaceId, name: 'Notes' })
-    return created.folderId
-  }, [])
-
-  const createNote = useCallback(
-    async (kind: 'note' | 'checklist') => {
-      const space = currentSpace
-      if (creating || space === null) return
-      setCreating(true)
-      try {
-        const folderId = await resolveFolder(space.spaceId)
-        const checklist = kind === 'checklist'
-        const created = await call<{ noteId: string }>('notes.createText', {
-          spaceId: space.spaceId,
-          folderId,
-          name: checklist ? 'Checklist' : 'Untitled',
-          text: checklist ? '- [ ] ' : ''
-        })
-        nav.push('editor', { spaceId: space.spaceId, noteId: created.noteId })
-      } catch (e) {
-        Alert.alert('Couldn’t create note', userMessage(e))
-      } finally {
-        setCreating(false)
-      }
-    },
-    [creating, currentSpace, resolveFolder, nav]
-  )
-
-  const onFabPick = useCallback(
-    (action: FabAction) => {
-      setMenuOpen(false)
-      if (action === 'note') void createNote('note')
-      else if (action === 'checklist') void createNote('checklist')
-    },
-    [createNote]
-  )
+  const folderPaths = useMemo(() => buildFolderPaths(folders), [folders])
+  const writerNames = writers?.spaceId === currentSpaceId ? writers.names : null
+  const interactive = currentSpace?.writable ?? false
+  const selectedNote =
+    interactive && listIsCurrent && actionNote?.spaceId === currentSpaceId
+      ? notes.find((note) => note.noteId === actionNote.noteId)
+      : undefined
 
   const togglePin = useCallback(
     async (note: NoteSummary) => {
@@ -378,41 +442,48 @@ export default function Home() {
     }
   }, [])
 
+  const spaceOptions = () => {
+    const space = currentSpace
+    if (!space || space.kind === 'personal') return
+    Alert.alert(
+      space.name,
+      undefined,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Share & members',
+          onPress: () => void nav.push('members', { spaceId: space.spaceId, spaceName: space.name })
+        },
+        ...(accountStatus
+          ? space.person === accountStatus.personId
+            ? [{ text: 'Delete space', style: 'destructive' as const, onPress: () => setDeletingSpace(space) }]
+            : [{ text: 'Leave space', onPress: () => confirmLeaveSpace(space.name, () => void doLeave(space)) }]
+          : [])
+      ],
+      { cancelable: true }
+    )
+  }
+
+  const confirmDelete = useCallback(
+    (note: NoteSummary) => confirmDeleteNote(note.name || 'Untitled', () => void deleteNote(note)),
+    [deleteNote]
+  )
+
   const longPressNote = useCallback(
     (note: NoteSummary) => {
-      Alert.alert(note.name || 'Untitled', undefined, [
-        {
-          text: note.pinned ? 'Unpin' : 'Pin',
-          onPress: () => {
-            void togglePin(note)
-          }
-        },
-        {
-          text: 'Move',
-          onPress: () => {
-            void startMove(note)
-          }
-        },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: () => {
-            confirmDeleteNote(note.name || 'Untitled', () => {
-              void deleteNote(note)
-            })
-          }
-        }
-      ])
+      if (currentSpaceId !== null) setActionNote({ spaceId: currentSpaceId, noteId: note.noteId })
     },
-    [togglePin, startMove, deleteNote]
+    [currentSpaceId]
   )
+
+  const openLibrary = () => onDrawerOpenChange(true)
 
   const openNote = useCallback(
     (note: NoteSummary) => {
       if (currentSpaceId === null) return
-      nav.push('editor', { spaceId: currentSpaceId, noteId: note.noteId })
+      void push('editor', { spaceId: currentSpaceId, noteId: note.noteId })
     },
-    [nav, currentSpaceId]
+    [push, currentSpaceId]
   )
 
   const keyExtractor = useCallback((item: HomeListItem<NoteSummary>) => item.key, [])
@@ -420,34 +491,34 @@ export default function Home() {
   const renderItem = useCallback(
     ({ item }: { item: HomeListItem<NoteSummary> }) => {
       if (item.kind === 'section') {
-        return <Text style={[styles.sectionTitle, { color: theme.colors.textMuted }]}>{item.title}</Text>
+        return (
+          <View
+            style={styles.section}
+            accessible
+            accessibilityRole="header"
+            accessibilityLabel={`${item.title}, ${item.count} ${item.count === 1 ? 'note' : 'notes'}`}
+          >
+            <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>{item.title}</Text>
+            <Text style={[styles.sectionCount, { color: theme.colors.textHint }]}>{item.count}</Text>
+          </View>
+        )
       }
       const note = item.note
       return (
         <NoteRow
           note={note}
-          interactive={currentSpace?.writable ?? false}
-          selfId={selfId}
-          folderName={folderNames.get(note.folderId) ?? null}
+          interactive={interactive}
+          folderName={folderPaths.get(note.folderId) ?? null}
+          writerName={writerNames?.get(note.updatedBy) ?? null}
           theme={theme}
-          onOpen={() => {
-            openNote(note)
-          }}
-          onTogglePin={() => {
-            void togglePin(note)
-          }}
-          onDelete={() => {
-            confirmDeleteNote(note.name || 'Untitled', () => {
-              void deleteNote(note)
-            })
-          }}
-          onLongPress={() => {
-            longPressNote(note)
-          }}
+          onOpen={openNote}
+          onTogglePin={togglePin}
+          onDelete={confirmDelete}
+          onLongPress={longPressNote}
         />
       )
     },
-    [currentSpace, selfId, folderNames, theme, styles, openNote, togglePin, deleteNote, longPressNote]
+    [interactive, folderPaths, writerNames, theme, styles, openNote, togglePin, confirmDelete, longPressNote]
   )
 
   const loading = catalogueLoading || (currentSpace !== null && (!listIsCurrent || notesLoading))
@@ -456,7 +527,7 @@ export default function Home() {
   const listHeader = (
     <View>
       <UpdateCard />
-      {updateRequired ? <UpdateRequired /> : null}
+      {syncState === 'update-required' ? <UpdateRequired /> : null}
       {accountStatus?.phraseSaved === false ? (
         <View style={styles.reminder}>
           <PhraseReminder
@@ -467,47 +538,57 @@ export default function Home() {
           />
         </View>
       ) : null}
+      <View style={styles.intro}>
+        <Text accessibilityRole="header" style={[styles.pageTitle, { color: theme.colors.text }]}>
+          All notes
+        </Text>
+        <TouchableOpacity
+          onPress={openLibrary}
+          style={styles.browseButton}
+          accessibilityRole="button"
+          accessibilityLabel="Browse folders"
+        >
+          <FolderTree size={20} color={theme.colors.accent} strokeWidth={1.75} />
+          <Text style={[styles.browseLabel, { color: theme.colors.accent }]}>Browse folders</Text>
+        </TouchableOpacity>
+      </View>
     </View>
   )
 
   return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.bg }]}>
-      <View style={styles.header}>
+    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.paper }]}>
+      <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
         <TouchableOpacity
-          style={styles.headerButton}
-          onPress={() => {
-            setDrawerOpen(true)
-          }}
-          hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
-          accessibilityRole="button"
-          accessibilityLabel="Open menu"
-        >
-          <Menu size={24} color={theme.colors.text} strokeWidth={1.75} />
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.headerTitleWrap}
-          onPress={() => {
-            setDrawerOpen(true)
-          }}
+          style={styles.spaceSwitch}
+          onPress={openLibrary}
           activeOpacity={0.7}
           accessibilityRole="button"
-          accessibilityLabel="Open menu"
+          accessibilityLabel={currentSpace ? `Open Library, ${currentSpace.name}` : 'Open Library'}
         >
-          <Text style={[styles.headerTitle, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="tail">
+          <Menu size={24} color={theme.colors.text} strokeWidth={1.75} />
+          <Text style={[styles.headerTitle, { color: theme.colors.text }]} numberOfLines={1}>
             {currentSpace?.name ?? 'Spaces'}
           </Text>
+          <ChevronDown size={20} color={theme.colors.textMuted} strokeWidth={1.75} />
         </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.headerButton}
-          onPress={() => {
-            nav.push('search')
-          }}
-          hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
-          accessibilityRole="button"
-          accessibilityLabel="Search"
-        >
-          <Search size={22} color={theme.colors.text} strokeWidth={1.75} />
-        </TouchableOpacity>
+        {sync && SyncIcon ? (
+          <View style={styles.syncStatus}>
+            <SyncIcon size={20} color={theme.sync[sync.color]} strokeWidth={1.75} />
+            <Text style={[styles.syncLabel, { color: theme.colors.textMuted }]}>
+              {syncState === 'up-to-date' ? 'Synced' : sync.short}
+            </Text>
+          </View>
+        ) : null}
+        {currentSpace && currentSpace.kind !== 'personal' ? (
+          <TouchableOpacity
+            style={styles.headerButton}
+            onPress={spaceOptions}
+            accessibilityRole="button"
+            accessibilityLabel="Space options"
+          >
+            <EllipsisVertical size={20} color={theme.colors.text} strokeWidth={1.75} />
+          </TouchableOpacity>
+        ) : null}
       </View>
 
       <FlatList
@@ -523,37 +604,11 @@ export default function Home() {
           loading ? (
             <ActivityIndicator style={styles.spinner} color={theme.colors.primary} />
           ) : empty ? (
-            <Text style={[styles.emptyText, { color: theme.colors.textMuted }]}>No notes yet. Tap + to write one.</Text>
+            <Text style={[styles.emptyText, { color: theme.colors.textMuted }]}>
+              No notes yet. Tap New note to write one.
+            </Text>
           ) : undefined
         }
-      />
-
-      <TouchableOpacity
-        style={[
-          styles.fab,
-          theme.elevation.raised,
-          { backgroundColor: creating ? theme.colors.border : theme.colors.primary }
-        ]}
-        onPress={() => {
-          void createNote('note')
-        }}
-        onLongPress={() => {
-          setMenuOpen(true)
-        }}
-        disabled={creating || currentSpace === null}
-        activeOpacity={0.85}
-        accessibilityRole="button"
-        accessibilityLabel="New note"
-        accessibilityHint="Long-press for more options"
-      >
-        <Plus size={28} color={theme.colors.onPrimary} strokeWidth={2} />
-      </TouchableOpacity>
-      <FabMenu
-        visible={menuOpen}
-        onPick={onFabPick}
-        onClose={() => {
-          setMenuOpen(false)
-        }}
       />
 
       {undoable !== null ? (
@@ -571,7 +626,9 @@ export default function Home() {
             onPress={() => {
               void undoDelete()
             }}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            style={styles.undoButton}
+            accessibilityRole="button"
+            accessibilityLabel="Undo"
           >
             <Text style={[styles.snackbarAction, { color: theme.colors.primary }]}>Undo</Text>
           </TouchableOpacity>
@@ -583,6 +640,8 @@ export default function Home() {
           <TouchableOpacity
             style={StyleSheet.absoluteFill}
             activeOpacity={1}
+            accessibilityRole="button"
+            accessibilityLabel="Close move picker"
             onPress={() => {
               setMoving(null)
             }}
@@ -609,6 +668,8 @@ export default function Home() {
                       void doMove(folder.folderId)
                     }}
                     activeOpacity={0.7}
+                    accessibilityRole="button"
+                    accessibilityLabel={folder.name}
                   >
                     <FolderIcon size={16} color={theme.colors.textMuted} strokeWidth={1.75} />
                     <Text
@@ -624,6 +685,8 @@ export default function Home() {
             )}
             <TouchableOpacity
               style={styles.moveCancel}
+              accessibilityRole="button"
+              accessibilityLabel="Cancel"
               onPress={() => {
                 setMoving(null)
               }}
@@ -634,6 +697,26 @@ export default function Home() {
         </View>
       ) : null}
 
+      {selectedNote ? (
+        <NoteActions
+          note={selectedNote}
+          onClose={() => setActionNote(null)}
+          onMove={() => void startMove(selectedNote)}
+          onPin={() => void togglePin(selectedNote)}
+          onDelete={() => confirmDelete(selectedNote)}
+        />
+      ) : null}
+      {deletingSpace ? (
+        <DeleteSpaceModal
+          visible
+          spaceName={deletingSpace.name}
+          onCancel={() => setDeletingSpace(null)}
+          onConfirm={() => {
+            setDeletingSpace(null)
+            void doDelete(deletingSpace)
+          }}
+        />
+      ) : null}
       <Drawer
         open={drawerOpen}
         spaces={spaces ?? []}
@@ -641,7 +724,7 @@ export default function Home() {
         folders={listIsCurrent ? folders : []}
         account={accountStatus}
         onClose={() => {
-          setDrawerOpen(false)
+          onDrawerOpenChange(false)
         }}
         onSelectSpace={(spaceId) => {
           setSelectedSpaceId(spaceId)
@@ -667,6 +750,121 @@ export default function Home() {
   )
 }
 
+function NoteActions({
+  note,
+  onClose,
+  onMove,
+  onPin,
+  onDelete
+}: {
+  note: NoteSummary
+  onClose: () => void
+  onMove: () => void
+  onPin: () => void
+  onDelete: () => void
+}) {
+  const { colors } = useTheme()
+  const PinIcon = note.pinned ? PinOff : Pin
+  const pinLabel = note.pinned ? 'Unpin' : 'Pin'
+  const run = (action: () => void) => {
+    onClose()
+    action()
+  }
+  return (
+    <Modal transparent statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
+      <View style={actionStyles.backdrop}>
+        <TouchableOpacity
+          style={[StyleSheet.absoluteFill, { backgroundColor: colors.scrim }]}
+          onPress={onClose}
+          activeOpacity={1}
+          accessibilityRole="button"
+          accessibilityLabel="Dismiss note actions"
+        />
+        <SafeAreaView
+          edges={['bottom', 'left', 'right']}
+          accessibilityViewIsModal
+          style={[actionStyles.sheet, { backgroundColor: colors.paper }]}
+        >
+          <View style={[actionStyles.handle, { backgroundColor: colors.borderStrong }]} />
+          <View style={[actionStyles.header, { borderBottomColor: colors.border }]}>
+            <Text style={[actionStyles.title, { color: colors.text }]} accessibilityRole="header">
+              {note.name || 'Untitled'}
+            </Text>
+            <TouchableOpacity
+              style={actionStyles.close}
+              onPress={onClose}
+              accessibilityRole="button"
+              accessibilityLabel="Close note actions"
+            >
+              <X size={20} color={colors.text} strokeWidth={1.75} />
+            </TouchableOpacity>
+          </View>
+          <View style={actionStyles.shortcuts}>
+            {[
+              { Icon: FolderInput, label: 'Move', action: onMove },
+              { Icon: PinIcon, label: pinLabel, action: onPin }
+            ].map(({ Icon, label, action }) => (
+              <TouchableOpacity
+                key={label}
+                style={[actionStyles.shortcut, { backgroundColor: colors.paper2 }]}
+                onPress={() => run(action)}
+                accessibilityRole="button"
+                accessibilityLabel={label}
+              >
+                <Icon size={24} color={colors.text} strokeWidth={1.75} />
+                <Text style={[actionStyles.label, { color: colors.text }]}>{label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          <TouchableOpacity
+            style={[actionStyles.delete, { borderTopColor: colors.border }]}
+            onPress={() => run(onDelete)}
+            accessibilityRole="button"
+            accessibilityLabel="Delete"
+          >
+            <Trash2 size={20} color={colors.danger} strokeWidth={1.75} />
+            <Text style={[actionStyles.label, { color: colors.danger }]}>Delete</Text>
+          </TouchableOpacity>
+        </SafeAreaView>
+      </View>
+    </Modal>
+  )
+}
+
+const actionStyles = StyleSheet.create({
+  backdrop: { flex: 1, justifyContent: 'flex-end' },
+  sheet: { borderTopLeftRadius: corner.dialog, borderTopRightRadius: corner.dialog },
+  handle: { width: 32, height: 4, borderRadius: corner.pill, alignSelf: 'center', marginTop: spacing.xs },
+  header: {
+    minHeight: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: spacing.lg,
+    borderBottomWidth: 1
+  },
+  title: { flex: 1, fontSize: textSize.title, lineHeight: 28, fontWeight: textWeight.semibold },
+  close: { minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
+  shortcuts: { flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
+  shortcut: {
+    flex: 1,
+    minHeight: 64,
+    gap: spacing.xs,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: spacing.sm,
+    borderRadius: corner.control
+  },
+  label: { fontSize: textSize.ui, lineHeight: 20 },
+  delete: {
+    minHeight: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: spacing.lg,
+    gap: spacing.md,
+    borderTopWidth: 1
+  }
+})
+
 function useStyles() {
   return useMemo(
     () =>
@@ -677,9 +875,9 @@ function useStyles() {
         header: {
           flexDirection: 'row',
           alignItems: 'center',
-          paddingHorizontal: 16,
-          paddingTop: spacing.md,
-          paddingBottom: 4
+          minHeight: 56,
+          paddingLeft: spacing.lg,
+          borderBottomWidth: 1
         },
         headerButton: {
           minWidth: 48,
@@ -687,33 +885,68 @@ function useStyles() {
           alignItems: 'center',
           justifyContent: 'center'
         },
-        headerTitleWrap: {
+        spaceSwitch: {
           flex: 1,
-          minWidth: 0,
+          minWidth: 48,
           minHeight: 48,
-          justifyContent: 'center'
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: spacing.sm
         },
         headerTitle: {
+          flexShrink: 1,
           fontSize: textSize.title,
+          lineHeight: 28,
           fontWeight: textWeight.semibold
         },
+        syncStatus: {
+          maxWidth: '44%',
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: spacing.xs,
+          paddingHorizontal: spacing.xs
+        },
+        syncLabel: { flexShrink: 1, fontSize: textSize.small, lineHeight: 16 },
+        intro: {
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          columnGap: spacing.sm,
+          paddingHorizontal: spacing.lg,
+          paddingVertical: spacing.lg
+        },
+        pageTitle: {
+          fontSize: textSize.display,
+          lineHeight: 36,
+          fontWeight: textWeight.semibold
+        },
+        browseButton: {
+          minWidth: 48,
+          minHeight: 48,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: spacing.sm
+        },
+        browseLabel: { flexShrink: 1, fontSize: textSize.ui, lineHeight: 20 },
         reminder: {
           paddingHorizontal: 16,
           paddingVertical: 8
         },
         listContent: {
           flexGrow: 1,
-          // clear the 56 dp action button and its margin
-          paddingBottom: spacing.xxxl * 2
+          paddingBottom: spacing.sm
         },
-        sectionTitle: {
-          fontSize: textSize.small,
-          fontWeight: textWeight.semibold,
-
-          marginTop: 16,
-          marginBottom: 2,
-          paddingHorizontal: 16
+        section: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: spacing.sm,
+          paddingTop: spacing.lg,
+          paddingBottom: spacing.sm,
+          paddingHorizontal: spacing.lg
         },
+        sectionTitle: { fontSize: textSize.body, lineHeight: 22, fontWeight: textWeight.semibold },
+        sectionCount: { fontSize: textSize.small, lineHeight: 16 },
         spinner: {
           marginTop: 16
         },
@@ -722,26 +955,17 @@ function useStyles() {
           textAlign: 'center',
           padding: 24
         },
-        fab: {
-          position: 'absolute',
-          right: 20,
-          bottom: 24,
-          width: 56,
-          height: 56,
-          borderRadius: corner.pill,
-          alignItems: 'center',
-          justifyContent: 'center'
-        },
         snackbar: {
           position: 'absolute',
-          left: 16,
-          right: 16,
-          bottom: 96,
+          left: spacing.md,
+          right: spacing.md,
+          bottom: spacing.sm,
+          minHeight: 64,
           flexDirection: 'row',
           alignItems: 'center',
           gap: 12,
           paddingHorizontal: 16,
-          paddingVertical: spacing.md,
+          paddingVertical: spacing.sm,
           borderRadius: corner.card,
           borderWidth: StyleSheet.hairlineWidth
         },
@@ -754,6 +978,7 @@ function useStyles() {
           fontSize: textSize.ui,
           fontWeight: textWeight.semibold
         },
+        undoButton: { minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
         modalBackdrop: {
           position: 'absolute',
           top: 0,
@@ -789,6 +1014,7 @@ function useStyles() {
         moveRow: {
           flexDirection: 'row',
           alignItems: 'center',
+          minHeight: 48,
           gap: 12,
           paddingHorizontal: 16,
           paddingVertical: 12,
@@ -801,6 +1027,7 @@ function useStyles() {
         },
         moveCancel: {
           alignItems: 'center',
+          minHeight: 48,
           padding: spacing.lg
         },
         moveCancelText: {

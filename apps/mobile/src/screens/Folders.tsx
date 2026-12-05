@@ -1,63 +1,111 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, FlatList, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
+import { Alert, FlatList, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
+import {
+  ArrowLeft,
+  Check,
+  ChevronRight,
+  Folder as FolderIcon,
+  FolderOpen,
+  Folders as FoldersIcon,
+  Plus,
+  X
+} from 'lucide-react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { call } from '../api'
-import { userMessage } from '../labels'
-import { useLiveRefresh } from '../hooks/useLiveRefresh'
 import { flattenFolders } from '../folderTree'
+import { useLiveRefresh } from '../hooks/useLiveRefresh'
+import { userMessage } from '../labels'
 import { useNav } from '../nav'
 import { useTheme } from '../theme'
+import { radii, space, type, weight } from '../theme/tokens'
 import type { Folder, Space } from '../types'
 
-import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
 const UNDO_MS = 5000
+type FoldersParams = { spaceId?: string; spaceName?: string }
+type FolderRow = ReturnType<typeof flattenFolders>[number]
 
-type FoldersProps = Record<string, unknown>
-
-type FoldersParams = {
-  spaceId?: string
-  spaceName?: string
+function TreeRowContent({
+  row,
+  onOpen,
+  onManage,
+  selected
+}: {
+  row: FolderRow
+  onOpen: (folder: Folder) => void
+  onManage?: (folder: Folder) => void
+  selected?: boolean
+}) {
+  const { colors } = useTheme()
+  const { folder, depth } = row
+  const picking = selected !== undefined
+  const Icon = selected ? FolderOpen : FolderIcon
+  return (
+    <TouchableOpacity
+      style={[
+        styles.row,
+        { paddingLeft: space.lg + depth * space.lg },
+        !picking && { borderBottomWidth: 1, borderColor: colors.border },
+        selected && { backgroundColor: colors.selected }
+      ]}
+      onPress={() => onOpen(folder)}
+      onLongPress={onManage ? () => onManage(folder) : undefined}
+      accessibilityRole="button"
+      accessibilityLabel={folder.name}
+      accessibilityHint={onManage ? 'Long press for folder actions' : undefined}
+      accessibilityState={picking ? { selected } : undefined}
+      accessibilityActions={onManage ? [{ name: 'longpress', label: 'Folder actions' }] : undefined}
+      onAccessibilityAction={
+        onManage
+          ? ({ nativeEvent }) => {
+              if (nativeEvent.actionName === 'longpress') onManage(folder)
+            }
+          : undefined
+      }
+    >
+      <Icon size={20} color={colors.textMuted} strokeWidth={1.75} />
+      <Text style={[styles.rowText, { color: colors.text }]} numberOfLines={1}>
+        {folder.name}
+      </Text>
+      {selected ? (
+        <Check size={20} color={colors.accent} strokeWidth={1.75} />
+      ) : !picking ? (
+        <ChevronRight size={20} color={colors.textMuted} strokeWidth={1.75} />
+      ) : null}
+    </TouchableOpacity>
+  )
 }
 
-type Row = { kind: 'all' } | { kind: 'folder'; folder: Folder; depth: number }
+const TreeRow = React.memo?.(TreeRowContent) ?? TreeRowContent
 
-// True when `candidateId` is `folderId` itself or nested anywhere under it
-// (walking parentId chains upward): moving a folder into one of those would
-// create a cycle. The core enforces the rule too; this keeps the picker clean.
-function isSelfOrDescendant(folders: Folder[], folderId: string, candidateId: string): boolean {
-  const byId = new Map(folders.map((f) => [f.folderId, f]))
-  let current: string | undefined = candidateId
-  while (current !== undefined) {
-    if (current === folderId) return true
-    current = byId.get(current)?.parentId ?? undefined
+function folderPath(id: string | null, byId: Map<string, Folder>) {
+  const names: string[] = []
+  const seen = new Set<string>()
+  while (id && !seen.has(id)) {
+    seen.add(id)
+    const folder = byId.get(id)
+    if (!folder) break
+    names.unshift(folder.name)
+    id = folder.parentId
   }
-  return false
+  return names
 }
 
-export default function Folders(_props: FoldersProps) {
+export default function Folders() {
   const nav = useNav()
-  const theme = useTheme()
-  const styles = useStyles(theme)
-
-  // Params are captured once at mount: while another screen sits on top of the
-  // stack, `nav.current` points at that screen, not this one.
+  const { colors } = useTheme()
   const [params] = useState(() => (nav.current.params ?? {}) as FoldersParams)
-  const spaceId = params.spaceId ?? ''
-  const spaceName = params.spaceName ?? ''
+  const { spaceId = '', spaceName = 'Space' } = params
 
   const [folders, setFolders] = useState<Folder[]>([])
   const [loading, setLoading] = useState(true)
   const [writable, setWritable] = useState(false)
-
-  // The folder being moved (long-press → Move) and the folders it may move
-  // under (every other non-deleted folder except its own descendants).
   const [moving, setMoving] = useState<Folder | null>(null)
-  const [moveFolders, setMoveFolders] = useState<Folder[]>([])
-
-  // The last deleted folder, shown in the undo bar until restored or dismissed.
+  const [destination, setDestination] = useState<string | null>(null)
   const [undoable, setUndoable] = useState<Folder | null>(null)
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const movingInFlight = useRef(false)
+
   useEffect(
     () => () => {
       if (undoTimer.current !== null) clearTimeout(undoTimer.current)
@@ -72,22 +120,17 @@ export default function Folders(_props: FoldersProps) {
         call<Folder[]>('folders.list', { spaceId }),
         call<Space[]>('spaces.list', {})
       ])
-      const space = spaces.find((s) => s.spaceId === spaceId)
-      setWritable(space?.writable === true && space.role !== 'viewer')
+      const item = spaces.find((entry) => entry.spaceId === spaceId)
+      setWritable(item?.writable === true && item.role !== 'viewer')
       setFolders(list)
     } catch {
       setWritable(false)
-      // folders.list failing can mean the space was deleted on another
-      // device: when spaces.list no longer knows it, go Home instead of
-      // showing a stale folder list where every action would fail.
+      // If another device removed the space, the directory is stale.
       try {
         const spaces = await call<Space[]>('spaces.list', {})
-        if (!spaces.some((s) => s.spaceId === spaceId)) {
-          void nav.reset('home')
-          return
-        }
+        if (!spaces.some((item) => item.spaceId === spaceId)) void nav.reset('home')
       } catch {
-        // spaces.list failed too — keep the stale list
+        // The stale list is still available to read.
       }
     } finally {
       setLoading(false)
@@ -104,39 +147,41 @@ export default function Folders(_props: FoldersProps) {
     { spaceId }
   )
 
-  const rows = useMemo<Row[]>(() => flattenFolders(folders).map((r) => ({ kind: 'folder', ...r })), [folders])
+  const rows = useMemo(() => flattenFolders(folders), [folders])
+  const byId = useMemo(() => new Map(rows.map(({ folder }) => [folder.folderId, folder])), [rows])
+  const destinations = useMemo(() => {
+    if (!moving) return []
+    const blocked = new Set([moving.folderId])
+    return rows.filter(({ folder }) => {
+      if (folder.parentId && blocked.has(folder.parentId)) blocked.add(folder.folderId)
+      return !blocked.has(folder.folderId)
+    })
+  }, [moving, rows])
+  const validDestination =
+    Boolean(moving && byId.has(moving.folderId)) &&
+    (destination === null || destinations.some(({ folder }) => folder.folderId === destination))
 
   const openNotes = useCallback(
-    (folderId: string | null, folderName: string | null) => {
-      nav.push('folderNotes', { spaceId, spaceName, folderId, folderName })
+    (folder: Folder) => {
+      nav.push('folderNotes', { spaceId, spaceName, folderId: folder.folderId, folderName: folder.name })
     },
     [nav, spaceId, spaceName]
   )
 
-  const startFolderMove = useCallback(
-    (folder: Folder) => {
-      if (!writable) return
-      const alive = folders.filter((f) => !f.deleted)
-      setMoveFolders(alive.filter((f) => !isSelfOrDescendant(folders, folder.folderId, f.folderId)))
-      setMoving(folder)
-    },
-    [folders, writable]
-  )
-
-  const doFolderMove = useCallback(
-    async (parentId: string | null) => {
-      const folder = moving
-      setMoving(null)
-      if (folder === null || !writable) return
-      try {
-        await call('folders.update', { spaceId, folderId: folder.folderId, parentId })
-        await fetchFolders()
-      } catch (e) {
-        Alert.alert('Couldn\u2019t move the folder', userMessage(e))
-      }
-    },
-    [moving, spaceId, fetchFolders, writable]
-  )
+  async function commitMove() {
+    if (!moving || !writable || !validDestination || movingInFlight.current) return
+    const folderId = moving.folderId
+    setMoving(null)
+    movingInFlight.current = true
+    try {
+      await call('folders.update', { spaceId, folderId, parentId: destination })
+      await fetchFolders()
+    } catch (e) {
+      Alert.alert('Couldn’t move the folder', userMessage(e))
+    } finally {
+      movingInFlight.current = false
+    }
+  }
 
   const deleteFolder = useCallback(
     async (folder: Folder) => {
@@ -144,7 +189,6 @@ export default function Folders(_props: FoldersProps) {
       try {
         await call('folders.delete', { spaceId, folderId: folder.folderId })
         await fetchFolders()
-        // Only one deleted folder is undoable at a time.
         setUndoable(folder)
         if (undoTimer.current !== null) clearTimeout(undoTimer.current)
         undoTimer.current = setTimeout(() => {
@@ -152,148 +196,105 @@ export default function Folders(_props: FoldersProps) {
           undoTimer.current = null
         }, UNDO_MS)
       } catch (e) {
-        Alert.alert('Couldn\u2019t delete the folder', userMessage(e))
+        Alert.alert('Couldn’t delete the folder', userMessage(e))
       }
     },
     [spaceId, fetchFolders, writable]
   )
 
-  const undoDelete = useCallback(async () => {
+  async function undoDelete() {
     if (undoTimer.current !== null) {
       clearTimeout(undoTimer.current)
       undoTimer.current = null
     }
     const folder = undoable
     setUndoable(null)
-    if (folder === null || !writable) return
+    if (!folder || !writable) return
     try {
       await call('folders.restore', { spaceId, folderId: folder.folderId })
     } catch (e) {
-      Alert.alert('Couldn\u2019t restore the folder', userMessage(e))
+      Alert.alert('Couldn’t restore the folder', userMessage(e))
     }
     await fetchFolders()
-  }, [undoable, spaceId, fetchFolders, writable])
+  }
 
-  // Long-press actions, mirroring the note list: rename, move or delete.
-  const longPressFolder = useCallback(
+  const manage = useCallback(
     (folder: Folder) => {
       if (!writable) return
-      Alert.alert(folder.name, undefined, [
-        {
-          text: 'Rename',
-          onPress: () => {
-            nav.push('createFolder', { spaceId, folderId: folder.folderId, name: folder.name })
+      Alert.alert(
+        folder.name,
+        undefined,
+        [
+          {
+            text: 'Rename',
+            onPress: () => nav.push('createFolder', { spaceId, folderId: folder.folderId, name: folder.name })
+          },
+          {
+            text: 'Move',
+            onPress: () => {
+              setDestination(folder.parentId)
+              setMoving(folder)
+            }
+          },
+          {
+            text: 'Delete',
+            style: 'destructive',
+            onPress: () => {
+              Alert.alert(
+                'Delete folder',
+                'Delete “' + folder.name + '” with its subfolders and notes? You can undo this.',
+                [
+                  { text: 'Cancel', style: 'cancel' },
+                  { text: 'Delete', style: 'destructive', onPress: () => void deleteFolder(folder) }
+                ]
+              )
+            }
           }
-        },
-        {
-          text: 'Move',
-          onPress: () => {
-            startFolderMove(folder)
-          }
-        },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: () => {
-            Alert.alert(
-              'Delete folder',
-              'Delete “' + folder.name + '” with its subfolders and notes? You can undo this.',
-              [
-                { text: 'Cancel', style: 'cancel' },
-                {
-                  text: 'Delete',
-                  style: 'destructive',
-                  onPress: () => {
-                    void deleteFolder(folder)
-                  }
-                }
-              ]
-            )
-          }
-        }
-      ])
+        ],
+        { cancelable: true }
+      )
     },
-    [nav, spaceId, startFolderMove, deleteFolder, writable]
+    [deleteFolder, nav, spaceId, writable]
   )
 
   const renderItem = useCallback(
-    ({ item }: { item: Row }) => {
-      if (item.kind === 'all') {
-        return (
-          <TouchableOpacity
-            style={[styles.row, { borderBottomColor: theme.colors.border }]}
-            onPress={() => {
-              openNotes(null, null)
-            }}
-            activeOpacity={0.7}
-          >
-            <Text style={[styles.rowIcon, { color: theme.colors.primary }]}>🗂</Text>
-            <View style={styles.rowText}>
-              <Text style={[styles.name, { color: theme.colors.text }]} numberOfLines={1}>
-                All notes
-              </Text>
-              <Text style={[styles.meta, { color: theme.colors.textMuted }]} numberOfLines={1}>
-                Every note in this space
-              </Text>
-            </View>
-          </TouchableOpacity>
-        )
-      }
-      const { folder, depth } = item
-      return (
-        <TouchableOpacity
-          style={[styles.row, { borderBottomColor: theme.colors.border, paddingLeft: 16 + depth * 20 }]}
-          onPress={() => {
-            openNotes(folder.folderId, folder.name)
-          }}
-          onLongPress={
-            writable
-              ? () => {
-                  longPressFolder(folder)
-                }
-              : undefined
-          }
-          accessibilityHint={!writable ? 'You can view this space but not change it' : undefined}
-          activeOpacity={0.7}
-        >
-          <Text style={[styles.rowIcon, { color: theme.colors.primary }]}>📁</Text>
-          <View style={styles.rowText}>
-            <Text style={[styles.name, { color: theme.colors.text }]} numberOfLines={1}>
-              {folder.name}
-            </Text>
-          </View>
-          <Text style={[styles.chevron, { color: theme.colors.textMuted }]}>›</Text>
-        </TouchableOpacity>
-      )
-    },
-    [openNotes, styles, theme, writable, longPressFolder]
+    ({ item }: { item: FolderRow }) => (
+      <TreeRow row={item} onOpen={openNotes} onManage={writable ? manage : undefined} />
+    ),
+    [manage, openNotes, writable]
   )
-
-  const keyExtractor = useCallback((item: Row) => {
-    return item.kind === 'all' ? 'all' : item.folder.folderId
-  }, [])
+  const selectDestination = useCallback((folder: Folder) => setDestination(folder.folderId), [])
+  const renderDestination = useCallback(
+    ({ item }: { item: FolderRow }) => (
+      <TreeRow row={item} selected={destination === item.folder.folderId} onOpen={selectDestination} />
+    ),
+    [destination, selectDestination]
+  )
+  const newFolder = () => nav.push('createFolder', { spaceId })
+  const cancelMove = () => setMoving(null)
 
   return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.bg }]}>
-      <View style={styles.header}>
+    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: colors.paper }]}>
+      <View style={[styles.header, { borderColor: colors.border }]}>
         <TouchableOpacity
-          onPress={() => {
-            nav.pop()
-          }}
-          hitSlop={{ top: 10, bottom: 10, left: 4, right: 12 }}
+          style={styles.iconButton}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          onPress={nav.pop}
         >
-          <Text style={[styles.back, { color: theme.colors.primary }]}>‹ Back</Text>
+          <ArrowLeft size={20} color={colors.text} strokeWidth={1.75} />
         </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="tail">
+        <Text accessibilityRole="header" style={[styles.headerTitle, { color: colors.text }]} numberOfLines={1}>
           {spaceName || 'Space'}
         </Text>
         {writable ? (
           <TouchableOpacity
-            style={[styles.actionButton, { borderColor: theme.colors.border }]}
-            onPress={() => nav.push('createFolder', { spaceId })}
+            style={styles.iconButton}
+            accessibilityRole="button"
             accessibilityLabel="New folder"
+            onPress={newFolder}
           >
-            <Text style={[styles.actionText, { color: theme.colors.primary }]}>+</Text>
+            <Plus size={22} color={colors.accent} strokeWidth={1.75} />
           </TouchableOpacity>
         ) : null}
       </View>
@@ -301,274 +302,178 @@ export default function Folders(_props: FoldersProps) {
       <FlatList
         data={rows}
         renderItem={renderItem}
-        keyExtractor={keyExtractor}
+        keyExtractor={(item) => item.folder.folderId}
         refreshing={loading}
         onRefresh={fetchFolders}
-        keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.listContent}
         ListEmptyComponent={
           <View style={styles.empty}>
-            <Text style={[styles.emptyText, { color: theme.colors.textMuted }]}>No folders yet.</Text>
+            <Text style={[styles.rowText, { color: colors.textMuted }]}>No folders yet.</Text>
             {writable ? (
               <TouchableOpacity
-                style={[styles.emptyButton, { backgroundColor: theme.colors.primary }]}
-                onPress={() => nav.push('createFolder', { spaceId })}
+                style={[styles.primary, { backgroundColor: colors.accent }]}
+                accessibilityRole="button"
+                accessibilityLabel="New folder"
+                onPress={newFolder}
               >
-                <Text style={styles.emptyButtonText}>+ New folder</Text>
+                <Text style={[styles.buttonText, { color: colors.onAccent }]}>+ New folder</Text>
               </TouchableOpacity>
             ) : null}
           </View>
         }
       />
 
-      {writable && undoable !== null ? (
+      {writable && undoable ? (
         <View
-          style={[
-            styles.snackbar,
-            theme.elevation.raised,
-            { backgroundColor: theme.colors.bgElevated, borderColor: theme.colors.border }
-          ]}
+          style={[styles.undo, { backgroundColor: colors.paper2, borderColor: colors.border }]}
+          accessibilityLiveRegion="polite"
         >
-          <Text style={[styles.snackbarText, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="tail">
+          <Text style={[styles.undoText, { color: colors.text }]} numberOfLines={2}>
             “{undoable.name || 'Untitled'}” deleted
           </Text>
           <TouchableOpacity
-            onPress={() => {
-              void undoDelete()
-            }}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            style={styles.iconButton}
+            accessibilityRole="button"
+            accessibilityLabel="Undo"
+            onPress={() => void undoDelete()}
           >
-            <Text style={[styles.snackbarAction, { color: theme.colors.primary }]}>Undo</Text>
+            <Text style={[styles.buttonText, { color: colors.accent }]}>Undo</Text>
           </TouchableOpacity>
         </View>
       ) : null}
 
-      {writable && moving !== null ? (
-        <View style={styles.modalBackdrop}>
-          <TouchableOpacity
-            style={StyleSheet.absoluteFill}
-            activeOpacity={1}
-            onPress={() => {
-              setMoving(null)
-            }}
-          />
-          <View
-            style={[
-              styles.moveCard,
-              theme.elevation.overlay,
-              { backgroundColor: theme.colors.bgElevated, borderColor: theme.colors.border }
-            ]}
-          >
-            <Text style={[styles.moveTitle, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="tail">
-              Move “{moving.name}”
-            </Text>
-            <ScrollView style={styles.moveList}>
+      {writable && moving ? (
+        <Modal visible onRequestClose={cancelMove} animationType="slide">
+          <SafeAreaView style={[styles.container, { backgroundColor: colors.paper }]}>
+            <View style={[styles.header, { borderColor: colors.border }]}>
               <TouchableOpacity
-                style={[styles.moveRow, { borderBottomColor: theme.colors.border }]}
-                onPress={() => {
-                  void doFolderMove(null)
-                }}
-                activeOpacity={0.7}
+                style={styles.iconButton}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel move"
+                onPress={cancelMove}
               >
-                <Text style={styles.moveRowIcon}>🗂</Text>
-                <Text style={[styles.moveRowText, { color: theme.colors.text }]}>Top level</Text>
+                <X size={20} color={colors.text} strokeWidth={1.75} />
               </TouchableOpacity>
-              {moveFolders.map((folder) => (
-                <TouchableOpacity
-                  key={folder.folderId}
-                  style={[styles.moveRow, { borderBottomColor: theme.colors.border }]}
-                  onPress={() => {
-                    void doFolderMove(folder.folderId)
-                  }}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.moveRowIcon}>📁</Text>
-                  <Text
-                    style={[styles.moveRowText, { color: theme.colors.text }]}
-                    numberOfLines={1}
-                    ellipsizeMode="tail"
-                  >
-                    {folder.name}
+              <Text accessibilityRole="header" style={[styles.headerTitle, { color: colors.text }]}>
+                Move to
+              </Text>
+            </View>
+            <FlatList
+              data={destinations}
+              renderItem={renderDestination}
+              keyExtractor={(item) => item.folder.folderId}
+              ListHeaderComponent={
+                <>
+                  <View style={[styles.source, { backgroundColor: colors.paper2 }]}>
+                    <Text style={[styles.meta, { color: colors.textMuted }]}>{moving.name}</Text>
+                    <View style={styles.path}>
+                      <FolderIcon size={20} color={colors.text} strokeWidth={1.75} />
+                      <Text style={[styles.rowText, { color: colors.text }]}>
+                        {[spaceName, ...folderPath(moving.folderId, byId)].join(' › ')}
+                      </Text>
+                    </View>
+                  </View>
+                  <Text accessibilityRole="header" style={[styles.section, { color: colors.text }]}>
+                    Folders
                   </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-            <TouchableOpacity
-              style={styles.moveCancel}
-              onPress={() => {
-                setMoving(null)
-              }}
-            >
-              <Text style={[styles.moveCancelText, { color: theme.colors.primary }]}>Cancel</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
+                  <TouchableOpacity
+                    style={[styles.row, destination === null && { backgroundColor: colors.selected }]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Top level"
+                    accessibilityState={{ selected: destination === null }}
+                    onPress={() => setDestination(null)}
+                  >
+                    <FoldersIcon size={20} color={colors.textMuted} strokeWidth={1.75} />
+                    <Text style={[styles.rowText, { color: colors.text }]}>Top level</Text>
+                    {destination === null ? <Check size={20} color={colors.accent} strokeWidth={1.75} /> : null}
+                  </TouchableOpacity>
+                </>
+              }
+            />
+            <View style={[styles.footer, { borderColor: colors.border }]}>
+              <Text style={[styles.meta, { color: colors.textMuted }]}>
+                {validDestination ? [spaceName, ...folderPath(destination, byId)].join(' › ') : 'Choose a folder'}
+              </Text>
+              <TouchableOpacity
+                style={[styles.primary, { backgroundColor: validDestination ? colors.accent : colors.paper2 }]}
+                accessibilityRole="button"
+                accessibilityLabel="Move here"
+                disabled={!validDestination}
+                onPress={() => void commitMove()}
+              >
+                <Text style={[styles.buttonText, { color: validDestination ? colors.onAccent : colors.textMuted }]}>
+                  Move here
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </SafeAreaView>
+        </Modal>
       ) : null}
     </SafeAreaView>
   )
 }
 
-function useStyles(theme: { colors: { text: string } }) {
-  return useMemo(
-    () =>
-      StyleSheet.create({
-        container: {
-          flex: 1
-        },
-        header: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-          paddingHorizontal: 16,
-          paddingTop: spacing.md,
-          paddingBottom: 4
-        },
-        back: {
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold
-        },
-        headerTitle: {
-          flex: 1,
-          minWidth: 0,
-          fontSize: textSize.title,
-          fontWeight: textWeight.semibold
-        },
-        actionButton: {
-          paddingVertical: 4,
-          paddingHorizontal: 12,
-          borderRadius: corner.card,
-          borderWidth: 1
-        },
-        actionText: {
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold
-        },
-        listContent: {
-          flexGrow: 1
-        },
-        row: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          paddingHorizontal: 16,
-          paddingVertical: spacing.lg,
-          borderBottomWidth: StyleSheet.hairlineWidth
-        },
-        rowIcon: {
-          fontSize: textSize.title,
-          marginRight: 12
-        },
-        rowText: {
-          flex: 1,
-          minWidth: 0,
-          gap: 2
-        },
-        name: {
-          fontSize: textSize.body,
-          fontWeight: textWeight.regular
-        },
-        meta: {
-          fontSize: textSize.ui
-        },
-        chevron: {
-          fontSize: textSize.title,
-          fontWeight: textWeight.semibold
-        },
-        empty: {
-          flex: 1,
-          justifyContent: 'center',
-          alignItems: 'center',
-          padding: 24,
-          gap: 16
-        },
-        emptyText: {
-          fontSize: textSize.body
-        },
-        emptyButton: {
-          paddingVertical: spacing.md,
-          paddingHorizontal: spacing.lg,
-          borderRadius: corner.card
-        },
-        emptyButtonText: {
-          color: 'white',
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold
-        },
-        modalBackdrop: {
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          backgroundColor: 'rgba(0,0,0,0.5)',
-          justifyContent: 'center',
-          alignItems: 'center',
-          padding: 24,
-          elevation: 6
-        },
-        moveCard: {
-          alignSelf: 'stretch',
-          maxHeight: 400,
-          borderRadius: corner.card,
-          borderWidth: StyleSheet.hairlineWidth
-        },
-        moveTitle: {
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold,
-          padding: 16,
-          paddingBottom: 8
-        },
-        moveList: {
-          maxHeight: 320,
-          flexGrow: 0
-        },
-        moveRow: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 12,
-          paddingHorizontal: 16,
-          paddingVertical: 12,
-          borderBottomWidth: StyleSheet.hairlineWidth
-        },
-        snackbar: {
-          position: 'absolute',
-          left: 16,
-          right: 16,
-          bottom: 96,
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 12,
-          paddingHorizontal: 16,
-          paddingVertical: spacing.md,
-          borderRadius: corner.card,
-          borderWidth: StyleSheet.hairlineWidth
-        },
-        snackbarText: {
-          flex: 1,
-          minWidth: 0,
-          fontSize: textSize.ui
-        },
-        snackbarAction: {
-          fontSize: textSize.ui,
-          fontWeight: textWeight.semibold
-        },
-        moveRowIcon: {
-          fontSize: textSize.body
-        },
-        moveRowText: {
-          flex: 1,
-          minWidth: 0,
-          fontSize: textSize.body
-        },
-        moveCancel: {
-          alignItems: 'center',
-          padding: spacing.lg
-        },
-        moveCancelText: {
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold
-        }
-      }),
-    [theme.colors.text]
-  )
-}
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  header: {
+    minHeight: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    paddingHorizontal: space.xs,
+    borderBottomWidth: 1
+  },
+  headerTitle: { flex: 1, fontSize: type.title, fontWeight: weight.semibold },
+  iconButton: {
+    minHeight: 48,
+    minWidth: 48,
+    paddingHorizontal: space.xs,
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
+  listContent: { flexGrow: 1 },
+  row: {
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm
+  },
+  rowText: { flexShrink: 1, flexGrow: 1, fontSize: type.body },
+  empty: { minHeight: 144, justifyContent: 'center', alignItems: 'center', padding: space.xl, gap: space.md },
+  primary: {
+    minHeight: 48,
+    minWidth: 48,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderRadius: radii.control,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm
+  },
+  buttonText: { fontSize: type.ui, fontWeight: weight.semibold, textAlign: 'center' },
+  undo: {
+    position: 'absolute',
+    left: space.md,
+    right: space.md,
+    bottom: space.sm,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    paddingHorizontal: space.md,
+    borderWidth: 1,
+    borderRadius: radii.card
+  },
+  undoText: { flex: 1, fontSize: type.ui },
+  source: { margin: space.lg, padding: space.lg, gap: space.sm, borderRadius: radii.card },
+  path: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  section: {
+    marginHorizontal: space.lg,
+    marginTop: space.lg,
+    marginBottom: space.sm,
+    fontSize: type.body,
+    fontWeight: weight.semibold
+  },
+  meta: { fontSize: type.ui },
+  footer: { borderTopWidth: 1, paddingHorizontal: space.lg, paddingVertical: space.md, gap: space.sm }
+})

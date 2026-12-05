@@ -12,19 +12,22 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  TouchableOpacity,
   View
 } from 'react-native'
 import * as DocumentPicker from 'expo-document-picker'
 import { File } from 'expo-file-system'
+import { Camera, ChevronRight, FileDown, Keyboard, KeyRound } from 'lucide-react-native'
 
 import { call, ApiError } from '../api'
 import { PHRASE_REMINDER, defaultDeviceName, markOnboarded, useAccountStatus } from '../account'
-import { PhraseInput, PhraseWords, completeWords, emptyWords } from '../account/phrase'
+import { PhraseInput, completeWords, emptyWords } from '../account/phrase'
 import { Body, Button, Header, Notice, Screen, Title } from '../account/ui'
 import { useBlockScreenCapture } from '../account/deviceAuth'
 import { userMessage } from '../labels'
 import { useBackHandler, useNav } from '../nav'
 import { useTheme } from '../theme'
+import { RecoveryWords } from './RecoveryPhrase'
 
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
 type Step = 'welcome' | 'create' | 'phrase' | 'verify' | 'existing' | 'enterPhrase' | 'enterFile' | 'waiting'
@@ -311,31 +314,23 @@ export default function Onboarding(props: Props) {
   let content: React.ReactNode = null
 
   if (step === 'welcome') {
-    title = 'PeerNotes'
     content = (
-      <View style={s.stack}>
-        <Title>Notes that stay yours</Title>
-        <Body>
-          Your notes are saved on your own devices and sync straight between them. There is no server and no sign-in.
-        </Body>
-        <View style={s.spacer} />
-        <Button
-          label="Create account"
-          onPress={() => {
-            setStep('create')
-          }}
-        />
-        <Button
-          kind="secondary"
-          label="I already use PeerNotes"
-          onPress={() => {
-            setStep('existing')
-          }}
-        />
+      <View style={s.welcome}>
+        <View style={s.welcomeIntro}>
+          <Title>PeerNotes</Title>
+          <Text style={[s.subtitle, { color: theme.colors.text }]}>Notes that stay yours</Text>
+          <Text style={[s.secondary, { color: theme.colors.textMuted }]}>
+            Your notes sync directly, end-to-end encrypted.
+          </Text>
+        </View>
+        <View style={s.welcomeActions}>
+          <Button label="Start fresh" onPress={() => setStep('create')} />
+          <Button kind="link" label="I already use PeerNotes" onPress={() => setStep('existing')} />
+        </View>
       </View>
     )
   } else if (step === 'create') {
-    title = 'Create account'
+    title = 'Start fresh'
     back = () => {
       setStep('welcome')
     }
@@ -368,15 +363,10 @@ export default function Onboarding(props: Props) {
       </View>
     )
   } else if (step === 'phrase') {
-    title = 'Save your recovery phrase'
+    title = 'Recovery phrase'
     content = (
       <View style={s.stack}>
-        <Body>
-          These 24 words are the only way to get your notes back if you lose your devices. Write them down in order and
-          keep them somewhere safe.
-        </Body>
-        <Notice tone="warning" text="Don't share this. Anyone with these words can read and change all your notes." />
-        <PhraseWords words={shown} />
+        <RecoveryWords words={shown} />
         <Button
           label="I've written it down"
           onPress={() => {
@@ -388,12 +378,13 @@ export default function Onboarding(props: Props) {
       </View>
     )
   } else if (step === 'verify') {
-    title = 'Check your phrase'
+    title = 'Recovery phrase'
     back = () => {
       setStep('phrase')
     }
     content = (
       <View style={s.stack}>
+        <Title>Check your phrase</Title>
         <Body>
           Type the 24 words back to be sure you wrote them down correctly. You can paste them all into any box.
         </Body>
@@ -430,25 +421,14 @@ export default function Onboarding(props: Props) {
       setStep('welcome')
     }
     content = (
-      <View style={s.stack}>
-        <Body>
-          Add this device to your account. The easiest way is a code from another device that has PeerNotes open.
-        </Body>
-        <Button
-          label="Scan QR code"
-          onPress={() => {
-            openRoute('scanQr')
-          }}
-        />
-        <Button
-          kind="secondary"
-          label="Enter 8-digit code"
-          onPress={() => {
-            openRoute('join')
-          }}
-        />
-        <Button
-          kind="secondary"
+      <View>
+        <Text style={[s.existingIntro, s.secondary, { color: theme.colors.textMuted }]}>
+          Link this device or restore your account.
+        </Text>
+        <RestoreRow icon={Camera} label="Scan QR code" onPress={() => openRoute('scanQr')} />
+        <RestoreRow icon={Keyboard} label="Enter 8-digit code" onPress={() => openRoute('join')} />
+        <RestoreRow
+          icon={KeyRound}
           label="Enter recovery phrase"
           onPress={() => {
             setTyped(emptyWords())
@@ -456,8 +436,8 @@ export default function Onboarding(props: Props) {
             setStep('enterPhrase')
           }}
         />
-        <Button
-          kind="secondary"
+        <RestoreRow
+          icon={FileDown}
           label="Restore from recovery file"
           onPress={() => {
             setFilePassword('')
@@ -467,7 +447,9 @@ export default function Onboarding(props: Props) {
             setStep('enterFile')
           }}
         />
-        <Body>On your other device open Settings → Your account &amp; devices → Add a device.</Body>
+        <Text style={[s.existingIntro, s.secondary, { color: theme.colors.textMuted }]}>
+          On your other device open Settings → Your account &amp; devices → Add a device.
+        </Text>
       </View>
     )
   } else if (step === 'enterPhrase') {
@@ -610,11 +592,15 @@ export default function Onboarding(props: Props) {
 
   return (
     <Screen>
-      <Header title={title} onBack={back} />
+      {step !== 'welcome' ? <Header title={title} onBack={back} /> : null}
       <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView
           style={s.flex}
-          contentContainerStyle={s.content}
+          contentContainerStyle={[
+            s.content,
+            step === 'welcome' && s.welcomeContent,
+            step === 'existing' && s.listContent
+          ]}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
         >
@@ -625,13 +611,39 @@ export default function Onboarding(props: Props) {
   )
 }
 
+function RestoreRow({ icon: Icon, label, onPress }: { icon: typeof Camera; label: string; onPress: () => void }) {
+  const { colors } = useTheme()
+  return (
+    <TouchableOpacity accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={s.row}>
+      <Icon size={20} strokeWidth={1.75} color={colors.textMuted} />
+      <Text style={[s.rowLabel, { color: colors.text }]}>{label}</Text>
+      <ChevronRight size={20} strokeWidth={1.75} color={colors.textMuted} />
+    </TouchableOpacity>
+  )
+}
+
 const s = StyleSheet.create({
   flex: { flex: 1 },
-  content: { padding: spacing.lg, paddingBottom: 48, flexGrow: 1 },
+  content: { paddingHorizontal: spacing.lg, paddingVertical: spacing.xl, flexGrow: 1 },
+  welcomeContent: { paddingTop: spacing.xxxl },
+  welcome: { flex: 1, justifyContent: 'space-between', gap: spacing.xl },
+  welcomeIntro: { gap: spacing.xs },
+  welcomeActions: { gap: spacing.sm },
+  subtitle: { fontSize: textSize.title, fontWeight: textWeight.semibold, lineHeight: 28 },
+  secondary: { fontSize: textSize.ui, lineHeight: 20 },
+  listContent: { paddingHorizontal: 0 },
+  existingIntro: { paddingHorizontal: spacing.lg, marginBottom: spacing.sm },
+  row: { minHeight: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: spacing.lg, gap: spacing.md },
+  rowLabel: { flex: 1, fontSize: textSize.body, lineHeight: 22 },
   stack: { gap: 16 },
   center: { alignItems: 'center', justifyContent: 'center', paddingTop: 48 },
-  spacer: { height: 16 },
   fill: { alignSelf: 'stretch' },
-  label: { fontSize: textSize.ui, fontWeight: textWeight.semibold },
-  input: { minHeight: 48, borderWidth: 1, borderRadius: corner.card, paddingHorizontal: 12, fontSize: textSize.body }
+  label: { fontSize: textSize.ui, marginBottom: -spacing.md },
+  input: {
+    minHeight: 50,
+    borderWidth: 1,
+    borderRadius: corner.control,
+    paddingHorizontal: spacing.md,
+    fontSize: textSize.body
+  }
 })

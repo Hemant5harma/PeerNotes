@@ -1,139 +1,199 @@
-import React, { useCallback, useEffect, useRef } from 'react'
-import { Animated, PanResponder, StyleSheet, TouchableOpacity, View, useWindowDimensions } from 'react-native'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AccessibilityInfo,
+  Animated,
+  PanResponder,
+  StyleSheet,
+  TouchableOpacity,
+  View,
+  useWindowDimensions
+} from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { NoteInfoPanel } from './noteinfo/NoteInfoPanel'
 import { useBackHandler } from '../nav'
+import { DETAILS_PANE_WIDTH, detailsDragSnap, detailsLayout } from '../sheetState'
 import { useTheme } from '../theme'
+import { radii } from '../theme/tokens'
 
 export interface NoteSheetProps {
-  /** Whether the sheet is visible. */
   open: boolean
-  /** Space id for the note being inspected. */
   spaceId: string
-  /** Note id being inspected. */
   noteId: string
-  /** Called once the close animation finishes. */
   onClose: () => void
-  /** Called after the user confirms Delete inside the sheet and it succeeded. */
   onAfterDelete?: () => void
-  /** Called when a heading in the Outline tab is tapped; the sheet closes first. */
   onJumpToLine?: (line: number) => void
+  openMode?: 'push' | 'replace'
 }
 
 const SLIDE_MS = 220
 
-export function NoteSheet({ open, spaceId, noteId, onClose, onAfterDelete, onJumpToLine }: NoteSheetProps) {
+export function NoteSheet({ open, ...props }: NoteSheetProps) {
+  if (!open) return null
+  return <OpenDetails key={`${props.spaceId}:${props.noteId}`} {...props} />
+}
+
+function OpenDetails({
+  spaceId,
+  noteId,
+  onClose,
+  onAfterDelete,
+  onJumpToLine,
+  openMode = 'push'
+}: Omit<NoteSheetProps, 'open'>) {
   const theme = useTheme()
-  const { width: screenWidth } = useWindowDimensions()
-  const panelWidth = Math.min(360, Math.round(screenWidth * 0.88))
-
-  // Animate from fully off-screen right (panelWidth) to 0.
-  const slideAnim = useRef(new Animated.Value(panelWidth)).current
-  const closingRef = useRef(false)
-
-  // Latest props for the long-lived PanResponder and animation callbacks.
-  const onCloseRef = useRef(onClose)
-  onCloseRef.current = onClose
-  const panelWidthRef = useRef(panelWidth)
-  panelWidthRef.current = panelWidth
+  const insets = useSafeAreaInsets()
+  const window = useWindowDimensions()
+  const [hostHeight, setHostHeight] = useState<number | null>(null)
+  // The app shell already reserves the bottom inset. Absolute layout inside
+  // the editor includes the top inset, so subtract it once here.
+  const availableHeight = (hostHeight ?? window.height - insets.bottom) - insets.top
+  const { pane, compactHeight, expandedHeight } = detailsLayout(window.width, availableHeight)
+  const [expanded, setExpanded] = useState(false)
+  const targetHeight = expanded ? expandedHeight : compactHeight
+  const height = useRef(new Animated.Value(0)).current
+  const paneOffset = useRef(new Animated.Value(DETAILS_PANE_WIDTH)).current
+  const closing = useRef(false)
+  const afterClose = useRef(onClose)
+  const reduceMotion = useRef(false)
+  afterClose.current = onClose
 
   useEffect(() => {
-    if (!open) return
-    closingRef.current = false
-    slideAnim.setValue(panelWidthRef.current)
-    Animated.timing(slideAnim, {
-      toValue: 0,
-      duration: SLIDE_MS,
-      useNativeDriver: true
-    }).start()
+    let active = true
+    void AccessibilityInfo.isReduceMotionEnabled().then((value) => {
+      if (active) reduceMotion.current = value
+    })
+    const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', (value) => {
+      reduceMotion.current = value
+    })
     return () => {
-      slideAnim.stopAnimation()
+      active = false
+      subscription.remove()
+      height.stopAnimation()
+      paneOffset.stopAnimation()
     }
-  }, [open, slideAnim])
+  }, [height, paneOffset])
+
+  const animate = useCallback(
+    (toHeight: number, toOffset: number, done?: () => void) => {
+      Animated.timing(pane ? paneOffset : height, {
+        toValue: pane ? toOffset : toHeight,
+        duration: reduceMotion.current ? 0 : SLIDE_MS,
+        useNativeDriver: pane
+      }).start(({ finished }) => {
+        if (finished) done?.()
+      })
+    },
+    [height, pane, paneOffset]
+  )
+
+  useEffect(() => {
+    if (!closing.current) animate(targetHeight, 0)
+  }, [animate, targetHeight])
 
   const close = useCallback(() => {
-    if (closingRef.current) return
-    closingRef.current = true
-    Animated.timing(slideAnim, {
-      toValue: panelWidthRef.current,
-      duration: SLIDE_MS,
-      useNativeDriver: true
-    }).start(() => {
-      onCloseRef.current()
-    })
-  }, [slideAnim])
-
-  const closeRef = useRef(close)
-  closeRef.current = close
+    if (closing.current) return
+    closing.current = true
+    animate(0, DETAILS_PANE_WIDTH, () => afterClose.current())
+  }, [animate])
 
   const onBack = useCallback(() => {
-    if (!open) return false
     close()
     return true
-  }, [open, close])
+  }, [close])
   useBackHandler(onBack)
 
-  // Swipe right to close. Only claim clearly horizontal drags so tab content can scroll.
-  const panResponder = useRef(
-    PanResponder.create({
-      onMoveShouldSetPanResponder: (_, g) => g.dx > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 2,
-      onPanResponderMove: (_, g) => {
-        slideAnim.setValue(Math.max(0, g.dx))
-      },
-      onPanResponderRelease: (_, g) => {
-        if (g.dx > panelWidthRef.current * 0.25 || g.vx > 0.5) {
-          closeRef.current()
-        } else {
-          Animated.spring(slideAnim, { toValue: 0, friction: 8, useNativeDriver: true }).start()
+  const verticalDrag = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponderCapture: (_, { dx, dy }) =>
+          !closing.current && Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx) * 2,
+        onPanResponderMove: (_, { dy }) => {
+          if (!closing.current) height.setValue(Math.max(0, Math.min(expandedHeight, targetHeight - dy)))
+        },
+        onPanResponderRelease: (_, { dy, vy }) => {
+          if (closing.current) return
+          const snap = detailsDragSnap(expanded, dy, vy)
+          if (snap === 'closed') {
+            close()
+          } else if ((snap === 'expanded') !== expanded) {
+            setExpanded(snap === 'expanded')
+          } else {
+            animate(targetHeight, 0)
+          }
+        },
+        onPanResponderTerminate: () => {
+          if (!closing.current) animate(targetHeight, 0)
         }
-      },
-      onPanResponderTerminate: () => {
-        Animated.spring(slideAnim, { toValue: 0, friction: 8, useNativeDriver: true }).start()
-      }
-    })
-  ).current
+      }),
+    [animate, close, expanded, expandedHeight, height, targetHeight]
+  )
 
-  if (!open) return null
+  const horizontalDrag = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_, { dx, dy }) => !closing.current && dx > 12 && dx > Math.abs(dy) * 2,
+        onPanResponderMove: (_, { dx }) => {
+          if (!closing.current) paneOffset.setValue(Math.max(0, dx))
+        },
+        onPanResponderRelease: (_, { dx, vx }) => {
+          if (closing.current) return
+          if (dx > DETAILS_PANE_WIDTH * 0.25 || vx > 0.5) close()
+          else animate(targetHeight, 0)
+        },
+        onPanResponderTerminate: () => {
+          if (!closing.current) animate(targetHeight, 0)
+        }
+      }),
+    [animate, close, paneOffset, targetHeight]
+  )
+
+  const jumpToLine = onJumpToLine
+    ? (line: number) => {
+        if (closing.current) return
+        onJumpToLine(line)
+        if (!pane) close()
+      }
+    : undefined
 
   return (
-    <View style={[StyleSheet.absoluteFill, styles.overlay]} pointerEvents="box-none">
-      <TouchableOpacity
-        style={[StyleSheet.absoluteFill, { backgroundColor: theme.colors.scrim }]}
-        activeOpacity={1}
-        onPress={close}
-        accessibilityRole="button"
-        accessibilityLabel="Close note info"
-      />
+    <View
+      style={[StyleSheet.absoluteFill, styles.overlay]}
+      pointerEvents="box-none"
+      onLayout={(event) => setHostHeight(event.nativeEvent.layout.height)}
+    >
+      {pane ? null : (
+        <TouchableOpacity
+          style={[StyleSheet.absoluteFill, { backgroundColor: theme.colors.scrim }]}
+          activeOpacity={1}
+          onPress={close}
+          accessibilityRole="button"
+          accessibilityLabel="Close note info"
+        />
+      )}
       <Animated.View
         style={[
           styles.panel,
-          {
-            width: panelWidth,
-            backgroundColor: theme.colors.bg,
-            borderLeftColor: theme.colors.border,
-            transform: [{ translateX: slideAnim }]
-          }
+          { backgroundColor: theme.colors.paper, borderColor: theme.colors.borderStrong },
+          pane
+            ? [styles.pane, { top: insets.top, width: DETAILS_PANE_WIDTH, transform: [{ translateX: paneOffset }] }]
+            : [styles.sheet, { height }]
         ]}
-        {...panResponder.panHandlers}
+        accessibilityViewIsModal={!pane}
+        {...(pane ? horizontalDrag.panHandlers : {})}
       >
         <NoteInfoPanel
           spaceId={spaceId}
           noteId={noteId}
-          edges={['top', 'right', 'bottom']}
-          openMode="push"
-          closeLabel="Close"
+          edges={pane ? ['right'] : ['left', 'right']}
+          pane={pane}
+          openMode={openMode}
           onClose={close}
-          onJumpToLine={
-            onJumpToLine
-              ? (line) => {
-                  close()
-                  onJumpToLine(line)
-                }
-              : undefined
-          }
-          onAfterDelete={() => {
-            onAfterDelete?.()
-          }}
+          onJumpToLine={jumpToLine}
+          onAfterDelete={onAfterDelete}
+          dragHandlers={pane ? undefined : verticalDrag.panHandlers}
+          expanded={expanded}
+          onToggleExpand={!pane && expandedHeight > compactHeight ? () => setExpanded((value) => !value) : undefined}
         />
       </Animated.View>
     </View>
@@ -147,10 +207,17 @@ const styles = StyleSheet.create({
   },
   panel: {
     position: 'absolute',
-    top: 0,
     right: 0,
     bottom: 0,
-    borderLeftWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden'
+  },
+  pane: {
+    borderLeftWidth: 1
+  },
+  sheet: {
+    left: 0,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopLeftRadius: radii.dialog,
+    borderTopRightRadius: radii.dialog
   }
 })

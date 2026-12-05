@@ -56,6 +56,8 @@ async function writeFile(values: Record<string, unknown>): Promise<void> {
   } catch {}
 }
 
+let pendingWrite = Promise.resolve()
+
 const allDefaults = defaultSettings(settingsSchema)
 const defaults = new Map<string, unknown>(Object.entries(allDefaults))
 const listeners = new Map<string, Set<(value: unknown) => void>>()
@@ -80,26 +82,29 @@ function emit(key: string, value: unknown): void {
 async function loadSettings(): Promise<void> {
   if (loaded) return
   const stored = await readFile()
-  cache = { ...allDefaults, ...stored }
-  loaded = true
-  for (const key of Object.keys(cache)) {
+  const values: Record<string, unknown> = { ...allDefaults, ...stored }
+  for (const key of Object.keys(values)) {
     if (!appliers.has(key)) continue
     try {
       if (key === BACKGROUND_SYNC_KEY) {
         onBackgroundSyncEnabledChanged((on) => {
+          // Also update values, which replaces the cache once loading ends.
+          values[key] = on
           setInCache(key, on)
           emit(key, on)
         })
         // The service preference includes notification actions. The Settings
         // value is a fallback for old installs and carries the first-run default.
-        await initBackgroundSync(Boolean(cache[key]))
+        await initBackgroundSync(Boolean(values[key]))
       } else {
-        cache[key] = await applySetting(key, cache[key])
+        values[key] = await applySetting(key, values[key])
       }
     } catch {
-      // Leave the stored value in cache even if apply fails; the UI can show it.
+      // Leave the stored value even if apply fails; the UI can show it.
     }
   }
+  cache = values
+  loaded = true
 }
 
 // Provider and updater startup share the same read, so late initialization
@@ -126,8 +131,10 @@ export function getSetting<T = unknown>(key: string, fallback?: T): T {
 
 export function setSetting<T = unknown>(key: string, value: T): Promise<void> {
   return (async () => {
+    await initializeInner()
     const entry = (settingsSchema as Record<string, SettingEntry>)[key]
-    if (entry !== undefined && !isValidSettingValue(entry, value)) {
+    // Steppers have an applier that snaps out-of-range numbers to a valid stop.
+    if (entry !== undefined && entry.control !== 'stepper' && !isValidSettingValue(entry, value)) {
       value = defaults.get(key) as T
     }
     if (key === BACKGROUND_SYNC_KEY) {
@@ -137,8 +144,10 @@ export function setSetting<T = unknown>(key: string, value: T): Promise<void> {
     }
     const effective = await applySetting(key, value)
     setInCache(key, effective)
-    await writeFile(cache)
+    const snapshot = cache
+    pendingWrite = pendingWrite.then(() => writeFile(snapshot))
     emit(key, effective)
+    await pendingWrite
   })()
 }
 
@@ -195,7 +204,7 @@ export function useSetting<T = unknown>(key: string, fallback?: T): [T, (value: 
     return watchSetting(key, (value) => {
       setState(value as T)
     })
-  }, [key, fallback])
+  }, [ctx.loaded, key, fallback])
 
   return [
     state,
@@ -224,6 +233,23 @@ export function useSettingsEntries(): { entries: SettingEntry[]; byCategory: [st
 
 // ---- appliers ----------------------------------------------------------------
 
+export type TypographyNumberKey = 'appearance.mobileTextSize' | 'appearance.lineSpacing' | 'appearance.margins'
+
+function normalizeTypographyNumber(key: TypographyNumberKey, value: unknown): number {
+  const { default: fallback, allowedValues } = settingsSchema[key]
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  const stops: readonly number[] = allowedValues
+  if (value <= stops[0]) return stops[0]
+  if (value >= stops[stops.length - 1]) return stops[stops.length - 1]
+  return stops.reduce((closest, stop) => (Math.abs(value - stop) < Math.abs(value - closest) ? stop : closest))
+}
+
+export function stepTypographyNumber(key: TypographyNumberKey, value: number, direction: -1 | 1): number {
+  const stops: readonly number[] = settingsSchema[key].allowedValues
+  const index = stops.indexOf(normalizeTypographyNumber(key, value))
+  return stops[Math.min(stops.length - 1, Math.max(0, index + direction))]
+}
+
 registerApplier('sync.backgroundSync', async (value) => {
   return await setBackgroundSyncEnabled(Boolean(value))
 })
@@ -233,6 +259,16 @@ registerApplier('sync.backgroundSync', async (value) => {
 registerApplier('appearance.theme', (value) => (isThemeFamilyId(value) ? value : 'default'))
 registerApplier('appearance.mode', (value) => (isThemeModeSetting(value) ? value : 'system'))
 registerApplier('appearance.accent', (value) => value)
+// The editor subscribes to these preferences through useSetting.
+registerApplier('appearance.mobileTextSize', (value) => normalizeTypographyNumber('appearance.mobileTextSize', value))
+registerApplier('appearance.lineSpacing', (value) => normalizeTypographyNumber('appearance.lineSpacing', value))
+registerApplier('appearance.margins', (value) => normalizeTypographyNumber('appearance.margins', value))
+registerApplier('appearance.writingFont', (value) => {
+  const entry = settingsSchema['appearance.writingFont']
+  return isValidSettingValue(entry, value) ? value : entry.default
+})
+registerApplier('editor.typewriterScrolling', (value) => value === true)
+registerApplier('editor.focusMode', (value) => value === true)
 // Read by the editor screen (sent to the WebView as the `webImages` message).
 registerApplier('privacy.webImages', (value) => value)
 // Read by the editor screen (sent to the WebView as the `originalImages`

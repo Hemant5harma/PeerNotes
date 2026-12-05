@@ -1,7 +1,7 @@
 // Add a device to your account by showing a QR code and an 8-digit code on this
 // device. The code is short-lived and single-use.
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native'
 import QRCode from 'react-native-qrcode-svg'
 import * as Clipboard from 'expo-clipboard'
 
@@ -11,8 +11,9 @@ import { userMessage } from '../labels'
 import { LINK_QR_PREFIX } from '../qr'
 import { QR_DARK, QR_ECL, QR_LIGHT, QR_LOGO_SVG, qrLogoLayout } from '@peernotes/shared/qr-style'
 import { useNav } from '../nav'
-import { useTheme, type Theme } from '../theme'
-import { SafeAreaView } from 'react-native-safe-area-context'
+import { useTheme } from '../theme'
+import { LockKeyhole } from 'lucide-react-native'
+import { Body, Button, Header, Notice, Screen } from '../account/ui'
 
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
 type EndedReason = 'used' | 'expired' | 'cancelled' | 'too-many-attempts'
@@ -40,7 +41,6 @@ function formatRemaining(expires: number, now: number): string {
 export default function LinkDevice() {
   const nav = useNav()
   const theme = useTheme()
-  const styles = useStyles(theme)
 
   const [link, setLink] = useState<LinkInfo | null>(null)
   const [phase, setPhase] = useState<'creating' | 'active' | 'ended'>('creating')
@@ -140,33 +140,15 @@ export default function LinkDevice() {
   }, [startLink])
 
   return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.bg }]}>
-      <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-        <TouchableOpacity
-          onPress={() => {
-            nav.pop()
-          }}
-          hitSlop={{ top: 10, bottom: 10, left: 4, right: 12 }}
-        >
-          <Text style={[styles.back, { color: theme.colors.primary }]}>‹ Back</Text>
-        </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: theme.colors.text }]}>Add a device</Text>
-        <View style={styles.headerSpacer} />
-      </View>
-
+    <Screen>
+      <Header title="Add a device" onBack={nav.pop} />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {phase === 'creating' ? (
           <View style={styles.centering}>
             {error !== '' ? (
               <>
-                <Text style={[styles.error, { color: theme.colors.danger }]}>{error}</Text>
-                <TouchableOpacity
-                  style={[styles.button, { backgroundColor: theme.colors.primary }]}
-                  onPress={newCode}
-                  activeOpacity={0.85}
-                >
-                  <Text style={styles.buttonText}>Retry</Text>
-                </TouchableOpacity>
+                <Notice tone="danger" text={error} />
+                <Button label="Retry" onPress={newCode} />
               </>
             ) : (
               <>
@@ -179,6 +161,12 @@ export default function LinkDevice() {
 
         {phase === 'active' && link !== null ? (
           <View style={styles.stack}>
+            <View style={styles.intro}>
+              <Text accessibilityRole="header" style={[styles.display, { color: theme.colors.text }]}>
+                Link your other device
+              </Text>
+              <Body>On the other device, choose I already use PeerNotes, then scan or enter this code.</Body>
+            </View>
             {/* Dark on white in every theme: inverted QR codes fail on many scanners. */}
             <View style={[styles.qrCard, { backgroundColor: QR_LIGHT }]}>
               <QRCode
@@ -195,31 +183,20 @@ export default function LinkDevice() {
               />
             </View>
 
+            <Text style={[styles.code, { color: theme.colors.text }]}>{link.code}</Text>
             <Text style={[styles.expires, { color: theme.colors.textMuted }]}>
               Expires in {formatRemaining(link.expires, now)}
             </Text>
-
-            <View style={styles.codeRow}>
-              <Text style={[styles.code, { color: theme.colors.text }]}>{link.code}</Text>
-              <TouchableOpacity
-                style={[styles.smallButton, { borderColor: theme.colors.border }]}
-                onPress={() => {
-                  void copyCode()
-                }}
-              >
-                <Text style={[styles.smallButtonText, { color: theme.colors.text }]}>Copy</Text>
-              </TouchableOpacity>
-              {copied ? <Text style={[styles.copied, { color: theme.colors.textMuted }]}>Copied</Text> : null}
+            <View style={[styles.notice, { backgroundColor: theme.colors.paper2, borderColor: theme.colors.border }]}>
+              <LockKeyhole size={20} strokeWidth={1.75} color={theme.colors.textMuted} />
+              <View style={styles.noticeCopy}>
+                <Body>This code works once. Keep this screen open and approve the request on this phone.</Body>
+              </View>
             </View>
-
-            <Text style={[styles.note, { color: theme.colors.text }]}>
-              Keep this screen open until the other device has joined.
-            </Text>
-            <Text style={[styles.smallPrint, { color: theme.colors.textMuted }]}>
-              This links another of your own devices to your account. On the other device: open PeerNotes and tap “I
-              already use PeerNotes”, then scan this QR code. On a computer, type the 8-digit code. Don’t share a photo
-              of this code. Only approve devices you recognize on this screen.
-            </Text>
+            <View style={styles.actions}>
+              <Button kind="link" label="Cancel" onPress={nav.pop} />
+              <Button kind="link" label={copied ? 'Copied' : 'Copy'} onPress={copyCode} />
+            </View>
           </View>
         ) : null}
 
@@ -231,117 +208,43 @@ export default function LinkDevice() {
               {REASON_TEXT[endedReason]}
             </Text>
             {endedReason === 'used' ? (
-              <TouchableOpacity
-                style={[styles.button, { backgroundColor: theme.colors.primary }]}
-                onPress={() => {
-                  nav.pop()
-                }}
-                activeOpacity={0.85}
-              >
-                <Text style={styles.buttonText}>Done</Text>
-              </TouchableOpacity>
+              <Button label="Done" onPress={nav.pop} />
             ) : (
-              <TouchableOpacity
-                style={[styles.button, { backgroundColor: theme.colors.primary }]}
-                onPress={newCode}
-                activeOpacity={0.85}
-              >
-                <Text style={styles.buttonText}>New code</Text>
-              </TouchableOpacity>
+              <Button label="New code" onPress={newCode} />
             )}
           </View>
         ) : null}
       </ScrollView>
-    </SafeAreaView>
+    </Screen>
   )
 }
 
-function useStyles(theme: Theme) {
-  return useMemo(
-    () =>
-      StyleSheet.create({
-        container: { flex: 1 },
-        header: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 8,
-          paddingHorizontal: 12,
-          paddingVertical: spacing.md,
-          borderBottomWidth: StyleSheet.hairlineWidth
-        },
-        back: { fontSize: textSize.body, fontWeight: textWeight.semibold },
-        headerTitle: { flex: 1, fontSize: textSize.body, fontWeight: textWeight.semibold },
-        headerSpacer: { width: 36 },
-        content: { padding: 16, paddingBottom: spacing.xxxl },
-        stack: { gap: spacing.lg },
-        centering: {
-          alignItems: 'center',
-          paddingVertical: 32,
-          gap: 16
-        },
-        muted: { fontSize: textSize.ui },
-        error: { fontSize: textSize.ui, lineHeight: 20, textAlign: 'center' },
-        qrCard: {
-          alignSelf: 'center',
-          borderRadius: corner.card,
-          padding: 12
-        },
-        expires: {
-          textAlign: 'center',
-          fontSize: textSize.ui
-        },
-        codeRow: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: spacing.md
-        },
-        code: {
-          fontSize: textSize.display,
-          fontWeight: textWeight.semibold,
-          fontFamily: 'monospace',
-          letterSpacing: 2
-        },
-        smallButton: {
-          borderWidth: 1,
-          borderRadius: corner.control,
-          paddingHorizontal: 12,
-          paddingVertical: spacing.sm
-        },
-        smallButtonText: { fontSize: textSize.small, fontWeight: textWeight.semibold },
-        copied: { fontSize: textSize.small },
-        note: {
-          textAlign: 'center',
-          marginTop: 8,
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold,
-          lineHeight: 21
-        },
-        smallPrint: {
-          textAlign: 'center',
-          fontSize: textSize.small,
-          lineHeight: 17
-        },
-        endedText: {
-          fontSize: textSize.title,
-          fontWeight: textWeight.semibold,
-          textAlign: 'center',
-          lineHeight: 25
-        },
-        button: {
-          alignSelf: 'stretch',
-          paddingVertical: spacing.lg,
-          paddingHorizontal: 32,
-          borderRadius: corner.card,
-          alignItems: 'center',
-          justifyContent: 'center'
-        },
-        buttonText: {
-          color: 'white',
-          fontSize: textSize.body,
-          fontWeight: textWeight.semibold
-        }
-      }),
-    [theme]
-  )
-}
+const styles = StyleSheet.create({
+  content: { paddingHorizontal: spacing.lg, paddingVertical: spacing.xl },
+  stack: { gap: spacing.lg },
+  intro: { gap: spacing.xs },
+  display: { fontSize: textSize.display, lineHeight: 36, fontWeight: textWeight.semibold },
+  centering: { alignItems: 'center', paddingVertical: spacing.xxl, gap: spacing.lg },
+  muted: { fontSize: textSize.ui },
+  qrCard: { alignSelf: 'center', borderRadius: corner.card, padding: spacing.md },
+  expires: { textAlign: 'center', fontSize: textSize.ui, lineHeight: 20 },
+  code: {
+    fontSize: textSize.display,
+    fontWeight: textWeight.semibold,
+    fontVariant: ['tabular-nums'],
+    lineHeight: 36,
+    letterSpacing: 2,
+    textAlign: 'center'
+  },
+  notice: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.md,
+    padding: spacing.md,
+    borderWidth: 1,
+    borderRadius: corner.card
+  },
+  noticeCopy: { flex: 1 },
+  actions: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: spacing.sm },
+  endedText: { fontSize: textSize.title, fontWeight: textWeight.semibold, textAlign: 'center', lineHeight: 28 }
+})

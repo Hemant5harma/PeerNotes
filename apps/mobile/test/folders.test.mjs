@@ -1,7 +1,7 @@
 // Run the actual folder screens with controlled RPCs, native UI and timers.
 import assert from 'node:assert/strict'
 import { component, nodes, find, text, flush, compile, read } from './component-harness.mjs'
-import { flattenFolders } from '../src/folderTree.ts'
+import { flattenFolders, folderTrail, indexFolderTree } from '../src/folderTree.ts'
 
 class ApiError extends Error {
   constructor(code) {
@@ -14,10 +14,9 @@ new Function('require', 'exports', compile(read('../src/labels.ts')))(() => ({ A
 const theme = { colors: new Proxy({}, { get: () => 'theme-color' }), elevation: { raised: {}, overlay: {} } }
 const alerts = []
 const native = Object.fromEntries(
-  ['View', 'Text', 'TextInput', 'TouchableOpacity', 'ScrollView', 'FlatList', 'KeyboardAvoidingView'].map((name) => [
-    name,
-    name
-  ])
+  ['View', 'Text', 'TextInput', 'TouchableOpacity', 'ScrollView', 'FlatList', 'KeyboardAvoidingView', 'Modal'].map(
+    (name) => [name, name]
+  )
 )
 Object.assign(native, {
   StyleSheet: { create: (s) => s, hairlineWidth: 1 },
@@ -26,10 +25,11 @@ Object.assign(native, {
 })
 const common = {
   'react-native': native,
+  'lucide-react-native': {},
   'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
   '../theme': { useTheme: () => theme },
   '../labels': labels,
-  '../folderTree': { flattenFolders }
+  '../folderTree': { flattenFolders, folderTrail, indexFolderTree }
 }
 const folder = (folderId, parentId = null, order = 'a0', name = folderId) => ({
   folderId,
@@ -42,8 +42,13 @@ const parent = folder('parent', null, 'Zz', 'Projects')
 const child = folder('child', 'parent')
 const other = folder('other', null, 'a0')
 const list = (tree) => find(tree, (n) => n.type === 'FlatList').props
-const hasButton = (tree, label) => nodes(tree).some((n) => n.type === 'TouchableOpacity' && text(n) === label)
-const button = (tree, label) => find(tree, (n) => n.type === 'TouchableOpacity' && text(n) === label)
+const matchesButton = (label) => (n) => n.props?.accessibilityRole === 'button' && n.props.accessibilityLabel === label
+const hasButton = (tree, label) => nodes(tree).some(matchesButton(label))
+const button = (tree, label) => find(tree, matchesButton(label))
+const renderTreeRow = ({ renderItem, data }) => {
+  const row = renderItem({ item: data[0] })
+  return row.type(row.props)
+}
 
 // Engine order uses raw order strings, then name and id. Flattening must keep
 // that order within each level, including ties and children before their parent
@@ -99,15 +104,15 @@ for (const role of ['viewer', 'editor']) {
       }
     }
   })
-  assert.equal(hasButton(screen.render(), '+'), false)
+  assert.equal(hasButton(screen.render(), 'New folder'), false)
   screen.effects()
   await flush()
   let tree = screen.render()
   let props = list(tree)
-  const row = props.renderItem({ item: props.data[0] })
+  const row = renderTreeRow(props)
   assert.equal(typeof row.props.onLongPress, role === 'viewer' ? 'undefined' : 'function')
-  assert.equal(hasButton(tree, '+'), role !== 'viewer')
-  assert.equal(hasButton(props.ListEmptyComponent, '+ New folder'), role !== 'viewer')
+  assert.equal(hasButton(tree, 'New folder'), role !== 'viewer')
+  assert.equal(hasButton(props.ListEmptyComponent, 'New folder'), role !== 'viewer')
   if (role === 'viewer') {
     row.props.onPress()
     assert.equal(pushes.at(-1)[0], 'folderNotes')
@@ -149,7 +154,7 @@ for (const role of ['viewer', 'editor']) {
   assert.equal(hasButton(tree, 'Undo'), false)
   // The existing five-second snackbar pattern still expires.
   props = list(tree)
-  props.renderItem({ item: props.data[0] }).props.onLongPress()
+  renderTreeRow(props).props.onLongPress()
   alerts
     .at(-1)[2]
     .find((b) => b.text === 'Delete')
@@ -165,8 +170,8 @@ for (const role of ['viewer', 'editor']) {
   refresh()
   await flush()
   tree = screen.render()
-  assert.equal(hasButton(tree, '+'), false)
-  assert.equal(list(tree).renderItem({ item: list(tree).data[0] }).props.onLongPress, undefined)
+  assert.equal(hasButton(tree, 'New folder'), false)
+  assert.equal(renderTreeRow(list(tree)).props.onLongPress, undefined)
 }
 
 // Both create and rename validate the desktop rules and retain the exact input
@@ -238,52 +243,363 @@ for (const renaming of [false, true]) {
   assert.equal(input().props.editable, false)
 }
 
-// FolderNotes passes the filtered list summaries straight to the shared row.
+const folderControl = (tree, label) => find(tree, (n) => n.props.accessibilityLabel === label)
+const renderRows = (props) => props.data.map((item) => props.renderItem({ item }))
+
+// Subfolder navigation changes the keyed route, and the bulk writer lookup is shared by sibling folders.
 {
   const calls = []
-  const opened = []
-  const note = (noteId, updatedAt, excerpt, deleted = false) => ({ noteId, updatedAt, excerpt, deleted })
-  const summaries = [note('legacy', 1, ''), note('current', 2, 'Stored preview'), note('deleted', 3, 'Hidden', true)]
   const nav = {
-    current: { name: 'folderNotes', params: { spaceId: 'team', folderId: 'parent' } },
-    push: (...args) => opened.push(args)
+    current: {
+      name: 'folderNotes',
+      params: { spaceId: 'team', spaceName: 'Family', folderId: 'parent', folderName: 'Projects' }
+    }
   }
   const screen = component('../src/screens/FolderNotes.tsx', {
     ...common,
     'lucide-react-native': {},
-    '../nav': { useNav: () => nav, useBackHandler() {} },
+    '../nav': { useNav: () => nav },
     '../confirm': {},
-    './FabMenu': {},
-    '../components/NoteRow': { NoteRow: 'NoteRow' },
-    '../hooks/useLiveRefresh': { useLiveRefresh() {} },
+    '../components/NoteRow': {},
+    '../hooks/useLiveRefresh': {},
     '../api': {
       call: async (method, params) => {
         calls.push([method, params])
-        if (method === 'notes.list') return summaries
-        if (method === 'spaces.list') return [{ spaceId: 'team', writable: true }]
-        assert.fail(`Unexpected RPC ${method}`)
+        return {
+          persons: [{ personId: 'mira', displayName: 'Mira' }],
+          devices: [
+            { writer: 'phone', thisDevice: true },
+            { writer: 'laptop', person: 'mira', label: 'Laptop' }
+          ]
+        }
       }
     }
   })
-  screen.render()
+  const root = screen.render()
   screen.effects()
   await flush()
-  const props = list(screen.render())
-  const rows = props.data.map((item) => props.renderItem({ item }))
+  const writers = screen.render().props.writerNames
   assert.deepEqual(
-    rows.map((row) => [row.type, row.props.note.noteId, row.props.note.excerpt]),
+    [...writers],
     [
-      ['NoteRow', 'current', 'Stored preview'],
-      ['NoteRow', 'legacy', '']
+      ['phone', 'You'],
+      ['laptop', 'Mira']
     ]
   )
-  assert.ok(rows.every((row) => !('spaceId' in row.props)))
+  nav.current.params = { ...nav.current.params, folderId: 'child', folderName: 'Bookings' }
+  const nested = screen.render()
+  screen.effects()
+  assert.notEqual(root.props.key, nested.props.key)
+  assert.equal(nested.props.folderId, 'child')
+  assert.equal(nested.props.writerNames, writers)
+  assert.deepEqual(calls, [['members.list', { spaceId: 'team' }]])
+}
+
+// FolderNotes sends alive note summaries, paths and density to the shared NoteRow.
+{
+  const calls = []
+  const opened = []
+  const resets = []
+  let pops = 0
+  let back
+  let liveRefresh
+  let expireUndo
+  let spaces = [{ spaceId: 'team', name: 'Family', writable: true, role: 'editor' }]
+  const note = (noteId, name, updatedAt, createdAt, fields) => ({
+    noteId,
+    name,
+    folderId: 'child',
+    deleted: false,
+    pinned: false,
+    updatedAt,
+    createdAt,
+    ...fields
+  })
+  let summaries = [
+    note('legacy', 'Cedar', 20, undefined, { excerpt: '' }),
+    note('current', 'Beta', 80, 1, { excerpt: 'Stored preview', updatedBy: 'laptop' }),
+    note('newer', 'Alpha', 40, 30),
+    note('pinned', 'Zulu', 5, 2, { pinned: true }),
+    note('deleted', 'Hidden', 95, 90, { deleted: true })
+  ]
+  const treeFolders = [
+    parent,
+    { ...child, name: 'Portugal' },
+    folder('booking', 'child', 'a0', 'Bookings'),
+    folder('deep', 'booking'),
+    { ...folder('removed', 'child'), deleted: true },
+    other
+  ]
+  const nav = {
+    push: (...args) => opened.push(args),
+    pop: () => {
+      pops++
+    },
+    reset: (...args) => resets.push(args)
+  }
+  const screen = component(
+    '../src/screens/FolderNotes.tsx',
+    {
+      ...common,
+      'lucide-react-native': {},
+      '../nav': {
+        useNav: () => nav,
+        useBackHandler: (cb) => {
+          back = cb
+        }
+      },
+      '../confirm': { confirmDeleteNote: (_name, proceed) => proceed() },
+      '../components/NoteRow': { NoteRow: 'NoteRow' },
+      '../hooks/useLiveRefresh': {
+        useLiveRefresh: (cb) => {
+          liveRefresh = cb
+        }
+      },
+      setTimeout: (cb, ms) => {
+        assert.equal(ms, 5000)
+        expireUndo = cb
+        return 1
+      },
+      '../api': {
+        call: async (method, params) => {
+          calls.push([method, params])
+          if (method === 'notes.list') {
+            if (spaces?.length === 0) throw new Error('Space removed')
+            return summaries
+          }
+          if (method === 'spaces.list') {
+            if (spaces === null) throw new Error('Unavailable')
+            return spaces
+          }
+          if (method === 'folders.list') return treeFolders
+          if (method === 'notes.pin') {
+            summaries = summaries.map((n) => (n.noteId === params.noteId ? { ...n, pinned: params.pinned } : n))
+            return
+          }
+          if (method === 'notes.delete' || method === 'notes.restore') {
+            summaries = summaries.map((n) =>
+              n.noteId === params.noteId ? { ...n, deleted: method === 'notes.delete' } : n
+            )
+            return
+          }
+          if (method === 'notes.move') {
+            summaries = summaries.filter((n) => n.noteId !== params.noteId)
+            return
+          }
+          assert.fail(`Unexpected RPC ${method}`)
+        }
+      }
+    },
+    'FolderNotesList',
+    true
+  )
+
+  // Keep the same map identity across renders, as the route wrapper does.
+  const writerNames = new Map([['laptop', 'Mira']])
+  const render = () =>
+    screen.render({
+      spaceId: 'team',
+      spaceName: 'Family',
+      folderId: 'child',
+      folderName: 'Portugal',
+      writerNames
+    })
+  const route = render()
+  assert.equal(list(route).refreshing, true)
+  screen.effects()
+  await flush()
+  let tree = render()
+  let props = list(tree)
+  assert.equal(props.refreshing, false)
+  const breadcrumb = find(tree, (n) => n.props.ellipsizeMode === 'middle')
+  assert.equal(text(breadcrumb), 'Family › Projects')
+  assert.equal(breadcrumb.props.numberOfLines, 1)
+  assert.ok(text(props.ListHeaderComponent).includes('Portugal4 notes · 1 folderBookings'))
+  assert.equal(text(props.ListEmptyComponent), 'No notes in this folder yet.')
+  assert.ok(!text([tree, props.ListHeaderComponent, props.ListEmptyComponent]).includes('New note'))
+  assert.deepEqual(
+    nodes(props.ListHeaderComponent)
+      .filter((n) => n.props.accessibilityLabel?.startsWith('Open folder'))
+      .map((n) => n.props.accessibilityLabel),
+    ['Open folder Bookings']
+  )
+  folderControl(props.ListHeaderComponent, 'Open folder Bookings').props.onPress()
+  assert.deepEqual(opened.pop(), [
+    'folderNotes',
+    { spaceId: 'team', spaceName: 'Family', folderId: 'booking', folderName: 'Bookings' }
+  ])
+  folderControl(tree, 'Back').props.onPress()
+  assert.equal(pops, 1)
+
+  let rows = renderRows(props)
+  assert.deepEqual(
+    rows.map((row) => row.props.note.noteId),
+    ['pinned', 'current', 'newer', 'legacy']
+  )
+  assert.ok(
+    rows.every(
+      (row) =>
+        row.type === 'NoteRow' &&
+        row.props.folderName === 'Projects › Portugal' &&
+        row.props.interactive &&
+        !row.props.compact &&
+        !('spaceId' in row.props)
+    )
+  )
+  assert.equal(rows[1].props.note.excerpt, 'Stored preview')
+  assert.equal(rows[1].props.writerName, 'Mira')
+  assert.equal(rows[3].props.note.excerpt, '')
   assert.deepEqual(calls, [
-    ['notes.list', { spaceId: 'team', folderId: 'parent' }],
+    ['notes.list', { spaceId: 'team', folderId: 'child' }],
+    ['folders.list', { spaceId: 'team' }],
     ['spaces.list', {}]
   ])
-  rows[0].props.onOpen()
-  assert.deepEqual(opened, [['editor', { spaceId: 'team', noteId: 'current' }]])
+  rows[1].props.onOpen()
+  assert.deepEqual(opened.pop(), ['editor', { spaceId: 'team', noteId: 'current' }])
+
+  folderControl(props.ListHeaderComponent, 'Sort by Last edited').props.onPress()
+  tree = render()
+  assert.equal(folderControl(tree, 'Last edited').props.accessibilityState.checked, true)
+  find(tree, (n) => n.type === 'Modal').props.onRequestClose()
+  assert.equal(
+    nodes(render()).some((n) => n.type === 'Modal'),
+    false
+  )
+  folderControl(list(render()).ListHeaderComponent, 'Sort by Last edited').props.onPress()
+  folderControl(render(), 'Title A–Z').props.onPress()
+  props = list(render())
+  assert.deepEqual(
+    props.data.map((n) => n.noteId),
+    ['pinned', 'newer', 'current', 'legacy']
+  )
+  assert.equal(props.renderItem({ item: props.data[2] }), rows[1])
+  folderControl(props.ListHeaderComponent, 'Sort by Title A–Z').props.onPress()
+  folderControl(render(), 'Created').props.onPress()
+  props = list(render())
+  assert.deepEqual(
+    props.data.map((n) => n.noteId),
+    ['pinned', 'newer', 'legacy', 'current']
+  )
+  folderControl(props.ListHeaderComponent, 'List density: Comfortable').props.onPress()
+  props = list(render())
+  assert.equal(folderControl(props.ListHeaderComponent, 'List density: Compact').props.accessibilityState.checked, true)
+  rows = renderRows(props)
+  assert.ok(rows.every((row) => row.props.compact))
+  assert.equal(calls.length, 3)
+
+  rows[0].props.onTogglePin()
+  await flush()
+  props = list(render())
+  assert.deepEqual(calls.at(-1), ['notes.pin', { spaceId: 'team', noteId: 'pinned', pinned: false }])
+  assert.deepEqual(
+    props.data.map((n) => n.noteId),
+    ['newer', 'legacy', 'pinned', 'current']
+  )
+  renderRows(props)[0].props.onDelete()
+  await flush()
+  assert.ok(text(render()).includes('“Alpha” deleted'))
+  assert.equal(
+    list(render()).data.some((n) => n.noteId === 'newer'),
+    false
+  )
+  await folderControl(render(), 'Undo').props.onPress()
+  assert.ok(calls.some(([method, params]) => method === 'notes.restore' && params.noteId === 'newer'))
+  assert.equal(
+    list(render()).data.some((n) => n.noteId === 'newer'),
+    true
+  )
+
+  const pressMove = async () => {
+    renderRows(list(render()))[0].props.onLongPress()
+    const actions = alerts.at(-1)[2]
+    assert.deepEqual(
+      actions.map((action) => action.text),
+      ['Pin', 'Move', 'Delete']
+    )
+    actions[1].onPress()
+    await flush()
+  }
+  await pressMove()
+  assert.ok(text(render()).includes('Move “Alpha”'))
+  assert.equal(back(), true)
+  assert.ok(!text(render()).includes('Move “Alpha”'))
+  await pressMove()
+  folderControl(render(), 'Move to other').props.onPress()
+  await flush()
+  assert.ok(calls.some(([method, params]) => method === 'notes.move' && params.folderId === 'other'))
+
+  renderRows(list(render()))[0].props.onDelete()
+  await flush()
+  assert.ok(folderControl(render(), 'Undo'))
+  expireUndo()
+  assert.equal(
+    nodes(render()).some((n) => n.props.accessibilityLabel === 'Undo'),
+    false
+  )
+
+  spaces = [{ ...spaces[0], role: 'viewer' }]
+  list(render()).onRefresh()
+  assert.equal(list(render()).refreshing, true)
+  await flush()
+  props = list(render())
+  assert.equal(props.refreshing, false)
+  assert.ok(text(props.ListHeaderComponent).includes('This space is read-only on this device.'))
+  assert.ok(renderRows(props).every((row) => !row.props.interactive))
+  spaces = null
+  await liveRefresh()
+  assert.ok(list(render()).data.length > 0)
+  assert.ok(renderRows(list(render())).every((row) => !row.props.interactive))
+  assert.deepEqual(resets, [])
+  spaces = []
+  await liveRefresh()
+  assert.deepEqual(resets, [['home']])
+}
+
+// All notes uses the space breadcrumb, includes top-level folders and omits folderId from the RPC.
+{
+  const calls = []
+  let summaries = []
+  const screen = component(
+    '../src/screens/FolderNotes.tsx',
+    {
+      ...common,
+      'lucide-react-native': {},
+      '../nav': { useNav: () => ({}), useBackHandler() {} },
+      '../confirm': {},
+      '../components/NoteRow': { NoteRow: 'NoteRow' },
+      '../hooks/useLiveRefresh': { useLiveRefresh() {} },
+      '../api': {
+        call: async (method, params) => {
+          calls.push([method, params])
+          if (method === 'notes.list') return summaries
+          if (method === 'folders.list') return [parent, child, other]
+          if (method === 'spaces.list') return [{ spaceId: 'team', name: 'Family', writable: true }]
+          assert.fail(`Unexpected RPC ${method}`)
+        }
+      }
+    },
+    'FolderNotesList',
+    true
+  )
+  const render = () => screen.render({ spaceId: 'team', spaceName: '', folderId: null, folderName: null })
+  render()
+  screen.effects()
+  await flush()
+  const tree = render()
+  const props = list(tree)
+  assert.equal(text(find(tree, (n) => n.props.ellipsizeMode === 'middle')), 'Family')
+  assert.ok(text(props.ListHeaderComponent).includes('All notes0 notes · 2 folders'))
+  assert.equal(text(props.ListEmptyComponent), 'No notes in this space yet.')
+  assert.ok(!text([tree, props.ListHeaderComponent, props.ListEmptyComponent]).includes('New note'))
+  assert.deepEqual(calls, [
+    ['notes.list', { spaceId: 'team' }],
+    ['folders.list', { spaceId: 'team' }],
+    ['spaces.list', {}]
+  ])
+  summaries = [{ noteId: 'all-note', folderId: 'child', name: 'Nested', updatedAt: 1 }]
+  props.onRefresh()
+  await flush()
+  assert.equal(renderRows(list(render()))[0].props.folderName, 'Projects › child')
 }
 
 console.log('folders.test: ok')

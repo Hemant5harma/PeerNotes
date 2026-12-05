@@ -1,8 +1,30 @@
 // Your devices. Lists the devices attached to your
 // account, lets you rename them and stop one from syncing.
-import React, { useCallback, useMemo, useState } from 'react'
-import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native'
-import { ChevronLeft, UserPlus } from 'lucide-react-native'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ActivityIndicator,
+  Alert,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View
+} from 'react-native'
+import {
+  Check,
+  ChevronRight,
+  CircleAlert,
+  CircleCheck,
+  EllipsisVertical,
+  KeyRound,
+  LogOut,
+  Pencil,
+  Plus,
+  Trash2,
+  X
+} from 'lucide-react-native'
 import { DeviceKindIcon } from '../components/DeviceKindIcon'
 
 import { call } from '../api'
@@ -11,7 +33,9 @@ import { userMessage } from '../labels'
 import { stopSyncingParams } from '@peernotes/shared/logout'
 import { useNav } from '../nav'
 import { useTheme, type Theme } from '../theme'
-import { SafeAreaView } from 'react-native-safe-area-context'
+import { Header, Screen } from '../account/ui'
+import { isBackgroundSyncEnabled, onBackgroundSyncEnabledChanged } from '../foreground'
+import { useSetting } from '../settings'
 import { useDeviceVersions, type DeviceVersion } from '../updates/useDeviceVersions'
 
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
@@ -21,34 +45,44 @@ type DeviceRowProps = {
   onRename: (device: AccountDevice, name: string) => void
   onStop: (device: AccountDevice) => void
   version?: DeviceVersion
+  busy: boolean
 }
 
-function DeviceRow({ device, theme, onRename, onStop, version }: DeviceRowProps) {
+function DeviceRow({ device, theme, onRename, onStop, version, busy }: DeviceRowProps) {
   const [editing, setEditing] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
   const [draft, setDraft] = useState(device.name)
-  const styles = useRowStyles(theme)
+  const editActive = useRef(false)
+  const { colors } = theme
 
   const save = () => {
+    if (!editActive.current) return
+    editActive.current = false
     const trimmed = draft.trim()
     if (trimmed !== '' && trimmed !== device.name) onRename(device, trimmed)
     setEditing(false)
   }
 
   const name = device.name.trim() || unnamedLabel(device.deviceId)
+  const palette = Object.values(colors.devices)
+  const identity = [...device.deviceId].reduce((hash, char) => (Math.imul(31, hash) + char.charCodeAt(0)) >>> 0, 0)
+  const dotColor = palette[identity % palette.length] ?? colors.textMuted
+
+  const beginRename = () => {
+    editActive.current = true
+    setDraft(device.name)
+    setEditing(true)
+  }
 
   return (
-    <View style={[styles.row, { borderBottomColor: theme.colors.border }]}>
-      <DeviceKindIcon kind={device.kind} color={theme.colors.textMuted} />
-      <View style={styles.main}>
-        {editing ? (
+    <View style={styles.row}>
+      <DeviceKindIcon kind={device.kind} color={colors.textMuted} />
+      {editing ? (
+        <View style={styles.copy}>
           <TextInput
             style={[
               styles.input,
-              {
-                backgroundColor: theme.colors.inputBg,
-                borderColor: theme.colors.borderStrong,
-                color: theme.colors.text
-              }
+              { backgroundColor: colors.paper, borderColor: colors.borderStrong, color: colors.text }
             ]}
             value={draft}
             onChangeText={setDraft}
@@ -59,91 +93,107 @@ function DeviceRow({ device, theme, onRename, onStop, version }: DeviceRowProps)
             maxLength={60}
             accessibilityLabel="Device name"
           />
-        ) : (
-          <TouchableOpacity
-            onPress={() => {
-              setDraft(device.name)
-              setEditing(true)
-            }}
-            accessibilityRole="button"
-            accessibilityLabel={`Rename ${name}`}
-          >
-            <Text
-              style={[styles.name, { color: device.name.trim() ? theme.colors.text : theme.colors.textMuted }]}
-              numberOfLines={1}
-            >
-              {name}
-            </Text>
-          </TouchableOpacity>
-        )}
-        <Text style={[styles.meta, { color: theme.colors.textMuted }]}>{lastSeenText(device)}</Text>
-        {version?.app ? (
-          <Text style={[styles.meta, { color: theme.colors.textMuted }]}>Version {version.app}</Text>
-        ) : null}
-        {version?.outdated ? (
-          <View style={[styles.tag, { backgroundColor: theme.colors.selected, alignSelf: 'flex-start' }]}>
-            <Text style={[styles.tagText, { color: theme.colors.primary }]}>Update needed</Text>
-          </View>
-        ) : null}
-      </View>
-      {device.thisDevice ? (
-        <View style={[styles.tag, { backgroundColor: theme.colors.selected }]}>
-          <Text style={[styles.tagText, { color: theme.colors.primary }]}>This device</Text>
         </View>
       ) : (
         <TouchableOpacity
-          onPress={() => {
-            onStop(device)
-          }}
-          hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+          style={styles.rename}
+          onPress={beginRename}
+          disabled={busy}
           accessibilityRole="button"
-          accessibilityLabel={`Remove device ${name}`}
+          accessibilityLabel={'Rename ' + name}
         >
-          <Text style={[styles.stop, { color: theme.colors.danger }]}>Remove device</Text>
+          <View style={styles.deviceName}>
+            <View style={[styles.dot, { backgroundColor: dotColor }]} />
+            <Text style={[styles.name, styles.deviceNameText, { color: colors.text }]}>{name}</Text>
+          </View>
+          {device.thisDevice ? (
+            <View style={[styles.tag, { backgroundColor: colors.paper2 }]}>
+              <Text style={[styles.meta, { color: colors.textMuted }]}>This device</Text>
+            </View>
+          ) : (
+            <Text style={[styles.secondary, { color: colors.textMuted }]}>{lastSeenText(device)}</Text>
+          )}
+          {version?.app || version?.outdated ? (
+            <Text style={[styles.meta, { color: colors.textMuted }]}>
+              {version.app ? 'Version ' + version.app : null}
+              {version.outdated ? (
+                <Text style={{ color: colors.danger }}>{version.app ? ' · ' : ''}Update needed</Text>
+              ) : null}
+            </Text>
+          ) : null}
         </TouchableOpacity>
       )}
+      <TouchableOpacity
+        style={styles.iconButton}
+        accessibilityRole="button"
+        accessibilityLabel={'Options for ' + name}
+        disabled={busy || editing}
+        onPress={() => setMenuOpen(true)}
+      >
+        <EllipsisVertical size={20} strokeWidth={1.75} color={colors.text} />
+      </TouchableOpacity>
+      {menuOpen ? (
+        <Modal transparent animationType="none" onRequestClose={() => setMenuOpen(false)}>
+          <View style={[styles.overlay, { backgroundColor: colors.scrim }]}>
+            <View
+              style={[styles.sheet, { backgroundColor: colors.paper, borderColor: colors.border }]}
+              accessibilityViewIsModal
+            >
+              <View style={[styles.sheetHeader, { borderBottomColor: colors.border }]}>
+                <Text accessibilityRole="header" style={[styles.sheetTitle, { color: colors.text }]}>
+                  {name}
+                </Text>
+                <TouchableOpacity
+                  style={styles.iconButton}
+                  onPress={() => setMenuOpen(false)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Close device actions"
+                >
+                  <X size={20} strokeWidth={1.75} color={colors.text} />
+                </TouchableOpacity>
+              </View>
+              <ScrollView keyboardShouldPersistTaps="handled">
+                <TouchableOpacity
+                  style={styles.action}
+                  accessibilityRole="button"
+                  accessibilityLabel={'Rename device ' + name}
+                  disabled={busy}
+                  onPress={() => {
+                    setMenuOpen(false)
+                    beginRename()
+                  }}
+                >
+                  <Pencil size={20} strokeWidth={1.75} color={colors.textMuted} />
+                  <Text style={[styles.name, styles.copy, { color: colors.text }]}>Rename device</Text>
+                </TouchableOpacity>
+                {!device.thisDevice ? (
+                  <TouchableOpacity
+                    style={styles.action}
+                    accessibilityRole="button"
+                    accessibilityLabel={'Remove device ' + name}
+                    disabled={busy}
+                    onPress={() => {
+                      setMenuOpen(false)
+                      onStop(device)
+                    }}
+                  >
+                    <Trash2 size={20} strokeWidth={1.75} color={colors.danger} />
+                    <Text style={[styles.name, styles.copy, { color: colors.danger }]}>Remove device</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+      ) : null}
     </View>
-  )
-}
-
-function useRowStyles(theme: Theme) {
-  return useMemo(
-    () =>
-      StyleSheet.create({
-        row: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 12,
-          paddingHorizontal: 16,
-          paddingVertical: 12,
-          borderBottomWidth: StyleSheet.hairlineWidth
-        },
-        main: { flex: 1, gap: 2 },
-        input: {
-          height: 40,
-          borderWidth: 1,
-          borderRadius: corner.card,
-          paddingHorizontal: spacing.md,
-          fontSize: textSize.body
-        },
-        name: { fontSize: textSize.body, fontWeight: textWeight.semibold },
-        meta: { fontSize: textSize.small },
-        tag: {
-          borderRadius: corner.card,
-          paddingHorizontal: 8,
-          paddingVertical: 2
-        },
-        tagText: { fontSize: textSize.small, fontWeight: textWeight.semibold },
-        stop: { fontSize: textSize.ui, fontWeight: textWeight.semibold }
-      }),
-    [theme]
   )
 }
 
 export default function Devices() {
   const nav = useNav()
   const theme = useTheme()
-  const styles = useStyles(theme)
+  const { colors } = theme
   const { status, refresh, error } = useAccountStatus(5000)
   const versions = useDeviceVersions()
   const [busy, setBusy] = useState(false)
@@ -203,96 +253,240 @@ export default function Devices() {
     [refresh]
   )
 
-  const devices = status?.devices ?? []
+  const devices = status?.devices
+  const rows = useMemo(() => {
+    const byDevice = new Map(versions.map((version) => [version.deviceId, version]))
+    return devices?.map((device) => (
+      <DeviceRow
+        key={device.deviceId}
+        device={device}
+        theme={theme}
+        onRename={rename}
+        onStop={stop}
+        version={byDevice.get(device.deviceId)}
+        busy={busy}
+      />
+    ))
+  }, [devices, theme, rename, stop, versions, busy])
 
   return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.bg }]}>
-      <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-        <TouchableOpacity
-          onPress={() => {
-            nav.pop()
-          }}
-          hitSlop={{ top: 10, bottom: 10, left: 4, right: 12 }}
-        >
-          <ChevronLeft size={28} color={theme.colors.primary} strokeWidth={1.75} />
-        </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: theme.colors.text }]}>Your account &amp; devices</Text>
-        <View style={styles.headerSpacer} />
-      </View>
-
+    <Screen>
+      <Header title="Your account & devices" onBack={nav.pop} />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>
+          Your devices{'  '}
+          <Text style={[styles.meta, { color: colors.textMuted }]}>{devices?.length ?? 0}</Text>
+        </Text>
         {error !== null ? (
-          <Text style={[styles.error, { color: theme.colors.danger }]}>{userMessage(error)}</Text>
+          <Text accessibilityLiveRegion="polite" style={[styles.error, { color: colors.danger }]}>
+            {userMessage(error)}
+          </Text>
         ) : null}
-
-        {devices.length === 0 && !error ? (
-          <ActivityIndicator color={theme.colors.primary} style={styles.spinner} />
+        {(devices?.length ?? 0) === 0 && !error ? (
+          <ActivityIndicator color={colors.accent} style={styles.spinner} />
         ) : (
-          devices.map((d) => (
-            <DeviceRow
-              key={d.deviceId}
-              device={d}
-              theme={theme}
-              onRename={rename}
-              onStop={stop}
-              version={versions.find((version) => version.deviceId === d.deviceId)}
-            />
-          ))
+          rows
         )}
 
-        <TouchableOpacity
-          style={[styles.addButton, { borderColor: theme.colors.border }]}
-          onPress={() => {
-            nav.push('linkDevice')
-          }}
-          accessibilityRole="button"
-          accessibilityLabel="Add a device"
-          disabled={busy}
-        >
-          <UserPlus size={20} color={theme.colors.primary} strokeWidth={1.75} />
-          <Text style={[styles.addText, { color: theme.colors.primary }]}>Add a device</Text>
-        </TouchableOpacity>
+        <DeviceAction icon={Plus} label="Add a device" onPress={() => nav.push('linkDevice')} disabled={busy} />
 
-        <Text style={[styles.hint, { color: theme.colors.textMuted }]}>
-          Devices sync only when they are open and online at the same time.
-        </Text>
+        <View style={[styles.group, { borderTopColor: colors.border }]}>
+          <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>
+            Devices &amp; sync
+          </Text>
+          <BackgroundSync />
+        </View>
+
+        <View style={[styles.group, { borderTopColor: colors.border }]}>
+          <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>
+            Account
+          </Text>
+          <DeviceAction icon={KeyRound} label="View recovery phrase" onPress={() => nav.push('phrase')} />
+          <DeviceAction icon={LogOut} label="Log out of this device" onPress={() => nav.push('logout')} />
+        </View>
       </ScrollView>
-    </SafeAreaView>
+    </Screen>
   )
 }
 
-function useStyles(theme: Theme) {
-  return useMemo(
-    () =>
-      StyleSheet.create({
-        container: { flex: 1 },
-        header: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 8,
-          paddingHorizontal: 12,
-          paddingVertical: spacing.md,
-          borderBottomWidth: StyleSheet.hairlineWidth
-        },
-        headerTitle: { flex: 1, fontSize: textSize.body, fontWeight: textWeight.semibold },
-        headerSpacer: { width: 36 },
-        content: { paddingBottom: spacing.xxxl },
-        error: { padding: 16, fontSize: textSize.ui },
-        spinner: { marginTop: 24 },
-        addButton: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 12,
-          marginHorizontal: 16,
-          marginTop: 16,
-          paddingHorizontal: 12,
-          paddingVertical: 12,
-          borderWidth: 1,
-          borderRadius: corner.card
-        },
-        addText: { fontSize: textSize.body, fontWeight: textWeight.semibold },
-        hint: { paddingHorizontal: 16, marginTop: 12, fontSize: textSize.small, lineHeight: 17 }
-      }),
-    [theme]
+function BackgroundSync() {
+  const { colors } = useTheme()
+  const [enabled, setEnabled] = useSetting<boolean>('sync.backgroundSync')
+  const [effective, setEffective] = useState(isBackgroundSyncEnabled)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    const unsubscribe = onBackgroundSyncEnabledChanged(setEffective)
+    setEffective(isBackgroundSyncEnabled())
+    return unsubscribe
+  }, [])
+
+  const toggle = async () => {
+    if (saving) return
+    setSaving(true)
+    setError('')
+    try {
+      await setEnabled(!enabled)
+    } catch (e) {
+      setError(userMessage(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+  const Icon = effective ? CircleCheck : CircleAlert
+
+  return (
+    <>
+      <TouchableOpacity
+        style={styles.syncRow}
+        accessibilityRole="switch"
+        accessibilityLabel="Keep syncing in the background"
+        accessibilityHint="Keep syncing while the app is closed."
+        accessibilityState={{ checked: enabled, disabled: saving }}
+        onPress={toggle}
+        disabled={saving}
+      >
+        <View style={styles.copy}>
+          <Text style={[styles.name, { color: colors.text }]}>Keep syncing in the background</Text>
+          <Text style={[styles.secondary, { color: colors.textMuted }]}>Keep syncing while the app is closed.</Text>
+        </View>
+        <View
+          style={[
+            styles.track,
+            {
+              backgroundColor: enabled ? colors.accent : colors.paper2,
+              borderColor: enabled ? colors.accent : colors.borderStrong,
+              alignItems: enabled ? 'flex-end' : 'flex-start'
+            }
+          ]}
+        >
+          <View style={[styles.thumb, { backgroundColor: enabled ? colors.onAccent : colors.textMuted }]}>
+            {enabled ? <Check size={16} strokeWidth={1.75} color={colors.accent} /> : null}
+          </View>
+        </View>
+      </TouchableOpacity>
+      {error ? (
+        <Text style={[styles.error, { color: colors.danger }]} accessibilityLiveRegion="polite">
+          {error}
+        </Text>
+      ) : null}
+      <View style={[styles.syncRow, styles.group, { borderTopColor: colors.border }]}>
+        <Icon size={20} strokeWidth={1.75} color={colors.textMuted} />
+        <View style={styles.copy}>
+          <Text style={[styles.name, { color: colors.text }]}>
+            {effective ? 'Background sync is on' : 'Background sync is off'}
+          </Text>
+          <Text style={[styles.secondary, { color: colors.textMuted }]}>
+            {effective ? 'Ready when another device is online' : 'Open PeerNotes to sync'}
+          </Text>
+        </View>
+      </View>
+    </>
   )
 }
+
+function DeviceAction({
+  icon: Icon,
+  label,
+  onPress,
+  disabled
+}: {
+  icon: typeof Plus
+  label: string
+  onPress: () => void
+  disabled?: boolean
+}) {
+  const { colors } = useTheme()
+  return (
+    <TouchableOpacity
+      style={styles.action}
+      onPress={onPress}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+    >
+      <Icon size={20} strokeWidth={1.75} color={colors.textMuted} />
+      <Text style={[styles.name, styles.copy, { color: colors.text }]}>{label}</Text>
+      <ChevronRight size={20} strokeWidth={1.75} color={colors.textMuted} />
+    </TouchableOpacity>
+  )
+}
+
+const styles = StyleSheet.create({
+  content: { paddingTop: spacing.xs, paddingBottom: spacing.xl },
+  heading: {
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+    fontSize: textSize.body,
+    lineHeight: 22,
+    fontWeight: textWeight.semibold
+  },
+  row: { minHeight: 64, flexDirection: 'row', alignItems: 'center', paddingLeft: spacing.lg, gap: spacing.sm },
+  copy: { flex: 1 },
+  rename: { flex: 1, minHeight: 48, justifyContent: 'center', gap: spacing.tight, paddingVertical: spacing.sm },
+  deviceName: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  deviceNameText: { flexShrink: 1 },
+  dot: { width: 8, height: 8, borderRadius: corner.pill },
+  name: { fontSize: textSize.body, lineHeight: 22 },
+  secondary: { fontSize: textSize.ui, lineHeight: 20 },
+  meta: { fontSize: textSize.small, lineHeight: 16, fontWeight: textWeight.regular },
+  tag: {
+    borderRadius: corner.pill,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    alignSelf: 'flex-start'
+  },
+  input: {
+    minHeight: 50,
+    borderWidth: 1,
+    borderRadius: corner.control,
+    paddingHorizontal: spacing.md,
+    fontSize: textSize.body
+  },
+  iconButton: { width: 48, minHeight: 48, justifyContent: 'center', alignItems: 'center' },
+  action: {
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.xs
+  },
+  group: { borderTopWidth: 1, marginTop: spacing.xs },
+  syncRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 56,
+    gap: spacing.md,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm
+  },
+  track: {
+    width: 40,
+    height: 24,
+    borderWidth: 1,
+    borderRadius: corner.pill,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.tight
+  },
+  thumb: { width: 18, height: 18, borderRadius: corner.pill, alignItems: 'center', justifyContent: 'center' },
+  error: { paddingHorizontal: spacing.lg, fontSize: textSize.ui },
+  overlay: { flex: 1, justifyContent: 'flex-end' },
+  sheet: {
+    maxHeight: '85%',
+    borderTopWidth: 1,
+    borderTopLeftRadius: corner.dialog,
+    borderTopRightRadius: corner.dialog,
+    paddingBottom: spacing.xl
+  },
+  sheetHeader: {
+    minHeight: 64,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: spacing.lg,
+    borderBottomWidth: 1
+  },
+  sheetTitle: { flex: 1, fontSize: textSize.title, lineHeight: 28, fontWeight: textWeight.semibold },
+  spinner: { marginVertical: spacing.xl }
+})
