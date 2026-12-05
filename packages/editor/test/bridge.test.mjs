@@ -5,7 +5,13 @@
 
 import assert from 'node:assert/strict'
 import * as Y from 'yjs'
-import { createBridge, createBridgeCore, __encodeBase64ForTests, __decodeBase64ForTests } from '../src/bridge.ts'
+import {
+  createBridge,
+  createBridgeCore,
+  shellCallbacks,
+  __encodeBase64ForTests,
+  __decodeBase64ForTests
+} from '../src/bridge.ts'
 
 // --- Helpers: bridge messages encode/decode through JSON ---------------------
 const sampleMessage = {
@@ -269,6 +275,58 @@ assert.deepEqual(__decodeBase64ForTests(b64), bytes)
   assert.equal(posted[0].type, 'flushed')
   controller.destroy()
   ydoc.destroy()
+}
+
+// --- Android sends just the edit, while text-bearing callbacks still work ---
+for (const [size, android] of [
+  [0, true],
+  [1024, true],
+  [102400, true],
+  [1024, false]
+]) {
+  const ydoc = new Y.Doc()
+  const reopened = new Y.Doc()
+  const text = ydoc.getText('md')
+  text.insert(0, 'a'.repeat(size))
+  Y.applyUpdate(reopened, Y.encodeStateAsUpdate(ydoc))
+  let textReads = 0
+  posted.length = 0
+  if (!android) delete globalThis.ReactNativeWebView
+  const saved = []
+  const controller = createBridgeCore({
+    editor: {
+      getYDoc: () => ydoc,
+      getText: () => {
+        textReads++
+        return text.toString()
+      }
+    },
+    ...shellCallbacks(android ? outbound.post : (msg) => saved.push(msg)),
+    postToHost: () => {},
+    applyTheme: () => {},
+    setToolbar: () => {},
+    blurActive: () => {},
+    setNoteTitles: () => {}
+  })
+  try {
+    text.insert(0, 'x')
+    text.insert(text.length, 'y')
+    controller.handle({ type: 'command', payload: { name: 'flush' } })
+    assert.equal(textReads, android ? 0 : 1)
+    if (android) assert.ok(posted[0].length < 150, 'the wire message is bounded by the edit size')
+    const messages = android ? posted.map((data) => JSON.parse(data)) : saved
+    assert.equal(messages.length, 1)
+    assert.equal(messages[0].type, 'localUpdate')
+    const payload = messages[0].payload
+    assert.equal(Object.hasOwn(payload, 'text'), !android)
+    if (!android) assert.equal(payload.text, text.toString())
+    Y.applyUpdate(reopened, __decodeBase64ForTests(payload.updateB64))
+    assert.equal(reopened.getText('md').toString(), `x${'a'.repeat(size)}y`)
+  } finally {
+    controller.destroy()
+    ydoc.destroy()
+    reopened.destroy()
+  }
 }
 
 console.log('PASS')

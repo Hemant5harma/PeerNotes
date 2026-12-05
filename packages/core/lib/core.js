@@ -3090,8 +3090,9 @@ class SpacesCore extends EventEmitter {
     const space = this._getSpace(spaceId)
     const note = await reader.getNote(space.view, noteId)
     if (!note) throw new PeerNotesError('NOT_FOUND', 'Note not found')
-    const body = await reader.getNoteText(space.view, noteId)
-    const ydoc = await reader.getNoteYdoc(space.view, noteId)
+    const doc = await reader.loadNoteDoc(space.view, noteId)
+    const ydoc = doc ? b4a.toString(Y.encodeStateAsUpdate(doc), 'base64') : ''
+    const body = doc ? doc.getText('md').toString() : ''
     return { ...note, excerpt: note.excerpt || '', body, ydoc }
   }
 

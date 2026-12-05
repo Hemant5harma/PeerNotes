@@ -9,7 +9,8 @@ import assert from 'node:assert/strict'
 import { EditorState } from '@codemirror/state'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { ensureSyntaxTree } from '@codemirror/language'
-import { install, uninstall } from './fake-dom.mjs'
+import { fakeDocument, install, uninstall } from './fake-dom.mjs'
+import { Editor } from '../src/editor.ts'
 import {
   AttachmentImageWidget,
   AttachmentResolverPlugin,
@@ -50,6 +51,37 @@ async function viewWithCache(cached) {
 
 const tags = (el) => el.childNodes.map((c) => c.tagName)
 const handleCount = (el) => el.childNodes.filter((c) => c.classList.contains('peernotes-img-handle')).length
+
+function readingEditor(resolveAttachment) {
+  // Use the actual refresh and resolution methods without a layout-dependent EditorView.
+  const pane = fakeDocument.createElement('div')
+  const querySelectorAll = pane.querySelectorAll.bind(pane)
+  pane.querySelectorAll = (selector) =>
+    selector === '[data-peernotes-attachment]'
+      ? pane.children.filter((el) => el.dataset.peernotesAttachment)
+      : querySelectorAll(selector)
+  const editor = Object.assign(Object.create(Editor.prototype), {
+    mode: 'reading',
+    readingEl: pane,
+    readingPending: new Set(),
+    readingTimers: new Map(),
+    resolveAttachment,
+    view: { dispatch() {} }
+  })
+  const addPlaceholder = (hash = HASH) => {
+    const span = fakeDocument.createElement('span')
+    span.className = 'peernotes-attachment-placeholder'
+    span.dataset.peernotesAttachment = hash
+    Object.defineProperty(span, 'isConnected', { get: () => span.parentNode === pane })
+    span.replaceWith = (img) => {
+      pane.childNodes[pane.childNodes.indexOf(span)] = img
+      img.parentNode = pane
+      span.parentNode = null
+    }
+    return pane.appendChild(span)
+  }
+  return { editor, pane, addPlaceholder }
+}
 
 const failures = []
 async function check(name, fn) {
@@ -121,6 +153,61 @@ try {
     assert.equal(dom.querySelectorAll('img').length, 1)
     assert.ok(dom.childNodes[0].classList.contains('peernotes-image'))
     assert.equal(handleCount(dom), IMAGE_HANDLE_DIRECTIONS.length)
+  })
+
+  await check('Reading refresh skips already resolved images', async () => {
+    let reads = 0
+    const { editor, pane, addPlaceholder } = readingEditor(async () => {
+      reads++
+      return URL1
+    })
+    addPlaceholder()
+    editor.refreshAttachments()
+    await Promise.resolve()
+    const img = pane.querySelector('img')
+    assert.equal(img.src, URL1)
+    assert.equal(img.dataset.peernotesAttachment, HASH, 'image clicks still have the hash')
+
+    editor.refreshAttachments()
+    await Promise.resolve()
+    assert.equal(reads, 1, 'a refresh makes no new reads for the displayed image')
+    assert.equal(pane.querySelector('img'), img)
+  })
+
+  await check('Reading shares pending reads and fills the current placeholders', async () => {
+    const requests = []
+    const otherHash = 'c'.repeat(64)
+    const { editor, pane, addPlaceholder } = readingEditor(
+      (hash) => new Promise((resolve) => requests.push({ hash, resolve }))
+    )
+    const old = addPlaceholder()
+    editor.refreshAttachments()
+    pane.removeChild(old)
+    addPlaceholder()
+    addPlaceholder().dataset.w = '200'
+    addPlaceholder(otherHash)
+    editor.refreshAttachments()
+    editor.refreshAttachments()
+    assert.deepEqual(
+      requests.map(({ hash }) => hash),
+      [HASH, otherHash]
+    )
+
+    requests[1].resolve(URL2)
+    await Promise.resolve()
+    assert.deepEqual(
+      pane.querySelectorAll('img').map((img) => img.src),
+      [URL2]
+    )
+    requests[0].resolve(URL1)
+    await Promise.resolve()
+    const images = pane.querySelectorAll('img')
+    assert.deepEqual(
+      images.map((img) => img.src),
+      [URL1, URL1, URL2]
+    )
+    assert.equal(images[1].style.width, '200px')
+    assert.equal(old.parentNode, null)
   })
 } finally {
   uninstall()

@@ -9,7 +9,6 @@ import { useNav } from '../nav'
 import { loadSelectedSpace } from '../selectedSpace'
 import { getStorageDir } from '../storage'
 import { useTheme } from '../theme'
-import { Space } from '../types'
 
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
 type StartingProps = Record<string, unknown>
@@ -35,22 +34,18 @@ export default function Starting(_props: StartingProps) {
     setError(null)
     setUnhealthy(false)
     try {
-      // app.init opens the v2 SpacesCore and ensures a Personal space exists.
-      await backend.start(getStorageDir())
-      // Remembered space (change mobile-remember-space): read before Home
-      // mounts so it shows the right space at once. Never throws.
-      await loadSelectedSpace()
-      // A successful spaces.list proves the v2 engine is open and responsive.
-      await call<Space[]>('spaces.list', {})
-      // First run, or a restore that is still looking for your other devices.
+      // Read the remembered space while app.init opens the engine so Home
+      // can show the right space immediately.
+      await Promise.all([backend.start(getStorageDir()), loadSelectedSpace()])
+      // The account read checks that the engine is responsive and selects the route.
       const account = await call<AccountStatus>('account.status', {})
       if (account.account.state !== 'ready') {
         nav.reset('onboarding', { step: 'waiting' })
       } else if (account.displayName === '' && !(await isOnboarded())) {
         nav.reset('onboarding')
       } else {
-        if (account.displayName !== '') await markOnboarded()
         nav.reset('home')
+        if (account.displayName !== '') void markOnboarded()
       }
     } catch (err) {
       setError("PeerNotes couldn't start its sync engine.\n" + formatError(err))

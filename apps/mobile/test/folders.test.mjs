@@ -238,4 +238,52 @@ for (const renaming of [false, true]) {
   assert.equal(input().props.editable, false)
 }
 
+// FolderNotes passes the filtered list summaries straight to the shared row.
+{
+  const calls = []
+  const opened = []
+  const note = (noteId, updatedAt, excerpt, deleted = false) => ({ noteId, updatedAt, excerpt, deleted })
+  const summaries = [note('legacy', 1, ''), note('current', 2, 'Stored preview'), note('deleted', 3, 'Hidden', true)]
+  const nav = {
+    current: { name: 'folderNotes', params: { spaceId: 'team', folderId: 'parent' } },
+    push: (...args) => opened.push(args)
+  }
+  const screen = component('../src/screens/FolderNotes.tsx', {
+    ...common,
+    'lucide-react-native': {},
+    '../nav': { useNav: () => nav, useBackHandler() {} },
+    '../confirm': {},
+    './FabMenu': {},
+    '../components/NoteRow': { NoteRow: 'NoteRow' },
+    '../hooks/useLiveRefresh': { useLiveRefresh() {} },
+    '../api': {
+      call: async (method, params) => {
+        calls.push([method, params])
+        if (method === 'notes.list') return summaries
+        if (method === 'spaces.list') return [{ spaceId: 'team', writable: true }]
+        assert.fail(`Unexpected RPC ${method}`)
+      }
+    }
+  })
+  screen.render()
+  screen.effects()
+  await flush()
+  const props = list(screen.render())
+  const rows = props.data.map((item) => props.renderItem({ item }))
+  assert.deepEqual(
+    rows.map((row) => [row.type, row.props.note.noteId, row.props.note.excerpt]),
+    [
+      ['NoteRow', 'current', 'Stored preview'],
+      ['NoteRow', 'legacy', '']
+    ]
+  )
+  assert.ok(rows.every((row) => !('spaceId' in row.props)))
+  assert.deepEqual(calls, [
+    ['notes.list', { spaceId: 'team', folderId: 'parent' }],
+    ['spaces.list', {}]
+  ])
+  rows[0].props.onOpen()
+  assert.deepEqual(opened, [['editor', { spaceId: 'team', noteId: 'current' }]])
+}
+
 console.log('folders.test: ok')
