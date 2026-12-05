@@ -170,7 +170,7 @@ function renderKatex(tex: string, displayMode: boolean): string {
 // ---------------------------------------------------------------------------
 
 // A character-safe target: no brackets or pipes inside `[[…]]`.
-const WIKILINK_RE = /^\[\[([^[\]|]+)(?:\|([^[\]|]*))?\]\]/
+const WIKILINK_RE = /\[\[([^[\]|]+)(?:\|([^[\]|]*))?\]\]/y
 const TAG_RE = /^#([\p{L}\p{N}_/-]+)/u
 // GFM: `[x]`/`[ ]` must be followed by whitespace or end of text. The
 // lookahead is zero-width so the space stays in the output after the checkbox.
@@ -202,18 +202,41 @@ function embedRule(state: StateInline, silent: boolean): boolean {
   const pos = state.pos
   if (state.src.charCodeAt(pos) !== 0x21 /* ! */) return false
   if (state.src.charCodeAt(pos + 1) !== 0x5b || state.src.charCodeAt(pos + 2) !== 0x5b) return false
-  const m = WIKILINK_RE.exec(state.src.slice(pos + 1))
+  WIKILINK_RE.lastIndex = pos + 1
+  const m = WIKILINK_RE.exec(state.src)
   if (!m) return false
-  if (silent) return true
-
   const target = (m[1] ?? '').trim()
   const alias = (m[2] ?? '').trim()
   // Regex guarantees a non-empty target, but stay defensive.
   if (!target) return false
+  // silent mode (inside link labels) must still move past the match, or markdown-it throws
+  if (silent) {
+    state.pos += 1 + (m[0]?.length ?? 0)
+    return true
+  }
   const token = state.push('embed', 'span', 0)
   token.content = alias || target
   token.meta = { target, kind: classifyEmbed(target) }
   state.pos += 1 + (m[0]?.length ?? 0)
+  return true
+}
+
+// Beyond the last closing bracket, custom and standard link rules would all
+// fail. Consume the literal opener without rescanning the remaining paragraph.
+const lastClosingBracket = new WeakMap<StateInline, number>()
+
+function unclosedBracketRule(state: StateInline, silent: boolean): boolean {
+  const { src, pos } = state
+  const code = src.charCodeAt(pos)
+  if (code !== 0x5b && !(code === 0x21 && src.charCodeAt(pos + 1) === 0x5b)) return false
+  let close = lastClosingBracket.get(state)
+  if (close === undefined) {
+    close = src.lastIndexOf(']')
+    lastClosingBracket.set(state, close)
+  }
+  if (pos < close) return false
+  if (!silent) state.pending += src[pos]
+  state.pos++
   return true
 }
 
@@ -230,7 +253,10 @@ function footnoteRefRule(state: StateInline, silent: boolean): boolean {
   const close = src.indexOf(']', pos + 2)
   if (close === -1) return false
   if (!src.slice(pos + 2, close).trim()) return false // `[^]` → normal parsing
-  if (silent) return true
+  if (silent) {
+    state.pos = close + 1
+    return true
+  }
   const text = state.push('text', '', 0)
   text.content = src.slice(pos, close + 1)
   state.pos = close + 1
@@ -241,13 +267,16 @@ function footnoteRefRule(state: StateInline, silent: boolean): boolean {
 function wikilinkRule(state: StateInline, silent: boolean): boolean {
   const pos = state.pos
   if (state.src.charCodeAt(pos) !== 0x5b || state.src.charCodeAt(pos + 1) !== 0x5b) return false
-  const m = WIKILINK_RE.exec(state.src.slice(pos))
+  WIKILINK_RE.lastIndex = pos
+  const m = WIKILINK_RE.exec(state.src)
   if (!m) return false
-  if (silent) return true
-
   const target = (m[1] ?? '').trim()
   const alias = (m[2] ?? '').trim()
   if (!target) return false
+  if (silent) {
+    state.pos += m[0]?.length ?? 0
+    return true
+  }
   const { page, heading } = splitWikilinkTarget(target)
 
   const open = state.push('wikilink_open', 'a', 1)
@@ -273,7 +302,10 @@ function tagRule(state: StateInline, silent: boolean): boolean {
   const tag = m[1] ?? ''
   // Tags must contain a letter or underscore; `#123` / `#1/2` stay literal.
   if (!/[\p{L}_]/u.test(tag)) return false
-  if (silent) return true
+  if (silent) {
+    state.pos += m[0]?.length ?? 0
+    return true
+  }
 
   const open = state.push('tag_open', 'a', 1)
   open.attrSet('class', 'tag')
@@ -298,7 +330,10 @@ function mathInlineRule(state: StateInline, silent: boolean): boolean {
     if (close === -1) return false
     const before = src[close - 1]
     if (before === undefined || /[ \t\n]/.test(before) || before === '$') return false
-    if (silent) return true
+    if (silent) {
+      state.pos = close + 2
+      return true
+    }
     const token = state.push('math_inline', 'span', 0)
     token.content = src.slice(start + 2, close)
     token.markup = '$$'
@@ -329,7 +364,10 @@ function mathInlineRule(state: StateInline, silent: boolean): boolean {
     pos++
   }
   if (close === -1) return false
-  if (silent) return true
+  if (silent) {
+    state.pos = close + 1
+    return true
+  }
   const token = state.push('math_inline', 'span', 0)
   token.content = src.slice(start + 1, close)
   token.markup = '$'
@@ -355,7 +393,10 @@ function highlightRule(state: StateInline, silent: boolean): boolean {
     break
   }
   if (close === -1) return false
-  if (silent) return true
+  if (silent) {
+    state.pos = close + 2
+    return true
+  }
   state.push('mark_open', 'mark', 1)
   const text = state.push('text', '', 0)
   text.content = src.slice(pos + 2, close)
@@ -602,6 +643,7 @@ const md = new MarkdownIt({
 // (backticks) come later in the chain, so `[[`, `$`, `==` inside `` `…` ``
 // stay literal.
 md.inline.ruler.after('escape', 'peernotes_footnote_ref', footnoteRefRule)
+md.inline.ruler.before('peernotes_footnote_ref', 'peernotes_unclosed_bracket', unclosedBracketRule)
 md.inline.ruler.after('peernotes_footnote_ref', 'peernotes_embed', embedRule)
 md.inline.ruler.after('peernotes_embed', 'peernotes_wikilink', wikilinkRule)
 md.inline.ruler.after('peernotes_wikilink', 'peernotes_tag', tagRule)

@@ -20,14 +20,18 @@ const deferred = () => {
   return { promise, resolve }
 }
 
-function boot({ fail = false, failLoad = false, update = null } = {}) {
+function boot({ fail = false, failLoad = false, update = null, windows = false } = {}) {
   const opened = deferred()
   const seeded = deferred()
   const handlers = new Map()
   const requests = []
+  const calls = []
   let opens = 0
   let loads = 0
   const lifecycle = []
+  const sent = []
+  const timeouts = []
+  let window
   let updateOptions
   const updateApi = {
     stop() {},
@@ -61,8 +65,9 @@ function boot({ fail = false, failLoad = false, update = null } = {}) {
       }
     },
     createDispatcher: () => ({
-      async handle(method) {
+      async handle(method, params) {
         requests.push(method)
+        calls.push([method, params])
         return { ok: true, result: [{ spaceId: 'existing-space', name: 'My old notes' }] }
       }
     })
@@ -71,10 +76,24 @@ function boot({ fail = false, failLoad = false, update = null } = {}) {
   Object.assign(app, {
     requestSingleInstanceLock: () => true,
     getPath: () => '/unused-test-profile',
-    whenReady: () => new Promise(() => {})
+    whenReady: () => new Promise(() => {}),
+    exit: () => lifecycle.push('app.exit')
   })
   const electron = {
     app,
+    BrowserWindow: class extends EventEmitter {
+      constructor() {
+        super()
+        window = this
+        this.webContents = new EventEmitter()
+        this.webContents.send = (...args) => sent.push(args)
+      }
+      isDestroyed() {
+        return false
+      }
+      loadFile() {}
+    },
+    nativeTheme: { shouldUseDarkColors: false },
     globalShortcut: { unregisterAll() {}, register: () => true },
     protocol: { registerSchemesAsPrivileged() {} },
     ipcMain: {
@@ -85,11 +104,15 @@ function boot({ fail = false, failLoad = false, update = null } = {}) {
     }
   }
   vm.runInNewContext(
-    source,
+    // Create the real window handlers without running the unrelated ready setup.
+    windows ? source.replace('  app.whenReady().then(', '  createWindow()\n  app.whenReady().then(') : source,
     {
       __dirname: mainDir,
-      process: { argv: [] },
-      setTimeout: (fn, ms) => setTimeout(fn, ms).unref(),
+      process: { argv: [], platform: windows ? 'win32' : undefined },
+      setTimeout: (fn, ms) => {
+        timeouts.push(ms)
+        return setTimeout(fn, ms).unref()
+      },
       clearTimeout,
       require(name) {
         if (name === 'electron') return electron
@@ -130,10 +153,15 @@ function boot({ fail = false, failLoad = false, update = null } = {}) {
   const invoke = (method, event = { senderFrame: { url: 'file:///app/index.html' } }, params = {}) =>
     handlers.get('peernotes:invoke')(event, { method, params })
   return {
+    app,
+    window,
+    sent,
+    timeouts,
     invoke,
     opened,
     seeded,
     requests,
+    calls,
     lifecycle,
     get updateOptions() {
       return updateOptions
@@ -219,3 +247,58 @@ for (const update of ['install', 'cancel']) {
   }
 }
 console.log('PASS updater main-process IPC and clean quit integration')
+
+// Windows can end the session without emitting before-quit.
+{
+  const f = boot({ windows: true, update: 'install' })
+  f.opened.resolve()
+  f.seeded.resolve()
+  await f.invoke('spaces.list')
+  assert.equal((await f.invoke('app.update.status')).result.state, 'ready')
+  assert.equal(f.window.emit('session-end'), true, 'Windows session-end has a quit handler')
+  assert.equal(f.window.emit('session-end'), true)
+  let prevented = false
+  f.app.emit('before-quit', { preventDefault: () => (prevented = true) })
+  assert.ok(prevented, 'before-quit waits for session cleanup already in progress')
+  const flushes = f.sent.filter(([channel, event]) => channel === 'peernotes:event' && event.name === 'app.flush')
+  assert.equal(flushes.length, 1, 'only one renderer flush is requested')
+  assert.deepEqual(f.lifecycle, [], 'the core stays open pending the flush acknowledgement')
+  await f.invoke('app.flushed')
+  await new Promise(setImmediate)
+  assert.deepEqual(f.lifecycle, ['core.close', 'app.exit'])
+  assert.deepEqual(f.timeouts.slice(-2), [500, 500], 'both shutdown waits are bounded')
+}
+console.log('PASS Windows session-end flushes and closes once')
+
+{
+  // A token typed for a restore reaches core's preview (which never saves it);
+  // every other backup call still has the token stripped.
+  const f = boot()
+  f.opened.resolve()
+  f.seeded.resolve()
+  const ev = undefined
+  await f.invoke('backup.restorePreview', ev, { repoUrl: 'https://github.com/o/r', token: 'tok' })
+  await f.invoke('backup.setup', ev, { repoUrl: 'https://github.com/o/r', token: 'tok' })
+  const byMethod = Object.fromEntries(f.calls)
+  assert.equal(byMethod['backup.restorePreview'].token, 'tok')
+  assert.equal('token' in byMethod['backup.setup'], false)
+}
+console.log('PASS restore preview keeps its one-time token; other backup calls drop it')
+
+{
+  // query-session-end holds the Windows shutdown while the same bounded save runs once.
+  const f = boot({ windows: true })
+  f.opened.resolve()
+  f.seeded.resolve()
+  await f.invoke('spaces.list')
+  let held = 0
+  f.window.emit('query-session-end', { preventDefault: () => held++ })
+  f.window.emit('session-end', {})
+  assert.equal(held, 1, 'shutdown is held while edits are saved')
+  const flushes = f.sent.filter(([channel, event]) => channel === 'peernotes:event' && event.name === 'app.flush')
+  assert.equal(flushes.length, 1, 'one renderer flush for both events')
+  await f.invoke('app.flushed')
+  await new Promise(setImmediate)
+  assert.deepEqual(f.lifecycle, ['core.close', 'app.exit'])
+}
+console.log('PASS Windows query-session-end holds shutdown for one bounded save')

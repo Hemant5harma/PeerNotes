@@ -212,8 +212,6 @@ assert.equal(baseWidget.eq(sameWidget), true, 'same widget is equal')
 assert.equal(baseWidget.eq(sizedWidget), false, 'widget with different size is not equal')
 assert.equal(sizedWidget.eq(new AttachmentImageWidget(h64, 'pic|200', null)), true, 'same size is equal')
 
-console.log('PASS headless.test.mjs')
-
 // --- Regression: a resolved attachment must replace the placeholder ----------
 // CodeMirror keeps a widget's DOM when eq() is true, so the resolved URL must be
 // part of eq(); otherwise "Image not available yet" stays after the lookup lands.
@@ -225,3 +223,79 @@ console.log('PASS headless.test.mjs')
   assert.equal(resolved.eq(new AttachmentImageWidget(h, 'pic', 'data:image/png;base64,AAAA')), true)
   assert.equal(missing.eq(new AttachmentImageWidget(h, 'pic')), true)
 }
+
+// --- Regression: runs of unclosed footnotes and wikilinks stay linear -------
+// Notes sync from other members, so long runs of opening brackets are untrusted.
+// Count work as well as elapsed time to catch repeated suffix searches and slices.
+{
+  const n = 200_000
+  const indexOf = String.prototype.indexOf
+  const slice = String.prototype.slice
+  const footnotes = '[^'.repeat(n / 2)
+  const wikilinks = '[['.repeat(n / 2)
+  let scanned = 0
+  let sliced = 0
+  const times = []
+  String.prototype.indexOf = function (needle, from = 0) {
+    const at = indexOf.call(this, needle, from)
+    if (needle === ']') scanned += (at === -1 ? this.length : at) - from
+    return at
+  }
+  String.prototype.slice = function (from, to) {
+    if (this === wikilinks && to === undefined && from > 0) sliced += n - from
+    return slice.call(this, from, to)
+  }
+  try {
+    for (const input of [footnotes, wikilinks]) {
+      const start = performance.now()
+      renderMarkdown(input)
+      times.push(Math.round(performance.now() - start))
+    }
+  } finally {
+    String.prototype.indexOf = indexOf
+    String.prototype.slice = slice
+  }
+  assert.ok(
+    scanned < 10 * n && sliced < 10 * n,
+    `unclosed [^ scanned ${scanned} chars and [[ sliced ${sliced} chars (each must be < ${10 * n})`
+  )
+  assert.ok(
+    times.every((ms) => ms < 1000),
+    `200 KB renders took ${times.join(' / ')} ms ([^ / [[)`
+  )
+  assert.equal(
+    renderMarkdown('A[note *emphasis* and ![[missing').html,
+    '<p>A[note <em>emphasis</em> and ![[missing</p>\n'
+  )
+
+  const html = renderMarkdown(
+    'A[^1] and [[Note#Part|alias]] and ![[pic.png]] [^ x] [[a]] [^]\n\n[^1]: def [^2] ok'
+  ).html
+  assert.equal(
+    html,
+    '<p>A[^1] and <a class="wikilink" data-wikilink="Note#Part" data-wikilink-heading="Part">alias</a> and ' +
+      '<span class="embed embed-image" data-embed="pic.png">pic.png</span> [^ x] ' +
+      '<a class="wikilink" data-wikilink="a">a</a> [^]</p>\n<p>[^1]: def [^2] ok</p>\n',
+    'footnote refs and wikilinks render as before'
+  )
+  console.log(`PASS 200 KB unclosed footnote and wikilink runs (${times.join(' / ')} ms)`)
+}
+
+console.log('PASS headless.test.mjs')
+
+// --- Regression: custom syntax inside a link label must not throw ------------
+// markdown-it skips link labels in silent mode; a rule that matches there must
+// still advance state.pos, or the whole render throws.
+for (const s of [
+  '[see [^1] here](https://x.y)',
+  '[a [[Note]] b](https://x.y)',
+  '[![[img.png]]](https://x.y)',
+  '[#tag x](https://x.y)',
+  '[$x$ y](https://x.y)',
+  '[$$x$$ y](https://x.y)',
+  '[==hi== y](https://x.y)'
+]) {
+  assert.doesNotThrow(() => renderMarkdown(s), s)
+}
+assert.equal(renderMarkdown('[==hi== y](https://x.y)').html, '<p><a href="https://x.y"><mark>hi</mark> y</a></p>\n')
+console.log('PASS custom inline syntax inside link labels')
