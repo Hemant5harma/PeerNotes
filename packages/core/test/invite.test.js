@@ -245,3 +245,86 @@ test('join writable timeout removes half-joined space and registry, then retries
   await waitFor(async () => (await reader.getPerson(b.spaces.get(spaceId).view, b.personId)).role === 'viewer')
   t.is((await reader.getDevice(b.spaces.get(spaceId).view, b.spaces.get(spaceId).myWriter)).indexer, false)
 })
+
+test('creating an invite prunes long-expired records and keeps live and pending ones (regression)', async function (t) {
+  const a = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await a.open()
+  t.teardown(() => a.close())
+  const { id: spaceId } = await a.createSharedSpace('Shared')
+  const space = a.spaces.get(spaceId)
+  const day = 24 * 60 * 60 * 1000
+  const now = Date.now()
+  const old = (inviteId, extra) => ({
+    inviteId,
+    role: 'editor',
+    createdAt: now - 5 * day,
+    expires: now - 3 * day,
+    usedBy: null,
+    revoked: false,
+    ...extra
+  })
+  a.registry.saveInvites(space.localId, [
+    old('stale'),
+    old('stale-used', { usedBy: 'ab'.repeat(32) }),
+    old('stale-pending', { pendingPerson: 'cd'.repeat(32), pendingWriter: 'ef'.repeat(32) }),
+    old('recently-expired', { expires: now - 60 * 1000 })
+  ])
+  for (let i = 0; i < 3; i++) await a.createInvite({ spaceId, role: 'editor' })
+  const ids = a.registry.loadInvites(space.localId).map((r) => r.inviteId)
+  t.absent(ids.includes('stale'), 'long-expired record pruned')
+  t.absent(ids.includes('stale-used'), 'long-expired used record pruned')
+  t.ok(ids.includes('stale-pending'), 'pending record kept')
+  t.ok(ids.includes('recently-expired'), 'recently expired record kept')
+  t.is(ids.length, 5, 'pending + recent + 3 new')
+})
+
+test('creating an invite keeps an expired claim until pairing settles (regression)', async function (t) {
+  const a = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await a.open()
+  t.teardown(() => a.close())
+  const { id: spaceId } = await a.createSharedSpace('Shared')
+  const space = a.spaces.get(spaceId)
+  const { inviteId } = await a.createInvite({ spaceId, role: 'editor' })
+  const write = space.write
+  let release
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  let onClaimed
+  const claimed = new Promise((resolve) => {
+    onClaimed = resolve
+  })
+  space.write = async function (op, payload) {
+    if (op !== 'member.add') return write.call(this, op, payload)
+    onClaimed()
+    await gate
+    throw new Error('pairing interrupted')
+  }
+  const pairing = a._onPairRequestInner(space, {
+    inviteId: Buffer.from(inviteId, 'hex'),
+    open: () => Buffer.alloc(64, 1),
+    confirm: () => t.fail('interrupted pairing must not confirm')
+  })
+  const records = () => a.registry.loadInvites(space.localId)
+  const find = () => records().find((rec) => rec.inviteId === inviteId)
+  try {
+    await Promise.race([
+      claimed,
+      pairing.then(() => {
+        throw new Error('pairing ended before claiming the invite')
+      })
+    ])
+    t.ok(find().usedBy, 'claim persisted')
+    const list = records()
+    list.find((rec) => rec.inviteId === inviteId).expires = Date.now() - 3 * 24 * 60 * 60 * 1000
+    a.registry.saveInvites(space.localId, list)
+    await a.createInvite({ spaceId, role: 'editor' })
+    t.ok(find(), 'active claim kept')
+  } finally {
+    release()
+    await pairing
+    space.write = write
+  }
+  await a.createInvite({ spaceId, role: 'editor' })
+  t.absent(find(), 'expired record pruned after claim ends')
+})

@@ -95,20 +95,24 @@ function saveIdentity(file, kp, codec) {
 }
 
 // Returns { publicKey, secretKey } Buffers, or null if there is no usable file
-// (the caller then creates a new identity). Throws KEYSTORE_UNAVAILABLE when an
-// encrypted file cannot be decrypted; the file is never modified in that case.
+// (the caller then creates a new identity; a corrupt file is first moved aside
+// to identity.json.corrupt-<time>). Throws KEYSTORE_UNAVAILABLE when the identity
+// cannot be decrypted or is an unknown (e.g. newer) format; the file is never
+// modified in those cases.
 function loadIdentity(file, codec, log) {
-  let raw = null
+  let raw
   try {
-    raw = fsx.readJson(file, null)
+    raw = JSON.parse(b4a.toString(fs.readFileSync(file)))
   } catch (err) {
-    if (err.message === 'corrupt') {
-      if (log) log('warn', 'identity-corrupt')
-      return null
-    }
-    throw err
+    if (err.code === 'ENOENT') return null
+    if (!(err instanceof SyntaxError)) throw err
   }
-  if (!raw || typeof raw !== 'object') return null
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    // not an identity at all: keep the bytes for recovery, then start fresh
+    if (log) log('warn', 'identity-corrupt')
+    fs.renameSync(file, file + '.corrupt-' + Date.now())
+    return null
+  }
 
   if (raw.v === 3 && raw.noSecret === true) {
     if (typeof raw.publicKey !== 'string' || !/^[0-9a-f]{64}$/.test(raw.publicKey)) throw keystoreError('unreadable')
@@ -131,7 +135,7 @@ function loadIdentity(file, codec, log) {
     }
   }
 
-  if (typeof raw.publicKey === 'string' && typeof raw.secretKey === 'string') {
+  if ((raw.v === undefined || raw.v === 1) && typeof raw.publicKey === 'string' && typeof raw.secretKey === 'string') {
     const kp = { publicKey: b4a.from(raw.publicKey, 'hex'), secretKey: b4a.from(raw.secretKey, 'hex') }
     if (codecReady(codec)) {
       // v1 -> v2 migration: rewrite encrypted in place (temp + fsync + rename), no plain copy kept.
@@ -146,7 +150,8 @@ function loadIdentity(file, codec, log) {
     }
     return kp
   }
-  return null
+  // A newer or unknown format: never let the caller replace the account seed.
+  throw keystoreError('unreadable')
 }
 
 module.exports = { loadIdentity, saveIdentity }

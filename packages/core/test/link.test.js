@@ -525,6 +525,60 @@ test('secure pairing: peers that take the confirm tag and leave without confirmi
   t.is(requests.length, 0, 'no approval request was raised')
 })
 
+test('secure pairing: pending confirms count against both attempt limits', function (t) {
+  const core = Object.create(SpacesCore.prototype)
+  core.linkMaxHellos = 2
+  const link = {
+    failedPakes: 0,
+    peerFailures: new Map(),
+    blockedPeers: new Set(),
+    pendingPakes: new Set()
+  }
+  // Drive the inviter in memory with a stubbed exchange and no wire traffic.
+  const placeholder = b4a.alloc(32)
+  const encoded = pake.encodeShare(placeholder)
+  let confirms = 0
+  function exchange(peerKey) {
+    const channel = {
+      _peerKey: peerKey,
+      _cp: { state: 'pake-sent', p: { finish: () => ({ tag: placeholder, verify: () => true }) } },
+      userData: {
+        send: ({ t: type }) => {
+          if (type === 'confirm') confirms++
+        }
+      },
+      close() {
+        this.closed = true
+      }
+    }
+    core._onLinkMessage(link, channel, { v: 2, t: 'pake', y: encoded })
+    return channel
+  }
+
+  const first = exchange('first')
+  const second = exchange('second')
+  const excess = exchange('third')
+  t.is(confirms, 2, 'unverified exchanges fill the link budget before any failures')
+  t.ok(excess.closed, 'the over-budget channel closes')
+  t.is(link.failedPakes, 0, 'denying a reservation does not charge a failure')
+
+  core._onLinkMessage(link, first, { v: 2, t: 'confirm', tag: encoded })
+  core._recordLinkFailure(link, second)
+  t.is(link.failedPakes, 1, 'a failed reserved exchange is charged once')
+
+  core.linkMaxHellos = 4
+  link.failedPakes = 2
+  link.peerFailures.set('same peer', 2)
+  const last = exchange('same peer')
+  const repeated = exchange('same peer')
+  t.is(confirms, 3, 'the remaining per-peer slot allows only one outstanding confirm')
+  t.ok(repeated.closed, 'the over-budget channel for the same peer closes')
+  core._onLinkMessage(link, last, { v: 2, t: 'confirm', tag: encoded })
+  t.is(last._cp.state, 'confirmed', 'the correct confirm succeeds after two prior failures')
+  t.is(link.failedPakes, 2, 'verifying a confirm releases its slot without charging a failure')
+  t.is(exchange('same peer')._cp.state, 'pake-recv', 'a released slot can be reserved again')
+})
+
 test('secure pairing: linkCreate avoids a bucket already used by a live link', async function (t) {
   t.timeout(60000)
   const tn = await testnet(t)
