@@ -59,6 +59,8 @@ it fails again, investigate.
 - **`packages/core/test/account.test.js`**: "a writable timeout rolls back a paired
   link and retry succeeds" uses a 50 ms writable timeout and can end with an
   unhandled `JOIN_TIMEOUT` (`Writable timeout`, `core.js` `_joinSpace`).
+- **`packages/core/test/live.test.js`**: "delivery, subscriptions, ephemeral state,
+  duplicates and durable catch-up on real cores" can miss a live frame under load.
 - **`packages/server/test/runtime.test.mjs`**: `linkServerDir` can time out
   (`waitFor timed out`) when the desktop does not see the server's `link.request`
   within 60 s.

@@ -11,20 +11,67 @@ All notable changes to PeerNotes are recorded here. The format follows
 ### Security
 
 - Linking a device by code: a peer that received this device's confirmation and then
-  disconnected without answering no longer escapes the attempt limit, so a code can
-  no longer be guessed by trying it and hanging up.
+  disconnected without answering no longer escapes the attempt limit, and several peers
+  trying at the same time can no longer test more codes than the limit allows.
 - Restore from backup: the saved GitHub token is only sent to https://github.com
-  repositories, and a token typed for a restore no longer replaces the token that
-  scheduled backups use.
-- A shared note with one very long line, or a long run of spaces, no longer freezes
-  the desktop note list or the note info panel on desktop and Android.
+  repositories, and a token typed for a restore is used for that restore only; it no
+  longer replaces the token that scheduled backups use (desktop and core).
+- Restore from backup: a Git host can no longer swap an encrypted backup for a readable
+  one it wrote itself. A readable backup is refused when this repository is set up for
+  encrypted backups or a backup key was typed for the restore.
+- Restore from backup: attachments whose bytes do not match their hash are not
+  imported, and restore copies left on disk by an unfinished restore are deleted at the
+  next start.
+- Updates: an old signed update feed served again (for example by a network attacker)
+  is reported as stale instead of "up to date", and is never installed. Each device
+  remembers the newest version it has seen per channel.
+- Desktop: "Save image" names the file only from known image types, so an attachment
+  called `photo.js` is saved as `photo.gif`, not as a script.
+- Android: `peernotes://new` and `peernotes://today` links ask before creating a note.
+- A shared note with one very long line, a long run of spaces, unclosed `[^` or `[[`
+  runs, or long runs of brackets no longer freezes the desktop note list, the note info
+  panel or the reading view.
+- AI (MCP): reading an attachment as text no longer loads an attachment whose size is
+  unknown.
 
 ### Fixed
 
-- Server installer: the default install no longer leaves the server bundle in `/`, and
-  `--mcp-domain` sets up a Caddy proxy that AI tools can actually reach (before, every
-  MCP request through it was rejected with 403).
+- Account: an identity file in an unknown (for example newer) format is never replaced
+  by a new identity, which would lose the account. A corrupt identity file is kept
+  aside as `identity.json.corrupt-<time>` before a new one is created.
+- Desktop (Windows): notes being edited are saved when Windows shuts down, restarts or
+  logs off.
+- The reading view no longer fails on a link whose text contains a footnote, wiki link,
+  tag, math or highlight, such as `[see [^1]](https://…)`.
+- Search finds notes while its index is still being built, keeps up with edits without
+  rebuilding the whole index, and no longer waits indefinitely in a busy shared space.
+- Git backup reads each note once instead of twice, and backup folders whose path
+  contains spaces (for example `C:\Users\Jane Doe\Backups`) work.
+- Invites: expired invite records are cleaned up instead of piling up forever.
+- AI (MCP): editing tools work on notes longer than 200,000 characters, and the
+  activity log keeps the newest 1,000 entries instead of growing forever.
+- Server: after a logout or an erase from another device, the server exits with code
+  78 and systemd no longer restarts it every 5 seconds. Servers updated automatically
+  get the new systemd setting too; Docker users stop the container
+  (`docker compose stop peernotes`).
+- Server installer: `--version` installs the requested version (before, it always
+  downloaded the default one), the default download works, failed downloads leave no
+  temporary files, and the `--mcp-domain` Caddy proxy can bind ports 80 and 443 and keep
+  its certificates. The default install no longer leaves the server bundle in `/`, and
+  MCP requests through the proxy are no longer rejected with 403.
+- Android: "Pause" on the sync notification stops background sync right away and stays
+  paused after the app restarts.
+- Android: text shared from another app and cut to 20,000 characters now says so before
+  saving.
+- Android: opening an attachment keeps its real name and type instead of saving every
+  file as `.jpg`; old downloaded update files are deleted.
+- Android: large replies between the app and its sync engine are decoded in linear
+  time.
 - Android: the APK carries version code 2; 0.1.0 shipped with Expo's default of 1.
+
+### Removed
+
+- The unused search-query parser in `@peernotes/shared`.
 
 ## [0.1.0] - 2026-12-04
 
