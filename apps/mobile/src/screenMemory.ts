@@ -2,7 +2,7 @@
 // route of the nav stack, so a screen unmounts when another is pushed and
 // mounts again on the way back — local useState is lost on the return. This
 // module keeps the small bits worth restoring (the last search query, each
-// note's editor mode, note excerpts, applied scrollTo jumps) in module-level
+// note's editor mode, applied scrollTo jumps) in module-level
 // state that lives for the app run only; nothing is persisted to disk.
 // Pure data, no imports — node tests can load this file directly.
 
@@ -42,23 +42,6 @@ export function setEditorMode(spaceId: string, noteId: string, mode: string): vo
   remember(editorModes, `${spaceId}:${noteId}`, mode, EDITOR_MODE_CAP)
 }
 
-// Note excerpts are keyed by note id + last-update stamp, so a changed note
-// misses the cache and a remount of an unchanged note hits it.
-export function excerptKey(noteId: string, updatedAt: number | string | undefined): string {
-  return `${noteId}:${updatedAt ?? ''}`
-}
-
-const EXCERPT_CAP = 500
-const excerpts = new Map<string, string>()
-
-export function getExcerpt(key: string): string | undefined {
-  return excerpts.get(key)
-}
-
-export function setExcerpt(key: string, text: string): void {
-  remember(excerpts, key, text, EXCERPT_CAP)
-}
-
 // A scrollTo from the editor's route params must fire only the first time
 // that (spaceId, noteId, scrollTo) is shown in this app run — a remount after
 // the image viewer or History must not yank the user back to that line.
@@ -75,6 +58,5 @@ export function markScrollApplied(key: string): boolean {
 export function __resetScreenMemory(): void {
   lastSearchQuery = ''
   editorModes.clear()
-  excerpts.clear()
   scrollApplied.clear()
 }

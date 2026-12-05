@@ -377,7 +377,7 @@ function contextReporting(undo: Y.UndoManager, onContext?: (ctx: EditorContext) 
   )
 }
 
-class Editor implements EditorHandle {
+export class Editor implements EditorHandle {
   readonly view: EditorView
   private readonly parent: HTMLElement
   private readonly ydoc: Y.Doc
@@ -407,6 +407,7 @@ class Editor implements EditorHandle {
   private notifyQueued = false
   private destroyed = false
   private readonly resolveAttachment?: (hash: string) => Promise<string | null>
+  private readonly readingPending = new Set<string>()
   // Reading-mode retry bookkeeping: the pending per-hash automatic retry
   // timers (same bounded delays as live preview), cleared on destroy.
   private readonly readingTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -650,6 +651,7 @@ class Editor implements EditorHandle {
     }
     for (const timer of this.readingTimers.values()) clearTimeout(timer)
     this.readingTimers.clear()
+    this.readingPending.clear()
     if (this.remoteTimer !== null) clearTimeout(this.remoteTimer)
     this.remoteQueue.length = 0
     this.view.contentDOM.removeEventListener('compositionend', this.onCompositionEnd)
@@ -693,87 +695,68 @@ class Editor implements EditorHandle {
 
   private fillAttachmentPlaceholders(): void {
     if (!this.resolveAttachment) return
-    const placeholders = Array.from(this.readingEl.querySelectorAll<HTMLElement>('[data-peernotes-attachment]'))
-    const seen = new Set<string>()
-    for (const el of placeholders) {
+    for (const el of Array.from(this.readingEl.querySelectorAll<HTMLElement>('.peernotes-attachment-placeholder'))) {
       const hash = el.dataset.peernotesAttachment
-      if (!hash || seen.has(hash)) continue
-      seen.add(hash)
-      // A pending retry timer already owns this hash (it re-resolves the
-      // current placeholder when it fires), so a fresh render must not
-      // double-resolve it.
-      if (this.readingTimers.has(hash)) continue
-      this.resolveReadingPlaceholder(el, hash, 0)
+      if (hash && !this.readingTimers.has(hash)) void this.resolveReadingAttachment(hash, 0)
     }
   }
 
-  private resolveReadingPlaceholder(el: HTMLElement, hash: string, attempt: number): void {
-    if (this.destroyed || !this.resolveAttachment) return
-    this.resolveAttachment(hash).then(
-      (url) => {
-        if (this.destroyed) return
-        this.clearReadingTimer(hash)
-        if (!el.isConnected) return
-        if (!url) {
-          el.textContent = 'Image not available yet'
-          this.scheduleReadingRetry(el, hash, attempt)
-          return
-        }
-        const img = document.createElement('img')
-        img.className = 'peernotes-reading-image'
-        img.src = url
-        img.alt = el.textContent ?? ''
-        img.loading = 'lazy'
-        img.dataset.peernotesAttachment = hash
-        const dw = el.dataset.w
-        const dh = el.dataset.h
-        if (dw) {
-          const width = Number.parseInt(dw, 10)
-          const height = dh ? Number.parseInt(dh, 10) : undefined
-          img.style.width = `${width}px`
-          img.style.height = height === undefined ? 'auto' : 'auto'
-          img.style.aspectRatio = height === undefined ? '' : `${width} / ${height}`
-          img.style.maxWidth = '100%'
-        }
-        el.replaceWith(img)
-      },
-      () => {
-        if (this.destroyed) return
-        this.clearReadingTimer(hash)
-        if (el.isConnected) {
-          el.textContent = 'Image not available yet'
-          this.scheduleReadingRetry(el, hash, attempt)
-        }
-      }
+  private readingPlaceholders(hash: string): HTMLElement[] {
+    return Array.from(this.readingEl.querySelectorAll<HTMLElement>('.peernotes-attachment-placeholder')).filter(
+      (el) => el.isConnected && el.dataset.peernotesAttachment === hash
     )
   }
 
-  private scheduleReadingRetry(el: HTMLElement, hash: string, attempt: number): void {
-    const delay = nextRetryDelay(attempt)
-    if (delay === null) return
-    this.clearReadingTimer(hash)
-    const timer = setTimeout(() => {
-      this.readingTimers.delete(hash)
-      if (this.destroyed) return
-      // The note may have re-rendered: retry the placeholder currently in the
-      // DOM for this hash, not the (possibly stale) element captured earlier.
-      // Compare dataset values instead of building a selector from note text,
-      // which could contain quotes and make querySelector throw.
-      const current = Array.from(this.readingEl.querySelectorAll<HTMLElement>('[data-peernotes-attachment]')).find(
-        (node) => node.tagName !== 'IMG' && node.dataset.peernotesAttachment === hash
-      )
-      if (!current) return
-      this.resolveReadingPlaceholder(current, hash, attempt + 1)
-    }, delay)
-    this.readingTimers.set(hash, timer)
+  private async resolveReadingAttachment(hash: string, attempt: number): Promise<void> {
+    if (this.destroyed || !this.resolveAttachment || this.readingPending.has(hash)) return
+    this.readingPending.add(hash)
+    let url: string | null
+    try {
+      url = await this.resolveAttachment(hash)
+    } catch {
+      url = null
+    } finally {
+      this.readingPending.delete(hash)
+    }
+    if (this.destroyed || this.mode !== 'reading') return
+
+    // A render may have replaced the pane's contents while the read was pending.
+    const placeholders = this.readingPlaceholders(hash)
+    if (!url) {
+      for (const el of placeholders) el.textContent = 'Image not available yet'
+      if (placeholders.length > 0) this.scheduleReadingRetry(hash, attempt)
+      return
+    }
+    for (const el of placeholders) {
+      const img = document.createElement('img')
+      img.className = 'peernotes-reading-image'
+      img.src = url
+      img.alt = el.textContent ?? ''
+      img.loading = 'lazy'
+      img.dataset.peernotesAttachment = hash
+      const dw = el.dataset.w
+      const dh = el.dataset.h
+      if (dw) {
+        const width = Number.parseInt(dw, 10)
+        const height = dh ? Number.parseInt(dh, 10) : undefined
+        img.style.width = `${width}px`
+        img.style.height = 'auto'
+        img.style.aspectRatio = height === undefined ? '' : `${width} / ${height}`
+        img.style.maxWidth = '100%'
+      }
+      el.replaceWith(img)
+    }
   }
 
-  private clearReadingTimer(hash: string): void {
-    const timer = this.readingTimers.get(hash)
-    if (timer !== undefined) {
-      clearTimeout(timer)
+  private scheduleReadingRetry(hash: string, attempt: number): void {
+    const delay = nextRetryDelay(attempt)
+    if (delay === null) return
+    const timer = setTimeout(() => {
       this.readingTimers.delete(hash)
-    }
+      if (this.destroyed || this.mode !== 'reading' || this.readingPlaceholders(hash).length === 0) return
+      void this.resolveReadingAttachment(hash, attempt + 1)
+    }, delay)
+    this.readingTimers.set(hash, timer)
   }
 
   refreshAttachments(): void {

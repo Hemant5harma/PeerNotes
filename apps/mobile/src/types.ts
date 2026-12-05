@@ -38,6 +38,7 @@ export type NoteSummary = {
   noteId: string
   folderId: string
   name: string
+  excerpt: string
   order: string
   pinned: boolean
   favorite: boolean

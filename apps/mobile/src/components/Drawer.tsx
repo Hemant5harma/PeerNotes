@@ -5,7 +5,7 @@ import { Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'rea
 
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
-import { useAccountStatus } from '../account'
+import type { AccountStatus } from '../account'
 import { confirmLeaveSpace } from '../confirm'
 import { flattenFolders } from '../folderTree'
 import { useNav } from '../nav'
@@ -20,6 +20,8 @@ export interface DrawerProps {
   spaces: Space[]
   currentSpaceId: string | null
   folders: Folder[]
+  /** Home's account status (the drawer makes no account request of its own). */
+  account: AccountStatus | null
   onClose: () => void
   onSelectSpace: (spaceId: string) => void
   onOpenFolder: (folderId: string, folderName: string) => void
@@ -32,6 +34,7 @@ export function Drawer({
   spaces,
   currentSpaceId,
   folders,
+  account,
   onClose,
   onSelectSpace,
   onOpenFolder,
@@ -42,7 +45,6 @@ export function Drawer({
   const theme = useTheme()
   const styles = useStyles(theme)
   const insets = useSafeAreaInsets()
-  const { status: account } = useAccountStatus()
   const [deletingSpace, setDeletingSpace] = useState<Space | null>(null)
 
   // A pending DeleteSpaceModal never survives the drawer being closed.

@@ -153,8 +153,9 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
  Direction: editor → RN host (bridge.post(msg))
  --------------------------------------------
   ready       {}                                   Editor is mounted; host may send 'open'.
-  localUpdate { updateB64: string, text: string }  Incremental Yjs update (local edits batched
+  localUpdate { updateB64: string, text?: string } Incremental Yjs update (local edits batched
                                                    50 ms / 50 ops, merged into one).
+                                                   The Android WebView only sends the update.
   openWikilink { target: string }                  User opened a [[wikilink]] (Ctrl/Cmd+click in
                                                    live mode, plain click in reading mode); the
                                                    host should open (or create) that note. The
@@ -202,13 +203,18 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
 
 type Sender = (data: string) => void
 
-function findSender(): Sender {
-  const w = globalThis as typeof globalThis & {
-    ReactNativeWebView?: { postMessage: (data: string) => void }
-  }
+function nativeWebView() {
+  return (
+    globalThis as typeof globalThis & {
+      ReactNativeWebView?: { postMessage: (data: string) => void }
+    }
+  ).ReactNativeWebView
+}
 
-  if (w.ReactNativeWebView?.postMessage) {
-    return (data: string) => w.ReactNativeWebView!.postMessage(data)
+function findSender(): Sender {
+  const native = nativeWebView()
+  if (native?.postMessage) {
+    return (data: string) => native.postMessage(data)
   }
 
   // Use a plain Window view for the cross-frame fallback so the comparison to
@@ -321,6 +327,7 @@ function readBoolean(payload: any, key: string, fallback = false): boolean {
 interface BridgeCoreOptions {
   editor: EditorHandle
   onLocalUpdate: (updateB64: string, text: string) => void
+  onLocalDelta?: (updateB64: string) => void
   postToHost: (msg: BridgeMessage) => void
   applyTheme: (tokens: Record<string, unknown>) => void
   setToolbar: (visible: boolean) => void
@@ -358,7 +365,9 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
     const batch = pending
     pending = []
     const merged = batch.length === 1 ? batch[0] : Y.mergeUpdates(batch)
-    opts.onLocalUpdate(encodeBase64(merged), editor.getText())
+    const updateB64 = encodeBase64(merged)
+    if (opts.onLocalDelta) opts.onLocalDelta(updateB64)
+    else opts.onLocalUpdate(updateB64, editor.getText())
   }
 
   const updateHandler = (update: Uint8Array, origin: unknown) => {
@@ -547,6 +556,7 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
  */
 export function shellCallbacks(post: (msg: BridgeMessage) => void): {
   onLocalUpdate: (updateB64: string, text: string) => void
+  onLocalDelta?: (updateB64: string) => void
   onOpenWikilink: (target: string) => void
   onOpenLink: (href: string) => void
   onContext: (ctx: EditorContext) => void
@@ -555,6 +565,9 @@ export function shellCallbacks(post: (msg: BridgeMessage) => void): {
 } {
   return {
     onLocalUpdate: (updateB64, text) => post({ type: 'localUpdate', payload: { updateB64, text } }),
+    onLocalDelta: nativeWebView()?.postMessage
+      ? (updateB64) => post({ type: 'localUpdate', payload: { updateB64 } })
+      : undefined,
     onOpenWikilink: (target) => post({ type: 'openWikilink', payload: { target } }),
     onOpenLink: (href) => post({ type: 'openLink', payload: { href } }),
     onContext: (ctx) => post({ type: 'context', payload: ctx }),
@@ -566,6 +579,7 @@ export function shellCallbacks(post: (msg: BridgeMessage) => void): {
 export function mountEditorBridge(opts: {
   root: HTMLElement
   onLocalUpdate: (updateB64: string, text: string) => void
+  onLocalDelta?: (updateB64: string) => void
   onOpenWikilink?: (target: string) => void
   onOpenLink?: (href: string) => void
   onContext?: (ctx: EditorContext) => void
@@ -649,6 +663,7 @@ export function mountEditorBridge(opts: {
   const core = createBridgeCore({
     editor,
     onLocalUpdate: opts.onLocalUpdate,
+    onLocalDelta: opts.onLocalDelta,
     postToHost: (msg) => bridgePost(msg),
     applyTheme,
     setToolbar,

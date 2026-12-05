@@ -329,7 +329,6 @@ export default function FolderNotes(_props: FolderNotesProps) {
     ({ item }: { item: NoteSummary }) => (
       <NoteRow
         note={item}
-        spaceId={spaceId}
         interactive={writable}
         theme={theme}
         onOpen={() => {

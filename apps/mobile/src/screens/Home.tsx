@@ -19,6 +19,7 @@ import { NoteRow } from '../components/NoteRow'
 import { buildHomeList, type HomeListItem } from '../homeList'
 import { resolveCurrentSpace } from '../currentSpace'
 import { getSelectedSpace, isSelectedSpaceLoaded, loadSelectedSpace, setSelectedSpace } from '../selectedSpace'
+import { useBackendEvent } from '../hooks/useBackendEvent'
 import { useLiveRefresh } from '../hooks/useLiveRefresh'
 import { useTheme } from '../theme'
 import type { Folder, NoteSummary, Space } from '../types'
@@ -39,20 +40,21 @@ export default function Home() {
   const theme = useTheme()
   const styles = useStyles()
 
-  const [spaces, setSpaces] = useState<Space[]>([])
+  const [spaces, setSpaces] = useState<Space[] | null>(null)
   // Remembered space (change mobile-remember-space): start from the id kept by
   // selectedSpace.ts, wait for its file to be read before the first fetch,
   // and save the id whenever the selection changes.
-  const [currentSpaceId, setCurrentSpaceId] = useState<string | null>(getSelectedSpace())
+  const [selectedSpaceId, setSelectedSpaceId] = useState<string | null>(getSelectedSpace())
   const [spaceReady, setSpaceReady] = useState(isSelectedSpaceLoaded())
-  // C9: the current space is derived from the latest spaces list, never kept
-  // as a stale object — renames and role changes show up on the next refresh,
-  // and a left/removed space falls back (personal space, then the first one).
-  const currentSpace = useMemo(() => resolveCurrentSpace(spaces, currentSpaceId), [spaces, currentSpaceId])
-  const updateRequired = useSpaceUpdateRequired(currentSpace?.spaceId ?? null)
+  // A left or removed space falls back to the personal space, then the first one.
+  const currentSpace = useMemo(() => spaces && resolveCurrentSpace(spaces, selectedSpaceId), [spaces, selectedSpaceId])
+  const currentSpaceId = currentSpace?.spaceId ?? null
+  const updateRequired = useSpaceUpdateRequired(currentSpaceId)
   const [notes, setNotes] = useState<NoteSummary[]>([])
   const [folders, setFolders] = useState<Folder[]>([])
-  const [loading, setLoading] = useState(true)
+  const [listSpaceId, setListSpaceId] = useState<string | null>(null)
+  const [catalogueLoading, setCatalogueLoading] = useState(true)
+  const [notesLoading, setNotesLoading] = useState(false)
   const [creating, setCreating] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -69,48 +71,53 @@ export default function Home() {
   const [moving, setMoving] = useState<NoteSummary | null>(null)
   const [moveFolders, setMoveFolders] = useState<Folder[]>([])
 
-  // Only the newest fetch may write state, so a slow response for the previous
-  // space cannot overwrite the list after a space switch.
-  const fetchSeq = useRef(0)
+  // Requests can finish out of order or after the screen or space changes.
+  const catalogueRequest = useRef<{ seq: number } | null>(null)
+  const notesRequest = useRef<{ spaceId: string; seq: number } | null>(null)
   const [refreshing, setRefreshing] = useState(false)
 
-  const fetchAll = useCallback(async () => {
-    const seq = ++fetchSeq.current
+  const fetchSpaces = useCallback(async () => {
+    const request = catalogueRequest.current
+    if (request === null) return
+    const seq = ++request.seq
     try {
       const list = await call<Space[]>('spaces.list', {})
-      if (seq !== fetchSeq.current) return
-      const sorted = [...list].sort(personalFirst)
-      setSpaces(sorted)
-      // Derive the space from the fresh list: keeps the selection while it
-      // exists, falls back (personal space, then the first one) when it was
-      // left or removed elsewhere.
-      const space = resolveCurrentSpace(sorted, currentSpaceId)
-      setCurrentSpaceId(space?.spaceId ?? null)
-      if (space !== null) {
-        const [spaceNotes, spaceFolders] = await Promise.all([
-          call<NoteSummary[]>('notes.list', { spaceId: space.spaceId }),
-          call<Folder[]>('folders.list', { spaceId: space.spaceId })
-        ])
-        if (seq !== fetchSeq.current) return
-        setNotes(spaceNotes.filter((n) => !n.deleted))
-        setFolders(spaceFolders.filter((f) => !f.deleted))
-      } else {
-        setNotes([])
-        setFolders([])
-      }
+      if (request !== catalogueRequest.current || seq !== request.seq) return
+      setSpaces([...list].sort(personalFirst))
     } catch {
-      // keep stale lists
+      // Keep the last catalogue and remembered selection on failure.
     } finally {
-      if (seq === fetchSeq.current) setLoading(false)
+      if (request === catalogueRequest.current && seq === request.seq) setCatalogueLoading(false)
     }
-  }, [currentSpaceId])
+  }, [])
+
+  const fetchNotes = useCallback(async () => {
+    const request = notesRequest.current
+    if (request === null) return
+    const { spaceId } = request
+    const seq = ++request.seq
+    try {
+      const [spaceNotes, spaceFolders] = await Promise.all([
+        call<NoteSummary[]>('notes.list', { spaceId }),
+        call<Folder[]>('folders.list', { spaceId })
+      ])
+      if (request !== notesRequest.current || seq !== request.seq) return
+      setNotes(spaceNotes.filter((n) => !n.deleted))
+      setFolders(spaceFolders.filter((f) => !f.deleted))
+    } catch {
+      // Keep the last list for this space on failure.
+    } finally {
+      if (request === notesRequest.current && seq === request.seq) setNotesLoading(false)
+    }
+  }, [])
 
   const onRefresh = useCallback(() => {
+    const request = catalogueRequest.current
     setRefreshing(true)
-    void fetchAll().finally(() => {
-      setRefreshing(false)
+    void Promise.all([fetchSpaces(), fetchNotes()]).finally(() => {
+      if (request === catalogueRequest.current) setRefreshing(false)
     })
-  }, [fetchAll])
+  }, [fetchSpaces, fetchNotes])
 
   const isCurrent = nav.current.name === 'home'
 
@@ -122,7 +129,7 @@ export default function Home() {
     let cancelled = false
     void loadSelectedSpace().then(() => {
       if (cancelled) return
-      setCurrentSpaceId(getSelectedSpace())
+      setSelectedSpaceId(getSelectedSpace())
       setSpaceReady(true)
     })
     return () => {
@@ -131,20 +138,48 @@ export default function Home() {
   }, [spaceReady])
 
   useEffect(() => {
-    if (isCurrent && spaceReady) void fetchAll()
-  }, [isCurrent, fetchAll, spaceReady])
+    if (!isCurrent || !spaceReady) return
+    catalogueRequest.current = { seq: 0 }
+    void fetchSpaces()
+    return () => {
+      catalogueRequest.current = null
+    }
+  }, [isCurrent, spaceReady, fetchSpaces])
+  useBackendEvent('spaces.changed', fetchSpaces)
+
+  useEffect(() => {
+    if (!isCurrent || currentSpaceId === null) return
+    notesRequest.current = { spaceId: currentSpaceId, seq: 0 }
+    setListSpaceId(currentSpaceId)
+    setNotes([])
+    setFolders([])
+    setNotesLoading(true)
+    void fetchNotes()
+    return () => {
+      notesRequest.current = null
+    }
+  }, [isCurrent, currentSpaceId, fetchNotes])
+  // A rename or role change of the current space arrives as space.changed too.
   useLiveRefresh(
     () => {
-      void fetchAll()
+      void fetchNotes()
+      void fetchSpaces()
     },
-    { enabled: isCurrent && spaceReady }
+    {
+      spaceId: currentSpaceId ?? undefined,
+      enabled: isCurrent && currentSpaceId !== null,
+      includeCollection: false
+    }
   )
 
   // Persist the selection whenever it changes: drawer picks and the fallback
   // after the space was left or removed both land here.
+  const catalogueReady = spaces !== null
   useEffect(() => {
-    if (spaceReady) setSelectedSpace(currentSpaceId)
-  }, [spaceReady, currentSpaceId])
+    if (!catalogueReady) return
+    setSelectedSpaceId(currentSpaceId)
+    setSelectedSpace(currentSpaceId)
+  }, [catalogueReady, currentSpaceId])
 
   // This device's writer id in the current space (note.updatedBy is the writing
   // device's writer key, which differs per space).
@@ -195,7 +230,8 @@ export default function Home() {
 
   // The FlatList data: Pinned section (when present), then Recent with every
   // other note of the space, both newest first.
-  const items = useMemo(() => buildHomeList(notes), [notes])
+  const listIsCurrent = listSpaceId === currentSpaceId
+  const items = useMemo(() => buildHomeList(listIsCurrent ? notes : []), [listIsCurrent, notes])
   const folderNames = useMemo(() => new Map(folders.map((f) => [f.folderId, f.name] as const)), [folders])
 
   const resolveFolder = useCallback(async (spaceId: string): Promise<string> => {
@@ -289,8 +325,8 @@ export default function Home() {
     } catch (e) {
       Alert.alert('Couldn’t restore the note', userMessage(e))
     }
-    await fetchAll()
-  }, [undoable, fetchAll])
+    await fetchNotes()
+  }, [undoable, fetchNotes])
 
   const startMove = useCallback(
     async (note: NoteSummary) => {
@@ -313,42 +349,34 @@ export default function Home() {
       if (note === null || currentSpaceId === null) return
       try {
         await call('notes.move', { spaceId: currentSpaceId, noteId: note.noteId, folderId })
-        await fetchAll()
+        await fetchNotes()
       } catch (e) {
         Alert.alert('Couldn’t move the note', userMessage(e))
       }
     },
-    [moving, currentSpaceId, fetchAll]
+    [moving, currentSpaceId, fetchNotes]
   )
 
   // Space management (long-press in the drawer). The drawer owns the UI flow
   // (Members action, Leave confirmation, typed-name DeleteSpaceModal); these
   // callbacks make the core calls and resettle the current space.
-  const doLeave = useCallback(
-    async (space: Space) => {
-      try {
-        const res = await call<{ pending: boolean }>('spaces.leave', { spaceId: space.spaceId })
-        if (res.pending) Alert.alert('Space removed', PENDING_REMOVAL_MESSAGE)
-        await fetchAll()
-      } catch (e) {
-        Alert.alert('Couldn’t leave the space', userMessage(e))
-      }
-    },
-    [fetchAll]
-  )
+  const doLeave = useCallback(async (space: Space) => {
+    try {
+      const res = await call<{ pending: boolean }>('spaces.leave', { spaceId: space.spaceId })
+      if (res.pending) Alert.alert('Space removed', PENDING_REMOVAL_MESSAGE)
+    } catch (e) {
+      Alert.alert('Couldn’t leave the space', userMessage(e))
+    }
+  }, [])
 
-  const doDelete = useCallback(
-    async (space: Space) => {
-      try {
-        const res = await call<{ pending: boolean }>('spaces.delete', { spaceId: space.spaceId })
-        if (res.pending) Alert.alert('Space removed', PENDING_REMOVAL_MESSAGE)
-        await fetchAll()
-      } catch (e) {
-        Alert.alert('Couldn’t delete the space', userMessage(e))
-      }
-    },
-    [fetchAll]
-  )
+  const doDelete = useCallback(async (space: Space) => {
+    try {
+      const res = await call<{ pending: boolean }>('spaces.delete', { spaceId: space.spaceId })
+      if (res.pending) Alert.alert('Space removed', PENDING_REMOVAL_MESSAGE)
+    } catch (e) {
+      Alert.alert('Couldn’t delete the space', userMessage(e))
+    }
+  }, [])
 
   const longPressNote = useCallback(
     (note: NoteSummary) => {
@@ -398,7 +426,6 @@ export default function Home() {
       return (
         <NoteRow
           note={note}
-          spaceId={currentSpaceId ?? ''}
           interactive={currentSpace?.writable ?? false}
           selfId={selfId}
           folderName={folderNames.get(note.folderId) ?? null}
@@ -420,10 +447,11 @@ export default function Home() {
         />
       )
     },
-    [currentSpaceId, currentSpace, selfId, folderNames, theme, styles, openNote, togglePin, deleteNote, longPressNote]
+    [currentSpace, selfId, folderNames, theme, styles, openNote, togglePin, deleteNote, longPressNote]
   )
 
-  const empty = !loading && notes.length === 0 && currentSpace !== null
+  const loading = catalogueLoading || (currentSpace !== null && (!listIsCurrent || notesLoading))
+  const empty = !loading && items.length === 0 && currentSpace !== null
 
   const listHeader = (
     <View>
@@ -608,14 +636,15 @@ export default function Home() {
 
       <Drawer
         open={drawerOpen}
-        spaces={spaces}
+        spaces={spaces ?? []}
         currentSpaceId={currentSpaceId}
-        folders={folders}
+        folders={listIsCurrent ? folders : []}
+        account={accountStatus}
         onClose={() => {
           setDrawerOpen(false)
         }}
         onSelectSpace={(spaceId) => {
-          setCurrentSpaceId(spaceId)
+          setSelectedSpaceId(spaceId)
         }}
         onOpenFolder={(folderId, folderName) => {
           if (currentSpace) {

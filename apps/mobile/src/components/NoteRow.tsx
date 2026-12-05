@@ -5,13 +5,11 @@
 // Keeps the swipe actions: drag right = pin/unpin (green reveal), drag
 // left = delete (red reveal). The row always springs back to rest — the
 // actions themselves fire through the parent's callbacks.
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useRef } from 'react'
 import { Animated, PanResponder, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import { Pin } from 'lucide-react-native'
 
-import { call } from '../api'
-import { formatRelativeTime, stripMarkdown } from '../format'
-import { excerptKey, getExcerpt, setExcerpt as rememberExcerpt } from '../screenMemory'
+import { formatRelativeTime } from '../format'
 import type { Theme } from '../theme'
 import type { NoteSummary } from '../types'
 
@@ -21,46 +19,8 @@ import { radii as corner, space as spacing, type as textSize, weight as textWeig
 const SWIPE_TRIGGER = 72
 const SWIPE_MAX = 96
 
-// The excerpt is cached in screenMemory keyed by noteId + updatedAt: a row
-// remounting (App.tsx renders only the top route, so every screen unmounts
-// under a pushed one) shows the cached text without re-fetching the full
-// note; an edited note gets a new key, misses the cache and is fetched.
-function useNoteExcerpt(note: NoteSummary, spaceId: string): string | null {
-  const [excerpt, setExcerpt] = useState<string | null>(
-    () => getExcerpt(excerptKey(note.noteId, note.updatedAt)) ?? null
-  )
-  useEffect(() => {
-    let cancelled = false
-    const key = excerptKey(note.noteId, note.updatedAt)
-    const cached = getExcerpt(key)
-    if (cached !== undefined) {
-      // Cache hit: the note has not changed since the excerpt was stored.
-      setExcerpt(cached)
-      return
-    }
-    void (async () => {
-      try {
-        const full = await call<{ body?: string; text?: string }>('notes.get', { spaceId, noteId: note.noteId })
-        const raw = full.body ?? full.text ?? ''
-        const cleaned = stripMarkdown(raw, note.name || 'Untitled') || 'No text yet'
-        rememberExcerpt(key, cleaned)
-        if (!cancelled) setExcerpt(cleaned)
-      } catch {
-        if (!cancelled) setExcerpt(null)
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-    // The note object has a new identity on every list fetch — depend on the
-    // values that decide whether the excerpt is stale instead.
-  }, [spaceId, note.noteId, note.updatedAt])
-  return excerpt
-}
-
 export interface NoteRowProps {
   note: NoteSummary
-  spaceId: string
   /** false in read-only spaces: no swipe actions, no long-press. */
   interactive: boolean
   theme: Theme
@@ -79,7 +39,6 @@ export interface NoteRowProps {
 // horizontal drags claim the responder.
 export function NoteRow({
   note,
-  spaceId,
   interactive,
   theme,
   selfId = null,
@@ -90,7 +49,6 @@ export function NoteRow({
   onLongPress
 }: NoteRowProps) {
   const styles = useStyles()
-  const excerpt = useNoteExcerpt(note, spaceId)
   const translateX = useRef(new Animated.Value(0)).current
   const lastDx = useRef(0)
 
@@ -162,7 +120,7 @@ export function NoteRow({
             </Text>
           </View>
           <Text style={[styles.noteExcerpt, { color: theme.colors.textMuted }]} numberOfLines={1}>
-            {excerpt === null ? ' ' : excerpt}
+            {note.excerpt || ' '}
           </Text>
           {folderName !== null ? (
             <Text style={[styles.noteFolder, { color: theme.colors.textHint }]} numberOfLines={1}>

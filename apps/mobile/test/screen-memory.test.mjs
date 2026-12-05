@@ -2,18 +2,14 @@
 // only the top route of the nav stack, so screens unmount when another is
 // pushed and remount on the way back. The module keeps per-screen state alive
 // for the app run: the last search query, each note's editor mode (bounded,
-// oldest evicted), note excerpts keyed by noteId + updatedAt, and a
-// once-per-app-run mark for the editor's scrollTo jump.
+// oldest evicted), and a once-per-app-run mark for the editor's scrollTo jump.
 import assert from 'node:assert/strict'
 import {
   __resetScreenMemory,
-  excerptKey,
   getEditorMode,
-  getExcerpt,
   getLastSearchQuery,
   markScrollApplied,
   setEditorMode,
-  setExcerpt,
   setLastSearchQuery
 } from '../src/screenMemory.ts'
 
@@ -46,20 +42,6 @@ assert.equal(getEditorMode('cap', 'n2'), 'live')
 assert.equal(getEditorMode('cap', 'n199'), 'live')
 assert.equal(getEditorMode('cap', 'n200'), 'live')
 
-// Excerpt cache: the key mixes the note id with its updatedAt, so a changed
-// note misses the cache and an unchanged one hits it.
-__resetScreenMemory()
-const sameNote = excerptKey('n1', 100)
-const editedNote = excerptKey('n1', 101)
-assert.notEqual(sameNote, editedNote)
-assert.equal(getExcerpt(sameNote), undefined)
-setExcerpt(sameNote, 'first words of the body')
-assert.equal(getExcerpt(sameNote), 'first words of the body')
-assert.equal(getExcerpt(editedNote), undefined)
-setExcerpt(editedNote, 'new words')
-assert.equal(getExcerpt(sameNote), 'first words of the body')
-assert.equal(getExcerpt(editedNote), 'new words')
-
 // markScrollApplied: true the first time a scrollTo is shown, false on a
 // remount with the same (space, note, line) — and other keys are independent.
 __resetScreenMemory()
@@ -71,12 +53,10 @@ assert.equal(markScrollApplied('s1:n2:42'), true)
 // __resetScreenMemory clears everything, like a fresh app run.
 setLastSearchQuery('leftover')
 setEditorMode('s', 'n', 'reading')
-setExcerpt(excerptKey('n', 1), 'text')
 markScrollApplied('k')
 __resetScreenMemory()
 assert.equal(getLastSearchQuery(), '')
 assert.equal(getEditorMode('s', 'n'), undefined)
-assert.equal(getExcerpt(excerptKey('n', 1)), undefined)
 assert.equal(markScrollApplied('k'), true)
 
 console.log('screen-memory.test: ok')

@@ -623,7 +623,12 @@ for (const owner of [true, false]) {
     '../src/components/Drawer.tsx',
     {
       ...common,
-      '../account': { useAccountStatus: () => ({ status: { personId: owner ? 'owner' : 'admin' } }) },
+      // The drawer takes Home's status as a prop instead of a second request.
+      '../account': {
+        useAccountStatus() {
+          throw new Error('Drawer must not fetch account status')
+        }
+      },
       '../confirm': { confirmLeaveSpace() {} },
       '../folderTree': { flattenFolders: () => [] },
       './DeleteSpaceModal': { DeleteSpaceModal: 'DeleteSpaceModal' }
@@ -634,6 +639,7 @@ for (const owner of [true, false]) {
     open: true,
     spaces: [{ spaceId: 'team', name: 'Team', kind: 'shared', role: 'admin', person: 'owner' }],
     folders: [],
+    account: { personId: owner ? 'owner' : 'admin' },
     onClose() {}
   })
   find(tree, (n) => n.props?.onLongPress).props.onLongPress()

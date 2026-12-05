@@ -21,6 +21,7 @@ type ResultRow = {
 }
 
 const DEBOUNCE_MS = 350
+const pendingQueries = new Map<string, Promise<{ noteIds: string[] }>>()
 
 function personalFirst(a: Space, b: Space): number {
   if (a.kind === 'personal' && b.kind !== 'personal') return -1
@@ -28,9 +29,7 @@ function personalFirst(a: Space, b: Space): number {
   return a.name.localeCompare(b.name)
 }
 
-// Search tab. search.query is per-space, so the tab queries every space
-// (Personal first), merges the ranked note ids and fetches each note's name
-// via notes.get. Results open the editor.
+// Search each space and join ranked note ids to its note summaries.
 export default function Search(_props: SearchProps) {
   const nav = useNav()
   const theme = useTheme()
@@ -39,7 +38,9 @@ export default function Search(_props: SearchProps) {
   const [spaces, setSpaces] = useState<Space[]>([])
   // The screen unmounts when a result is opened (App.tsx renders only the top
   // route), so the query lives in screenMemory and survives the return.
-  const [query, setQuery] = useState(getLastSearchQuery())
+  // Keep the input identity distinct even if batched edits return to the same text.
+  const [input, setInput] = useState(() => ({ text: getLastSearchQuery() }))
+  const query = input.text
   // Focus the field only on a fresh search: coming back to a restored query
   // with the keyboard popping up would be jarring.
   const [autoFocus] = useState(() => getLastSearchQuery() === '')
@@ -48,52 +49,60 @@ export default function Search(_props: SearchProps) {
 
   // Dropped-query guard: a slower, older search must not overwrite the
   // results of a newer one.
-  const runId = useRef(0)
+  const runId = useRef<symbol | null>(null)
 
   useEffect(() => {
+    let active = true
     void (async () => {
       try {
         const list = await call<Space[]>('spaces.list', {})
-        setSpaces([...list].sort(personalFirst))
+        if (active) setSpaces([...list].sort(personalFirst))
       } catch {
         // ignore — search stays empty until spaces load
       }
     })()
+    return () => {
+      active = false
+    }
   }, [])
 
   const runSearch = useCallback(
-    async (text: string) => {
-      const id = ++runId.current
+    async (text: string, id: symbol) => {
+      if (runId.current !== id) return
       setSearching(true)
       try {
-        const rows: ResultRow[] = []
-        for (const space of spaces) {
-          try {
-            const { noteIds } = await call<{ noteIds: string[] }>('search.query', {
-              spaceId: space.spaceId,
-              query: text
-            })
-            for (const noteId of noteIds) {
-              try {
-                const note = await call<NoteSummary>('notes.get', { spaceId: space.spaceId, noteId })
-                if (!note.deleted) {
-                  rows.push({
-                    noteId,
-                    name: note.name,
-                    updatedAt: note.updatedAt,
-                    spaceId: space.spaceId,
-                    spaceName: space.name
-                  })
-                }
-              } catch {
-                // note vanished between index build and fetch — skip it
-              }
+        const batches = await Promise.all(
+          spaces.map(async (space): Promise<ResultRow[]> => {
+            const { spaceId, name: spaceName } = space
+            try {
+              // The backend caches the index before its first build finishes.
+              // A replacement query in this space must wait for that build.
+              const pending = pendingQueries.get(spaceId)
+              if (pending) await pending.catch(() => {})
+              if (runId.current !== id) return []
+              const request = call<{ noteIds: string[] }>('search.query', { spaceId, query: text }).finally(() => {
+                pendingQueries.delete(spaceId)
+              })
+              pendingQueries.set(spaceId, request)
+              const { noteIds } = await request
+              if (runId.current !== id || noteIds.length === 0) return []
+
+              const notes = await call<NoteSummary[]>('notes.list', { spaceId })
+              if (runId.current !== id) return []
+              const byId = new Map(notes.map((note) => [note.noteId, note]))
+              return noteIds.flatMap((noteId) => {
+                const note = byId.get(noteId)
+                if (!note || note.deleted) return []
+                return [{ noteId, name: note.name, updatedAt: note.updatedAt, spaceId, spaceName }]
+              })
+            } catch {
+              // An unsearchable space shouldn't break the rest.
+              return []
             }
-          } catch {
-            // an unsearchable space shouldn't break the rest
-          }
-        }
+          })
+        )
         if (runId.current !== id) return
+        const rows = batches.flat()
         rows.sort((a, b) => b.updatedAt - a.updatedAt)
         setResults(rows)
       } finally {
@@ -106,8 +115,9 @@ export default function Search(_props: SearchProps) {
   // Every query change goes through here so the restored query on a remount
   // is the last one the user typed.
   const onQueryChange = useCallback((text: string) => {
+    runId.current = null
     setLastSearchQuery(text)
-    setQuery(text)
+    setInput({ text })
   }, [])
 
   // Re-run whenever Search is (or becomes) the top screen — results go
@@ -115,18 +125,22 @@ export default function Search(_props: SearchProps) {
   const isCurrent = nav.current.name === 'search'
   useEffect(() => {
     if (!isCurrent) return
-    const text = query.trim()
+    const text = input.text.trim()
     if (text === '') {
-      runId.current++
       setResults([])
       setSearching(false)
       return
     }
+    const id = Symbol()
+    runId.current = id
     const timer = setTimeout(() => {
-      void runSearch(text)
+      void runSearch(text, id)
     }, DEBOUNCE_MS)
-    return () => clearTimeout(timer)
-  }, [isCurrent, query, runSearch])
+    return () => {
+      runId.current = null
+      clearTimeout(timer)
+    }
+  }, [isCurrent, input, runSearch])
 
   const renderItem = useCallback(
     ({ item }: { item: ResultRow }) => (
