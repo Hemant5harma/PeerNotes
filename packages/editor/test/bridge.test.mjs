@@ -11,6 +11,7 @@ import { applyTypography } from '../src/mobile-typography.ts'
 import { findMarks, NoteFind } from '../src/note-find.ts'
 import { watchReadingScroll } from '../src/reading-scroll.ts'
 import { renderMarkdown } from '../src/markdown.ts'
+import { toggleReadingTask } from '../src/editor.ts'
 import {
   createBridge,
   createBridgeCore,
@@ -155,7 +156,10 @@ import {
   const mobile = renderMarkdown(markdown, { mobileReading: true }).html
   assert.match(mobile, /<h2 data-pn-line="4">The ferry<\/h2>/)
   assert.match(mobile, /<blockquote data-pn-line="6">/)
-  assert.match(mobile, /<input class="task-list-item-checkbox"[^>]+aria-label="Tickets" disabled checked>/)
+  assert.match(
+    mobile,
+    /<label class="pn-reading-task-target"><input [^>]+aria-label="Tickets" disabled checked><\/label>/
+  )
   assert.match(
     mobile,
     /<figure data-pn-line="10">.*attachment-placeholder.*<figcaption>View &amp; water<\/figcaption><\/figure>/
@@ -163,6 +167,37 @@ import {
   assert.match(mobile, /<div class="pn-table-scroll"[^>]+>\s*<table[^>]*>[\s\S]+<\/table>\s*<\/div>/)
   const desktop = renderMarkdown(markdown).html
   assert.doesNotMatch(desktop, /data-pn-line|<figure|<figcaption|pn-table-scroll/)
+  assert.match(desktop, /<input class="task-list-item-checkbox" type="checkbox" disabled checked>/)
+}
+
+// Editable mobile Reading maps each checkbox back to its literal Markdown
+// marker and rejects stale positions and read-only edits.
+{
+  const markdown = '\uFEFF---\nkey: value\n---\n> 1. [X] Tickets\n>    - [ ] Bag\n\n- \\[ \\] Literal'
+  const view = {
+    state: EditorState.create({ doc: markdown }),
+    dispatch(spec) {
+      this.state = this.state.update(spec).state
+    }
+  }
+  const html = renderMarkdown(markdown, { mobileReading: true, editableTasks: true }).html
+  const locations = [...html.matchAll(/data-pn-task="([^"]+)"/g)].map((match) => match[1])
+  assert.deepEqual(locations, ['4:5', '5:7'], 'nested and quoted tasks keep source positions after front matter')
+  assert.match(html, /aria-label="Tickets" data-pn-task="4:5" checked/)
+  assert.match(html, /aria-label="Bag" data-pn-task="5:7">/)
+  const snapshot = view.state.doc
+  assert.equal(toggleReadingTask(view, snapshot, locations[1]), true)
+  assert.equal(toggleReadingTask(view, snapshot, locations[0]), false, 'a stale Reading pane cannot edit')
+  assert.equal(toggleReadingTask(view, view.state.doc, locations[0]), true)
+  assert.equal(view.state.doc.toString(), markdown.replace('[X]', '[ ]').replace('[ ] Bag', '[x] Bag'))
+
+  view.state = EditorState.create({ doc: markdown, extensions: EditorState.readOnly.of(true) })
+  assert.equal(toggleReadingTask(view, view.state.doc, locations[0]), false)
+  assert.equal(view.state.doc.toString(), markdown)
+  assert.match(
+    renderMarkdown('\uFEFF- [ ] First', { mobileReading: true, editableTasks: true }).html,
+    /data-pn-task="1:3"/
+  )
 }
 
 // --- Helpers: bridge messages encode/decode through JSON ---------------------

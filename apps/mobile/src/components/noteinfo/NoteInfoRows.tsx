@@ -1,24 +1,12 @@
 import React, { memo } from 'react'
-import { Alert, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native'
-import { SafeAreaView } from 'react-native-safe-area-context'
-import {
-  ArrowDownLeft,
-  ArrowUpRight,
-  CornerDownLeft,
-  FileDown,
-  FileText,
-  Folder as FolderIcon,
-  FolderInput,
-  ImageIcon,
-  Share2,
-  Trash2
-} from 'lucide-react-native'
+import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
+import { ArrowDownLeft, ArrowUpRight, CornerDownLeft, FileText, ImageIcon } from 'lucide-react-native'
 import { deviceColorIds } from '@peernotes/shared/palette'
 import type { HeadingInfo } from '@peernotes/shared/note-info'
 
 import { useTheme, type Theme } from '../../theme'
 import { radii, space, type as font, weight } from '../../theme/tokens'
-import type { Folder, NoteVersion } from '../../types'
+import type { NoteVersion } from '../../types'
 import { formatDateTime, type AttachmentInfo, type useNoteInfo } from './useNoteInfo'
 
 export const OutlineRow = memo(function OutlineRow({
@@ -48,13 +36,19 @@ export const OutlineRow = memo(function OutlineRow({
 
 type LinkedNote = ReturnType<typeof useNoteInfo>['linkedNotes'][number]
 
-export const LinkRow = memo(function LinkRow({ item, onPress }: { item: LinkedNote; onPress: (name: string) => void }) {
+export const LinkRow = memo(function LinkRow({
+  item,
+  onPress
+}: {
+  item: LinkedNote
+  onPress: (item: LinkedNote) => void
+}) {
   const { colors } = useTheme()
   const Icon = item.direction === 'out' ? ArrowUpRight : ArrowDownLeft
   return (
     <TouchableOpacity
       style={[styles.row, styles.linkRow]}
-      onPress={() => onPress(item.name)}
+      onPress={() => onPress(item)}
       accessibilityRole="button"
       accessibilityLabel={item.excerpt ? `${item.name}. ${item.excerpt}` : item.name}
     >
@@ -93,7 +87,7 @@ export const AttachmentRow = memo(function AttachmentRow({
       buttons.push({ text: 'Remove from note', style: 'destructive', onPress: () => onRemove(attachment.hash) })
     }
     buttons.push({ text: 'Cancel', style: 'cancel' })
-    Alert.alert(attachment.name, undefined, buttons)
+    Alert.alert(attachment.name, undefined, buttons, { cancelable: true })
   }
   return (
     <TouchableOpacity
@@ -157,50 +151,6 @@ export function DetailRow({ label, value, deviceId }: { label: string; value: st
   )
 }
 
-export function InfoActions({
-  writable,
-  onShare,
-  onMove,
-  onExport,
-  onDelete
-}: {
-  writable: boolean
-  onShare: () => void
-  onMove: () => void
-  onExport: () => void
-  onDelete: () => void
-}) {
-  const { colors } = useTheme()
-  const { fontScale } = useWindowDimensions()
-  const actions = [
-    { label: 'Share', Icon: Share2, onPress: onShare },
-    { label: 'Move', Icon: FolderInput, onPress: onMove, disabled: !writable },
-    { label: 'Export', Icon: FileDown, onPress: onExport },
-    { label: 'Delete', Icon: Trash2, onPress: onDelete, disabled: !writable, danger: true }
-  ]
-  return (
-    <View style={[styles.actions, { borderColor: colors.border }]}>
-      {actions.map(({ label, Icon, onPress, disabled = false, danger }) => {
-        const color = disabled ? colors.textMuted : danger ? colors.danger : colors.text
-        return (
-          <TouchableOpacity
-            key={label}
-            style={[styles.action, { flexBasis: fontScale > 1.4 ? '50%' : '25%' }]}
-            onPress={onPress}
-            disabled={disabled}
-            accessibilityRole="button"
-            accessibilityLabel={label}
-            accessibilityState={{ disabled }}
-          >
-            <Icon size={18} color={color} />
-            <Text style={[styles.secondary, { color, textAlign: 'center' }]}>{label}</Text>
-          </TouchableOpacity>
-        )
-      })}
-    </View>
-  )
-}
-
 export function SectionTitle({ children, count }: { children: string; count?: number }) {
   const { colors } = useTheme()
   return (
@@ -225,52 +175,6 @@ export function TextButton({ label, onPress }: { label: string; onPress: () => v
     <TouchableOpacity style={styles.row} accessibilityRole="button" accessibilityLabel={label} onPress={onPress}>
       <Text style={[styles.secondary, styles.semibold, { color: colors.accent }]}>{label}</Text>
     </TouchableOpacity>
-  )
-}
-
-const PickerRow = memo(function PickerRow({ folder, onSelect }: { folder: Folder; onSelect: (id: string) => void }) {
-  const { colors } = useTheme()
-  return (
-    <TouchableOpacity
-      style={[styles.row, styles.rule, { borderColor: colors.border }]}
-      accessibilityRole="button"
-      accessibilityLabel={folder.name}
-      onPress={() => onSelect(folder.folderId)}
-    >
-      <FolderIcon size={18} color={colors.textMuted} />
-      <Text style={[styles.body, styles.grow, { color: colors.text }]}>{folder.name}</Text>
-    </TouchableOpacity>
-  )
-})
-
-export function FolderPicker({
-  folders,
-  onSelect,
-  onClose
-}: {
-  folders: Folder[]
-  onSelect: (folderId: string) => void
-  onClose: () => void
-}) {
-  const { colors } = useTheme()
-  return (
-    <Modal transparent onRequestClose={onClose}>
-      <SafeAreaView style={[styles.pickerOverlay, { backgroundColor: colors.scrim }]}>
-        <View
-          accessibilityViewIsModal
-          style={[styles.picker, { backgroundColor: colors.paper, borderColor: colors.borderStrong }]}
-        >
-          <SectionTitle>Move note</SectionTitle>
-          <ScrollView style={styles.pickerList}>
-            {folders.map((folder) => (
-              <PickerRow key={folder.folderId} folder={folder} onSelect={onSelect} />
-            ))}
-            {folders.length === 0 ? <Empty>No other folders.</Empty> : null}
-          </ScrollView>
-          <TextButton label="Cancel" onPress={onClose} />
-        </View>
-      </SafeAreaView>
-    </Modal>
   )
 }
 
@@ -327,23 +231,5 @@ export const styles = StyleSheet.create({
   dot: { width: space.sm, height: space.sm, borderRadius: radii.pill },
   rule: { borderBottomWidth: StyleSheet.hairlineWidth },
   detailRow: { minHeight: 40, borderTopWidth: StyleSheet.hairlineWidth },
-  detailValue: { flexDirection: 'row', alignItems: 'center', gap: space.sm, maxWidth: '65%' },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', borderTopWidth: StyleSheet.hairlineWidth },
-  action: {
-    minHeight: space.xxxl,
-    paddingVertical: space.sm,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: space.xs
-  },
-  pickerOverlay: { flex: 1, justifyContent: 'center', paddingHorizontal: space.xl },
-  picker: {
-    width: '100%',
-    maxWidth: 400,
-    alignSelf: 'center',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radii.dialog,
-    overflow: 'hidden'
-  },
-  pickerList: { flexGrow: 0, maxHeight: 320 }
+  detailValue: { flexDirection: 'row', alignItems: 'center', gap: space.sm, maxWidth: '65%' }
 })

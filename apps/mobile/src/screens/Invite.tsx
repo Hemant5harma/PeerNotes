@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, ScrollView, Share, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
+import { ActivityIndicator, Share, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import QRCode from 'react-native-qrcode-svg'
 import * as Clipboard from 'expo-clipboard'
 import { Circle, CircleCheck, Link } from 'lucide-react-native'
 
 import { call } from '../api'
-import { Body, Button, Header, Notice, Screen, Title } from '../account/ui'
+import { Body, Button, Notice, Title } from '../account/ui'
 import { useBackendEvent } from '../hooks/useBackendEvent'
 import { userMessage } from '../labels'
 import { useNav } from '../nav'
@@ -24,7 +24,7 @@ const ROLES: { role: SpaceRole; label: string; description: string }[] = [
 
 const noop = () => {}
 
-// Reused by Share & members and the standalone route.
+// Invite code panel shown in Share & members.
 export function InviteCode(props: { spaceId?: string; spaceName?: string; onMembersChanged?: () => void } = {}) {
   const nav = useNav()
   const [params] = useState(() => (nav.current.params ?? {}) as { spaceId?: string })
@@ -332,20 +332,7 @@ export function InviteCode(props: { spaceId?: string; spaceName?: string; onMemb
   )
 }
 
-export default function Invite() {
-  const nav = useNav()
-  return (
-    <Screen>
-      <Header title="Invite someone" onBack={nav.pop} />
-      <ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled">
-        <InviteCode />
-      </ScrollView>
-    </Screen>
-  )
-}
-
 const s = StyleSheet.create({
-  page: { paddingBottom: spacing.xl },
   intro: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.lg, gap: spacing.xs },
   sectionTitle: {
     paddingHorizontal: spacing.lg,

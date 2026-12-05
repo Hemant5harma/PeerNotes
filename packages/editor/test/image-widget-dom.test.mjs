@@ -14,6 +14,7 @@ import { Editor } from '../src/editor.ts'
 import {
   AttachmentImageWidget,
   AttachmentResolverPlugin,
+  CheckboxWidget,
   IMAGE_HANDLE_DIRECTIONS,
   ImageWidget,
   attachmentCacheField,
@@ -51,6 +52,45 @@ async function viewWithCache(cached) {
 
 const tags = (el) => el.childNodes.map((c) => c.tagName)
 const handleCount = (el) => el.childNodes.filter((c) => c.classList.contains('peernotes-img-handle')).length
+
+install()
+try {
+  const host = fakeDocument.createElement('div')
+  host.className = 'pn-mobile-editor'
+  const view = {
+    dom: { parentElement: host },
+    state: EditorState.create({ doc: '- [ ] Tickets' }),
+    posAtDOM(el) {
+      assert.equal(el, wrapper, 'the hit area maps to the widget source')
+      return 0
+    },
+    dispatch(spec) {
+      this.state = this.state.update(spec).state
+    }
+  }
+  const wrapper = new CheckboxWidget(false, 2).toDOM(view)
+  assert.equal(wrapper.className, 'peernotes-checkbox-target')
+  assert.equal(wrapper.getAttribute('role'), 'checkbox')
+  assert.equal(wrapper.getAttribute('aria-checked'), 'false')
+  assert.equal(wrapper.getAttribute('aria-label'), 'Mark task complete')
+  assert.equal(wrapper.tabIndex, 0)
+  assert.equal(wrapper.children[0].className, 'peernotes-checkbox')
+  assert.equal(wrapper.children[0].getAttribute('aria-hidden'), 'true')
+  assert.equal(wrapper.children[0].listeners.click, undefined, 'a box tap only bubbles to the wrapper handler')
+  wrapper.click = () => wrapper.listeners.click[0]({ preventDefault() {} })
+  wrapper.click()
+  assert.equal(view.state.doc.toString(), '- [x] Tickets')
+  wrapper.listeners.keydown[0]({ key: ' ', preventDefault() {}, stopPropagation() {} })
+  assert.equal(view.state.doc.toString(), '- [ ] Tickets')
+
+  view.state = EditorState.create({ doc: '- [ ] Tickets', extensions: EditorState.readOnly.of(true) })
+  wrapper.click()
+  assert.equal(view.state.doc.toString(), '- [ ] Tickets')
+  host.className = ''
+  assert.equal(new CheckboxWidget(false, 2).toDOM(view).className, 'peernotes-checkbox')
+} finally {
+  uninstall()
+}
 
 function readingEditor(resolveAttachment) {
   // Use the actual refresh and resolution methods without a layout-dependent EditorView.

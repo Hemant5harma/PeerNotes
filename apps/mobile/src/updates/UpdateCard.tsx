@@ -61,5 +61,5 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: textSize.body, fontWeight: textWeight.semibold },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
-  button: { minHeight: 44, justifyContent: 'center' }
+  button: { minHeight: 48, minWidth: 48, justifyContent: 'center', alignItems: 'center' }
 })

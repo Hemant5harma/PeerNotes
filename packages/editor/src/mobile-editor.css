@@ -3,6 +3,7 @@
   min-height: 0;
   overflow: hidden;
   --pn-editor-ink-3: var(--pn-text-hint, var(--pn-muted));
+  --pn-task-start-padding: min(14px, var(--pn-editor-gutter, 16px));
 }
 
 .pn-mobile-editor .cm-editor .cm-scroller {
@@ -153,7 +154,7 @@
   position: relative;
   box-sizing: border-box;
   min-height: 48px;
-  padding: 8px 0 8px 32px;
+  padding: 8px 0 8px max(32px, calc(50px - var(--pn-task-start-padding)));
   list-style: none;
 }
 
@@ -169,15 +170,29 @@
   margin-bottom: 0;
 }
 
-.pn-mobile-editor .peernotes-reading .task-list-item:has(> input:checked, > p > input:checked) {
+.pn-mobile-editor
+  .peernotes-reading
+  .task-list-item:has(> .pn-reading-task-target > input:checked, > p > .pn-reading-task-target > input:checked) {
   color: var(--pn-muted);
   text-decoration: line-through;
 }
 
-.pn-mobile-editor .peernotes-reading .task-list-item-checkbox {
+.pn-mobile-editor :is(.pn-reading-task-target, .peernotes-checkbox-target) {
+  box-sizing: border-box;
+  display: inline-block;
+  padding: 14px calc(28px - var(--pn-task-start-padding)) 14px var(--pn-task-start-padding);
+  margin: -14px 0 -14px calc(-1 * var(--pn-task-start-padding));
+  line-height: 0;
+}
+
+.pn-mobile-editor .pn-reading-task-target {
   position: absolute;
   inset-inline-start: 0;
-  top: 0.75rem;
+  top: 14px;
+  margin-block-end: 0;
+}
+
+.pn-mobile-editor .peernotes-reading .task-list-item-checkbox {
   box-sizing: border-box;
   appearance: none;
   display: grid;
@@ -204,10 +219,16 @@
   transform: translateY(-1px) rotate(-45deg);
 }
 
-.pn-mobile-editor .cm-editor .cm-content .cm-line:has(> .peernotes-checkbox) {
+.pn-mobile-editor .cm-editor .cm-content .cm-line:has(> .peernotes-checkbox-target) {
   box-sizing: border-box;
   min-height: 48px;
   padding-block: 8px;
+}
+
+.pn-mobile-editor .cm-editor .peernotes-checkbox-target {
+  display: inline-flex;
+  vertical-align: -2px;
+  cursor: pointer;
 }
 
 .pn-mobile-editor .cm-editor .peernotes-checkbox {
@@ -216,22 +237,80 @@
   place-items: center;
   width: 20px;
   height: 20px;
-  margin-inline-end: 12px;
+  margin: 0;
   border: 1px solid var(--pn-border-strong, var(--pn-border));
   border-radius: 6px;
   line-height: 1;
 }
 
-.pn-mobile-editor .cm-editor .peernotes-checkbox::before {
-  position: absolute;
-  inset: -14px;
-  content: '';
+.pn-mobile-editor .peernotes-checkbox-target:focus-visible .peernotes-checkbox,
+.pn-mobile-editor .task-list-item-checkbox:focus-visible {
+  outline: 2px solid var(--pn-accent);
+  outline-offset: 2px;
 }
 
 .pn-mobile-editor .cm-editor .peernotes-checkbox-checked {
   background: var(--pn-accent);
   border-color: var(--pn-accent);
   color: var(--pn-on-accent);
+}
+
+.pn-mobile-editor .cm-editor .peernotes-table-wrap {
+  /* Two separate 48 px strips keep move and resize targets off the editable cells. */
+  padding: 96px 0 0 48px;
+}
+
+.pn-mobile-editor .cm-editor .peernotes-table :is(th, td) {
+  box-sizing: border-box;
+  height: 48px;
+  min-width: 48px;
+}
+
+.pn-mobile-editor
+  .cm-editor
+  .peernotes-table-wrap.pn-mobile-table
+  :is(.peernotes-col-handle, .peernotes-row-handle, .peernotes-col-resize) {
+  background: transparent;
+  opacity: 1;
+}
+
+.pn-mobile-editor .cm-editor :is(.peernotes-col-handle, .peernotes-row-handle, .peernotes-col-resize)::before {
+  position: absolute;
+  content: '';
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  width: 24px;
+  height: 6px;
+  border-radius: 4px;
+  background: var(--pn-border-strong, var(--pn-border));
+  pointer-events: none;
+}
+
+.pn-mobile-editor .cm-editor :is(.peernotes-row-handle, .peernotes-col-resize)::before {
+  width: 6px;
+  height: 24px;
+}
+
+.pn-mobile-editor .cm-editor .peernotes-col-resize::before {
+  inset-inline-start: auto;
+  inset-inline-end: 0;
+  transform: translateY(-50%);
+}
+
+.pn-mobile-editor
+  .cm-editor
+  :is(.peernotes-col-handle, .peernotes-row-handle, .peernotes-col-resize):is(:active, :focus-visible)::before {
+  background: var(--pn-accent);
+}
+
+.pn-mobile-editor .cm-editor :is(.peernotes-table-action, .peernotes-table-menu-item) {
+  min-height: 48px;
+  min-width: 48px;
+}
+
+.pn-mobile-editor .cm-editor .peernotes-table-menu {
+  max-height: calc(100dvh - 8px);
+  overflow-y: auto;
 }
 
 .pn-mobile-editor .peernotes-reading .pn-table-scroll {

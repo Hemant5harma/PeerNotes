@@ -114,6 +114,10 @@ export function NoteRow({
               .filter(Boolean)
               .join(', ')}
             accessibilityHint={interactive ? 'Long-press for note actions' : undefined}
+            accessibilityActions={interactive ? [{ name: 'longpress', label: 'Note actions' }] : undefined}
+            onAccessibilityAction={({ nativeEvent }) => {
+              if (interactive && nativeEvent.actionName === 'longpress') onLongPress(note)
+            }}
           >
             <View style={styles.noteTop}>
               <Text style={[styles.noteTitle, { color: c.text }]} numberOfLines={1}>

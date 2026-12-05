@@ -1,11 +1,13 @@
-// Pure-logic tests for deep-link parsing and share planning (src/deeplinkParse.ts).
-// deeplinks.ts imports expo-linking / react, so only the pure helpers are tested here;
-// they are what the share confirmation (confirm.ts) and the note-creation path build on.
+// Deep-link parsing, share planning and launcher capture.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { compileFunction } from 'node:vm'
-import { linkNeedsConfirm, parseDeepLink, planShare, shareNoteName, sharePreview } from '../src/deeplinkParse.ts'
+import { resolveCurrentSpace } from '../src/currentSpace.ts'
+import * as parsed from '../src/deeplinkParse.ts'
+import { component, compile, flush, read } from './component-harness.mjs'
+
+const { linkNeedsConfirm, parseDeepLink, planShare, shareNoteName, sharePreview } = parsed
 
 // Only code links start a join; other peernotes:// hosts are unknown.
 for (const url of ['peernotes://join?i=ybndrfg8ejkmcpqx', 'peernotes://join']) {
@@ -135,6 +137,131 @@ assert.equal(linkNeedsConfirm(parseDeepLink('peernotes://link?c=12345678')), fal
   const src = readFileSync(new URL('../src/screens/JoinSpace.tsx', import.meta.url), 'utf8')
   assert.doesNotMatch(src, /\buse(Layout)?Effect\s*\(/, 'JoinSpace must not start a join from an effect')
   assert.match(src, /label="Join space" onPress=\{join\}/, 'join starts from the Join space button')
+}
+
+{
+  const notices = []
+  const calls = []
+  const routes = []
+  const nav = {
+    current: { name: 'starting' },
+    push: async (...args) => {
+      routes.push(args)
+    }
+  }
+  const shared = { spaceId: 'selected', kind: 'shared', writable: true }
+  let listen
+  let acceptShare
+  const asked = []
+  let failCreation = false
+  const api = {
+    call: async (method, params) => {
+      calls.push([method, params])
+      if (method === 'spaces.list') return [{ spaceId: 'personal', kind: 'personal', writable: true }, shared]
+      if (method === 'folders.list') {
+        return params.spaceId === 'personal' ? [{ folderId: 'inbox', parentId: null, name: 'Inbox' }] : []
+      }
+      if (method === 'folders.create') return { folderId: 'notes' }
+      if (method === 'notes.createText') {
+        if (failCreation) throw new Error('Storage is unavailable')
+        return { noteId: 'draft' }
+      }
+      assert.fail(`Unexpected RPC: ${method}`)
+    }
+  }
+  const creator = {}
+  new Function('require', 'exports', compile(read('../src/newNote.ts')))((id) => {
+    assert.equal(id, './api')
+    return api
+  }, creator)
+  const hook = component(
+    '../src/deeplinks.ts',
+    {
+      'react-native': { Alert: { alert: (...args) => notices.push(args) } },
+      'expo-linking': {
+        getInitialURL: async () => 'peernotes://new',
+        addEventListener: (_event, callback) => {
+          listen = (url) => callback({ url })
+          return { remove() {} }
+        }
+      },
+      './api': api,
+      './currentSpace': { resolveCurrentSpace },
+      './confirm': {
+        confirmLinkNote: (kind, ok) => {
+          asked.push(kind)
+          ok()
+        },
+        confirmShareText: (_preview, save) => {
+          acceptShare = save
+        }
+      },
+      './deeplinkParse': parsed,
+      './labels': { userMessage: (error) => error.message },
+      './nav': { useNav: () => nav },
+      './newNote': creator,
+      './selectedSpace': { loadSelectedSpace: async () => 'selected' }
+    },
+    'useDeepLinks'
+  )
+  hook.render()
+  hook.effects()
+  await flush()
+  assert.deepEqual(calls, [], 'launcher capture waits for startup')
+  nav.current = { name: 'home' }
+  hook.render()
+  hook.effects()
+  await flush()
+  assert.deepEqual(calls.splice(0), [
+    ['spaces.list', {}],
+    ['folders.list', { spaceId: 'selected' }],
+    ['folders.create', { spaceId: 'selected', name: 'Notes' }],
+    ['notes.createText', { spaceId: 'selected', folderId: 'notes', name: 'Untitled', text: '' }]
+  ])
+  assert.deepEqual(routes.at(-1), ['editor', { spaceId: 'selected', noteId: 'draft', focus: 'body' }])
+  assert.deepEqual(asked, ['new'], 'a new-note link asks before creating')
+
+  nav.current = { name: 'folderNotes', params: { spaceId: 'personal', folderId: 'current-folder' } }
+  hook.render()
+  listen('peernotes://new')
+  await flush()
+  assert.deepEqual(calls.splice(0), [
+    ['spaces.list', {}],
+    ['notes.createText', { spaceId: 'personal', folderId: 'current-folder', name: 'Untitled', text: '' }]
+  ])
+  assert.deepEqual(routes.at(-1), ['editor', { spaceId: 'personal', noteId: 'draft', focus: 'body' }])
+
+  failCreation = true
+  listen('peernotes://new')
+  await flush()
+  assert.deepEqual(notices.at(-1), ['Couldn’t create note', 'Storage is unavailable'])
+  listen('peernotes://share?text=Shared')
+  await flush()
+  assert.equal(calls.filter(([method]) => method === 'notes.createText').length, 1)
+  acceptShare()
+  await flush()
+  assert.deepEqual(notices.at(-1), ['Couldn’t save shared text', 'Storage is unavailable'])
+  assert.equal(routes.length, 2)
+
+  nav.current = { name: 'home' }
+  shared.writable = false
+  hook.render()
+  listen('peernotes://new')
+  await flush()
+  assert.deepEqual(notices.at(-1), ['Couldn’t create note', 'This space is read-only.'])
+  assert.deepEqual(calls.at(-1), ['spaces.list', {}])
+
+  calls.length = 0
+  failCreation = false
+  await Promise.all([
+    creator.createNewNote('selected', null, 'note'),
+    creator.createNewNote('selected', null, 'checklist')
+  ])
+  assert.equal(calls.filter(([method]) => method === 'folders.create').length, 1)
+  assert.deepEqual(
+    calls.filter(([method]) => method === 'notes.createText').map(([, params]) => params.folderId),
+    ['notes', 'notes']
+  )
 }
 
 console.log('deeplinks.test: ok')

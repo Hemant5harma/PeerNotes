@@ -15,11 +15,11 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 import { call } from '../api'
 import { folderTrail, indexFolderTree } from '../folderTree'
 import { useBackHandler, useNav } from '../nav'
-import { getLastSearchQuery, setLastSearchQuery } from '../screenMemory'
+import { getLastSearchQuery, resetScrollApplied, setLastSearchQuery } from '../screenMemory'
 import { getSelectedSpace } from '../selectedSpace'
 import { useTheme } from '../theme'
 import { radii, space, type, weight } from '../theme/tokens'
-import type { Folder, NoteSummary, Space } from '../types'
+import type { Folder, Note, NoteSummary, Space } from '../types'
 
 type Result = {
   noteId: string
@@ -133,6 +133,8 @@ export default function Search() {
   const nav = useNav()
   const { colors } = useTheme()
   const [spaces, setSpaces] = useState<Space[]>([])
+  const [spaceLoad, setSpaceLoad] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const [spaceAttempt, setSpaceAttempt] = useState(0)
   const [input, setInput] = useState(() => ({ text: getLastSearchQuery() }))
   const [filters, setFilters] = useState(() => rememberedFilters)
   const [menu, setMenu] = useState<'scope' | 'folder' | null>(null)
@@ -140,7 +142,9 @@ export default function Search() {
   const [loadingFolders, setLoadingFolders] = useState(false)
   const [results, setResults] = useState<Result[]>([])
   const [searching, setSearching] = useState(false)
+  const [failures, setFailures] = useState<string[]>([])
   const runId = useRef<symbol | null>(null)
+  const openRequest = useRef<symbol | null>(null)
   const list = useRef<FlatList<Result>>(null)
   const restoreOffset = useRef(rememberedOffset)
   const query = input.text.trim()
@@ -165,12 +169,19 @@ export default function Search() {
             (a, b) => Number(b.kind === 'personal') - Number(a.kind === 'personal') || a.name.localeCompare(b.name)
           )
         )
+        setSpaceLoad('ready')
       })
       .catch(() => {
-        // Search remains empty while spaces are unavailable.
+        if (active) setSpaceLoad('failed')
       })
     return () => {
       active = false
+    }
+  }, [spaceAttempt])
+
+  useEffect(() => {
+    return () => {
+      openRequest.current = null
     }
   }, [])
 
@@ -213,48 +224,52 @@ export default function Search() {
       if (runId.current !== id) return
       setSearching(true)
       try {
-        const batches = await Promise.all(
+        const batches = await Promise.allSettled(
           scopedSpaces.map(async ({ spaceId, name: spaceName }): Promise<Result[]> => {
-            try {
-              // A replacement query must wait for the backend's first index build.
-              const pending = pendingQueries.get(spaceId)
-              if (pending) await pending.catch(() => {})
-              if (runId.current !== id) return []
-              const request = call<{ noteIds: string[] }>('search.query', { spaceId, query: text }).finally(() => {
-                pendingQueries.delete(spaceId)
-              })
-              pendingQueries.set(spaceId, request)
-              const { noteIds } = await request
-              if (runId.current !== id || noteIds.length === 0) return []
+            // A replacement query must wait for the backend's first index build.
+            const pending = pendingQueries.get(spaceId)
+            if (pending) await pending.catch(() => {})
+            if (runId.current !== id) return []
+            const request = call<{ noteIds: string[] }>('search.query', { spaceId, query: text }).finally(() => {
+              pendingQueries.delete(spaceId)
+            })
+            pendingQueries.set(spaceId, request)
+            const { noteIds } = await request
+            if (runId.current !== id || noteIds.length === 0) return []
 
-              const notes = await call<NoteSummary[]>('notes.list', { spaceId })
-              if (runId.current !== id) return []
-              const byId = new Map(notes.map((note) => [note.noteId, note]))
-              const hits = noteIds.flatMap((noteId) => {
-                const note = byId.get(noteId)
-                return note && !note.deleted ? [note] : []
-              })
-              const folders = hits.some((note) => note.folderId)
-                ? await call<Folder[]>('folders.list', { spaceId }).catch(() => [])
-                : []
-              const { byId: byFolderId } = indexFolderTree(folders)
-              return hits.map(({ noteId, name, excerpt, folderId, pinned, updatedAt }) => ({
-                noteId,
-                name,
-                excerpt,
-                folderId,
-                pinned,
-                updatedAt,
-                spaceId,
-                path: [spaceName, ...folderTrail(byFolderId, folderId ?? null).map((folder) => folder.name)].join(' › ')
-              }))
-            } catch {
-              // An unsearchable space shouldn't break the rest.
-              return []
-            }
+            const notes = await call<NoteSummary[]>('notes.list', { spaceId })
+            if (runId.current !== id) return []
+            const byId = new Map(notes.map((note) => [note.noteId, note]))
+            const hits = noteIds.flatMap((noteId) => {
+              const note = byId.get(noteId)
+              return note && !note.deleted ? [note] : []
+            })
+            const folders = hits.some((note) => note.folderId)
+              ? await call<Folder[]>('folders.list', { spaceId }).catch(() => [])
+              : []
+            const { byId: byFolderId } = indexFolderTree(folders)
+            return hits.map(({ noteId, name, excerpt, folderId, pinned, updatedAt }) => ({
+              noteId,
+              name,
+              excerpt,
+              folderId,
+              pinned,
+              updatedAt,
+              spaceId,
+              path: [spaceName, ...folderTrail(byFolderId, folderId ?? null).map((folder) => folder.name)].join(' › ')
+            }))
           })
         )
-        if (runId.current === id) setResults(batches.flat().sort((a, b) => b.updatedAt - a.updatedAt))
+        if (runId.current === id) {
+          setResults(
+            batches
+              .flatMap((batch) => (batch.status === 'fulfilled' ? batch.value : []))
+              .sort((a, b) => b.updatedAt - a.updatedAt)
+          )
+          setFailures(
+            batches.flatMap((batch, index) => (batch.status === 'rejected' ? [scopedSpaces[index].name] : []))
+          )
+        }
       } finally {
         if (runId.current === id) setSearching(false)
       }
@@ -263,7 +278,7 @@ export default function Search() {
   )
 
   useEffect(() => {
-    if (!isCurrent || !query) return
+    if (!isCurrent || !query || spaceLoad !== 'ready') return
     const id = Symbol()
     runId.current = id
     setSearching(true)
@@ -272,7 +287,7 @@ export default function Search() {
       runId.current = null
       clearTimeout(timer)
     }
-  }, [isCurrent, input, query, runSearch])
+  }, [isCurrent, input, query, runSearch, spaceLoad])
 
   const resetOffset = useCallback(() => {
     rememberedOffset = 0
@@ -283,9 +298,11 @@ export default function Search() {
   const changeQuery = useCallback(
     (value: string) => {
       runId.current = null
+      openRequest.current = null
       resetOffset()
       setLastSearchQuery(value)
       setResults([])
+      setFailures([])
       setSearching(Boolean(value.trim()))
       setInput({ text: value })
     },
@@ -297,6 +314,7 @@ export default function Search() {
     if (next.allSpaces !== filters.allSpaces) {
       runId.current = null
       setResults([])
+      setFailures([])
       setSearching(Boolean(query))
     }
     rememberedFilters = next
@@ -304,9 +322,22 @@ export default function Search() {
   }
 
   const open = useCallback(
-    (item: Result) => {
+    async ({ spaceId, noteId }: Result) => {
       rememberQuery(query)
-      nav.push('editor', { spaceId: item.spaceId, noteId: item.noteId })
+      const request = Symbol()
+      openRequest.current = request
+      const note = await call<Note>('notes.get', { spaceId, noteId }).catch(() => null)
+      if (openRequest.current !== request) return
+
+      const body = note?.body?.replace(/\r\n?/g, '\n').toLowerCase()
+      const match = body?.indexOf(query.toLowerCase()) ?? -1
+      if (body !== undefined && match >= 0) {
+        const scrollTo = body.slice(0, match).split('\n').length
+        resetScrollApplied(spaceId, noteId, scrollTo)
+        await nav.push('editor', { spaceId, noteId, scrollTo })
+      } else {
+        await nav.push('editor', { spaceId, noteId })
+      }
     },
     [nav, query]
   )
@@ -328,10 +359,19 @@ export default function Search() {
   function chooseScope(allSpaces: boolean) {
     changeFilters({
       ...filters,
-      allSpaces
+      allSpaces,
+      folder: allSpaces || filters.folder?.spaceId === currentSpace?.spaceId ? filters.folder : null
     })
     setMenu(null)
   }
+
+  const pending = spaceLoad === 'loading' || (spaceLoad === 'ready' && searching)
+  const searchFailure =
+    spaceLoad === 'failed'
+      ? 'Couldn’t search your spaces'
+      : failures.length
+        ? 'Couldn’t search ' + failures.join(', ')
+        : ''
 
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: colors.paper }]}>
@@ -455,7 +495,7 @@ export default function Search() {
         </ScrollView>
       ) : null}
 
-      {searching ? (
+      {query && pending ? (
         <ActivityIndicator accessibilityLabel="Searching notes" style={styles.spinner} color={colors.accent} />
       ) : null}
 
@@ -476,14 +516,41 @@ export default function Search() {
             restoreOffset.current = 0
           }}
           ListHeaderComponent={
-            !searching ? (
-              <Text accessibilityRole="header" style={[styles.section, { color: colors.text }]}>
-                {visibleResults.length === 1 ? '1 result' : visibleResults.length + ' results'}
-              </Text>
+            !pending ? (
+              <>
+                {searchFailure ? (
+                  <View style={styles.failure}>
+                    <Text accessibilityLiveRegion="polite" style={[styles.secondary, { color: colors.text }]}>
+                      {searchFailure}
+                    </Text>
+                    <TouchableOpacity
+                      accessibilityRole="button"
+                      accessibilityLabel="Retry search"
+                      style={styles.retry}
+                      onPress={() => {
+                        if (spaceLoad === 'failed') {
+                          setSpaceLoad('loading')
+                          setSpaceAttempt((attempt) => attempt + 1)
+                        } else {
+                          setSearching(true)
+                          setInput({ text: input.text })
+                        }
+                      }}
+                    >
+                      <Text style={[styles.controlText, { color: colors.accent }]}>Retry</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+                {!searchFailure || visibleResults.length > 0 ? (
+                  <Text accessibilityRole="header" style={[styles.section, { color: colors.text }]}>
+                    {visibleResults.length === 1 ? '1 result' : visibleResults.length + ' results'}
+                  </Text>
+                ) : null}
+              </>
             ) : undefined
           }
           ListEmptyComponent={
-            !searching ? (
+            !pending && !searchFailure ? (
               <Text style={[styles.empty, { color: colors.textMuted }]}>No notes match this search.</Text>
             ) : undefined
           }
@@ -577,6 +644,8 @@ const styles = StyleSheet.create({
   secondary: { fontSize: type.ui },
   meta: { fontSize: type.small },
   spinner: { marginVertical: space.sm },
+  failure: { paddingHorizontal: space.lg, paddingTop: space.sm },
+  retry: { alignSelf: 'flex-start', minWidth: 48, minHeight: 48, justifyContent: 'center' },
   empty: { padding: space.lg, fontSize: type.ui },
   recent: {
     minHeight: 48,

@@ -60,11 +60,47 @@ const TARGET = spacing.xxxl
 const ICON = { size: 20, strokeWidth: 1.75 }
 const SPACE_ROLES = { admin: 'Admin', editor: 'Editor', viewer: 'Viewer' }
 
+export function spaceSubtitle(space: Space) {
+  return space.kind === 'personal' ? 'Only you' : space.role ? SPACE_ROLES[space.role] : 'Shared space'
+}
+
 // Folder IDs only, scoped by space. Home unmounts when another route opens.
 const expandedBySpace = new Map<string, ReadonlySet<string>>()
 const EMPTY_EXPANDED: ReadonlySet<string> = new Set()
 
-function useDrawerTransition(open: boolean) {
+type SharedSpaceAction = { text: string; onPress: () => void; style?: 'destructive' }
+
+export function sharedSpaceActions({
+  space,
+  account,
+  onShare,
+  onLeave,
+  onDelete
+}: {
+  space: Space
+  account: AccountStatus | null
+  onShare: () => void
+  onLeave: () => void
+  onDelete: () => void
+}): SharedSpaceAction[] {
+  if (space.kind === 'personal') return []
+  const actions = [{ text: 'Share & members', onPress: onShare }]
+  if (!account) return actions
+  // spaces.list identifies the creator in person. Another admin can only leave.
+  return [
+    ...actions,
+    space.person === account.personId
+      ? { text: 'Delete space', style: 'destructive' as const, onPress: onDelete }
+      : { text: 'Leave space', onPress: () => confirmLeaveSpace(space.name, onLeave) }
+  ]
+}
+
+export function showSharedSpaceActions(space: Space, actions: SharedSpaceAction[]) {
+  if (actions.length === 0) return
+  Alert.alert(space.name, undefined, [...actions, { text: 'Cancel', style: 'cancel' }])
+}
+
+export function useOverlayTransition(open: boolean) {
   const [reduceMotion, setReduceMotion] = useState<boolean | null>(null)
   const [present, setPresent] = useState(false)
   const [progress] = useState(() => new Animated.Value(0))
@@ -129,7 +165,7 @@ export function Drawer({
   const insets = useSafeAreaInsets()
   const { width } = useWindowDimensions()
   const panelWidth = Math.min(width * 0.85, 320)
-  const { visible, progress, reduceMotion } = useDrawerTransition(open)
+  const { visible, progress, reduceMotion } = useOverlayTransition(open)
   const translateX = useMemo(
     () => progress.interpolate({ inputRange: [0, 1], outputRange: [-panelWidth, 0] }),
     [panelWidth, progress]
@@ -148,36 +184,21 @@ export function Drawer({
   const currentSpace = spaces.find((space) => space.spaceId === currentSpaceId)
   const canCreateFolder = currentSpace?.writable === true && currentSpace.role !== 'viewer'
 
-  // spaces.list identifies the creator in person. Another admin can only leave.
   const longPressSpace = useCallback(
     (space: Space) => {
-      if (space.kind === 'personal') return
-      Alert.alert(space.name, undefined, [
-        {
-          text: 'Share & members',
-          onPress: () => {
+      showSharedSpaceActions(
+        space,
+        sharedSpaceActions({
+          space,
+          account,
+          onShare: () => {
             onClose()
             void nav.push('members', { spaceId: space.spaceId, spaceName: space.name })
-          }
-        },
-        ...(account && space.person === account.personId
-          ? [
-              {
-                text: 'Delete space',
-                style: 'destructive' as const,
-                onPress: () => setDeletingSpace(space)
-              }
-            ]
-          : account
-            ? [
-                {
-                  text: 'Leave space',
-                  onPress: () => confirmLeaveSpace(space.name, () => onLeaveSpace(space))
-                }
-              ]
-            : []),
-        { text: 'Cancel', style: 'cancel' }
-      ])
+          },
+          onLeave: () => onLeaveSpace(space),
+          onDelete: () => setDeletingSpace(space)
+        })
+      )
     },
     [account, nav, onClose, onLeaveSpace]
   )
@@ -189,18 +210,27 @@ export function Drawer({
             const selected = space.spaceId === currentSpaceId
             const personal = space.kind === 'personal'
             const SpaceIcon = personal ? LockKeyhole : UsersRound
-            const subtitle = personal ? 'Only you' : space.role ? SPACE_ROLES[space.role] : 'Shared space'
+            const subtitle = spaceSubtitle(space)
             return (
               <Pressable
                 key={space.spaceId}
                 accessibilityRole="button"
                 accessibilityLabel={space.name + ', ' + subtitle}
+                accessibilityHint={personal ? undefined : 'Long press to manage space'}
+                accessibilityActions={personal ? undefined : [{ name: 'manageSpace', label: 'Manage space' }]}
+                onAccessibilityAction={
+                  personal
+                    ? undefined
+                    : ({ nativeEvent }) => {
+                        if (nativeEvent.actionName === 'manageSpace') longPressSpace(space)
+                      }
+                }
                 accessibilityState={{ selected }}
                 onPress={() => {
                   onSelectSpace(space.spaceId)
                   onClose()
                 }}
-                onLongPress={() => longPressSpace(space)}
+                onLongPress={personal ? undefined : () => longPressSpace(space)}
                 style={[styles.spaceRow, selected && styles.selected]}
               >
                 <SpaceIcon {...ICON} color={theme.colors.text} />
@@ -355,8 +385,9 @@ export function Drawer({
           {spaceRows}
           {currentSpace
             ? action(Files, 'All notes', () => {
+                onSelectSpace(currentSpace.spaceId)
                 onClose()
-                void nav.push('folderNotes', { spaceId: currentSpace.spaceId, spaceName: currentSpace.name })
+                void nav.reset('home')
               })
             : null}
 

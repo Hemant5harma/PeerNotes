@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { register } from 'node:module'
 import { component, nodes, find, text, read, flush } from './component-harness.mjs'
+import { routedNames } from '../../../scripts/qa/route-coverage.mjs'
 
 register('../../../packages/shared/test/ts-extension-loader.mjs', import.meta.url)
 const schema = await import('@peernotes/shared/settings')
@@ -148,7 +149,8 @@ assert.equal(row(tree, 'Account & devices').props.value, '2 devices')
 assert.equal(row(tree, 'Updates').props.value, 'Stable')
 assert.equal(row(tree, 'About').props.value, '0.1.0')
 assert.deepEqual(entries(tree), [], 'the root renders links rather than live form controls')
-assert.ok(!has(tree, (node) => node.type === 'AccountSection' || node.type === 'UpdatesSection'))
+assert.ok(!has(tree, (node) => node.type === 'AccountSection'))
+for (const name of ['spaces', 'invite', 'noteInfo']) assert.equal(routedNames(read('../App.tsx')).has(name), false)
 
 row(tree, 'Profile').props.onPress()
 assert.deepEqual(navigation.pop(), ['profile'])
@@ -226,6 +228,13 @@ for (const page of ['Editor', 'Devices & sync', 'Privacy', 'Updates', 'About']) 
   assert.equal(header(settings.render()).props.title, page)
   header(settings.render()).props.onBack()
 }
+row(settings.render(), 'Devices & sync').props.onPress()
+tree = settings.render()
+assert.ok(!entries(tree).includes('sync.backgroundSync'))
+assert.ok(!has(tree, (node) => ['Windows PC', 'My Phone'].includes(node.props?.label)))
+row(tree, 'Keep syncing in the background').props.onPress()
+assert.deepEqual(navigation.pop(), ['devices'])
+header(tree).props.onBack()
 search(settings.render()).props.onChangeText('mobile data')
 row(settings.render(), 'Download over mobile data').props.onPress()
 assert.equal(header(settings.render()).props.title, 'Updates')
@@ -284,6 +293,18 @@ const updateProps = { scroll: { current: null }, onTargetLayout() {}, onContentS
 const updateTree = updatesPage.render(updateProps)
 const updateScroll = find(updateTree, (node) => node.type === 'ScrollView')
 assert.equal(row(updateScroll, 'Installed version').props.value, '0.1.0')
+assert.match(text(updateScroll), /Beta gets new versions earlier, with less testing/)
+assert.match(text(updateScroll), /Last checked: Never/)
+find(updateScroll, (node) => node.props?.label === 'Channel').props.select('beta')
+find(updateScroll, (node) => node.props?.label === 'Check for updates automatically').props.select(false)
+find(updateScroll, (node) => node.props?.label === 'Download over mobile data').props.select(true)
+assert.deepEqual(assignments.splice(0), [
+  ['updates.channel', 'beta'],
+  ['updates.autoCheck', false],
+  ['updates.mobileData', true]
+])
+labelled(updateTree, 'Check for updates').props.onPress()
+assert.deepEqual(calls.pop(), ['check'])
 const download = labelled(updateTree, 'Download update')
 assert.ok(!nodes(updateScroll).includes(download), 'actions sit below the scrollable updater settings')
 download.props.onPress()
@@ -334,14 +355,9 @@ assert.equal(kindIcon.render({ kind: undefined, color: 'c' }).type, 'Smartphone'
 const account = component(accountFile, common)
 const accountProps = { status, refresh: async () => {}, target: 'account-logout', onTargetLayout() {} }
 const accountTree = account.render(accountProps)
-assert.deepEqual(
-  nodes(accountTree)
-    .map((node) => node.props?.icon)
-    .filter((icon) => icon?.type === 'DeviceKindIcon')
-    .map((icon) => icon.props.kind),
-  ['desktop', 'phone']
-)
-assert.equal(row(accountTree, 'Rename or remove a device').props.icon.type, 'Pencil')
+assert.ok(!has(accountTree, (node) => ['Windows PC', 'My Phone'].includes(node.props?.label)))
+row(accountTree, 'Rename or remove a device').props.onPress()
+assert.deepEqual(navigation.pop(), ['devices'])
 assert.equal(row(accountTree, 'Log out of this device').props.highlighted, true)
 assert.equal(row(accountTree, 'Log out of this device').props.onLayout, accountProps.onTargetLayout)
 find(accountTree, (node) => node.type === 'PhraseReminder').props.onSave()
@@ -378,7 +394,7 @@ assert.deepEqual(
     .map(text),
   ['Your name', 'Your devices', 'Recovery phrase', 'Sync']
 )
-assert.equal(row(profileTree, 'My Phone').props.detail, 'This device')
+assert.ok(!has(profileTree, (node) => ['Windows PC', 'My Phone'].includes(node.props?.label)))
 row(profileTree, 'Account & devices').props.onPress()
 assert.deepEqual(navigation.pop(), ['settings', { page: 'account' }])
 row(profileTree, 'Not saved yet').props.onPress()

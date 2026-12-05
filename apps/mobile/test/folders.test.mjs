@@ -47,7 +47,7 @@ const hasButton = (tree, label) => nodes(tree).some(matchesButton(label))
 const button = (tree, label) => find(tree, matchesButton(label))
 const renderTreeRow = ({ renderItem, data }) => {
   const row = renderItem({ item: data[0] })
-  return row.type(row.props)
+  return button(row.type(row.props), data[0].folder.name)
 }
 
 // Engine order uses raw order strings, then name and id. Flattening must keep
@@ -260,6 +260,8 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
     'lucide-react-native': {},
     '../nav': { useNav: () => nav },
     '../confirm': {},
+    '../components/NoteActionsSheet': { NoteActionsSheet: 'NoteActionsSheet' },
+    '../noteActions': {},
     '../components/NoteRow': {},
     '../hooks/useLiveRefresh': {},
     '../api': {
@@ -337,6 +339,55 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
     },
     reset: (...args) => resets.push(args)
   }
+  const call = async (method, params) => {
+    calls.push([method, params])
+    if (method === 'notes.list') {
+      if (spaces?.length === 0) throw new Error('Space removed')
+      return summaries.filter((note) => !params.folderId || note.folderId === params.folderId)
+    }
+    if (method === 'spaces.list') {
+      if (spaces === null) throw new Error('Unavailable')
+      return spaces
+    }
+    if (method === 'folders.list') return treeFolders
+    if (method === 'notes.pin') {
+      summaries = summaries.map((n) => (n.noteId === params.noteId ? { ...n, pinned: params.pinned } : n))
+      return
+    }
+    if (method === 'notes.delete' || method === 'notes.restore') {
+      summaries = summaries.map((n) => (n.noteId === params.noteId ? { ...n, deleted: method === 'notes.delete' } : n))
+      return
+    }
+    if (method === 'notes.move') {
+      summaries = summaries.map((n) => (n.noteId === params.noteId ? { ...n, folderId: params.folderId } : n))
+      return
+    }
+    assert.fail(`Unexpected RPC ${method}`)
+  }
+  let confirmBeforeDelete = true
+  const confirm = {}
+  const confirmMocks = {
+    'react-native': common['react-native'],
+    './api': { call },
+    './deeplinkParse': {},
+    './labels': { userMessage: String },
+    './settings': { getSetting: () => confirmBeforeDelete }
+  }
+  new Function('require', 'exports', compile(read('../src/confirm.ts')))((id) => {
+    assert.ok(id in confirmMocks, 'Missing mock for ' + id)
+    return confirmMocks[id]
+  }, confirm)
+  const sheetMocks = {
+    ...common,
+    'react-native-safe-area-context': {},
+    '../confirm': confirm,
+    '../noteActions': {},
+    '../nav': { useNav: () => nav },
+    '../api': { call },
+    './NoteSheet': {}
+  }
+  const menu = component('../src/components/NoteActionsSheet.tsx', sheetMocks, 'OpenNoteActions', true)
+  const picker = component('../src/components/NoteActionsSheet.tsx', sheetMocks, 'MoveNotePicker', true)
   const screen = component(
     '../src/screens/FolderNotes.tsx',
     {
@@ -348,7 +399,11 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
           back = cb
         }
       },
-      '../confirm': { confirmDeleteNote: (_name, proceed) => proceed() },
+      '../confirm': confirm,
+      '../components/NoteActionsSheet': { NoteActionsSheet: 'NoteActionsSheet' },
+      '../noteActions': {
+        setNotePinned: (spaceId, note) => call('notes.pin', { spaceId, noteId: note.noteId, pinned: !note.pinned })
+      },
       '../components/NoteRow': { NoteRow: 'NoteRow' },
       '../hooks/useLiveRefresh': {
         useLiveRefresh: (cb) => {
@@ -360,35 +415,7 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
         expireUndo = cb
         return 1
       },
-      '../api': {
-        call: async (method, params) => {
-          calls.push([method, params])
-          if (method === 'notes.list') {
-            if (spaces?.length === 0) throw new Error('Space removed')
-            return summaries
-          }
-          if (method === 'spaces.list') {
-            if (spaces === null) throw new Error('Unavailable')
-            return spaces
-          }
-          if (method === 'folders.list') return treeFolders
-          if (method === 'notes.pin') {
-            summaries = summaries.map((n) => (n.noteId === params.noteId ? { ...n, pinned: params.pinned } : n))
-            return
-          }
-          if (method === 'notes.delete' || method === 'notes.restore') {
-            summaries = summaries.map((n) =>
-              n.noteId === params.noteId ? { ...n, deleted: method === 'notes.delete' } : n
-            )
-            return
-          }
-          if (method === 'notes.move') {
-            summaries = summaries.filter((n) => n.noteId !== params.noteId)
-            return
-          }
-          assert.fail(`Unexpected RPC ${method}`)
-        }
-      }
+      '../api': { call }
     },
     'FolderNotesList',
     true
@@ -496,6 +523,15 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
     ['newer', 'legacy', 'pinned', 'current']
   )
   renderRows(props)[0].props.onDelete()
+  assert.equal(alerts.at(-1)[0], 'Delete note')
+  assert.equal(
+    list(render()).data.some((note) => note.noteId === 'newer'),
+    true
+  )
+  alerts
+    .at(-1)[2]
+    .find(({ text }) => text === 'Delete')
+    .onPress()
   await flush()
   assert.ok(text(render()).includes('“Alpha” deleted'))
   assert.equal(
@@ -509,25 +545,52 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
     true
   )
 
-  const pressMove = async () => {
+  const sheetProps = () => find(render(), (node) => node.type === 'NoteActionsSheet').props
+  const openMenu = () => {
     renderRows(list(render()))[0].props.onLongPress()
-    const actions = alerts.at(-1)[2]
-    assert.deepEqual(
-      actions.map((action) => action.text),
-      ['Pin', 'Move', 'Delete']
-    )
-    actions[1].onPress()
-    await flush()
+    const props = sheetProps()
+    assert.ok(props.note)
+    return props
   }
-  await pressMove()
-  assert.ok(text(render()).includes('Move “Alpha”'))
-  assert.equal(back(), true)
-  assert.ok(!text(render()).includes('Move “Alpha”'))
-  await pressMove()
-  folderControl(render(), 'Move to other').props.onPress()
-  await flush()
-  assert.ok(calls.some(([method, params]) => method === 'notes.move' && params.folderId === 'other'))
+  const first = openMenu()
+  assert.equal(first.note.noteId, 'newer')
+  assert.equal(first.onRename, undefined)
+  first.onClose()
+  assert.equal(sheetProps().note, undefined)
 
+  const selected = openMenu()
+  let options = menu.render(selected)
+  find(options, (node) => node.props.label === 'Move').props.onPress()
+  options = menu.render(selected)
+  assert.equal(options.type.name, 'MoveNotePicker')
+  picker.render(options.props)
+  picker.effects()
+  await flush()
+  const choices = picker.render(options.props)
+  assert.ok(nodes(choices).every((node) => node.props.accessibilityLabel !== 'Move to Projects › Portugal'))
+  folderControl(choices, 'Move to other').props.onPress()
+  await flush()
+  assert.ok(
+    calls.some(
+      ([method, params]) => method === 'notes.move' && params.noteId === 'newer' && params.folderId === 'other'
+    )
+  )
+  assert.equal(sheetProps().note, undefined)
+
+  confirmBeforeDelete = false
+  const deleting = openMenu()
+  const deleteMenu = component('../src/components/NoteActionsSheet.tsx', sheetMocks, 'OpenNoteActions', true)
+  const alertCount = alerts.length
+  find(deleteMenu.render(deleting), (node) => node.props.label === 'Delete').props.onPress()
+  await flush()
+  assert.equal(alerts.length, alertCount, 'Folder list shares the delete setting with swipe')
+  assert.ok(folderControl(render(), 'Undo'))
+  assert.equal(
+    list(render()).data.some((note) => note.noteId === deleting.note.noteId),
+    false
+  )
+  assert.equal(back(), true)
+  assert.ok(nodes(render()).every((node) => node.props.accessibilityLabel !== 'Undo'))
   renderRows(list(render()))[0].props.onDelete()
   await flush()
   assert.ok(folderControl(render(), 'Undo'))
@@ -566,6 +629,8 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
       'lucide-react-native': {},
       '../nav': { useNav: () => ({}), useBackHandler() {} },
       '../confirm': {},
+      '../components/NoteActionsSheet': { NoteActionsSheet: 'NoteActionsSheet' },
+      '../noteActions': {},
       '../components/NoteRow': { NoteRow: 'NoteRow' },
       '../hooks/useLiveRefresh': { useLiveRefresh() {} },
       '../api': {
@@ -600,6 +665,36 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
   props.onRefresh()
   await flush()
   assert.equal(renderRows(list(render()))[0].props.folderName, 'Projects › child')
+}
+
+// TalkBack can open the same note sheet without performing a hold gesture.
+{
+  const opened = []
+  const row = component(
+    '../src/components/NoteRow.tsx',
+    {
+      ...common,
+      'react-native': {
+        ...native,
+        Animated: { Value: class {}, View: 'Animated.View' },
+        PanResponder: { create: (panHandlers) => ({ panHandlers }) }
+      },
+      '@peernotes/shared/palette': { deviceColorIds: [] },
+      '../format': { formatRelativeTime: () => 'Now' }
+    },
+    'NoteRow'
+  )
+  const note = { noteId: 'accessible', name: 'Plans', folderId: 'child' }
+  const props = { note, theme, interactive: true, onLongPress: (item) => opened.push(item.noteId) }
+  const control = (tree) => find(tree, (node) => node.type === 'TouchableOpacity')
+  const action = { nativeEvent: { actionName: 'longpress' } }
+  let pressable = control(row.render(props))
+  assert.deepEqual(pressable.props.accessibilityActions, [{ name: 'longpress', label: 'Note actions' }])
+  pressable.props.onAccessibilityAction(action)
+  pressable = control(row.render({ ...props, interactive: false }))
+  assert.equal(pressable.props.accessibilityActions, undefined)
+  pressable.props.onAccessibilityAction(action)
+  assert.deepEqual(opened, ['accessible'])
 }
 
 console.log('folders.test: ok')

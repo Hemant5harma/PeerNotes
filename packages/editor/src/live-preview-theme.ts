@@ -13,14 +13,20 @@ import type { Extension } from '@codemirror/state'
 import { CALLOUT_ALIASES, CALLOUT_KINDS, type CalloutKind } from './live-preview-blocks.ts'
 
 const fg = 'var(--pn-foreground, var(--text-primary, inherit))'
-const muted = 'var(--pn-muted, var(--text-tertiary, #888))'
-const accent = 'var(--pn-accent, var(--accent, #0a84ff))'
-const surface = 'var(--pn-surface, var(--bg-secondary, rgba(127, 127, 127, 0.12)))'
-const border = 'var(--pn-border, var(--border, rgba(127, 127, 127, 0.35)))'
+const muted = 'var(--pn-muted, var(--text-tertiary, currentColor))'
+const accent = 'var(--pn-accent, var(--accent, currentColor))'
+const onAccent = 'var(--pn-on-accent, var(--on-accent, Canvas))'
+const surface = 'var(--pn-surface, var(--bg-secondary, color-mix(in srgb, currentColor 12%, transparent)))'
+const border = 'var(--pn-border, var(--border, color-mix(in srgb, currentColor 35%, transparent)))'
+const success = `var(--pn-success, var(--success, ${accent}))`
+const warning = `var(--pn-warning, var(--warning, ${accent}))`
+const danger = `var(--pn-danger, var(--danger, ${accent}))`
+const highlight = `var(--pn-warning-soft, var(--warning-soft, color-mix(in srgb, ${warning} 35%, transparent)))`
+const shadow = 'var(--pn-shadow, var(--shadow, none))'
 const font = 'var(--pn-font, var(--font, -apple-system, "Segoe UI", Roboto, sans-serif))'
 const mono = 'var(--pn-mono, var(--mono, ui-monospace, Menlo, Consolas, monospace))'
-const popup = 'var(--pn-background, var(--bg-elevated, var(--bg-primary, #fff)))'
-const selection = 'var(--pn-selection, color-mix(in srgb, var(--accent, #0a84ff) 28%, transparent))'
+const popup = 'var(--pn-background, var(--bg-elevated, var(--bg-primary, Canvas)))'
+const selection = `var(--pn-selection, color-mix(in srgb, ${accent} 28%, transparent))`
 
 /** Class set on the editor root for each mode (for host CSS / debugging). */
 export const LIVE_ROOT_CLASS = 'peernotes-live'
@@ -48,7 +54,7 @@ export const chromeTheme = EditorView.theme({
     fontStyle: 'normal',
     fontWeight: '500',
     lineHeight: '1.3',
-    color: '#fff',
+    color: onAccent,
     whiteSpace: 'nowrap',
     pointerEvents: 'none',
     userSelect: 'none',
@@ -77,13 +83,13 @@ export const chromeTheme = EditorView.theme({
     color: fg,
     border: `1px solid ${border}`,
     borderRadius: '8px',
-    boxShadow: '0 8px 30px rgba(0, 0, 0, 0.25)',
+    boxShadow: shadow,
     overflow: 'hidden',
     fontFamily: font
   },
   '.cm-tooltip.cm-tooltip-autocomplete > ul': { fontFamily: font, maxHeight: '18em', maxWidth: 'min(320px, 90vw)' },
   '.cm-tooltip-autocomplete > ul > li': { padding: '4px 10px', lineHeight: '1.5' },
-  '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: accent, color: '#fff' },
+  '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: accent, color: onAccent },
   '.cm-tooltip-autocomplete ul li[aria-selected] .cm-completionDetail': { color: 'inherit', opacity: '0.8' },
   '.cm-completionDetail': { color: muted, fontStyle: 'normal', marginLeft: '1em', float: 'right' },
   '.cm-completionIcon': { display: 'none' },
@@ -101,11 +107,11 @@ const quoteBar = `3px solid ${border}`
 const CALLOUT_COLORS: Record<CalloutKind, string> = {
   note: accent,
   info: accent,
-  tip: '#2da44e',
-  success: '#2da44e',
-  warning: '#d29922',
-  danger: '#f85149',
-  question: '#a371f7',
+  tip: success,
+  success,
+  warning,
+  danger,
+  question: accent,
   quote: muted
 }
 
@@ -145,7 +151,7 @@ export const liveTheme = EditorView.theme({
   '.peernotes-strong': { fontWeight: '700' },
   '.peernotes-em': { fontStyle: 'italic' },
   '.peernotes-strike': { textDecoration: 'line-through', color: muted },
-  '.peernotes-highlight': { backgroundColor: 'rgba(255, 214, 10, 0.35)', borderRadius: '2px' },
+  '.peernotes-highlight': { backgroundColor: highlight, borderRadius: '2px' },
   '.peernotes-code': {
     fontFamily: mono,
     fontSize: '0.9em',
@@ -196,7 +202,7 @@ export const liveTheme = EditorView.theme({
     textDecoration: 'none',
     color: 'transparent'
   },
-  '.peernotes-checkbox-checked': { backgroundColor: accent, borderColor: accent, color: '#fff' },
+  '.peernotes-checkbox-checked': { backgroundColor: accent, borderColor: accent, color: onAccent },
 
   // Lists, rules, images.
   '.peernotes-bullet': { color: muted, display: 'inline-block', width: '1.1em', textAlign: 'center' },
@@ -219,8 +225,8 @@ export const liveTheme = EditorView.theme({
     position: 'absolute',
     width: '10px',
     height: '10px',
-    backgroundColor: 'var(--pn-accent, var(--accent, #0a84ff))',
-    border: '2px solid var(--pn-background, var(--bg-elevated, #fff))',
+    backgroundColor: accent,
+    border: `2px solid ${popup}`,
     borderRadius: '50%',
     boxSizing: 'border-box',
     opacity: '0',
@@ -292,7 +298,7 @@ export const liveTheme = EditorView.theme({
   },
   '.peernotes-mermaid-error': {
     fontSize: '0.85em',
-    color: 'var(--pn-danger, var(--danger, #cf222e))',
+    color: danger,
     marginTop: '4px'
   },
 
@@ -309,17 +315,26 @@ export const liveTheme = EditorView.theme({
   '.peernotes-table': { borderCollapse: 'collapse', fontSize: '0.95em', lineHeight: '1.45' },
   '.peernotes-table-full': { width: '100%' },
   '.peernotes-table-overlay': { position: 'absolute', left: '0', top: '0', width: '0', height: '0' },
-  '.peernotes-col-resize': { position: 'absolute', cursor: 'col-resize', zIndex: '2', borderRadius: '2px' },
+  '.peernotes-col-resize, .peernotes-col-handle, .peernotes-row-handle': {
+    appearance: 'none',
+    position: 'absolute',
+    padding: '0',
+    border: '0',
+    touchAction: 'none',
+    zIndex: '2'
+  },
+  '.peernotes-col-resize': { cursor: 'col-resize', borderRadius: '2px', backgroundColor: 'transparent' },
+  '.peernotes-col-resize:focus-visible, .peernotes-col-handle:focus-visible, .peernotes-row-handle:focus-visible': {
+    outline: `2px solid ${accent}`,
+    outlineOffset: '-2px'
+  },
   '.peernotes-col-resize:hover, .peernotes-table-resizing .peernotes-col-resize:active': {
     backgroundColor: `color-mix(in srgb, ${accent} 45%, transparent)`
   },
   '.peernotes-table-resizing, .peernotes-table-resizing *': { cursor: 'col-resize !important', userSelect: 'none' },
   '.peernotes-col-handle, .peernotes-row-handle': {
-    position: 'absolute',
-    zIndex: '2',
     borderRadius: '4px',
     cursor: 'grab',
-    touchAction: 'none',
     backgroundColor: border,
     opacity: '0',
     transition: 'opacity 120ms, background-color 120ms'
@@ -347,7 +362,7 @@ export const liveTheme = EditorView.theme({
     backgroundColor: popup,
     color: fg,
     border: `1px solid ${border}`,
-    boxShadow: '0 6px 24px rgba(0, 0, 0, 0.18)',
+    boxShadow: shadow,
     fontFamily: font,
     fontSize: '0.9em'
   },
@@ -364,7 +379,7 @@ export const liveTheme = EditorView.theme({
     cursor: 'pointer'
   },
   '.peernotes-table-menu-item:hover, .peernotes-table-menu-item:focus': { backgroundColor: surface, outline: 'none' },
-  '.peernotes-table-menu-item.danger': { color: 'var(--pn-danger, var(--danger, #cf222e))' },
+  '.peernotes-table-menu-item.danger': { color: danger },
   '.peernotes-table-menu hr': { border: '0', borderTop: `1px solid ${border}`, margin: '4px 0' },
   '.peernotes-table th, .peernotes-table td': {
     border: `1px solid ${border}`,
@@ -408,7 +423,7 @@ export const liveTheme = EditorView.theme({
     padding: '0 2px'
   },
   '.peernotes-table a': { color: accent },
-  '.peernotes-table mark': { backgroundColor: 'rgba(255, 214, 10, 0.35)', color: 'inherit' },
+  '.peernotes-table mark': { backgroundColor: highlight, color: 'inherit' },
   '.peernotes-table .peernotes-wikilink': { color: accent, textDecoration: 'underline' },
   '.peernotes-properties': {
     display: 'inline-flex',

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
@@ -14,21 +14,15 @@ import {
 } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { Copy, Download, Share2, X } from 'lucide-react-native'
-import * as Clipboard from 'expo-clipboard'
-import * as FileSystem from 'expo-file-system/legacy'
-import * as Sharing from 'expo-sharing'
-
 import { call } from '../api'
 import { userMessage } from '../labels'
 import { useNav } from '../nav'
+import { performImageAction, type ImageAction, type ImageAttachment } from '../noteActions'
 import { useTheme } from '../theme'
 import { space, type, weight } from '../theme/tokens'
-import type { Space } from '../types'
 
 const GET_TIMEOUT_MS = 60000
 const MAX_ZOOM = 4
-type Attachment = { mime: string; data: string; name?: string }
-type Action = 'Share' | 'Save' | 'Copy'
 type Transform = { scale: number; x: number; y: number }
 type Touch = { x: number; y: number; distance: number; count: number }
 const unzoomed: Transform = { scale: 1, x: 0, y: 0 }
@@ -50,10 +44,9 @@ export default function ImageViewer() {
   const { colors } = useTheme()
   const [params] = useState(() => (nav.current.params ?? {}) as { spaceId?: string; hash?: string; caption?: string })
   const { spaceId = '', hash = '', caption } = params
-  const [image, setImage] = useState<Attachment | null>(null)
+  const [image, setImage] = useState<ImageAttachment | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [writable, setWritable] = useState(false)
-  const [action, setAction] = useState<Action | null>(null)
+  const [action, setAction] = useState<ImageAction | null>(null)
   const acting = useRef(false)
   const [viewport, setViewport] = useState({ width: 0, height: 0 })
   const [zoom, setZoom] = useState(unzoomed)
@@ -67,7 +60,7 @@ export default function ImageViewer() {
     }
 
     let cancelled = false
-    void call<Attachment>('attachment.get', { spaceId, hash }, { timeoutMs: GET_TIMEOUT_MS })
+    void call<ImageAttachment>('attachment.get', { spaceId, hash }, { timeoutMs: GET_TIMEOUT_MS })
       .then((attachment) => {
         if (cancelled) return
         if (attachment.mime.startsWith('image/')) setImage(attachment)
@@ -76,64 +69,17 @@ export default function ImageViewer() {
       .catch(() => {
         if (!cancelled) setError('This image could not be loaded.')
       })
-    void call<Space[]>('spaces.list', {})
-      .then((items) => {
-        const item = items.find((entry) => entry.spaceId === spaceId)
-        if (!cancelled) setWritable(item?.writable === true && item.role !== 'viewer')
-      })
-      .catch(() => {
-        // Keep the viewer in read-only mode when permission is unknown.
-      })
     return () => {
       cancelled = true
     }
   }, [spaceId, hash])
 
-  const showActions = useCallback(() => {
-    const buttons: { text: string; onPress?: () => void; style?: 'destructive' | 'cancel' }[] = []
-    if (writable) {
-      buttons.push({
-        text: 'Remove from note',
-        style: 'destructive',
-        onPress: () => Alert.alert('Not supported yet', 'Remove the image reference from the note manually.')
-      })
-    }
-    buttons.push({ text: 'Close', style: 'cancel' })
-    Alert.alert('Image', '', buttons)
-  }, [writable])
-
-  async function perform(next: Action) {
+  async function perform(next: ImageAction) {
     if (!image || acting.current) return
     acting.current = true
     setAction(next)
     try {
-      if (next === 'Copy') {
-        await Clipboard.setImageAsync(image.data)
-        return
-      }
-
-      const filename = image.name?.split(/[\\/]/).at(-1) || 'image-' + hash.slice(0, 8)
-      if (next === 'Save' && Platform.OS === 'android') {
-        const storage = FileSystem.StorageAccessFramework
-        const directory = await storage.requestDirectoryPermissionsAsync()
-        if (!directory.granted) return
-        const uri = await storage.createFileAsync(directory.directoryUri, filename, image.mime)
-        await FileSystem.writeAsStringAsync(uri, image.data, { encoding: FileSystem.EncodingType.Base64 })
-        Alert.alert('Image saved')
-        return
-      }
-
-      if (!(await Sharing.isAvailableAsync()) || !FileSystem.cacheDirectory) {
-        throw new Error('File sharing is unavailable on this device.')
-      }
-      const extension =
-        image.mime === 'image/jpeg' ? 'jpg' : image.mime.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'img'
-      const uri = FileSystem.cacheDirectory + 'image-' + hash.replace(/[^a-z0-9]/gi, '').slice(0, 32) + '.' + extension
-      await FileSystem.writeAsStringAsync(uri, image.data, { encoding: FileSystem.EncodingType.Base64 })
-      await Sharing.shareAsync(uri, {
-        mimeType: image.mime,
-        dialogTitle: next === 'Save' ? 'Save image' : 'Share image'
-      })
+      if (await performImageAction(next, image, hash)) Alert.alert('Image saved')
     } catch (e) {
       Alert.alert('Couldn’t ' + next.toLowerCase() + ' the image', userMessage(e))
     } finally {
@@ -217,16 +163,11 @@ export default function ImageViewer() {
             pinchGestureEnabled={!android}
             scrollEnabled={!android}
           >
-            <TouchableOpacity
+            <View
               style={{ width: viewport.width, height: viewport.height }}
-              activeOpacity={1}
-              onLongPress={showActions}
+              accessible
               accessibilityRole="image"
               accessibilityLabel={imageCaption || 'Attachment image'}
-              accessibilityActions={[{ name: 'longpress', label: 'Image options' }]}
-              onAccessibilityAction={({ nativeEvent }) => {
-                if (nativeEvent.actionName === 'longpress') showActions()
-              }}
             >
               <Image
                 source={imageSource}
@@ -236,7 +177,7 @@ export default function ImageViewer() {
                 ]}
                 resizeMode="contain"
               />
-            </TouchableOpacity>
+            </View>
           </ScrollView>
         ) : (
           <View style={styles.center}>

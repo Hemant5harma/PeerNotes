@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Check,
   ChevronRight,
+  EllipsisVertical,
   Folder as FolderIcon,
   FolderOpen,
   Folders as FoldersIcon,
@@ -40,39 +41,52 @@ function TreeRowContent({
   const { folder, depth } = row
   const picking = selected !== undefined
   const Icon = selected ? FolderOpen : FolderIcon
+  const manage = onManage && (() => onManage(folder))
   return (
-    <TouchableOpacity
-      style={[
-        styles.row,
-        { paddingLeft: space.lg + depth * space.lg },
-        !picking && { borderBottomWidth: 1, borderColor: colors.border },
-        selected && { backgroundColor: colors.selected }
-      ]}
-      onPress={() => onOpen(folder)}
-      onLongPress={onManage ? () => onManage(folder) : undefined}
-      accessibilityRole="button"
-      accessibilityLabel={folder.name}
-      accessibilityHint={onManage ? 'Long press for folder actions' : undefined}
-      accessibilityState={picking ? { selected } : undefined}
-      accessibilityActions={onManage ? [{ name: 'longpress', label: 'Folder actions' }] : undefined}
-      onAccessibilityAction={
-        onManage
-          ? ({ nativeEvent }) => {
-              if (nativeEvent.actionName === 'longpress') onManage(folder)
-            }
-          : undefined
-      }
-    >
-      <Icon size={20} color={colors.textMuted} strokeWidth={1.75} />
-      <Text style={[styles.rowText, { color: colors.text }]} numberOfLines={1}>
-        {folder.name}
-      </Text>
-      {selected ? (
-        <Check size={20} color={colors.accent} strokeWidth={1.75} />
-      ) : !picking ? (
-        <ChevronRight size={20} color={colors.textMuted} strokeWidth={1.75} />
+    <View style={[styles.treeRow, !picking && { borderBottomWidth: 1, borderColor: colors.border }]}>
+      <TouchableOpacity
+        style={[
+          styles.row,
+          styles.folderButton,
+          { paddingLeft: space.lg + depth * space.lg },
+          selected && { backgroundColor: colors.selected }
+        ]}
+        onPress={() => onOpen(folder)}
+        onLongPress={manage}
+        accessibilityRole="button"
+        accessibilityLabel={folder.name}
+        accessibilityHint={manage ? 'Long press for folder actions' : undefined}
+        accessibilityState={picking ? { selected } : undefined}
+        accessibilityActions={manage ? [{ name: 'longpress', label: 'Folder actions' }] : undefined}
+        onAccessibilityAction={
+          manage
+            ? ({ nativeEvent }) => {
+                if (nativeEvent.actionName === 'longpress') manage()
+              }
+            : undefined
+        }
+      >
+        <Icon size={20} color={colors.textMuted} strokeWidth={1.75} />
+        <Text style={[styles.rowText, { color: colors.text }]} numberOfLines={1}>
+          {folder.name}
+        </Text>
+        {selected ? (
+          <Check size={20} color={colors.accent} strokeWidth={1.75} />
+        ) : !picking ? (
+          <ChevronRight size={20} color={colors.textMuted} strokeWidth={1.75} />
+        ) : null}
+      </TouchableOpacity>
+      {manage ? (
+        <TouchableOpacity
+          style={styles.iconButton}
+          accessibilityRole="button"
+          accessibilityLabel={`Folder actions for ${folder.name}`}
+          onPress={manage}
+        >
+          <EllipsisVertical size={20} color={colors.text} strokeWidth={1.75} />
+        </TouchableOpacity>
       ) : null}
-    </TouchableOpacity>
+    </View>
   )
 }
 
@@ -289,12 +303,13 @@ export default function Folders() {
         </Text>
         {writable ? (
           <TouchableOpacity
-            style={styles.iconButton}
+            style={[styles.iconButton, styles.newFolderButton]}
             accessibilityRole="button"
             accessibilityLabel="New folder"
             onPress={newFolder}
           >
-            <Plus size={22} color={colors.accent} strokeWidth={1.75} />
+            <Plus size={20} color={colors.accent} strokeWidth={1.75} />
+            <Text style={[styles.buttonText, { color: colors.accent }]}>New folder</Text>
           </TouchableOpacity>
         ) : null}
       </View>
@@ -432,6 +447,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center'
   },
   listContent: { flexGrow: 1 },
+  newFolderButton: { flexDirection: 'row', gap: space.xs, paddingHorizontal: space.sm },
+  treeRow: { flexDirection: 'row' },
+  folderButton: { flex: 1, minWidth: 48 },
   row: {
     minHeight: 48,
     flexDirection: 'row',

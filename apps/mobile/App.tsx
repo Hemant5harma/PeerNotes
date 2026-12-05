@@ -16,7 +16,6 @@ import { SettingsProvider } from './src/settings'
 import { ThemeProvider, useTheme } from './src/theme'
 import Starting from './src/screens/Starting'
 import Home from './src/screens/Home'
-import Spaces from './src/screens/Spaces'
 import CreateSpace from './src/screens/CreateSpace'
 import Folders from './src/screens/Folders'
 import CreateFolder from './src/screens/CreateFolder'
@@ -38,8 +37,6 @@ import History from './src/screens/History'
 import Revision from './src/screens/Revision'
 import ImageViewer from './src/screens/ImageViewer'
 import Members from './src/screens/Members'
-import NoteInfo from './src/screens/NoteInfo'
-import Invite from './src/screens/Invite'
 import LinkApprovalPrompt from './src/screens/LinkApprovalPrompt'
 import FabMenu from './src/screens/FabMenu'
 import { resolveCurrentSpace } from './src/currentSpace'
@@ -106,11 +103,11 @@ function useTabSpace(route: Route, homeSpace: Space | null) {
 
 function TabBar({
   homeSpace,
-  onLibraryChange,
+  onHomeReselect,
   bottomInset
 }: {
   homeSpace: Space | null
-  onLibraryChange: (open: boolean) => void
+  onHomeReselect: () => void
   bottomInset: number
 }) {
   const theme = useTheme()
@@ -164,24 +161,13 @@ function TabBar({
             accessibilityRole="tab"
             accessibilityLabel={tab.label}
             accessibilityState={{ selected: isActive }}
-            accessibilityHint={isActive && tab.route === 'home' ? 'Opens Library' : undefined}
+            accessibilityHint={name === 'home' && isActive ? 'Scrolls to the top' : undefined}
             onPress={() => {
-              if (tab.route !== active) {
-                onLibraryChange(false)
-                void reset(tab.route)
-              } else if (tab.route === 'home') {
-                if (name === 'home') onLibraryChange(true)
-                else void reset('home').then(() => onLibraryChange(true))
-              }
+              if (tab.route !== active) void reset(tab.route)
+              else if (name === 'home') onHomeReselect()
+              else if (name === 'folderNotes') void reset('home')
             }}
-            onLongPress={
-              tab.route === 'home'
-                ? () => {
-                    onLibraryChange(false)
-                    void reset('home')
-                  }
-                : undefined
-            }
+            onLongPress={tab.route === 'home' ? () => void reset('home') : undefined}
           >
             <View style={[styles.tabIcon, isActive && { backgroundColor: theme.colors.selected }]}>
               <Icon size={20} color={color} strokeWidth={1.75} />
@@ -249,7 +235,7 @@ function Root() {
   const insets = useSafeAreaInsets()
   const showTabBar = showsTabBar(current.name)
   const [homeSpace, setHomeSpace] = useState<Space | null>(null)
-  const [libraryOpen, setLibraryOpen] = useState(false)
+  const [homeScrollRequest, setHomeScrollRequest] = useState(0)
 
   let screen: React.ReactNode = null
   switch (current.name) {
@@ -257,10 +243,7 @@ function Root() {
       screen = <Starting {...current.params} />
       break
     case 'home':
-      screen = <Home drawerOpen={libraryOpen} onDrawerOpenChange={setLibraryOpen} onCurrentSpaceChange={setHomeSpace} />
-      break
-    case 'spaces':
-      screen = <Spaces {...current.params} />
+      screen = <Home scrollRequest={homeScrollRequest} onCurrentSpaceChange={setHomeSpace} />
       break
     case 'createSpace':
       screen = <CreateSpace {...current.params} />
@@ -316,9 +299,6 @@ function Root() {
     case 'members':
       screen = <Members />
       break
-    case 'invite':
-      screen = <Invite />
-      break
     case 'history':
       screen = <History />
       break
@@ -327,9 +307,6 @@ function Root() {
       break
     case 'imageViewer':
       screen = <ImageViewer {...current.params} />
-      break
-    case 'noteInfo':
-      screen = <NoteInfo {...current.params} />
       break
     default:
       screen = <UnknownRoute route={current.name} />
@@ -347,7 +324,11 @@ function Root() {
     >
       {screen}
       {showTabBar ? (
-        <TabBar homeSpace={homeSpace} onLibraryChange={setLibraryOpen} bottomInset={insets.bottom} />
+        <TabBar
+          homeSpace={homeSpace}
+          onHomeReselect={() => setHomeScrollRequest((request) => request + 1)}
+          bottomInset={insets.bottom}
+        />
       ) : null}
     </View>
   )

@@ -7,13 +7,18 @@
 // only creates a note after the user confirms (confirmShareText), as do new and
 // today links (confirmLinkNote).
 import { useEffect, useRef } from 'react'
+import { Alert } from 'react-native'
 import * as Linking from 'expo-linking'
 
 import { call } from './api'
 import { confirmLinkNote, confirmShareText } from './confirm'
+import { resolveCurrentSpace } from './currentSpace'
 import { linkNeedsConfirm, parseDeepLink, planShare } from './deeplinkParse'
 import type { DeepLink } from './deeplinkParse'
-import { useNav } from './nav'
+import { userMessage } from './labels'
+import { useNav, type Route } from './nav'
+import { createNewNote } from './newNote'
+import { loadSelectedSpace } from './selectedSpace'
 import type { Folder, Space } from './types'
 
 export { parseDeepLink, planShare, shareNoteName, sharePreview } from './deeplinkParse'
@@ -35,25 +40,48 @@ async function inboxFolder(spaceId: string): Promise<string> {
   return created.folderId
 }
 
+function failureTitle(link: DeepLink): string {
+  if (link.kind === 'today') return 'Couldn’t open today’s note'
+  if (link.kind === 'share') return 'Couldn’t save shared text'
+  if (link.kind === 'link') return 'Couldn’t open the space link'
+  return 'Couldn’t create note'
+}
+
 async function handle(
   link: DeepLink,
-  push: (name: string, params?: Record<string, unknown>) => void,
+  route: Route,
+  push: ReturnType<typeof useNav>['push'],
   confirmed = false
 ): Promise<void> {
   if (link.kind === 'link') {
-    push('joinSpace', { code: link.code })
+    await push('joinSpace', { code: link.code })
     return
   }
   if (!confirmed && linkNeedsConfirm(link)) {
     confirmLinkNote(link.kind, () => {
-      void handle(link, push, true).catch(() => {})
+      void handle(link, route, push, true).catch((error) => Alert.alert(failureTitle(link), userMessage(error)))
     })
+    return
+  }
+  if (link.kind === 'new') {
+    const [spaces, selected] = await Promise.all([call<Space[]>('spaces.list', {}), loadSelectedSpace()])
+    const inFolder = route.name === 'folderNotes'
+    const space = inFolder
+      ? spaces.find((item) => item.spaceId === route.params?.spaceId)
+      : resolveCurrentSpace(spaces, selected)
+    if (!space?.writable) {
+      Alert.alert('Couldn’t create note', space ? 'This space is read-only.' : 'No space is available.')
+      return
+    }
+    const folderId = inFolder ? (route.params?.folderId ?? null) : null
+    const target = await createNewNote(space.spaceId, folderId, 'note')
+    await push('editor', target)
     return
   }
   const space = await captureSpace()
   if (link.kind === 'today') {
     const r = await call<{ noteId: string }>('daily.open', { spaceId: space.spaceId })
-    push('editor', { spaceId: space.spaceId, noteId: r.noteId })
+    await push('editor', { spaceId: space.spaceId, noteId: r.noteId })
     return
   }
   if (link.kind === 'share') {
@@ -67,21 +95,13 @@ async function handle(
         name: plan.name,
         text: plan.text
       })
-      push('editor', { spaceId: space.spaceId, noteId: created.noteId })
+      await push('editor', { spaceId: space.spaceId, noteId: created.noteId })
     }
     confirmShareText(plan.preview, () => {
-      void save().catch(() => {})
+      void save().catch((error) => Alert.alert('Couldn’t save shared text', userMessage(error)))
     })
     return
   }
-  const folderId = await inboxFolder(space.spaceId)
-  const created = await call<{ noteId: string }>('notes.createText', {
-    spaceId: space.spaceId,
-    folderId,
-    name: 'Untitled',
-    text: ''
-  })
-  push('editor', { spaceId: space.spaceId, noteId: created.noteId })
 }
 
 export function useDeepLinks(): void {
@@ -100,8 +120,10 @@ export function useDeepLinks(): void {
     const link = pending.current.shift()
     if (link === undefined) return
     busy.current = true
-    handle(link, push.current)
-      .catch(() => {})
+    handle(link, nav.current, push.current)
+      .catch((error) => {
+        Alert.alert(failureTitle(link), userMessage(error))
+      })
       .finally(() => {
         busy.current = false
         drain.current()

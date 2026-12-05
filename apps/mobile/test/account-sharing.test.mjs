@@ -159,6 +159,13 @@ const phraseMocks = {
   assert.equal(find(settingsTree, (n) => n.props?.label === 'Add a device').props.label, 'Add a device')
   const devices = component('../src/screens/Devices.tsx', { ...common, '../api': api, '../account': account })
   const deviceTree = devices.render()
+  assert.deepEqual(
+    nodes(deviceTree)
+      .filter((node) => node.type?.name === 'DeviceRow')
+      .map((node) => node.props.device.name),
+    ['Phone', 'Mac']
+  )
+  assert.equal(nodes(deviceTree).filter((node) => node.type?.name === 'BackgroundSync').length, 1)
   const destinations = {
     'Add a device': 'linkDevice',
     'View recovery phrase': 'phrase',
@@ -712,6 +719,7 @@ for (const space of [true, false]) {
   const scanner = component('../src/screens/ScanQr.tsx', {
     ...common,
     '../api': { ApiError },
+    '../selectedSpace': { setSelectedSpace() {} },
     '../nav': {
       ...common['../nav'],
       useNav: () => ({

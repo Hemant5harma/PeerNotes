@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Share } from 'react-native'
+import { Alert } from 'react-native'
 import * as Sharing from 'expo-sharing'
 import { Directory, File, Paths } from 'expo-file-system'
 import * as b4a from 'b4a'
 
 import { call, onEvent } from '../../api'
-import { confirmDeleteNote } from '../../confirm'
 import { formatRelativeTime } from '../../format'
 import { userMessage } from '../../labels'
 import { useNav } from '../../nav'
-import { extractAttachmentRefs, extractHeadings, extractWikilinks, wordCount } from '@peernotes/shared/note-info'
-import type { Folder, Note, NoteSummary, NoteVersion, Space } from '../../types'
+import { resolveNoteLink, splitNoteLink } from '../../noteActions'
+import { extractAttachmentRefs, extractHeadings, wordCount } from '@peernotes/shared/note-info'
+import type { Folder, Note, NoteVersion, Space } from '../../types'
 import { attachmentFileName } from './attachmentFileName'
 import { isNoteInfoEvent } from './noteInfoEvents'
 
@@ -81,8 +81,10 @@ function folderPath(folders: Folder[], folderId: string | null): string {
   return parts.length > 0 ? parts.join(' › ') : 'Top level'
 }
 
-function outgoingLinkExcerpts(text: string): Map<string, string> {
-  const excerpts = new Map<string, string>()
+type LinkedNote = { noteId?: string; name: string; target: string; excerpt: string; direction: 'out' | 'in' }
+
+function outgoingLinks(text: string): LinkedNote[] {
+  const links = new Map<string, LinkedNote>()
   let fence = ''
   for (const line of text.split(/\r?\n/)) {
     const marker = /^\s{0,3}(\x60{3,}|~{3,})/.exec(line)?.[1][0]
@@ -95,28 +97,25 @@ function outgoingLinkExcerpts(text: string): Map<string, string> {
     const excerpt = line
       .replace(/!?\[\[([^\[\]]+)\]\]/g, (_, link: string) => {
         const [target, alias] = link.split('|', 2)
-        return (alias || target).split('#', 1)[0].trim()
+        return (alias || target).trim()
       })
       .trim()
-    for (const name of extractWikilinks(line)) {
-      if (!excerpts.has(name) && excerpt !== name) excerpts.set(name, excerpt)
+    for (const match of line.matchAll(/!?\[\[([^\[\]]+)\]\]/g)) {
+      const target = match[1].split('|', 1)[0].trim()
+      const { name, heading } = splitNoteLink(target)
+      if ((!name && !heading) || links.has(target)) continue
+      links.set(target, { name: target, target, excerpt: excerpt === target ? '' : excerpt, direction: 'out' })
     }
   }
-  return excerpts
+  return [...links.values()]
 }
 
 export interface UseNoteInfoOptions {
   spaceId: string
   noteId: string
-  /**
-   * How a linked note is opened: 'push' keeps the current screen underneath (the
-   * sheet over the editor), 'replace' swaps the full-screen route. Default 'replace'.
-   */
-  openMode?: 'push' | 'replace'
 }
 
-export function useNoteInfo(options: UseNoteInfoOptions) {
-  const { spaceId, noteId, openMode = 'replace' } = options
+export function useNoteInfo({ spaceId, noteId }: UseNoteInfoOptions) {
   const nav = useNav()
 
   const [note, setNote] = useState<Note | null>(null)
@@ -129,7 +128,6 @@ export function useNoteInfo(options: UseNoteInfoOptions) {
   const [loadedAttachments, setAttachments] = useState<AttachmentInfo[]>([])
   const [history, setHistory] = useState<NoteVersion[]>([])
   const [members, setMembers] = useState<MemberPerson[]>([])
-  const [moveFoldersOpen, setMoveFoldersOpen] = useState(false)
 
   // The last known note body (updated by loadNote). The reload paths below
   // read it through this ref so they stay identity-stable instead of
@@ -158,7 +156,7 @@ export function useNoteInfo(options: UseNoteInfoOptions) {
       ])
       const current = spaces.find((s) => s.spaceId === spaceId) ?? null
       setSpace(current)
-      setWritable(current?.writable ?? false)
+      setWritable(current?.writable === true && current.role !== 'viewer')
       setFolders(allFolders.filter((f) => !f.deleted))
     } catch (e) {
       setError(userMessage(e))
@@ -242,14 +240,7 @@ export function useNoteInfo(options: UseNoteInfoOptions) {
   }, [spaceId, noteId, reloadAll])
 
   const headings = useMemo(() => extractHeadings(text), [text])
-  const outgoing = useMemo(() => {
-    const excerpts = outgoingLinkExcerpts(text)
-    return extractWikilinks(text).map((name) => ({
-      name,
-      excerpt: excerpts.get(name) ?? '',
-      direction: 'out' as const
-    }))
-  }, [text])
+  const outgoing = useMemo(() => outgoingLinks(text), [text])
   const wordCountValue = useMemo(() => wordCount(text), [text])
 
   const attachments = useMemo(() => {
@@ -258,9 +249,14 @@ export function useNoteInfo(options: UseNoteInfoOptions) {
   }, [loadedAttachments, text])
 
   const linkedNotes = useMemo(() => {
-    const out: { noteId?: string; name: string; excerpt: string; direction: 'out' | 'in' }[] = [...outgoing]
-    for (const b of backlinks) out.push({ noteId: b.noteId, name: b.name, excerpt: b.excerpt, direction: 'in' })
-    return out
+    const incoming = backlinks.map(({ noteId, name, excerpt }) => ({
+      noteId,
+      name,
+      target: name,
+      excerpt,
+      direction: 'in' as const
+    }))
+    return [...outgoing, ...incoming]
   }, [outgoing, backlinks])
 
   const createdAt = useMemo(() => {
@@ -277,31 +273,19 @@ export function useNoteInfo(options: UseNoteInfoOptions) {
   const showMembers = space?.kind !== 'personal' && members.length > 0
 
   const openWikilink = useCallback(
-    async (target: string) => {
-      const name = (target.split('#')[0] ?? '').trim()
-      if (!name || spaceId === '') return
+    async ({ target, noteId: linkedNoteId }: LinkedNote) => {
+      if (!spaceId || !note) return false
       try {
-        const all = await call<NoteSummary[]>('notes.list', { spaceId })
-        const match = all.find((n) => !n.deleted && (n.name || '').toLowerCase() === name.toLowerCase())
-        if (match) {
-          nav[openMode]('editor', { spaceId, noteId: match.noteId })
-          return
-        }
-        let folderId = note?.folderId
-        if (!folderId) {
-          folderId = folders.find((f) => !f.deleted)?.folderId
-        }
-        if (!folderId) {
-          const made = await call<{ folderId: string }>('folders.create', { spaceId, name: 'Notes' })
-          folderId = made.folderId
-        }
-        const created = await call<{ noteId: string }>('notes.createText', { spaceId, folderId, name, text: '' })
-        nav[openMode]('editor', { spaceId, noteId: created.noteId })
+        const destination = await resolveNoteLink(spaceId, note, target, linkedNoteId)
+        if (!destination) return false
+        await nav.push('editor', destination)
+        return true
       } catch (e) {
-        Alert.alert('Couldn\u2019t open link', userMessage(e))
+        Alert.alert('Couldn’t open link', userMessage(e))
+        return false
       }
     },
-    [nav, note, folders, spaceId, openMode]
+    [nav, note, spaceId]
   )
 
   const openAttachment = useCallback(
@@ -333,15 +317,22 @@ export function useNoteInfo(options: UseNoteInfoOptions) {
 
   const removeAttachment = useCallback(
     async (hash: string) => {
-      if (!writable) return
+      if (!writable || !/^[a-f0-9]{64}$/.test(hash)) return
       try {
         const latest = await call<Note>('notes.get', { spaceId, noteId })
-        const re = new RegExp(String.raw`!\[[^\]]*\]\(attachment:${hash}\)`, 'g')
-        if (!re.test(latest.body)) {
-          Alert.alert('Nothing to remove', 'This attachment is no longer embedded in the note.')
+        const destination = '(?:attachment:' + hash + '|<attachment:' + hash + '>)'
+        const reference = new RegExp(
+          String.raw`!?\[(?:\\.|[^\]\\\r\n])*\]\(\s*` +
+            destination +
+            String.raw`(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)`,
+          'g'
+        )
+        const body = latest.body.replace(reference, '')
+        if (body === latest.body) {
+          Alert.alert('Nothing to remove', 'This attachment is no longer linked in the note.')
           return
         }
-        await call('notes.updateText', { spaceId, noteId, text: latest.body.replace(re, '') })
+        await call('notes.updateText', { spaceId, noteId, text: body })
         await loadNote()
       } catch (e) {
         Alert.alert('Couldn\u2019t remove attachment', userMessage(e))
@@ -350,106 +341,9 @@ export function useNoteInfo(options: UseNoteInfoOptions) {
     [writable, spaceId, noteId, loadNote]
   )
 
-  const startFolderPicker = useCallback(async () => {
-    if (!writable || spaceId === '') return
-    try {
-      const list = await call<Folder[]>('folders.list', { spaceId })
-      setFolders(list.filter((f) => !f.deleted))
-      setMoveFoldersOpen(true)
-    } catch (e) {
-      Alert.alert('Couldn\u2019t load folders', userMessage(e))
-    }
-  }, [writable, spaceId])
-
-  const moveNote = useCallback(
-    async (folderId: string) => {
-      if (!note) return
-      try {
-        await call('notes.move', { spaceId, noteId, folderId })
-        setNote((current) => (current ? { ...current, folderId } : current))
-        const list = await call<Folder[]>('folders.list', { spaceId })
-        setFolders(list.filter((f) => !f.deleted))
-      } catch (e) {
-        Alert.alert('Couldn\u2019t move note', userMessage(e))
-      }
-    },
-    [note, spaceId, noteId]
-  )
-
-  const togglePin = useCallback(async () => {
-    if (!note) return
-    try {
-      await call('notes.pin', { spaceId, noteId, pinned: !note.pinned })
-      setNote({ ...note, pinned: !note.pinned })
-    } catch (e) {
-      Alert.alert('Couldn\u2019t update pin', userMessage(e))
-    }
-  }, [note, spaceId, noteId])
-
-  const duplicateNote = useCallback(async () => {
-    if (!note) return
-    try {
-      await call<{ noteId: string }>('notes.createText', {
-        spaceId,
-        folderId: note.folderId,
-        name: `${note.name} copy`,
-        text
-      })
-      Alert.alert('Duplicated', 'A copy was created in the same folder.')
-    } catch (e) {
-      Alert.alert('Couldn\u2019t duplicate note', userMessage(e))
-    }
-  }, [note, spaceId, text])
-
-  const exportNote = useCallback(async () => {
-    if (!note) return
-    try {
-      const file = new File(Paths.cache, `export-${note.noteId.slice(0, 8)}.md`)
-      await file.write(`${note.name}\n\n${text}`)
-      await Sharing.shareAsync(file.uri, { mimeType: 'text/markdown', dialogTitle: note.name })
-    } catch (e) {
-      Alert.alert('Couldn\u2019t export note', userMessage(e))
-    }
-  }, [note, text])
-
-  const shareNote = useCallback(async () => {
-    if (!note) return
-    try {
-      await Share.share({ title: note.name, message: `${note.name}\n\n${text}` })
-    } catch (e) {
-      Alert.alert('Couldn\u2019t share note', userMessage(e))
-    }
-  }, [note, text])
-
-  const deleteNote = useCallback(
-    (afterDelete?: () => void) => {
-      if (!note) return
-      // No Undo bar here, so always confirm whatever the setting says.
-      confirmDeleteNote(
-        note.name || 'Untitled',
-        () => {
-          void (async () => {
-            try {
-              await call('notes.delete', { spaceId, noteId })
-            } catch (e) {
-              Alert.alert('Couldn’t delete note', userMessage(e))
-              return
-            }
-            afterDelete?.()
-          })()
-        },
-        true
-      )
-    },
-    [note, spaceId, noteId]
-  )
-
   return {
-    note,
     space,
     writable,
-    folders,
-    text,
     error,
     headings,
     linkedNotes,
@@ -457,8 +351,6 @@ export function useNoteInfo(options: UseNoteInfoOptions) {
     history,
     members,
     showMembers,
-    moveFoldersOpen,
-    setMoveFoldersOpen,
     wordCountValue,
     createdText,
     lastEdit,
@@ -466,13 +358,6 @@ export function useNoteInfo(options: UseNoteInfoOptions) {
     folderPath: useMemo(() => folderPath(folders, note?.folderId ?? null), [folders, note?.folderId]),
     openWikilink,
     openAttachment,
-    removeAttachment,
-    startFolderPicker,
-    moveNote,
-    togglePin,
-    duplicateNote,
-    exportNote,
-    shareNote,
-    deleteNote
+    removeAttachment
   }
 }
