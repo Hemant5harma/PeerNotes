@@ -9,6 +9,7 @@ const {
   parseVersion,
   compareVersions,
   isNewer,
+  isFeedRollback,
   canonicalJson,
   signManifest,
   verifyManifest,
@@ -103,6 +104,29 @@ test('updates: strict versions and numeric beta ordering', function (t) {
   t.ok(isNewer('0.9.0-beta.2', '0.9.0'), 'release catches up to beta')
   t.absent(isNewer('0.9.0', '0.9.0'), 'strictly newer')
   t.absent(isNewer('0.9.0', '0.9.0-beta.10'))
+})
+
+test('updates: a verified feed older than one already seen is a rollback', function (t) {
+  t.ok(isFeedRollback('0.1.1', '0.1.0'), 'replayed older feed')
+  t.ok(isFeedRollback('0.9.0', '0.9.0-beta.3'), 'beta of an already seen release')
+  t.absent(isFeedRollback('0.1.1', '0.1.1'), 'same feed again')
+  t.absent(isFeedRollback('0.1.0', '0.1.1'), 'newer feed')
+  t.absent(isFeedRollback(undefined, '0.1.0'), 'first run: nothing remembered')
+  t.absent(isFeedRollback('garbage', '0.1.0'), 'invalid remembered value never blocks')
+})
+
+test('updates: a signed manifest verifies as a file without an APK', async function (t) {
+  const file = path.join(await tmp(t), 'manifest.json')
+  const manifest = { v: 1, channel: 'stable', version: '0.9.0', artifacts: [] }
+  const json = JSON.stringify(manifest, null, 2) + '\n'
+  const key = crypto.keyPair()
+  const verified = verifyManifest(json, signManifest(manifest, key.secretKey), [key.publicKey.toString('hex')])
+  t.absent(pickArtifact(manifest, 'manifest-json'), 'an unverified object cannot describe the signed file')
+  const artifact = pickArtifact(verified, 'manifest-json')
+  fs.writeFileSync(file, json)
+  t.ok(await verifyFile(file, artifact), 'the verified feed description matches the original manifest bytes')
+  fs.writeFileSync(file, json + ' ')
+  await t.exception(verifyFile(file, artifact), { code: 'UPDATE_UNVERIFIED' })
 })
 
 test('updates: canonical JSON and generated Ed25519 key round trip', function (t) {

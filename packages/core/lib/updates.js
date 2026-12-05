@@ -13,6 +13,7 @@ const PLATFORMS = new Set([
   'server-tar'
 ])
 const HEX64 = /^[0-9a-f]{64}$/i
+const verifiedManifestJson = new WeakMap()
 
 function parseVersion(version) {
   const match =
@@ -39,6 +40,16 @@ function compareVersions(a, b) {
 
 function isNewer(installed, manifestVersion) {
   return compareVersions(installed, manifestVersion) < 0
+}
+
+// A verified feed older than one already seen on the same channel is a replayed
+// or rolled-back feed. Nothing remembered (or an invalid value) never blocks.
+function isFeedRollback(seen, feedVersion) {
+  try {
+    return compareVersions(feedVersion, seen) < 0
+  } catch {
+    return false
+  }
 }
 
 // Sort recursively, preserving array order. Sign the UTF-8 bytes of this exact
@@ -116,6 +127,7 @@ function verifyManifest(manifestJsonString, sigHex, publicKeysHex) {
       (key) => typeof key === 'string' && HEX64.test(key) && crypto.verify(message, signature, b4a.from(key, 'hex'))
     )
     if (!verified) throw unverified()
+    verifiedManifestJson.set(manifest, manifestJsonString)
     return manifest
   } catch {
     throw unverified()
@@ -130,6 +142,15 @@ function signManifest(manifest, secretKey) {
 }
 
 function pickArtifact(manifest, platform) {
+  // The mobile RPC verifies the manifest itself as a file before any APK download.
+  if (platform === 'manifest-json') {
+    const json = verifiedManifestJson.get(manifest)
+    if (json === undefined) return null
+    const bytes = b4a.from(json)
+    const digest = b4a.alloc(sodium.crypto_hash_sha256_BYTES)
+    sodium.crypto_hash_sha256(digest, bytes)
+    return { size: bytes.byteLength, sha256: b4a.toString(digest, 'hex') }
+  }
   if (!PLATFORMS.has(platform)) return null
   return manifest.artifacts.find((artifact) => artifact.platform === platform) || null
 }
@@ -171,6 +192,7 @@ module.exports = {
   parseVersion,
   compareVersions,
   isNewer,
+  isFeedRollback,
   canonicalJson,
   verifyManifest,
   signManifest,
