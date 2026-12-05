@@ -2526,6 +2526,8 @@ class SpacesCore extends EventEmitter {
         const update = b4a.toString(Y.encodeStateAsUpdate(doc), 'base64')
         await space.write('note.create', { noteId, folderId, name: WELCOME_NOTE_NAME, order: 'a0' })
         await space.write('note.update', { noteId, update })
+        // Lists show the stored excerpt, so the seeded note needs one too.
+        await space.write('note.excerpt', { noteId, excerpt: excerptOf(WELCOME_NOTE_TEXT, WELCOME_NOTE_NAME) })
       }
     }
 
