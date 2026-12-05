@@ -9,9 +9,10 @@ import {
   type SettingEntry
 } from '@peernotes/shared/settings'
 import { isThemeFamilyId, isThemeModeSetting } from '@peernotes/shared/palette'
-import { setBackgroundSyncEnabled } from './foreground'
+import { initBackgroundSync, onBackgroundSyncEnabledChanged, setBackgroundSyncEnabled } from './foreground'
 
 const SETTINGS_FILE = 'settings.json'
+const BACKGROUND_SYNC_KEY = 'sync.backgroundSync'
 
 function documentUri(): string {
   return (LegacyFileSystem as { documentDirectory?: string | null }).documentDirectory ?? ''
@@ -49,7 +50,9 @@ async function writeFile(values: Record<string, unknown>): Promise<void> {
   const base = documentUri()
   if (base === '') return
   try {
-    await LegacyFileSystem.writeAsStringAsync(base + SETTINGS_FILE, JSON.stringify(values))
+    const persisted = { ...values }
+    delete persisted[BACKGROUND_SYNC_KEY]
+    await LegacyFileSystem.writeAsStringAsync(base + SETTINGS_FILE, JSON.stringify(persisted))
   } catch {}
 }
 
@@ -82,7 +85,17 @@ async function loadSettings(): Promise<void> {
   for (const key of Object.keys(cache)) {
     if (!appliers.has(key)) continue
     try {
-      cache[key] = await applySetting(key, cache[key])
+      if (key === BACKGROUND_SYNC_KEY) {
+        onBackgroundSyncEnabledChanged((on) => {
+          setInCache(key, on)
+          emit(key, on)
+        })
+        // The service preference includes notification actions. The Settings
+        // value is a fallback for old installs and carries the first-run default.
+        await initBackgroundSync(Boolean(cache[key]))
+      } else {
+        cache[key] = await applySetting(key, cache[key])
+      }
     } catch {
       // Leave the stored value in cache even if apply fails; the UI can show it.
     }
@@ -116,6 +129,11 @@ export function setSetting<T = unknown>(key: string, value: T): Promise<void> {
     const entry = (settingsSchema as Record<string, SettingEntry>)[key]
     if (entry !== undefined && !isValidSettingValue(entry, value)) {
       value = defaults.get(key) as T
+    }
+    if (key === BACKGROUND_SYNC_KEY) {
+      await initializeInner()
+      await applySetting(key, value)
+      return
     }
     const effective = await applySetting(key, value)
     setInCache(key, effective)

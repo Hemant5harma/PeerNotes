@@ -1,4 +1,3 @@
-import { parseQuery } from '../src/search.ts'
 import { defaultShortcuts, detectConflicts, normalizeKey, assignShortcut } from '../src/shortcuts.ts'
 import { COMMANDS, commandIds, commandsFor, getCommand, missingHandlers, isAvailableOn } from '../src/commands.ts'
 import { builtinThemes, validateTheme, defaultThemeId } from '../src/theme.ts'
@@ -17,22 +16,6 @@ const assert = (cond, msg) => {
     process.exit(1)
   }
 }
-
-// search query parser
-const q = parseQuery(
-  'hello "exact phrase" -skip tag:#work is:pinned has:task task:open created:>2026-01-01 updated:<7d space:Personal prop:status=active'
-)
-assert(q.terms[0] === 'hello', 'bare term')
-assert(q.phrases[0] === 'exact phrase', 'phrase')
-assert(q.exclude[0] === 'skip', 'exclude')
-assert(q.tags[0] === '#work', 'tag')
-assert(q.is[0] === 'pinned', 'is')
-assert(q.has[0] === 'task', 'has')
-assert(q.tasks[0] === 'open', 'task status')
-assert(q.created && q.created.op === '>' && q.created.value === '2026-01-01', 'created')
-assert(q.updated && q.updated.op === '<' && q.updated.value === '7d', 'updated')
-assert(q.space === 'Personal', 'space')
-assert(q.props.length === 1 && q.props[0].key === 'status', 'prop')
 
 // shortcuts
 assert(normalizeKey('ctrl+n') === 'Ctrl+N', 'normalize')

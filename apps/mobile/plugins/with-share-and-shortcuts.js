@@ -7,7 +7,8 @@
 // 'url' event) - no third-party share library.
 //
 // Shortcuts: static launcher shortcuts "New note" (peernotes://new) and
-// "Today" (peernotes://today) via res/xml/shortcuts.xml.
+// "Today" (peernotes://today) via res/xml/shortcuts.xml. Both use the same
+// confirmation as other deep links because an intent extra can be supplied by any app.
 
 const fs = require('fs')
 const path = require('path')
@@ -100,15 +101,17 @@ ${shortcut('new_note', 'peernotes://new', 'shortcut_new_note_short', 'shortcut_n
 
 const HELPER = `
   // ${MARKER}: turn Share -> PeerNotes (ACTION_SEND text/*) into a
-  // peernotes://share?text=... VIEW intent so expo-linking delivers it to JS.
+  // peernotes://share?text=... VIEW intent so expo-linking delivers it to JS
+  // (&truncated=1 when cut).
   private fun ${MARKER}(intent: android.content.Intent?): android.content.Intent? {
     if (intent == null || intent.action != android.content.Intent.ACTION_SEND) return intent
     val type = intent.type ?: return intent
     if (!type.startsWith("text/")) return intent
     val text = intent.getCharSequenceExtra(android.content.Intent.EXTRA_TEXT)?.toString() ?: return intent
     val clipped = if (text.length > 20000) text.substring(0, 20000) else text
+    val truncated = if (clipped.length < text.length) "&truncated=1" else ""
     intent.action = android.content.Intent.ACTION_VIEW
-    intent.data = android.net.Uri.parse("peernotes://share?text=" + android.net.Uri.encode(clipped))
+    intent.data = android.net.Uri.parse("peernotes://share?text=" + android.net.Uri.encode(clipped) + truncated)
     return intent
   }
 

@@ -57,16 +57,18 @@ async function writePersisted(on: boolean): Promise<void> {
 // ---- in-memory state + listeners -------------------------------------------
 
 let backgroundSyncEnabled = false
-const listeners = new Set<(on: boolean) => void>()
+const listeners = new Set<(on: boolean) => void | Promise<void>>()
 
-function setState(on: boolean): void {
+async function setState(on: boolean): Promise<void> {
   backgroundSyncEnabled = on
-  void writePersisted(on)
-  for (const cb of listeners) {
-    try {
-      cb(on)
-    } catch {}
-  }
+  await writePersisted(on)
+  await Promise.all(
+    [...listeners].map(async (cb) => {
+      try {
+        await cb(on)
+      } catch {}
+    })
+  )
 }
 
 /** Current background-sync state (starts as off until `initBackgroundSync`). */
@@ -75,7 +77,7 @@ export function isBackgroundSyncEnabled(): boolean {
 }
 
 /** Subscribe to background-sync state changes. Returns an unsubscribe function. */
-export function onBackgroundSyncEnabledChanged(cb: (on: boolean) => void): () => void {
+export function onBackgroundSyncEnabledChanged(cb: (on: boolean) => void | Promise<void>): () => void {
   listeners.add(cb)
   return () => {
     listeners.delete(cb)
@@ -87,12 +89,12 @@ export function onBackgroundSyncEnabledChanged(cb: (on: boolean) => void): () =>
 let runnerRegistered = false
 let pauseWired = false
 
-function handleSyncEvent(event: Event): void {
+async function handleSyncEvent(event: Event): Promise<void> {
   if (event.type !== EventType.ACTION_PRESS) return
   if (event.detail.pressAction?.id !== 'pause') return
   if (event.detail.notification?.id !== NOTIFICATION_ID) return
   // "Pause" turns background sync off, which also stops the service.
-  void setBackgroundSyncEnabled(false)
+  await setBackgroundSyncEnabled(false)
 }
 
 /**
@@ -112,9 +114,7 @@ function ensureForegroundRunner(): void {
       if (pauseWired) return
       pauseWired = true
       notifee.onForegroundEvent(handleSyncEvent)
-      notifee.onBackgroundEvent(async (event) => {
-        handleSyncEvent(event)
-      })
+      notifee.onBackgroundEvent(handleSyncEvent)
     })
   })
 }
@@ -167,30 +167,34 @@ export async function stopForegroundService(): Promise<void> {
  * the resulting state, and resolves to the new effective state (starting can
  * fail, e.g. when native bits are unavailable).
  */
-export async function setBackgroundSyncEnabled(on: boolean): Promise<boolean> {
-  let enabled = false
-  if (on) {
-    enabled = await startForegroundService()
-  } else {
-    await stopForegroundService()
-    enabled = effectiveBackgroundSyncEnabled(false, false)
-  }
-  setState(enabled)
-  return enabled
+export function setBackgroundSyncEnabled(on: boolean): Promise<boolean> {
+  const change = lastChange.then(async () => {
+    let enabled = false
+    if (on) {
+      enabled = await startForegroundService()
+    } else {
+      await stopForegroundService()
+      enabled = effectiveBackgroundSyncEnabled(false, false)
+    }
+    await setState(enabled)
+    return enabled
+  })
+  lastChange = change.catch(() => isBackgroundSyncEnabled())
+  return change
 }
 
+let lastChange = Promise.resolve(false)
 let initialized: Promise<boolean> | null = null
 
 /**
  * Restore the persisted preference on app start, restarting the service when
  * background sync was previously enabled. Idempotent; never rejects.
  */
-export function initBackgroundSync(): Promise<boolean> {
+export function initBackgroundSync(fallback: boolean): Promise<boolean> {
   if (initialized === null) {
     initialized = (async () => {
       const persisted = await readPersisted()
-      if (persisted === null) return isBackgroundSyncEnabled()
-      return setBackgroundSyncEnabled(persisted)
+      return setBackgroundSyncEnabled(persisted ?? fallback)
     })().catch(() => isBackgroundSyncEnabled())
   }
   return initialized

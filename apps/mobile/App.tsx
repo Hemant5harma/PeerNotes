@@ -9,7 +9,7 @@ import { CalendarClock, FolderOpen, Search } from 'lucide-react-native'
 
 import { backend, call, onEvent } from './src/api'
 import { flushAll } from './src/lifecycle'
-import { initBackgroundSync, isBackgroundSyncEnabled, onBackgroundSyncEnabledChanged } from './src/foreground'
+import { isBackgroundSyncEnabled, onBackgroundSyncEnabledChanged } from './src/foreground'
 import { NavProvider, useNav } from './src/nav'
 import { useDeepLinks } from './src/deeplinks'
 import { SettingsProvider } from './src/settings'
@@ -258,25 +258,30 @@ function useBackendLifecycle() {
   const backgroundSync = useRef(isBackgroundSyncEnabled())
 
   useEffect(() => {
-    void initBackgroundSync()
-
-    const stopWatchingSync = onBackgroundSyncEnabledChanged((on) => {
-      backgroundSync.current = on
-    })
-
     const enqueue = (task: () => Promise<void>) => {
       chain.current = chain.current.then(task).catch(() => {})
+      return chain.current
     }
+    const flushAndSuspend = async () => {
+      if (backend.worklet === null || suspended.current) return
+      await flushAll()
+      if (backgroundSync.current) return
+      suspended.current = true
+      await backend.call('app.suspend', {}, { timeoutMs: 3000 }).catch(() => {})
+      backend.worklet?.suspend()
+    }
+    const stopWatchingSync = onBackgroundSyncEnabledChanged((on) => {
+      const wasOn = backgroundSync.current
+      backgroundSync.current = on
+      if (wasOn && !on && AppState.currentState !== 'active') {
+        return enqueue(async () => {
+          if (AppState.currentState !== 'active') await flushAndSuspend()
+        })
+      }
+    })
     const sub = AppState.addEventListener('change', (next: AppStateStatus) => {
       if (next === 'background') {
-        enqueue(async () => {
-          if (backend.worklet === null || suspended.current) return
-          await flushAll()
-          if (backgroundSync.current) return
-          suspended.current = true
-          await backend.call('app.suspend', {}, { timeoutMs: 3000 }).catch(() => {})
-          backend.worklet?.suspend()
-        })
+        enqueue(flushAndSuspend)
       } else if (next === 'active') {
         enqueue(async () => {
           if (!suspended.current) return

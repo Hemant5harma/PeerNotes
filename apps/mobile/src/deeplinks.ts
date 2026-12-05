@@ -4,13 +4,14 @@
 // plugins/with-share-and-shortcuts.js). Links that arrive before the backend is
 // ready are held and handled once the app has left the 'starting' / 'onboarding' routes.
 // Parsing and share planning are pure and live in deeplinkParse.ts; a share link
-// only creates a note after the user confirms (confirmShareText).
+// only creates a note after the user confirms (confirmShareText), as do new and
+// today links (confirmLinkNote).
 import { useEffect, useRef } from 'react'
 import * as Linking from 'expo-linking'
 
 import { call } from './api'
-import { confirmShareText } from './confirm'
-import { parseDeepLink, planShare } from './deeplinkParse'
+import { confirmLinkNote, confirmShareText } from './confirm'
+import { linkNeedsConfirm, parseDeepLink, planShare } from './deeplinkParse'
 import type { DeepLink } from './deeplinkParse'
 import { useNav } from './nav'
 import type { Folder, Space } from './types'
@@ -34,9 +35,19 @@ async function inboxFolder(spaceId: string): Promise<string> {
   return created.folderId
 }
 
-async function handle(link: DeepLink, push: (name: string, params?: Record<string, unknown>) => void): Promise<void> {
+async function handle(
+  link: DeepLink,
+  push: (name: string, params?: Record<string, unknown>) => void,
+  confirmed = false
+): Promise<void> {
   if (link.kind === 'link') {
     push('joinSpace', { code: link.code })
+    return
+  }
+  if (!confirmed && linkNeedsConfirm(link)) {
+    confirmLinkNote(link.kind, () => {
+      void handle(link, push, true).catch(() => {})
+    })
     return
   }
   const space = await captureSpace()
@@ -47,7 +58,7 @@ async function handle(link: DeepLink, push: (name: string, params?: Record<strin
   }
   if (link.kind === 'share') {
     // Ask first: the note is created (and only then syncs) if the user taps Save.
-    const plan = planShare(link.text)
+    const plan = planShare(link.text, link.truncated === true)
     const save = async () => {
       const folderId = await inboxFolder(space.spaceId)
       const created = await call<{ noteId: string }>('notes.createText', {
