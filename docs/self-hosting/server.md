@@ -309,7 +309,7 @@ reachable only on the compose network.
 5. **systemd.** The repo ships a hardened unit
    (`packages/server/deploy/peernotes-server.service`): it runs as a
    dedicated `peernotes` user with data in `/var/lib/peernotes`
-   (`StateDirectory=peernotes`), `Restart=always`, and sandboxing
+   (`StateDirectory=peernotes`), `Restart=always` (except exit 78, below), and sandboxing
    (`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=true`,
    `PrivateTmp=true`). Point its `ExecStart` at your checkout, then:
 
@@ -533,9 +533,16 @@ update` by hand if you want it anyway. The updater keeps its state in
 restoring a backup does not erase it.
 
 The running service checks for updates once a day and only reports
-availability; the install is the root timer's job. Every update is verified
-against a signature and a SHA-256 hash before anything is installed
+availability. The root updater combines the service's feed history with its
+own state, keeping the highest verified version for each channel. It checks
+that history again before switching versions, so an older signed feed cannot
+trigger an install after either process has seen a newer version.
+Every update is verified against a signature and a SHA-256 hash before installation
 ([how updates are verified](../user/updates.md)).
+
+After a successful update, the updater refreshes an unmodified installer-managed
+systemd service unit from the new release and reloads systemd. The update can
+succeed even if the unit refresh or reload fails.
 
 ### Update settings
 
@@ -570,7 +577,8 @@ pull and restart the new image yourself, as described in
 account and erases its data (`<data>/core`, the MCP token and the AI activity log;
 `server.json` and `secret.key` stay so you can link it again). It asks you to type
 `logout`; `--yes` skips that for scripts. A running service is asked through the control
-socket and then stops; disable it afterwards so it does not restart unlinked:
+socket and then stops with exit code 78, which the systemd unit does not restart;
+disable it afterwards so it does not start unlinked at boot:
 `sudo systemctl disable --now peernotes-server`. Exit codes: 0 logged out, 3 none of your
 other devices received the removal (nothing erased), 4 the server is the account's only
 device (nothing erased); `--force` erases in both cases.
@@ -578,7 +586,8 @@ device (nothing erased); `--force` erases in both cases.
 **From another device:** on the desktop: **Settings → Account → "Your devices" → [your server] →
 "Stop syncing with this device"** and confirm. Your other devices stop
 accepting its edits, stop replicating new data to it, and its indexer slot
-frees up.
+frees up. When the removal also erases the server's data, a running server
+stops with exit code 78, like after `logout`.
 
 Be clear about what removal does **not** do — there is no key rotation today,
 for any device: the server keeps the account seed and every note it already
@@ -621,8 +630,14 @@ compromised? Treat the account as exposed — see the threat model.
   blocks UDP entirely, the server cannot sync there.
 - **`run` refuses: "not linked — run 'peernotes-server link <code>' first".**
   The server never creates its own Personal space; `init` then `link` before
-  starting it. In Docker, run the `init` / `link` one-off commands from the
-  quick start before `docker compose up -d`.
+  starting it. `run` exits with code **78** whenever there is no linked account
+  (never linked, logged out, or erased from another device); the shipped
+  systemd unit has `RestartPreventExitStatus=78`, so it stays stopped instead of
+  restarting every 5 s. Docker restart policies cannot skip one exit code, so a
+  container keeps being restarted (with a growing delay): stop it with
+  `docker compose stop peernotes`, link again, then start it. In Docker, run
+  the `init` / `link` one-off commands from the quick start before
+  `docker compose up -d`.
 - **"cannot decrypt" / "decryption failed" errors.** The data directory was
   initialised with a different secret key than the one you are supplying now
   (`PEERNOTES_SECRET_KEY`, `--secret-key-file`, or `<data>/secret.key`).
@@ -639,7 +654,7 @@ compromised? Treat the account as exposed — see the threat model.
   domain, e.g. `notes.example.com`.
 - **`status` prints `not running`** (exit 3): the server is down. Check
   `journalctl -u peernotes-server` or `docker compose logs peernotes` — and
-  remember `run` exits non-zero while the account is not linked, so link
+  remember `run` exits 78 while the account is not linked, so link
   first.
 - **"another instance is already running"**: a second `run` against the same
   data directory is refused. Stale locks from dead processes are replaced

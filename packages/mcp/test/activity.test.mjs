@@ -110,6 +110,13 @@ async function run() {
   }
   assert(existsSync(`${rotatedLogPath}.1`), 'rotated log should create a .1 backup file')
 
+  // The in-memory log is bounded: past 1000 entries the oldest are dropped.
+  const memory = new ActivityLog()
+  for (let i = 0; i < 1005; i++) memory.log({ tool: `t${i}` })
+  const kept = memory.list()
+  assert(kept.length === 1000, `in-memory activity log keeps 1000 entries (got ${kept.length})`)
+  assert(kept[0].tool === 't5' && kept[999].tool === 't1004', 'the oldest entries are the ones dropped')
+
   await rm(tempDir, { recursive: true, force: true })
 
   console.log('PASS')

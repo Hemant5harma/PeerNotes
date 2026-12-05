@@ -144,7 +144,8 @@ export async function startServer(opts: StartServerOptions): Promise<ServerRunti
     const personal = personalOf(core)
     const account = await core.account.status()
     if (!personal || account.account.state !== 'ready') {
-      throw new Error('not linked — run "peernotes-server link <code>" first')
+      // NOT_LINKED: `run` exits EXIT_UNLINKED so the supervisor does not restart it.
+      throw Object.assign(new Error('not linked — run "peernotes-server link <code>" first'), { code: 'NOT_LINKED' })
     }
 
     // Bearer token for the MCP host; reloaded by token.reload / token rotate.

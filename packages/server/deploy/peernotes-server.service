@@ -35,8 +35,8 @@
 #   sudo cp packages/server/deploy/peernotes-server.service /etc/systemd/system/
 #   sudo systemctl daemon-reload
 #
-# Enrol BEFORE the first start — `run` exits non-zero until the account is
-# linked, and Restart=always would otherwise crash-loop:
+# Enrol BEFORE the first start — `run` exits 78 until the account is linked
+# (RestartPreventExitStatus below keeps the unit stopped):
 #   sudo install -d -o peernotes -g peernotes -m 0700 /var/lib/peernotes
 #   sudo -u peernotes node /opt/peernotes/packages/server/bin/peernotes-server.mjs init --name "Home server" --data /var/lib/peernotes
 #   sudo -u peernotes node /opt/peernotes/packages/server/bin/peernotes-server.mjs link 1234 5678 --data /var/lib/peernotes
@@ -77,6 +77,9 @@ ExecStart=/usr/bin/env node /opt/peernotes/packages/server/bin/peernotes-server.
 # The process exits 1 on fatal errors and expects the supervisor to restart it.
 Restart=always
 RestartSec=5s
+# Exit 78: not linked (never linked, logged out, or erased from another
+# device). Restarting cannot help, so stay stopped; link again, then start.
+RestartPreventExitStatus=78
 # The server closes cleanly within 10 s of SIGTERM; 15 s leaves headroom.
 TimeoutStopSec=15s
 SyslogIdentifier=peernotes-server

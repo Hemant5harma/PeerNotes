@@ -24,6 +24,8 @@ export interface LogEntry {
   duration?: number
 }
 
+const MAX_ENTRIES = 1000
+
 export class ActivityLog {
   private _entries: ActivityEntry[]
   private _nextId = 1
@@ -40,6 +42,8 @@ export class ActivityLog {
       description: entry.description ?? '',
       at: new Date().toISOString()
     })
+    // Bounded for long-running hosts: drop the oldest entries.
+    if (this._entries.length > MAX_ENTRIES) this._entries.splice(0, this._entries.length - MAX_ENTRIES)
   }
 
   undo(stack?: ActivityEntry[]): ActivityEntry | undefined {

@@ -154,6 +154,17 @@ async function run() {
     assert(tree.ok, 'get_tree should succeed after delete')
     assert(!tree.result.notes.some((n) => n.noteId === noteId), 'deleted note should not be listed')
 
+    // Notes grow past 200,000 chars through small edits; the edit tools send the
+    // whole body as text/expectedText, so they must keep working on such a note.
+    const big = await tools.handle('create_note', { spaceId, name: 'Big note', body: 'a'.repeat(150000) })
+    assert(big.ok, 'create_note with a 150k body should succeed')
+    const grown = await tools.handle('append_to_note', { spaceId, noteId: big.result.noteId, text: 'b'.repeat(60000) })
+    assert(grown.ok, `append_to_note past 200,000 chars should succeed (${grown.error?.code})`)
+    const tail = await tools.handle('append_to_note', { spaceId, noteId: big.result.noteId, text: 'tail' })
+    assert(tail.ok, `append_to_note on a note over 200,000 chars should succeed (${tail.error?.code})`)
+    const bigBody = (await tools.handle('read_note', { spaceId, noteId: big.result.noteId })).result.body
+    assert(bigBody.length === 210006 && bigBody.endsWith('b\ntail'), 'the big note keeps both appends')
+
     // attachments via the real core RPC
     const put = await coreDispatcher.handle('attachment.put', {
       spaceId,
@@ -205,7 +216,9 @@ async function run() {
                 ok: true,
                 result: [
                   { hash: 'big', size: 50 * 1024 * 1024 },
-                  { hash: 'small', size: 10 }
+                  { hash: 'small', size: 10 },
+                  { hash: 'nosize' },
+                  { hash: 'invalid-size', size: NaN }
                 ]
               }
             case 'attachment.get':
@@ -242,6 +255,13 @@ async function run() {
       assert(!calls.includes('attachment.get'), 'the oversized blob is never loaded (attachment.get not called)')
       const small = await fakeTools.handle('read_attachment_text', { spaceId: 's', hash: 'small' })
       assert(small.ok && small.result.text === 'hi', 'a small attachment still reads')
+      // No size metadata (unknown hash, or no numeric size): refuse without loading the blob.
+      for (const hash of ['unknown', 'nosize', 'invalid-size']) {
+        calls.length = 0
+        const res = await fakeTools.handle('read_attachment_text', { spaceId: 's', hash })
+        assert(!res.ok && res.error.code === 'NOT_FOUND', `read_attachment_text without a size (${hash}) is NOT_FOUND`)
+        assert(!calls.includes('attachment.get'), `the blob without a size (${hash}) is never loaded`)
+      }
     }
 
     // unsupported tool

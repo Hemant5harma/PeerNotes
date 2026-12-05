@@ -11,7 +11,16 @@ import { run as linkRun } from '../src/commands/link.ts'
 
 register(new URL('../../mcp/test/ts-extension-loader.mjs', import.meta.url).toString())
 
-const { run: runRun, acquireLock } = await import('../src/commands/run.ts')
+const { run: runRun, acquireLock, EXIT_UNLINKED } = await import('../src/commands/run.ts')
+// The shipped systemd unit must not restart the "nothing to serve" exit code.
+{
+  const unit = fs.readFileSync(new URL('../deploy/peernotes-server.service', import.meta.url), 'utf8')
+  assert.equal(
+    Number(/^RestartPreventExitStatus=(\d+)\s*$/m.exec(unit)?.[1]),
+    EXIT_UNLINKED,
+    'unit RestartPreventExitStatus matches EXIT_UNLINKED'
+  )
+}
 const { startServer, registeredSpacesLoaded } = await import('../src/runtime.ts')
 assert.equal(
   registeredSpacesLoaded([{ localId: 'a' }, { localId: 'missing' }], [{ localId: 'a' }]),
@@ -103,7 +112,38 @@ async function noteBody(core, noteId) {
   return n ? n.body : null
 }
 
+async function erasedRunExitsUnlinked() {
+  const dataDir = fs.mkdtempSync(path.join(tmpBase, 'erased-'))
+  let notifyErased
+  const erased = new Promise((resolve) => {
+    notifyErased = resolve
+  })
+  let closed = false
+  const result = await runRun(
+    { data: dataDir },
+    {
+      env: {},
+      logger: silent(),
+      startRuntime: async () => ({
+        erased,
+        status: async () => ({ spaces: [], peers: 0 }),
+        close: async () => {
+          closed = true
+        }
+      }),
+      signals: {
+        on(name) {
+          if (name === 'SIGHUP') notifyErased()
+        }
+      }
+    }
+  )
+  assert.equal(result.code, EXIT_UNLINKED, 'run exits EXIT_UNLINKED after an erase')
+  assert.ok(closed, 'run closes the runtime after an erase')
+}
+
 async function main() {
+  await erasedRunExitsUnlinked()
   const tn = await createTestnet(3)
 
   // 1. Unlinked refusal (and no Personal space is created)
@@ -158,7 +198,7 @@ async function main() {
       { data: dataDir, secretKeyFile: keyFile },
       { env: {}, bootstrap: tn.bootstrap, signals: { on() {} }, logger }
     )
-    assert.equal(res.code, 1, 'run on an unlinked dir exits 1')
+    assert.equal(res.code, EXIT_UNLINKED, 'run on an unlinked dir exits EXIT_UNLINKED')
     assert.ok(
       msgs.some((m) => /not linked/.test(m)),
       'run resolves the key from --secret-key-file (not "no secret key found")'
@@ -195,7 +235,7 @@ async function main() {
 
     // debug level: the run-start debug event passes the filter.
     const withDebug = await runCapture({ PEERNOTES_SECRET_KEY: keyHex, PEERNOTES_LOG_LEVEL: 'debug' })
-    assert.equal(withDebug.res.code, 1, 'unlinked dir exits 1')
+    assert.equal(withDebug.res.code, EXIT_UNLINKED, 'unlinked dir exits EXIT_UNLINKED')
     assert.ok(
       eventsOf(withDebug.lines).some((e) => e.event === 'run-start' && e.level === 'debug'),
       'PEERNOTES_LOG_LEVEL=debug → the logger logs debug events'
@@ -203,7 +243,7 @@ async function main() {
 
     // Default info: the same debug event is filtered out, errors still logged.
     const withDefault = await runCapture({ PEERNOTES_SECRET_KEY: keyHex })
-    assert.equal(withDefault.res.code, 1, 'unlinked dir exits 1')
+    assert.equal(withDefault.res.code, EXIT_UNLINKED, 'unlinked dir exits EXIT_UNLINKED')
     const defEvents = eventsOf(withDefault.lines)
     assert.ok(!defEvents.some((e) => e.event === 'run-start'), 'default level filters debug events')
     assert.ok(
@@ -235,7 +275,7 @@ async function main() {
 
     const status = await server.status()
     assert.equal(status.linked, true, 'server reports linked')
-    assert.equal(status.version, '0.1.0', 'installed package version')
+    assert.equal(status.version, nodeRequire('../package.json').version, 'installed package version')
     assert.equal(status.coreOpen, true)
     assert.equal(status.allSpacesLoaded, true)
     assert.deepEqual(status.updates, {

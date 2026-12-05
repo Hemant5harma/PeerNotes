@@ -30,8 +30,11 @@
 #      docker compose run --rm peernotes init --name "Home server"
 #      docker compose run --rm peernotes link 1234 5678
 #
-#    `run` exits non-zero until the account is linked, so enrol BEFORE
+#    `run` exits 78 until the account is linked, so enrol BEFORE
 #    starting the long-running service, or it will keep restarting.
+#    Docker restart policies cannot skip one exit code: after a logout or an
+#    erase from another device the container also exits 78 and is restarted
+#    (with a growing delay). Stop it: `docker compose stop peernotes`.
 #
 # 3. Run and operate:
 #
