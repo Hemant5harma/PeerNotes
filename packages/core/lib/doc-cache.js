@@ -22,6 +22,12 @@ class DocCache {
     return this._withEntry(spaceId, noteId, (entry) => entry.doc)
   }
 
+  // Encoded state bytes plus bytes applied since load; 0 when not cached.
+  size(spaceId, noteId) {
+    const entry = this._entries.get(entryKey(spaceId, noteId))
+    return entry ? entry.bytes : 0
+  }
+
   has(spaceId, noteId) {
     return this._entries.has(entryKey(spaceId, noteId))
   }

@@ -11,6 +11,7 @@ recorded they say so.
 | [0001](0001-holepunch-stack.md)        | Build sync on the Holepunch stack           | Accepted |
 | [0002](0002-yjs-for-note-content.md)   | Yjs for note content                        | Accepted |
 | [0003](0003-bare-worklet-on-mobile.md) | Run the engine in a Bare worklet on Android | Accepted |
+| [0004](0004-note-storage-growth.md)    | Stop note storage growing with every edit   | Proposed |
 
 ## Writing a new ADR
 

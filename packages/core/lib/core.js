@@ -128,6 +128,8 @@ class SpacesCore extends EventEmitter {
       idleMs: C.COMMIT_IDLE_MS,
       maxPendingMs: C.COMMIT_MAX_PENDING_MS,
       maxPendingBytes: C.COMMIT_MAX_PENDING_BYTES,
+      scaleBytes: C.COMMIT_SCALE_BYTES,
+      maxScale: C.COMMIT_MAX_SCALE,
       ...commitTiming
     }
     this.cache = new DocCache({
@@ -797,14 +799,14 @@ class SpacesCore extends EventEmitter {
     clearTimeout(pending.timer)
     if (space.closing || this._closed) return
     const now = Date.now()
+    const { idleMs, maxPendingMs, maxPendingBytes, scaleBytes, maxScale } = this.commitTiming
+    // Live peers already have the keystrokes; fewer commits of a big note write fewer snapshots.
+    const scale = Math.min(maxScale, Math.max(1, this.cache.size(space.id, noteId) / scaleBytes))
     const delay =
       pending.backoff ||
-      (pending.bytes >= this.commitTiming.maxPendingBytes
+      (pending.bytes >= maxPendingBytes
         ? 0
-        : Math.max(
-            0,
-            Math.min(pending.last + this.commitTiming.idleMs, pending.first + this.commitTiming.maxPendingMs) - now
-          ))
+        : Math.max(0, Math.min(pending.last + idleMs * scale, pending.first + maxPendingMs * scale) - now))
     pending.timer = setTimeout(() => {
       pending.timer = null
       this.commitNote(space, noteId).catch(() => {})

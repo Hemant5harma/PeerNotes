@@ -92,7 +92,10 @@ scripts.
    stored in the log or view.
 5. **Durable path.** The engine merges pending local edits into one
    `note.update` when typing pauses for 1 s, after 3 s of continuous typing, at
-   64 KiB pending, or on note close, engine close or suspend. `Space.write`
+   64 KiB pending, or on note close, engine close or suspend. For notes over
+   16 KiB the 1 s and 3 s deadlines grow with note size, up to 10 s and 30 s,
+   because each commit rewrites the note's whole snapshot
+   ([ADR 0004](../adr/0004-note-storage-growth.md)). `Space.write`
    serialises and validates the event before appending it to this device's
    writer core. Replication carries it to all peers, including offline peers
    when they reconnect and older peers without the live channel. Text, AI and
