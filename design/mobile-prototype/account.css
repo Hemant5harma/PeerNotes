@@ -1,0 +1,224 @@
+.account-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lg);
+  padding: var(--xl) var(--lg);
+}
+.account-form > * {
+  flex-shrink: 0;
+}
+.account-welcome {
+  justify-content: space-between;
+  padding-block: var(--xxxl) var(--xl);
+}
+.account-stack,
+.account-intro,
+.account-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sm);
+}
+.account-stack .primary:disabled {
+  color: var(--ink);
+}
+.account-intro {
+  gap: var(--xs);
+}
+.account-field {
+  gap: var(--xs);
+}
+.account-field .field {
+  padding-right: var(--md);
+}
+.account-field [aria-invalid='true'] {
+  color: var(--danger);
+}
+.account-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--md);
+  padding: var(--md);
+  background: var(--paper-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--card);
+}
+.account-notice .icon {
+  color: var(--ink-2);
+}
+.account-list {
+  padding-bottom: var(--xl);
+}
+.account-list .static-row {
+  min-height: 64px;
+}
+.account-list .account-entry {
+  padding-right: var(--xs);
+  gap: var(--sm);
+}
+.account-list .account-entry:has(> .text-btn) {
+  padding-right: var(--sm);
+}
+.account-entry .row-label {
+  overflow-wrap: anywhere;
+}
+.account-inset {
+  margin: var(--sm) var(--lg);
+}
+.account-pill {
+  align-self: flex-start;
+  padding: var(--xs) var(--sm);
+  border-radius: var(--pill);
+  background: var(--paper-2);
+}
+.account-split {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--sm);
+}
+.account-split > .text-btn.danger:not(:disabled),
+.account-dialog .text-btn.danger:not(:disabled) {
+  color: var(--danger);
+}
+.account-request {
+  gap: var(--xs);
+}
+.account-request .account-split {
+  align-self: stretch;
+}
+.account-request .static-row {
+  min-height: var(--target);
+  padding: 0;
+}
+.account-roles .picked .secondary {
+  color: var(--ink);
+  font-weight: 400;
+}
+.account-words {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  padding: var(--sm) var(--md);
+  margin: 0;
+  background: var(--paper-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--card);
+  user-select: none;
+}
+.account-words li {
+  display: flex;
+  align-items: center;
+  gap: var(--sm);
+  min-height: 28px;
+  width: 50%;
+}
+.account-words .small {
+  min-width: 24px;
+}
+.account-word-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sm);
+}
+.account-word-fields > * {
+  flex: 1 0 calc(50% - var(--sm));
+}
+.account-qr-group {
+  align-items: center;
+  text-align: center;
+  gap: var(--md);
+}
+.account-qr {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: var(--qr-size);
+  height: var(--qr-size);
+  padding: 12px;
+  border-radius: var(--card);
+  background: var(--account-qr-light);
+}
+.account-qr-row {
+  display: flex;
+  flex: 1;
+  width: 100%;
+}
+.account-qr-module {
+  flex: 1;
+}
+.account-qr-dark {
+  background: var(--account-qr-dark);
+}
+.account-qr-logo {
+  position: absolute;
+  display: flex;
+  padding: 6px;
+  border-radius: var(--dialog);
+  background: var(--account-qr-light);
+}
+.account-qr-logo img {
+  display: block;
+  width: var(--qr-logo);
+  height: var(--qr-logo);
+}
+.account-code {
+  font-size: var(--display);
+  line-height: var(--line-display);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+}
+.account-scanner {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.account-camera {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--xl);
+  padding: var(--lg);
+  color: var(--account-qr-light);
+  background: var(--account-qr-dark);
+  text-align: center;
+}
+.account-viewfinder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 224px;
+  max-width: 100%;
+  aspect-ratio: 1;
+  border: 2px solid var(--account-qr-light);
+  border-radius: var(--dialog);
+}
+.account-viewfinder:not(:disabled):active {
+  background: var(--account-qr-dark);
+}
+.account-scanner > .text-btn {
+  margin: var(--sm) var(--lg);
+}
+.account-dialog-layer {
+  justify-content: center;
+  padding: var(--xl);
+}
+.account-dialog {
+  position: relative;
+  max-height: 100%;
+  overflow-y: auto;
+  gap: var(--md);
+  padding: var(--xl);
+  background: var(--paper);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--dialog);
+}
+.account-dialog .static-row {
+  padding-inline: 0;
+}
