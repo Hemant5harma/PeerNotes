@@ -366,3 +366,40 @@ test('batch: liveSync false retains one durable update per call and creates no c
   t.absent(space.live)
   t.absent(space.journal)
 })
+
+// Regression for note storage growth: every commit rewrites the note's whole
+// ys/ snapshot, so a big note edited in short bursts must commit less often.
+// Timings are 50:1 scaled (idle 20 ms, max 60 ms); edits come every 30 ms,
+// past the unscaled idle deadline, so the baseline commits every edit.
+async function bigNoteGrowth(t, maxScale) {
+  const ctx = await setup(t, { commitTiming: { idleMs: 20, maxPendingMs: 60, maxScale } })
+  let seed = 1
+  let big = ''
+  while (big.length < 150000) {
+    seed = (seed * 16807) % 2147483647
+    big += String.fromCharCode(97 + (seed % 26))
+  }
+  await ctx.edit(big)
+  await ctx.core.notesClose(ctx.params)
+  const before = ctx.space.view.core.byteLength
+  const commitsBefore = ctx.events.filter((e) => e.type === 'note.update').length
+  for (let i = 0; i < 20; i++) {
+    await ctx.edit('x')
+    await delay(30)
+  }
+  await ctx.core.notesClose(ctx.params)
+  t.is((await ctx.core.noteGet(ctx.params)).body, ctx.doc.getText('md').toString(), 'durable text equals editor text')
+  return {
+    growth: ctx.space.view.core.byteLength - before,
+    commits: ctx.events.filter((e) => e.type === 'note.update').length - commitsBefore
+  }
+}
+
+test('batch: a big note coalesces commits, so its view grows far less per edit burst', async (t) => {
+  const baseline = await bigNoteGrowth(t, 1)
+  const scaled = await bigNoteGrowth(t, 10)
+  t.comment('baseline ' + JSON.stringify(baseline) + ', scaled ' + JSON.stringify(scaled))
+  t.ok(baseline.commits >= 10, 'unscaled deadlines commit most edits on their own')
+  t.ok(scaled.commits <= 4, 'scaled deadlines coalesce the burst')
+  t.ok(scaled.growth * 4 < baseline.growth, 'view growth drops by more than 4x')
+})

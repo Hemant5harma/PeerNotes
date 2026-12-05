@@ -32,6 +32,10 @@ module.exports = {
   COMMIT_IDLE_MS: 1000, // commit after typing pauses for 1 s
   COMMIT_MAX_PENDING_MS: 3000, // commit continuous typing at least every 3 s
   COMMIT_MAX_PENDING_BYTES: 65536, // commit when pending updates reach 64 KiB
+  // Each commit rewrites the whole note snapshot (ADR 0004), so deadlines grow
+  // by note size / COMMIT_SCALE_BYTES, at most COMMIT_MAX_SCALE times.
+  COMMIT_SCALE_BYTES: 16384,
+  COMMIT_MAX_SCALE: 10,
   JOURNAL_GROUP_MS: 250, // group journal syncs over 250 ms
   DOC_CACHE_MAX_ENTRIES: 32, // note document cache entry budget
   DOC_CACHE_MAX_BYTES: 33554432, // cached encoded note state budget (32 MiB)
