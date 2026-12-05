@@ -23,6 +23,7 @@ test('ensurePersonalSpace() default seeds Notes folder and welcome note', async 
 
   const full = await core.noteGet({ spaceId, noteId: notes[0].noteId })
   t.ok(full.body && full.body.length > 0, 'welcome note body is non-empty')
+  t.ok(notes[0].excerpt.length > 0, 'welcome note has a list excerpt')
   t.ok(full.body.includes('Welcome to PeerNotes'), 'body mentions PeerNotes')
 })
 
