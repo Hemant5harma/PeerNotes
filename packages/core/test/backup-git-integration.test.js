@@ -381,3 +381,140 @@ test('GB recovery kit carries the backup key; RPC surface', async function (t) {
   const nonexistent = await d.handle('backup.setup', { repoUrl: bare, authKind: 'ssh', spaceIds: ['c'.repeat(64)] })
   t.is(nonexistent.error.code, 'NOT_FOUND')
 })
+
+test('GB restore: a readable backup is refused where encrypted backups are used, unless allowed', async function (t) {
+  t.timeout(240000)
+  const bare = initBare(await tmp(t))
+  const quiet = backupOpts({ debounceMs: 10 * 60 * 1000 })
+  const { core, personalId } = await openCore(t, quiet)
+  await smallFixture(core, personalId)
+  await backupNow(core, bare, { mode: 'encrypted' })
+  // The Git host swaps in a readable backup made elsewhere (no key needed to forge it).
+  const fake = initBare(await tmp(t))
+  const other = await openCore(t, quiet)
+  await smallFixture(other.core, other.personalId, 'X')
+  await backupNow(other.core, fake, { mode: 'readable' })
+  git(fake, ['push', '--force', '-q', bare, 'main'])
+
+  await t.exception(core.backup.restorePreview({ repoUrl: bare, authKind: 'ssh' }), /not encrypted/)
+  await t.exception(
+    core.backup.restorePreview({ repoUrl: bare + '/', authKind: 'ssh' }),
+    /not encrypted/,
+    'the same repository written differently'
+  )
+  await t.exception(
+    core.backup.restorePreview({ repoUrl: fake, authKind: 'ssh', backupKey: 'aa'.repeat(32) }),
+    /not encrypted/,
+    'a key typed for the restore expects an encrypted backup'
+  )
+  t.absent(
+    fs.readdirSync(path.join(core.storageDir, 'backup')).some((d) => d.startsWith('restore-')),
+    'refused clone deleted'
+  )
+  const other0 = await core.backup.restorePreview({ repoUrl: fake, authKind: 'ssh' })
+  t.is(other0.mode, 'readable', 'another readable repo, with no key typed, still previews')
+  const d = require('../lib/dispatcher')(() => core)
+  const params = { repoUrl: bare, authKind: 'ssh' }
+  const invalid = await d.handle('backup.restorePreview', { ...params, allowReadable: 'true' })
+  t.is(invalid.error?.code, 'INVALID_INPUT', 'the override must be a boolean')
+  const pv = await d.handle('backup.restorePreview', { ...params, allowReadable: true })
+  t.is(pv.result?.mode, 'readable', 'an explicit RPC override still previews it')
+
+  await core.backup.setup({ repoUrl: fake, authKind: 'ssh', mode: 'readable' })
+  const mine = await core.backup.restorePreview({ repoUrl: fake, authKind: 'ssh' })
+  t.is(mine.mode, 'readable', 'the configured readable repo restores even though a key is stored')
+
+  const own = await other.core.backup.restorePreview({ repoUrl: fake, authKind: 'ssh' })
+  t.is(own.mode, 'readable', 'a readable repo with no key can be previewed')
+  const config = await other.core.backup.getConfig()
+  await other.core.settingPut({
+    spaceId: other.personalId,
+    key: 'backup.config',
+    value: { ...config, mode: 'encrypted' }
+  })
+  t.absent(await getBackupKey(other.core), 'the device has no backup key')
+  await t.exception(
+    other.core.backup.restorePreview({ repoUrl: fake, authKind: 'ssh' }),
+    /not encrypted/,
+    'encrypted configuration requires an override even without a key'
+  )
+})
+
+test('GB restore: leftover restore clones are deleted when the backup manager starts', async function (t) {
+  const { BackupManager } = require('../lib/backup')
+  const { core } = await openCore(t)
+  const baseDir = await tmp(t)
+  fs.mkdirSync(path.join(baseDir, 'restore-abc', 'Personal'), { recursive: true })
+  fs.writeFileSync(path.join(baseDir, 'restore-abc', 'Personal', 'n.md'), 'plain text')
+  fs.mkdirSync(path.join(baseDir, 'keep-restore-x'))
+  fs.writeFileSync(path.join(baseDir, 'restore-file'), 'not a clone')
+  new BackupManager(core, { baseDir }) // eslint-disable-line no-new
+  t.absent(fs.existsSync(path.join(baseDir, 'restore-abc')), 'abandoned clone removed')
+  t.ok(fs.existsSync(path.join(baseDir, 'keep-restore-x')), 'other directories kept')
+  t.ok(fs.existsSync(path.join(baseDir, 'restore-file')), 'files kept')
+  new BackupManager(core, { baseDir: path.join(baseDir, 'missing') }) // eslint-disable-line no-new
+})
+
+test('GB restore: an attachment whose bytes do not match its hash is not imported', async function (t) {
+  t.timeout(240000)
+  const bare = initBare(await tmp(t))
+  const { core, personalId } = await openCore(t, backupOpts({ debounceMs: 10 * 60 * 1000 }))
+  const fx = await smallFixture(core, personalId)
+  await backupNow(core, bare, { mode: 'encrypted' })
+  const key = await getBackupKey(core)
+
+  const fresh = await openCore(t, backupOpts())
+  const pv = await fresh.core.backup.restorePreview({
+    repoUrl: bare,
+    authKind: 'ssh',
+    backupKey: b4a.toString(key, 'hex')
+  })
+  const rs = fresh.core.backup.restores.get(pv.restoreId)
+  const att = rs.manifest.spaces[0].attachments.find((a) => a.hash === fx.hashes[0])
+  fs.writeFileSync(path.join(rs.dir, att.file), bcrypto.encrypt(key, Buffer.from('swapped bytes')))
+  const rep = await fresh.core.backup.restore({ restoreId: pv.restoreId, strategy: 'new' })
+  t.alike(rep.failed, [{ kind: 'attachment', hash: fx.hashes[0], reason: 'checksum' }])
+  t.is(rep.attachments, fx.hashes.length - 1, 'matching attachments imported')
+  const rp = (await fresh.core.listSpaces()).find((s) => s.name === 'Personal (restored)')
+  const got = (await fresh.core.attachmentsList({ spaceId: rp.spaceId })).map((a) => a.hash).sort()
+  t.alike(got, fx.hashes.slice(1).sort(), 'the swapped bytes were not stored')
+})
+
+test('GB snapshot reads note text without loading the Yjs state twice', async function (t) {
+  t.timeout(60000)
+  const reader = require('../lib/reader')
+  const { buildSnapshot } = require('../lib/backup/snapshot')
+  const { core, personalId } = await openCore(t)
+  await smallFixture(core, personalId)
+  const orig = reader.getNoteYdoc
+  let calls = 0
+  reader.getNoteYdoc = async (...args) => {
+    calls++
+    return orig(...args)
+  }
+  t.teardown(() => {
+    reader.getNoteYdoc = orig
+  })
+  const snap = await buildSnapshot(core, {
+    spaceIds: [personalId],
+    attachmentLimitBytes: MB,
+    layout: { mode: 'encrypted', hideNames: false }
+  })
+  t.is(calls, 0, 'no Yjs state encoded for the backup')
+  const notes = snap.spaces[0].notes
+  t.is(notes.length, 12)
+  t.ok(b4a.toString(await snap.files.get(notes[0].file).read()).includes('SECRET-BODY-MARKER'), 'body included')
+})
+
+test('GB local backup folder with a space in its path (regression)', async function (t) {
+  t.timeout(120000)
+  // e.g. C:\Users\Jane Doe\My Backups on Windows: git gets the path as one argument
+  const bare = initBare(path.join(await tmp(t), 'My Backups', 'notes.git'))
+  const { core, personalId } = await openCore(t, backupOpts({ debounceMs: 10 * 60 * 1000 }))
+  await smallFixture(core, personalId)
+  await backupNow(core, bare, { mode: 'readable' })
+  t.ok(commitCount(bare) > 0, 'backed up')
+  const pv = await core.backup.restorePreview({ repoUrl: bare, authKind: 'ssh' })
+  t.is(pv.mode, 'readable', 'restore preview reads it')
+  await t.exception(core.backup.setup({ repoUrl: 'https://example.com/a b.git', authKind: 'ssh' }), /invalid/)
+})

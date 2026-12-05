@@ -6,33 +6,36 @@ const SearchIndex = require('./search-index')
 // handle(method, params) -> { ok, result } | { ok:false, error }.
 
 function createDispatcher(getCore) {
-  // Per-space search indexes, rebuilt lazily. An entry is dropped whenever the
-  // space emits 'update' (local or remote write) and is ignored if the space
-  // object was replaced/closed (left, deleted, reopened).
-  const indexes = new Map() // spaceId -> { idx, space, stale }
+  // Per-space search indexes, built lazily. An entry is marked stale whenever the
+  // space emits 'update' (local or remote write) and then refreshed for the changed
+  // notes only; it is dropped if the space object was replaced/closed (left,
+  // deleted, reopened). entry.ready is the running build/refresh: callers wait on
+  // it, so nobody searches a half-built index and every waiter sees a failure.
+  const indexes = new Map() // spaceId -> { idx, space, stale, ready }
 
-  async function buildIndex(spaceId) {
+  function track(spaceId, entry, promise) {
+    entry.ready = promise.catch((err) => {
+      entry.dispose()
+      if (indexes.get(spaceId) === entry) indexes.delete(spaceId)
+      throw err
+    })
+    return entry.ready
+  }
+
+  function buildIndex(spaceId) {
     const core = getCore()
     const space = core ? core.spaces.get(spaceId) : null
     if (!space) throw new PeerNotesError('NOT_FOUND', 'Space not found')
-    const entry = { idx: new SearchIndex(), space, stale: false, dispose: () => {} }
+    const entry = { idx: new SearchIndex(), space, stale: false, ready: null, dispose: () => {} }
     const onUpdate = () => {
       entry.stale = true
-      space.removeListener('update', onUpdate)
-      if (indexes.get(spaceId) === entry) indexes.delete(spaceId)
     }
     entry.dispose = () => space.removeListener('update', onUpdate)
     space.on('update', onUpdate)
     const prev = indexes.get(spaceId)
     if (prev) prev.dispose()
     indexes.set(spaceId, entry)
-    try {
-      await entry.idx.build(space.view)
-    } catch (err) {
-      entry.dispose()
-      if (indexes.get(spaceId) === entry) indexes.delete(spaceId)
-      throw err
-    }
+    track(spaceId, entry, entry.idx.build(space.view))
     return entry
   }
 
@@ -40,12 +43,25 @@ function createDispatcher(getCore) {
     const core = getCore()
     const live = core ? core.spaces.get(spaceId) : null
     let entry = indexes.get(spaceId)
-    if (entry && (entry.stale || entry.space !== live || entry.space.closing)) {
+    if (entry && (entry.space !== live || entry.space.closing)) {
       entry.dispose()
       indexes.delete(spaceId)
       entry = null
     }
-    if (!entry) entry = await buildIndex(spaceId)
+    if (!entry) entry = buildIndex(spaceId)
+    await entry.ready
+    // One refresh per call: in a busy shared space updates can keep arriving, so
+    // never wait for a quiet moment; later writes are picked up by the next search.
+    if (entry.stale) {
+      entry.stale = false
+      // chained, so two refreshes never edit the index at the same time
+      track(
+        spaceId,
+        entry,
+        entry.ready.then(() => entry.idx.refresh(entry.space.view))
+      )
+    }
+    await entry.ready
     return entry.idx
   }
 

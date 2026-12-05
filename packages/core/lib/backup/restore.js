@@ -8,8 +8,9 @@
 const fs = require('fs')
 const path = require('path')
 const b4a = require('b4a')
+const hcrypto = require('hypercore-crypto')
 const reader = require('../reader')
-const { newId } = require('../ids')
+const { newId, hex } = require('../ids')
 const { PeerNotesError } = require('../errors')
 const bcrypto = require('./crypto')
 const { createGit } = require('./git')
@@ -40,6 +41,17 @@ function readRepoFile(root, rel) {
   const real = fs.realpathSync(full)
   if (real !== resolvedRoot && !real.startsWith(resolvedRoot + path.sep)) throw bad('Backup contains an invalid path')
   return fs.readFileSync(full)
+}
+
+// One repository can be written several ways (case, trailing slash, .git suffix).
+function sameRepo(a, b) {
+  const norm = (u) =>
+    String(u || '')
+      .trim()
+      .replace(/[\\/]+$/, '')
+      .replace(/\.git$/i, '')
+      .toLowerCase()
+  return norm(a) === norm(b)
 }
 
 async function preview(mgr, p) {
@@ -80,6 +92,17 @@ async function preview(mgr, p) {
     if (!bj || bj.format !== 'peernotes-git-backup' || (bj.mode !== 'encrypted' && bj.mode !== 'readable'))
       throw bad('This repository is not a PeerNotes backup')
     if (bj.version > 1) throw bad('Backup was made by a newer PeerNotes version')
+    // backup.json is not authenticated: a host could swap an encrypted backup for a
+    // readable one it wrote itself. Refuse that unless the caller explicitly allows it.
+    if (bj.mode === 'readable' && p.allowReadable !== true) {
+      const config = await mgr.getConfig()
+      const expectsEncrypted = config && sameRepo(config.repoUrl, p.repoUrl) && config.mode === 'encrypted'
+      // a key typed for this restore also means the user expects an encrypted backup
+      if (expectsEncrypted || p.backupKey)
+        throw bad(
+          'This backup is not encrypted, but an encrypted one was expected here. The Git host may have replaced it.'
+        )
+    }
 
     let key = null
     let manifestText
@@ -266,6 +289,11 @@ async function restoreSpace(mgr, rs, ms, target, report) {
         continue
       }
       const bytes = rs.mode === 'encrypted' ? bcrypto.decrypt(rs.key, raw) : raw
+      // a.hash is the attachment id: the hash of the stored bytes, as attachmentPut computes it
+      if (hex(hcrypto.hash(bytes)) !== a.hash) {
+        report.failed.push({ kind: 'attachment', hash: a.hash, reason: 'checksum' })
+        continue
+      }
       const res = await core.attachmentPut({
         spaceId,
         name: safeName(a.name),
@@ -276,7 +304,6 @@ async function restoreSpace(mgr, rs, ms, target, report) {
         height: a.height ?? null,
         duration: a.duration ?? null
       })
-      if (res.hash !== a.hash) report.warnings.push({ kind: 'attachment-hash', hash: a.hash })
       if (res.alreadyStored) report.attachmentsExisting++
       else report.attachments++
     } catch {
