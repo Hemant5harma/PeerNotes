@@ -299,11 +299,14 @@ export function createCoreToolDispatcher(coreDispatcher: Dispatcher): Dispatcher
     },
     async read_attachment_text(p) {
       // C1: check the size metadata first so an oversized blob is never loaded.
+      // An unknown size could mean a blob up to maxBlobMb, so no size means no read.
       const meta = await rpc('attachments.list', { spaceId: p.spaceId })
-      if (meta.ok) {
-        const att = (meta.result as Array<{ hash?: unknown; size?: unknown }>).find((a) => a.hash === p.hash)
-        if (att && isOverTextLimit(att.size)) return fail('INVALID_INPUT', 'Attachment is too large to read as text')
+      if (!meta.ok) return meta
+      const att = (meta.result as Array<{ hash?: unknown; size?: unknown }>).find((a) => a.hash === p.hash)
+      if (!att || typeof att.size !== 'number' || !Number.isSafeInteger(att.size) || att.size < 0) {
+        return fail('NOT_FOUND', 'Attachment not found')
       }
+      if (isOverTextLimit(att.size)) return fail('INVALID_INPUT', 'Attachment is too large to read as text')
       const res = await rpc('attachment.get', { spaceId: p.spaceId, hash: p.hash })
       if (!res.ok) return res
       const r = (res.result || {}) as { data?: unknown; name?: unknown }

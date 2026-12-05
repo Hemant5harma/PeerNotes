@@ -1,5 +1,6 @@
 const { PeerNotesError } = require('./errors')
 const { isHex } = require('./ids')
+const { MAX_NOTE_TOTAL_INFLATED } = require('./constants')
 
 // Param validation for the RPC surface.
 
@@ -36,7 +37,7 @@ const TABLES = {
   'presence.publish': { spaceId: 'hex64', noteId: 'hex32', update: 'base64' },
   'notes.update': { spaceId: 'hex64', noteId: 'hex32', update: 'string' },
   'notes.createText': { spaceId: 'hex64', folderId: 'hex32', name: 'string', order: 'string?', text: 'string' },
-  'notes.updateText': { spaceId: 'hex64', noteId: 'hex32', text: 'string', expectedText: 'string?' },
+  'notes.updateText': { spaceId: 'hex64', noteId: 'hex32', text: 'noteText', expectedText: 'noteText?' },
   'notes.rename': { spaceId: 'hex64', noteId: 'hex32', name: 'string' },
   'notes.move': { spaceId: 'hex64', noteId: 'hex32', folderId: 'hex32' },
   'notes.pin': { spaceId: 'hex64', noteId: 'hex32', pinned: 'boolean' },
@@ -128,7 +129,8 @@ const TABLES = {
     authKind: 'string?',
     token: 'string?',
     backupKey: 'string?',
-    branch: 'string?'
+    branch: 'string?',
+    allowReadable: 'boolean?'
   },
   'backup.restore': {
     restoreId: 'hex32',
@@ -146,6 +148,11 @@ function checkType(type, value) {
       return typeof value === 'string' && value.length <= 200000
     case 'string?':
       return value === undefined || (typeof value === 'string' && value.length <= 200000)
+    // a whole note body: notes grow past 200k chars by small edits, so cap at the note size limit
+    case 'noteText':
+      return typeof value === 'string' && value.length <= MAX_NOTE_TOTAL_INFLATED
+    case 'noteText?':
+      return value === undefined || checkType('noteText', value)
     case 'boolean':
       return typeof value === 'boolean'
     case 'boolean?':

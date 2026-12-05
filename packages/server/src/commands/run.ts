@@ -1,8 +1,10 @@
 // `peernotes-server run`: single-instance lock, open
 // the runtime, log `ready`, then wait for SIGTERM/SIGINT to shut down cleanly
 // (ordered close with a 10 s timeout). A second signal forces exit 1. A fatal
-// error logs and exits 1 so systemd/Docker restart it. SIGHUP re-runs discovery
-// as a "kick".
+// error logs and exits 1 so systemd/Docker restart it. An unlinked data dir
+// (never linked, logged out, or erased remotely) exits EXIT_UNLINKED instead,
+// which the systemd unit lists in RestartPreventExitStatus. SIGHUP re-runs
+// discovery as a "kick".
 
 import fs from 'node:fs'
 import { resolveLogLevel } from './../config.ts'
@@ -24,6 +26,8 @@ export interface RunContext {
   logger?: Logger
   /** Testnet bootstrap (tests only). */
   bootstrap?: string[]
+  /** Runtime factory (injectable for tests). */
+  startRuntime?: typeof startServer
   /** Signal handler abstraction for tests. */
   signals?: { on(name: 'SIGTERM' | 'SIGINT' | 'SIGHUP', fn: () => void): void }
   /** Process-level fatal error hooks (injectable for tests). */
@@ -38,6 +42,9 @@ export interface RunResult {
 }
 
 const CLOSE_TIMEOUT_MS = 10_000
+
+/** Exit code when there is no linked account to serve (EX_CONFIG); restarting cannot help. */
+export const EXIT_UNLINKED = 78
 
 /**
  * Acquire the single-instance lock. Refuses when a live, different pid holds
@@ -118,7 +125,7 @@ export async function run(args: RunArgs = {}, ctx: RunContext = {}): Promise<Run
 
   const main = async (): Promise<RunResult> => {
     try {
-      runtime = await startServer({
+      runtime = await (ctx.startRuntime ?? startServer)({
         dataDir,
         env,
         bootstrap: ctx.bootstrap,
@@ -133,7 +140,7 @@ export async function run(args: RunArgs = {}, ctx: RunContext = {}): Promise<Run
       return await new Promise<RunResult>((resolve) => {
         let shuttingDown = false
 
-        const shutdown = (signal: string) => {
+        const shutdown = (signal: string, code = 0) => {
           if (shuttingDown) {
             log.log('error', 'forced-exit', { signal })
             process.exit(1)
@@ -146,7 +153,7 @@ export async function run(args: RunArgs = {}, ctx: RunContext = {}): Promise<Run
               try {
                 fs.rmSync(p.lock, { force: true })
               } catch {}
-              resolve({ code: 0 })
+              resolve({ code })
             })
             .catch(() => {
               resolve({ code: 1 })
@@ -158,12 +165,13 @@ export async function run(args: RunArgs = {}, ctx: RunContext = {}): Promise<Run
         signals.on('SIGHUP', () => {
           if (runtime) runtime.resume().catch(() => {})
         })
-        // Logged out (or erased remotely): the data is gone, so stop like on SIGTERM.
-        if (runtime) runtime.erased.then(() => shutdown('logout'))
+        // Logged out (or erased remotely): the data is gone, so stop like on SIGTERM,
+        // with the exit code that tells the supervisor not to restart.
+        if (runtime) runtime.erased.then(() => shutdown('logout', EXIT_UNLINKED))
       })
     } catch (err) {
       log.log('error', 'fatal', { message: err instanceof Error ? err.message : String(err) })
-      return { code: 1 }
+      return { code: (err as { code?: unknown } | null)?.code === 'NOT_LINKED' ? EXIT_UNLINKED : 1 }
     }
   }
 
