@@ -32,8 +32,11 @@ function invalid(msg) {
 }
 
 function validateRepoUrl(url) {
-  if (typeof url !== 'string' || url.length < 3 || url.length > 500 || /[\u0000-\u001f\s]/.test(url))
+  if (typeof url !== 'string' || url.length < 3 || url.length > 500 || /[\u0000-\u001f\u007f]/.test(url))
     throw invalid('repoUrl is invalid')
+  // spaces are fine in a local folder (git gets it as one argument), never in an address
+  const localPath = /^([a-zA-Z]:[\\/]|\/|\\\\)/.test(url)
+  if (!localPath && /\s/.test(url)) throw invalid('repoUrl is invalid')
   if (hasEmbeddedCredentials(url)) throw invalid('repoUrl must not contain credentials')
   // git would read a leading dash as an option, not as an address.
   if (url.startsWith('-')) throw invalid('repoUrl is invalid')
@@ -52,6 +55,24 @@ class BackupManager {
     this._onEvent = null
     this._lastStatusWritten = null
     this._stopped = false
+    this._removeAbandonedRestores()
+  }
+
+  // Restore clones can hold plain notes and names; one left by a crash or an unfinished preview
+  // must not stay on disk. Only baseDir/restore-* directories are touched.
+  _removeAbandonedRestores() {
+    let entries
+    try {
+      entries = fs.readdirSync(this.baseDir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      if (!e.isDirectory() || !e.name.startsWith('restore-')) continue
+      try {
+        fs.rmSync(path.join(this.baseDir, e.name), { recursive: true, force: true })
+      } catch {}
+    }
   }
 
   // ---- device identity (local to this install) ----

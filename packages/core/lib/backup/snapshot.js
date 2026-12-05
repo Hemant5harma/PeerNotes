@@ -89,14 +89,15 @@ async function buildSnapshot(core, { spaceIds, attachmentLimitBytes, layout }) {
 
     const noteEntries = []
     for (const n of notes) {
-      const full = await core.noteGet({ spaceId: s.spaceId, noteId: n.noteId })
+      // text only: core.noteGet would also re-load the Yjs doc to encode its state
+      const body = await reader.getNoteText(view, n.noteId)
       const markdown = toBackupMarkdown({
         noteId: n.noteId,
         createdAt: n.createdAt,
         updatedAt: n.updatedAt,
         pinned: n.pinned,
         favorite: n.favorite,
-        body: full.body
+        body
       })
       const bytes = b4a.from(markdown)
       const logical = paths.notePaths.get(n.noteId)

@@ -13,32 +13,62 @@ function newIndex() {
   })
 }
 
+async function noteBody(view, noteId) {
+  try {
+    return await reader.getNoteText(view, noteId)
+  } catch (err) {
+    if (!err || err.code !== 'NOTE_TOO_LARGE') throw err
+    return '' // over-cap note: index its name only
+  }
+}
+
+function sigOf(note) {
+  return JSON.stringify([note.seq, note.updatedAt, note.updatedBy, note.name])
+}
+
 class SearchIndex {
   constructor() {
     this.index = newIndex()
     this.built = false
     this.count = 0
+    this.sigs = new Map() // noteId -> record signature at index time (see refresh)
   }
 
   // Rebuild the whole index from the space's view (note name + body).
   async build(view) {
     const index = newIndex()
-    let count = 0
+    const sigs = new Map()
     for (const note of await reader.listNotes(view)) {
       if (note.deleted) continue
-      let body = ''
-      try {
-        body = await reader.getNoteText(view, note.noteId)
-      } catch (err) {
-        if (!err || err.code !== 'NOTE_TOO_LARGE') throw err
-        // over-cap note: index its name only
-      }
-      index.add({ id: note.noteId, name: note.name || '', body })
-      count++
+      index.add({ id: note.noteId, name: note.name || '', body: await noteBody(view, note.noteId) })
+      sigs.set(note.noteId, sigOf(note))
     }
     this.index = index
-    this.count = count
+    this.sigs = sigs
+    this.count = sigs.size
     this.built = true
+  }
+
+  // Re-index only the notes whose record changed since the last build/refresh
+  // (every text write bumps seq/updatedAt; renames change the name), drop the rest.
+  async refresh(view) {
+    const seen = new Set()
+    for (const note of await reader.listNotes(view)) {
+      if (note.deleted) continue
+      seen.add(note.noteId)
+      const sig = sigOf(note)
+      if (this.sigs.get(note.noteId) === sig) continue
+      const body = await noteBody(view, note.noteId)
+      this.index.remove(note.noteId)
+      this.index.add({ id: note.noteId, name: note.name || '', body })
+      this.sigs.set(note.noteId, sig)
+    }
+    for (const id of this.sigs.keys()) {
+      if (seen.has(id)) continue
+      this.index.remove(id)
+      this.sigs.delete(id)
+    }
+    this.count = this.sigs.size
   }
 
   // Search a raw text string; returns note ids (ranked by relevance across

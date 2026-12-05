@@ -191,3 +191,87 @@ for (const liveSync of [true, false]) {
     if (liveSync) t.absent(space.openNotes.has(noteId), 'last close unsubscribes')
   })
 }
+
+test('dispatcher: search waits for an index that is still building and shares its failure', async function (t) {
+  t.timeout(60000)
+  const SearchIndex = require('../lib/search-index')
+  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await core.open()
+  t.teardown(() => core.close())
+  const spaceId = (await core.ensurePersonalSpace({ seed: false })).id
+  const { folderId } = await core.folderCreate({ spaceId, name: 'F' })
+  const { noteId } = await core.noteCreateText({ spaceId, folderId, name: 'N', text: 'needle in a haystack' })
+
+  const orig = SearchIndex.prototype.build
+  SearchIndex.prototype.build = async function (view) {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return orig.call(this, view)
+  }
+  const d = createDispatcher(() => core)
+  let built, found
+  try {
+    ;[built, found] = await Promise.all([
+      d.handle('search.build', { spaceId }),
+      d.handle('search.query', { spaceId, query: 'needle' })
+    ])
+  } finally {
+    SearchIndex.prototype.build = orig
+  }
+  t.is(built.ok, true)
+  t.alike(found.result.noteIds, [noteId], 'a query during the build sees the built index')
+
+  const d2 = createDispatcher(() => core)
+  SearchIndex.prototype.build = async function () {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    throw new Error('boom')
+  }
+  let results
+  try {
+    results = await Promise.all([
+      d2.handle('search.query', { spaceId, query: 'needle' }),
+      d2.handle('search.query', { spaceId, query: 'needle' })
+    ])
+  } finally {
+    SearchIndex.prototype.build = orig
+  }
+  t.is(results[0].ok, false)
+  t.is(results[1].ok, false, 'a waiter sees the build failure, not an empty result')
+  t.alike((await d2.handle('search.query', { spaceId, query: 'needle' })).result.noteIds, [noteId], 'retried')
+})
+
+test('dispatcher: a write re-indexes only the notes that changed', async function (t) {
+  t.timeout(60000)
+  const reader = require('../lib/reader')
+  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await core.open()
+  t.teardown(() => core.close())
+  const spaceId = (await core.ensurePersonalSpace({ seed: false })).id
+  const { folderId } = await core.folderCreate({ spaceId, name: 'F' })
+  const ids = []
+  for (const text of ['alpha words', 'beta words', 'gamma words']) {
+    ids.push((await core.noteCreateText({ spaceId, folderId, name: text, text })).noteId)
+  }
+  const d = createDispatcher(() => core)
+  const query = async (q) => (await d.handle('search.query', { spaceId, query: q })).result.noteIds
+  t.is((await query('words')).length, 3)
+
+  const orig = reader.getNoteText
+  const reads = []
+  reader.getNoteText = async (view, noteId) => {
+    reads.push(noteId)
+    return orig(view, noteId)
+  }
+  t.teardown(() => {
+    reader.getNoteText = orig
+  })
+  await core.noteUpdateText({ spaceId, noteId: ids[0], text: 'zebra words' })
+  await waitFor(async () => (await query('zebra')).length === 1)
+  t.absent(reads.includes(ids[1]) || reads.includes(ids[2]), 'unchanged notes are not read again')
+  t.alike(await query('alpha'), [ids[0]], 'name still indexed')
+
+  await core.noteRename({ spaceId, noteId: ids[1], name: 'renamed' })
+  await waitFor(async () => (await query('renamed')).length === 1)
+  await core.noteDelete({ spaceId, noteId: ids[2] })
+  await waitFor(async () => (await query('gamma')).length === 0)
+  t.alike((await query('words')).sort(), [ids[0], ids[1]].sort(), 'deleted note removed from the index')
+})
