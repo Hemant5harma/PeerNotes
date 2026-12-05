@@ -15,5 +15,10 @@ assert.equal(
   'See the other and a link.'
 )
 assert.equal(notePreview('# Title\n' + 'word '.repeat(100), 'Title').length, 160)
+const longIndent = ' '.repeat(2001)
+assert.equal(notePreview(`${longIndent}Hello`, 'Title'), 'Hello')
+assert.equal(notePreview(`First\n${longIndent}second`, 'Title'), 'First second')
+assert.equal(notePreview('   - A list item', 'Title'), 'A list item')
+assert.equal(notePreview(`${longIndent}- Indented text`, 'Title'), '- Indented text')
 
 console.log('preview tests OK')

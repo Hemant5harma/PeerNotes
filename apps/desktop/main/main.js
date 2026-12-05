@@ -724,15 +724,27 @@ function main() {
       e.preventDefault()
       win.hide()
     })
+    // Windows shutdown, restart and log-off skip Electron's before-quit event.
+    // query-session-end can hold the shutdown briefly while edits are saved (both
+    // waits are capped at 500 ms); session-end is the last chance if it was skipped.
+    if (process.platform === 'win32') {
+      win.on('query-session-end', (e) => {
+        if (quitting === 'closing') return
+        e.preventDefault()
+        void quitApp(null, true)
+      })
+      win.on('session-end', () => void quitApp(null, true))
+    }
 
     win.loadFile(path.join(__dirname, '../dist/index.html'))
   }
 
-  async function quitApp(install = null) {
+  async function quitApp(install = null, sessionEnding = false) {
     if (quitting) return
     // Later means install on the next real quit, through the same flush path.
-    if (install === null && updater !== null && updater.status().state === 'ready') return updater.install(false)
-    quitting = true
+    if (!sessionEnding && install === null && updater !== null && updater.status().state === 'ready')
+      return updater.install(false)
+    quitting = 'flushing'
     try {
       globalShortcut.unregisterAll()
     } catch {}
@@ -741,7 +753,7 @@ function main() {
         flushWaiter = resolve
       })
       emitEvent('app.flush', {})
-      await Promise.race([flushed, timeout(2000)])
+      await Promise.race([flushed, timeout(sessionEnding ? 500 : 2000)])
       flushWaiter = null
       mcpWanted = false // a pending retry must not start a server after quit
       if (mcp !== null) {
@@ -749,11 +761,12 @@ function main() {
         mcp = null
       }
       if (core !== null) {
-        await Promise.race([core.close(), timeout(5000)])
+        await Promise.race([core.close(), timeout(sessionEnding ? 500 : 5000)])
       }
     } catch (err) {
       // exiting anyway
     }
+    quitting = 'closing'
     if (install !== null && !(await install())) {
       // An admin prompt was cancelled or installation failed. Resume the old
       // app with a new backend; the verified installer remains ready to retry.
@@ -1303,8 +1316,9 @@ function main() {
           return { ok: false, error: { code: 'INTERNAL', message: backendErrorMessage() } }
         }
       }
-      if (method.startsWith('backup.') && 'token' in params) {
-        // the token only ever comes from safeStorage / app.backupSetToken, never per call
+      if (method.startsWith('backup.') && method !== 'backup.restorePreview' && 'token' in params) {
+        // the saved token only ever comes from safeStorage / app.backupSetToken, never per call;
+        // a restore preview may carry a one-time token, which core uses without saving it
         const { token: _ignored, ...rest } = params
         return await dispatcher.handle(method, rest)
       }
@@ -1352,14 +1366,14 @@ function main() {
     contents.on('will-navigate', (e) => e.preventDefault())
   })
 
-  // OS shutdown / installer / app.quit(): let the window close handler stand
+  // Installer / app.quit(): let the window close handler stand
   // aside so the quit isn't swallowed by "hide to tray".
   // Route every quit path through quitApp so the editor flushes and the core
   // closes (both waits are time-limited, so quitting can never hang).
   app.on('before-quit', (e) => {
-    if (quitting) return
+    if (quitting === 'closing') return
     e.preventDefault()
-    void quitApp()
+    if (!quitting) void quitApp()
   })
 
   app.on('will-quit', () => {

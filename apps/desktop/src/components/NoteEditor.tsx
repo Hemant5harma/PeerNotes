@@ -16,6 +16,7 @@ import { useSetting } from '../settings-runtime'
 import { ApiError, call, onEvent } from '../api'
 import { useToasts } from '../hooks/useToasts'
 import { Preview } from './Preview'
+import { imageDownloadName } from './image-file-name'
 
 export interface NoteEditorHandle {
   readonly noteId: string
@@ -94,17 +95,6 @@ interface NoteEditorProps {
 const SAVE_DEBOUNCE_MS = 50
 /** Transaction origin for updates that came from the backend (never echoed). */
 const REMOTE_ORIGIN = Symbol('peernotes-remote')
-
-/**
- * The stored attachment name already carries its original extension; if it
- * lost it, fall back to one derived from the mime type.
- */
-function downloadFileName(name: string, mime: string): string {
-  const base = (name ?? '').trim() || 'Image'
-  if (/\.[A-Za-z0-9]{1,5}$/.test(base)) return base
-  const ext = mime.includes('/') ? (mime.split('/').pop() ?? '') : ''
-  return /^[A-Za-z0-9]{1,5}$/.test(ext) ? `${base}.${ext}` : base
-}
 
 export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function NoteEditor(
   {
@@ -476,12 +466,14 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     const data = imageMenuData
     if (!data) return
     try {
+      const fileName = imageDownloadName(data.name, data.mime)
+      if (!fileName) throw new Error('not a known image type')
       const bytes = b4a.from(data.data, 'base64')
       const blob = new Blob([bytes.buffer as ArrayBuffer], { type: data.mime })
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = url
-      link.download = downloadFileName(data.name, data.mime)
+      link.download = fileName
       document.body.appendChild(link)
       link.click()
       link.remove()

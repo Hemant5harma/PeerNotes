@@ -24,7 +24,11 @@ const LINE_CAP = 2000
 export function notePreview(body: string, title: string, maxChars = 160): string {
   // The link regexes are quadratic on an unclosed "[[" run and notes can come from
   // other members, so only the start of each line is stripped (the preview is short).
-  const strip = (line: string) => stripMarkdownLine(line.slice(0, LINE_CAP))
+  const strip = (line: string) => {
+    // Keep up to four leading whitespace characters for block-marker detection.
+    const start = Math.max(0, line.length - line.trimStart().length - 4)
+    return stripMarkdownLine(line.slice(start, start + LINE_CAP))
+  }
   const wanted = title.trim().toLowerCase()
   let inFence = false
   let inFront = false

@@ -97,12 +97,9 @@ export function RestoreFlow({ onClose }: { onClose: () => void }) {
     setLooking(true)
     setError(null)
     try {
-      if (host === 'github' && token.trim()) {
-        const st = await call<TokenState>('app.backupSetToken', { token: token.trim() })
-        setTokenState(st)
-        setToken('')
-      }
       const params: Record<string, unknown> = { repoUrl: repoUrl.trim(), authKind: host === 'github' ? 'token' : 'ssh' }
+      const restoreToken = host === 'github' ? token.trim() : ''
+      if (restoreToken) params.token = restoreToken
       if (keyTrim) params.backupKey = keyTrim
       const p = await call<Preview>('backup.restorePreview', params)
       setPreview(p)
@@ -209,7 +206,7 @@ export function RestoreFlow({ onClose }: { onClose: () => void }) {
             <>
               {tokenState?.hasToken && !token ? (
                 <p className="backup-hint">
-                  A token is saved on this computer and will be used. Paste another to replace it.
+                  A token is saved on this computer and will be used. Paste another to use it for this restore.
                 </p>
               ) : null}
               <TokenField value={token} onChange={setToken} />
