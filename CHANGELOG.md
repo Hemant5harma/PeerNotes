@@ -6,7 +6,38 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
-## [0.1.1] - 2026-12-04
+## [0.1.1] - 2026-12-06
+
+### Added
+
+- Android: a redesigned app, built for comfortable writing and reading first. The
+  desktop app is unchanged.
+  - A bottom bar with Spaces, Search and Today, and a New note button that creates
+    the note in the open folder. Long-press it for a quick checklist.
+  - A Library sidebar with your spaces, All notes and the folder tree, plus a space
+    switcher on Home.
+  - The editor and reading view use Source Serif 4, Atkinson Hyperlegible Next and
+    JetBrains Mono. A Typography sheet sets text size, line spacing, margins and
+    font, and offers focus mode and typewriter scrolling.
+  - Find in note, a keyboard toolbar you can reorder, and an insert panel.
+  - A Details sheet with the note's outline, links, history and info, shown as a
+    side pane on tablets.
+  - Keep my place: Home shows a Resume card that reopens the note at the line you
+    left.
+  - Select mode on Home and in folders to pin, move or delete many notes at once,
+    with one Undo.
+  - New notes show where they will be saved, so you can change the space and folder
+    before you start writing.
+  - Settings are grouped into pages and can be searched. New settings: the default
+    view (Live or Reading) and the keyboard toolbar.
+
+### Changed
+
+- Android: faster lists, search and typing. Note lists show stored previews instead
+  of loading every note, search queries spaces in parallel, and the editor passes on only
+  each change instead of the whole note text.
+- Android: New note moved from Home's floating button to the bottom bar.
+- Android: notes without a preview yet show a blank line instead of "No text yet".
 
 ### Security
 
@@ -74,6 +105,14 @@ All notable changes to PeerNotes are recorded here. The format follows
 - Android: large replies between the app and its sync engine are decoded in linear
   time.
 - Android: the APK carries version code 2; 0.1.0 shipped with Expo's default of 1.
+- Android: when two `peernotes://new` or `peernotes://today` links arrive together,
+  PeerNotes asks about them one at a time; before, the second question replaced the
+  first.
+- Android: viewers no longer see editing controls, and new notes and the launcher
+  shortcut respect read-only spaces.
+- Android: a damaged setting value no longer crashes Settings, and the notification's
+  Pause and the background sync switch always agree.
+- Android: the welcome note of a new account shows its preview line.
 
 ### Removed
 
