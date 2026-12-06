@@ -33,6 +33,8 @@ All notable changes to PeerNotes are recorded here. The format follows
   panel or the reading view.
 - AI (MCP): reading an attachment as text no longer loads an attachment whose size is
   unknown.
+- Updated tar to 8.0.2 and minimatch to 11.0.10 (desktop and Android build tooling)
+  for published security advisories.
 
 ### Fixed
 
