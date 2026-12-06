@@ -48,6 +48,10 @@ All notable changes to PeerNotes are recorded here. The format follows
 - Git backup reads each note once instead of twice, and backup folders whose path
   contains spaces (for example `C:\Users\Jane Doe\Backups`) work.
 - Invites: expired invite records are cleaned up instead of piling up forever.
+- Big notes (over 16 KiB) take much less storage per editing session: they are saved
+  to the sync log less often, up to 10 s after typing stops instead of 1 s. Devices
+  connected live still see every keystroke at once, and closing a note or the app
+  still saves straight away.
 - AI (MCP): editing tools work on notes longer than 200,000 characters, and the
   activity log keeps the newest 1,000 entries instead of growing forever.
 - Server: after a logout or an erase from another device, the server exits with code
