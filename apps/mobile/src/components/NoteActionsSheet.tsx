@@ -2,6 +2,9 @@ import React, { useEffect, useState, type ReactNode } from 'react'
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
+  Bookmark,
+  BookmarkMinus,
+  Check,
   Copy,
   FileDown,
   FolderInput,
@@ -12,6 +15,7 @@ import {
   Share2,
   SquarePen,
   Trash2,
+  UsersRound,
   X,
   type LucideIcon
 } from 'lucide-react-native'
@@ -24,7 +28,7 @@ import { useBackHandler, useNav } from '../nav'
 import { setNotePinned, shareNoteCopy } from '../noteActions'
 import { useTheme } from '../theme'
 import { radii, space, type, weight } from '../theme/tokens'
-import type { Folder, Note, NoteSummary } from '../types'
+import type { Folder, Note, NoteSummary, Space } from '../types'
 import { NoteSheet } from './NoteSheet'
 
 export type NoteActionChanges = Partial<Pick<NoteSummary, 'pinned' | 'folderId'>>
@@ -38,6 +42,8 @@ export interface NoteActionsSheetProps {
   onChanged?: (note: NoteSummary, changes: NoteActionChanges) => void
   onDetails?: () => void
   onRename?: () => void
+  kept?: boolean
+  onToggleKeep?: () => void
   beforeRead?: () => Promise<boolean>
   beforeDelete?: () => Promise<boolean>
   onDeleteFailed?: () => void
@@ -69,6 +75,8 @@ function OpenNoteActions({
   onDeleted,
   onDetails,
   onRename,
+  kept,
+  onToggleKeep,
   beforeRead,
   beforeDelete,
   onDeleteFailed
@@ -125,6 +133,13 @@ function OpenNoteActions({
         )}
         <ActionRow tile label="Share a copy" icon={Share2} onPress={share(false)} />
       </View>
+      {onToggleKeep && (
+        <ActionRow
+          label={kept ? 'Forget kept place' : 'Keep my place'}
+          icon={kept ? BookmarkMinus : Bookmark}
+          onPress={run(onToggleKeep)}
+        />
+      )}
       <ActionRow
         label="Version history"
         icon={History}
@@ -167,19 +182,84 @@ function OpenNoteActions({
   )
 }
 
-function MoveNotePicker({
+export type NoteDestination = { spaceId: string; folderId: string; label: string }
+
+export function DraftDestinationPicker({
+  onClose,
+  onPick
+}: {
+  onClose: () => void
+  onPick: (destination: NoteDestination) => void
+}) {
+  const { colors } = useTheme()
+  const [spaces, setSpaces] = useState<Space[] | null>(null)
+  const [target, setTarget] = useState<Space | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let active = true
+    void call<Space[]>('spaces.list', {}).then(
+      (list) => {
+        if (active) setSpaces(list.filter((space) => space.writable))
+      },
+      (e) => {
+        if (active) setError(userMessage(e))
+      }
+    )
+    return () => {
+      active = false
+    }
+  }, [])
+
+  if (target) {
+    return (
+      <MoveNotePicker
+        key={target.spaceId}
+        spaceId={target.spaceId}
+        destination
+        onClose={onClose}
+        onBack={() => setTarget(null)}
+        onMove={(folderId, path) => onPick({ spaceId: target.spaceId, folderId, label: `${target.name} › ${path}` })}
+      />
+    )
+  }
+  return (
+    <ActionPanel title="Choose a space" closeLabel="Close destination picker" onClose={onClose}>
+      {error ? (
+        <Text accessibilityRole="alert" style={[styles.message, { color: colors.danger }]}>
+          {error}
+        </Text>
+      ) : spaces === null ? (
+        <ActivityIndicator accessibilityLabel="Loading spaces" style={styles.message} color={colors.accent} />
+      ) : (
+        spaces.map((space) => (
+          <ActionRow key={space.spaceId} icon={UsersRound} label={space.name} onPress={() => setTarget(space)} />
+        ))
+      )}
+      <ActionRow label="Cancel" icon={X} onPress={onClose} />
+    </ActionPanel>
+  )
+}
+
+export function MoveNotePicker({
   spaceId,
   currentFolder,
+  destination,
+  multiple,
   onClose,
+  onBack,
   onMove
 }: {
   spaceId: string
-  currentFolder: string
+  currentFolder?: string
+  destination?: boolean
+  multiple?: boolean
   onClose: () => void
-  onMove: (id: string) => void
+  onBack?: () => void
+  onMove: (id: string, path: string) => void
 }) {
   const { colors } = useTheme()
   const [folders, setFolders] = useState<Folder[] | null>(null)
+  const [target, setTarget] = useState<{ id: string; path: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
     let active = true
@@ -198,7 +278,25 @@ function MoveNotePicker({
   const { byId } = indexFolderTree(folders ?? [])
   const choices = folders?.filter((folder) => folder.folderId !== currentFolder)
   return (
-    <ActionPanel title="Move note" onClose={onClose} closeLabel="Close folder picker">
+    <ActionPanel
+      title={destination ? 'Choose a folder' : multiple ? 'Move notes' : 'Move note'}
+      onClose={onClose}
+      onBack={onBack}
+      closeLabel="Close folder picker"
+      footer={
+        destination && (
+          <ActionRow
+            label="Use this folder"
+            icon={Check}
+            disabled={target === null}
+            onPress={() => {
+              if (target) onMove(target.id, target.path)
+            }}
+          />
+        )
+      }
+    >
+      {onBack && <ActionRow label="Choose another space" icon={UsersRound} onPress={onBack} />}
       {error !== null ? (
         <Text accessibilityRole="alert" style={[styles.message, { color: colors.danger }]}>
           {error}
@@ -206,7 +304,9 @@ function MoveNotePicker({
       ) : choices === undefined ? (
         <ActivityIndicator accessibilityLabel="Loading folders" style={styles.message} color={colors.accent} />
       ) : choices.length === 0 ? (
-        <Text style={[styles.message, { color: colors.textMuted }]}>No other folders.</Text>
+        <Text style={[styles.message, { color: colors.textMuted }]}>
+          {destination ? 'No folders.' : 'No other folders.'}
+        </Text>
       ) : (
         choices.map((folder) => {
           const path =
@@ -218,8 +318,12 @@ function MoveNotePicker({
               key={folder.folderId}
               icon={FolderInput}
               label={path}
-              accessibilityLabel={`Move to ${path}`}
-              onPress={() => onMove(folder.folderId)}
+              accessibilityLabel={`${destination ? 'Select' : 'Move to'} ${path}`}
+              selected={destination ? target?.id === folder.folderId : undefined}
+              onPress={() => {
+                if (destination) setTarget({ id: folder.folderId, path })
+                else onMove(folder.folderId, path)
+              }}
             />
           )
         })
@@ -233,19 +337,23 @@ export function ActionPanel({
   title,
   closeLabel,
   onClose,
-  children
+  onBack = onClose,
+  children,
+  footer
 }: {
   title: string
   closeLabel: string
   onClose: () => void
+  onBack?: () => void
   children: ReactNode
+  footer?: ReactNode
 }) {
   const { colors, elevation } = useTheme()
   const insets = useSafeAreaInsets()
   useBackHandler(() => {
-    onClose()
+    onBack()
     return true
-  })
+  }, 'overlay')
   return (
     <View style={styles.overlay} accessibilityViewIsModal onAccessibilityEscape={onClose}>
       <Pressable
@@ -277,6 +385,7 @@ export function ActionPanel({
         <ScrollView style={styles.scroll} keyboardShouldPersistTaps="handled">
           {children}
         </ScrollView>
+        {footer}
       </View>
     </View>
   )
@@ -288,7 +397,9 @@ export function ActionRow({
   icon: Icon,
   onPress,
   tile,
-  danger
+  danger,
+  disabled,
+  selected
 }: {
   label: string
   accessibilityLabel?: string
@@ -296,24 +407,27 @@ export function ActionRow({
   onPress: () => void
   tile?: boolean
   danger?: boolean
+  disabled?: boolean
+  selected?: boolean
 }) {
   const { colors } = useTheme()
+  const color = disabled ? colors.textHint : danger ? colors.danger : colors.text
   return (
     <Pressable
       style={({ pressed }) => [
         styles.row,
         tile && [styles.tile, { backgroundColor: colors.paper2 }],
         danger && { borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
-        pressed && { backgroundColor: colors.selected }
+        (pressed || selected) && { backgroundColor: colors.selected }
       ]}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ disabled, selected }}
+      disabled={disabled}
       onPress={onPress}
     >
-      <Icon size={tile ? 24 : 20} strokeWidth={1.75} color={danger ? colors.danger : colors.textMuted} />
-      <Text style={[tile ? styles.tileLabel : styles.rowLabel, { color: danger ? colors.danger : colors.text }]}>
-        {label}
-      </Text>
+      <Icon size={tile ? 24 : 20} strokeWidth={1.75} color={disabled || danger ? color : colors.textMuted} />
+      <Text style={[tile ? styles.tileLabel : styles.rowLabel, { color }]}>{label}</Text>
     </Pressable>
   )
 }

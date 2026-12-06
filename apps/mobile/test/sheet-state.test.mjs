@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import * as sheetState from '../src/sheetState.ts'
-import { component, find } from './component-harness.mjs'
+import { component, find, nodes } from './component-harness.mjs'
 
 const {
   DETAILS_INITIAL_TAB,
@@ -132,7 +132,26 @@ function sheet(width) {
 
 // A long-press sheet can be dismissed from its backdrop, Android Back, or VoiceOver escape.
 {
-  let back
+  let hardwareBack
+  let selectionDismissed = 0
+  const router = component(
+    '../src/nav.tsx',
+    {
+      'react-native': {
+        BackHandler: {
+          addEventListener: (_, handler) => {
+            hardwareBack = handler
+            return { remove() {} }
+          }
+        }
+      },
+      './updates': { useUpdaterLifecycle() {} }
+    },
+    'NavProvider'
+  )
+  const { registerBackHandler } = router.render({ initial: 'folderNotes' }).props.value
+  router.effects()
+  let unregister
   let closed = 0
   const mocks = {
     'react-native': {
@@ -148,7 +167,7 @@ function sheet(width) {
     '../confirm': {},
     '../folderTree': {},
     '../labels': {},
-    '../nav': { useBackHandler: (handler) => (back = handler) },
+    '../nav': { useBackHandler: (handler, layer) => (unregister = registerBackHandler(handler, layer)) },
     '../noteActions': {},
     '../theme': { useTheme: () => ({ colors: {}, elevation: {} }) },
     './NoteSheet': { NoteSheet: 'NoteSheet' }
@@ -156,8 +175,29 @@ function sheet(width) {
   const panel = component('../src/components/NoteActionsSheet.tsx', mocks, 'ActionPanel')
   const tree = panel.render({ title: 'A note', closeLabel: 'Close note actions', onClose: () => closed++ })
   find(tree, (node) => node.props.accessibilityLabel === 'Close note actions').props.onPress()
-  assert.equal(back(), true)
+  registerBackHandler(() => {
+    selectionDismissed++
+    return true
+  })
+  assert.equal(hardwareBack(), true)
+  assert.equal(selectionDismissed, 0, 'a screen handler updated after the sheet opened runs after the sheet')
+  unregister()
+  assert.equal(hardwareBack(), true)
+  assert.equal(selectionDismissed, 1)
   tree.props.onAccessibilityEscape()
+  assert.equal(closed, 3)
+
+  let wentBack = false
+  panel.render({
+    title: 'Choose a folder',
+    closeLabel: 'Close folder picker',
+    onClose: () => closed++,
+    onBack: () => {
+      wentBack = true
+    }
+  })
+  assert.equal(hardwareBack(), true)
+  assert.equal(wentBack, true)
   assert.equal(closed, 3)
 
   const actions = component('../src/components/NoteActionsSheet.tsx', mocks, 'NoteActionsSheet')
@@ -180,6 +220,58 @@ function sheet(width) {
   assert.deepEqual(closeEvents, [])
   assert.equal(back(), true)
   assert.deepEqual(closeEvents, ['close'])
+}
+
+{
+  const values = {
+    'appearance.mobileTextSize': 17,
+    'appearance.lineSpacing': 1.6,
+    'appearance.margins': 16,
+    'appearance.writingFont': 'serif',
+    'editor.typewriterScrolling': false,
+    'editor.focusMode': false
+  }
+  const settingsSchema = Object.fromEntries(Object.keys(values).map((key) => [key, { label: key }]))
+  Object.assign(settingsSchema['appearance.writingFont'], { options: ['serif'], optionLabels: { serif: 'Serif' } })
+  const typography = component(
+    '../src/components/TypographySheet.tsx',
+    {
+      'react-native': {
+        AccessibilityInfo: {},
+        Animated: { Value: class {}, View: 'Animated.View' },
+        Modal: 'Modal',
+        PanResponder: { create: () => ({ panHandlers: {} }) },
+        Pressable: 'Pressable',
+        ScrollView: 'ScrollView',
+        StyleSheet: { create: (styles) => styles },
+        Text: 'Text',
+        View: 'View'
+      },
+      'lucide-react-native': {},
+      '@peernotes/shared/settings': { settingsSchema },
+      '../settings': {
+        useSetting: (key) => [values[key]],
+        stepTypographyNumber: (_, value, direction) => value + direction
+      },
+      '../theme': { useTheme: () => ({ colors: {} }) }
+    },
+    'TypographySheet'
+  )
+  const views = []
+  const tree = typography.render({ open: true, view: 'live', onClose() {}, onViewChange: (view) => views.push(view) })
+  const group = find(tree, (node) => node.props.accessibilityLabel === 'View')
+  assert.equal(group.props.accessibilityRole, 'radiogroup')
+  const options = nodes(group).filter((node) => node.props.accessibilityRole === 'radio')
+  assert.deepEqual(
+    options.map(({ props }) => [props.accessibilityLabel, props.accessibilityState.checked]),
+    [
+      ['Live', true],
+      ['Source', false],
+      ['Reading', false]
+    ]
+  )
+  options[1].props.onPress()
+  assert.deepEqual(views, ['source'])
 }
 
 console.log('sheet-state test OK')

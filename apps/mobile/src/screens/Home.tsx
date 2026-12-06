@@ -15,7 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { call, onEvent } from '../api'
 import { useAccountStatus } from '../account'
-import { confirmDeleteNote } from '../confirm'
+import { confirmDeleteNote, deleteNoteAndClearPlace, NOTE_DELETE_UNDO_MS } from '../confirm'
 import { PhraseReminder } from '../account/Reminder'
 import UpdateCard from '../updates/UpdateCard'
 import UpdateRequired from '../updates/UpdateRequired'
@@ -24,8 +24,10 @@ import { useNav, useBackHandler, type Route } from '../nav'
 import { PENDING_REMOVAL_MESSAGE } from '../spaceActions'
 import { Drawer, sharedSpaceActions, showSharedSpaceActions } from '../components/Drawer'
 import { DeleteSpaceModal } from '../components/DeleteSpaceModal'
-import { NoteActionsSheet } from '../components/NoteActionsSheet'
+import { MoveNotePicker, NoteActionsSheet } from '../components/NoteActionsSheet'
 import { NoteRow } from '../components/NoteRow'
+import { ResumeCard, useResumePlace } from '../components/ResumeCard'
+import { applyToNotes, SelectionBar, SelectionHeader, useNoteSelection } from '../components/SelectionBar'
 import { SpaceSwitcher } from '../components/SpaceSwitcher'
 import { buildFolderPaths, buildHomeList, type HomeListItem } from '../homeList'
 import { resolveCurrentSpace } from '../currentSpace'
@@ -41,6 +43,7 @@ import {
   EllipsisVertical,
   FolderPlus,
   FolderTree,
+  ListChecks,
   LogOut,
   Menu,
   Pause,
@@ -116,12 +119,13 @@ function useHomeSyncStatus(spaceId: string | null) {
 type HomeProps = {
   scrollRequest: number
   onCurrentSpaceChange: (space: Space | null) => void
+  bottomBar?: React.ReactNode
 }
 
 // A pushed screen unmounts Home, but the original route can still be revisited.
 const openedLibraryRoutes = new WeakSet<Route>()
 
-export default function Home({ scrollRequest, onCurrentSpaceChange }: HomeProps) {
+export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }: HomeProps) {
   const nav = useNav()
   const { current, push } = nav
   const theme = useTheme()
@@ -152,11 +156,10 @@ export default function Home({ scrollRequest, onCurrentSpaceChange }: HomeProps)
   const [deletingSpace, setDeletingSpace] = useState<Space | null>(null)
   const [actionNote, setActionNote] = useState<{ spaceId: string; noteId: string } | null>(null)
   const { status: accountStatus } = useAccountStatus(60000)
+  const keptPlace = useResumePlace()
 
-  // The last deleted note, shown in the undo bar until restored or dismissed.
-  // The spaceId is captured at delete time so Undo still targets the right
-  // space if the user switches spaces inside the 5-second window.
-  const [undoable, setUndoable] = useState<(NoteSummary & { spaceId: string }) | null>(null)
+  // Capture the space at delete time so Undo also works after switching spaces.
+  const [undoable, setUndoable] = useState<{ notes: NoteSummary[]; spaceId: string } | null>(null)
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // Requests can finish out of order or after the screen or space changes.
@@ -327,21 +330,10 @@ export default function Home({ scrollRequest, onCurrentSpaceChange }: HomeProps)
     setDeletingSpace(null)
   }, [])
 
-  useBackHandler(() => {
-    if (overlay !== null) {
-      closeOverlay()
-      return true
-    }
-    return false
-  })
-
-  // The FlatList data: Pinned section (when present), then Recent with every
-  // other note of the space, both newest first.
   const listIsCurrent = listSpaceId === currentSpaceId
-  const items = useMemo(() => buildHomeList(listIsCurrent ? notes : []), [listIsCurrent, notes])
   const folderPaths = useMemo(() => buildFolderPaths(folders), [folders])
   const writerNames = writers?.spaceId === currentSpaceId ? writers.names : null
-  const interactive = currentSpace?.writable ?? false
+  const interactive = currentSpace?.writable === true && currentSpace.role !== 'viewer'
   const selectedNote =
     interactive && listIsCurrent && actionNote?.spaceId === currentSpaceId
       ? notes.find((note) => note.noteId === actionNote.noteId)
@@ -360,23 +352,56 @@ export default function Home({ scrollRequest, onCurrentSpaceChange }: HomeProps)
     [currentSpaceId]
   )
 
-  const showUndoBar = useCallback((note: NoteSummary, spaceId: string) => {
-    setUndoable({ ...note, spaceId })
+  const showUndoBar = useCallback((notes: NoteSummary[], spaceId: string) => {
+    setUndoable({ notes, spaceId })
     if (undoTimer.current !== null) clearTimeout(undoTimer.current)
     undoTimer.current = setTimeout(() => {
       setUndoable(null)
       undoTimer.current = null
-    }, 5000)
+    }, NOTE_DELETE_UNDO_MS)
   }, [])
+
+  const selection = useNoteSelection({
+    spaceId: currentSpaceId,
+    writable: interactive && isCurrent,
+    notes: listIsCurrent ? notes : [],
+    refresh: fetchNotes,
+    onDeleted: (deleted, spaceId) => {
+      const request = notesRequest.current
+      if (request === null) return
+      if (request.spaceId === spaceId) {
+        const ids = new Set(deleted.map((note) => note.noteId))
+        setNotes((items) => items.filter((note) => !ids.has(note.noteId)))
+      }
+      showUndoBar(deleted, spaceId)
+    }
+  })
+  const { ids: selectedIds, toggle: toggleSelection, cancel: cancelSelection } = selection
+  const selecting = selectedIds !== null
+  const keptNoteId = !selecting && keptPlace?.spaceId === currentSpaceId ? keptPlace.noteId : undefined
+  const items = useMemo(
+    () => buildHomeList(listIsCurrent ? notes.filter((note) => note.noteId !== keptNoteId) : []),
+    [listIsCurrent, notes, keptNoteId]
+  )
+
+  useBackHandler(() => {
+    if (overlay !== null) {
+      closeOverlay()
+      return true
+    }
+    if (!selecting) return false
+    cancelSelection()
+    return true
+  })
 
   const deleteNote = useCallback(
     async (note: NoteSummary) => {
       if (currentSpaceId === null) return
       if (undoable !== null) setUndoable(null)
       try {
-        await call('notes.delete', { spaceId: currentSpaceId, noteId: note.noteId })
+        await deleteNoteAndClearPlace(currentSpaceId, note.noteId)
         setNotes((prev) => prev.filter((n) => n.noteId !== note.noteId))
-        showUndoBar(note, currentSpaceId)
+        showUndoBar([note], currentSpaceId)
       } catch (e) {
         Alert.alert('Couldn’t delete the note', userMessage(e))
       }
@@ -389,14 +414,13 @@ export default function Home({ scrollRequest, onCurrentSpaceChange }: HomeProps)
       clearTimeout(undoTimer.current)
       undoTimer.current = null
     }
-    const note = undoable
     setUndoable(null)
-    if (note === null) return
-    try {
-      await call('notes.restore', { spaceId: note.spaceId, noteId: note.noteId })
-    } catch (e) {
-      Alert.alert('Couldn’t restore the note', userMessage(e))
-    }
+    if (undoable === null) return
+    await applyToNotes(
+      undoable.notes,
+      ({ noteId }) => call('notes.restore', { spaceId: undoable.spaceId, noteId }),
+      undoable.notes.length === 1 ? 'Couldn’t restore the note' : 'Couldn’t restore the selected notes'
+    )
     await fetchNotes()
   }, [undoable, fetchNotes])
 
@@ -482,21 +506,35 @@ export default function Home({ scrollRequest, onCurrentSpaceChange }: HomeProps)
         <NoteRow
           note={note}
           interactive={interactive}
+          checked={selectedIds?.has(note.noteId)}
           folderName={folderPaths.get(note.folderId) ?? null}
           writerName={writerNames?.get(note.updatedBy) ?? null}
           theme={theme}
-          onOpen={openNote}
+          onOpen={selecting ? toggleSelection : openNote}
           onTogglePin={togglePin}
           onDelete={confirmDelete}
           onLongPress={longPressNote}
         />
       )
     },
-    [interactive, folderPaths, writerNames, theme, styles, openNote, togglePin, confirmDelete, longPressNote]
+    [
+      interactive,
+      selectedIds,
+      selecting,
+      toggleSelection,
+      folderPaths,
+      writerNames,
+      theme,
+      styles,
+      openNote,
+      togglePin,
+      confirmDelete,
+      longPressNote
+    ]
   )
 
   const loading = catalogueLoading || (currentSpace !== null && (!listIsCurrent || notesLoading))
-  const empty = !loading && items.length === 0 && currentSpace !== null
+  const empty = !loading && notes.length === 0 && currentSpace !== null
 
   const listHeader = (
     <View>
@@ -516,7 +554,7 @@ export default function Home({ scrollRequest, onCurrentSpaceChange }: HomeProps)
         <Text accessibilityRole="header" style={[styles.pageTitle, { color: theme.colors.text }]}>
           All notes
         </Text>
-        {currentSpace ? (
+        {currentSpace && !selecting ? (
           <TouchableOpacity
             onPress={openFolders}
             style={styles.browseButton}
@@ -528,6 +566,15 @@ export default function Home({ scrollRequest, onCurrentSpaceChange }: HomeProps)
           </TouchableOpacity>
         ) : null}
       </View>
+      {keptPlace && !selecting ? (
+        <ResumeCard
+          place={keptPlace}
+          onResume={() => {
+            const { spaceId, noteId, line, keptAt } = keptPlace
+            void push('editor', { spaceId, noteId, scrollTo: line, resume: keptAt })
+          }}
+        />
+      ) : null}
     </View>
   )
 
@@ -543,53 +590,57 @@ export default function Home({ scrollRequest, onCurrentSpaceChange }: HomeProps)
     />
   ) : null
 
-  return (
+  const content = (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.paper }]}>
-      <View
-        style={[styles.header, { borderBottomColor: theme.colors.border }]}
-        onLayout={({ nativeEvent }) => setHeaderHeight(nativeEvent.layout.height)}
-      >
-        <TouchableOpacity
-          style={styles.headerButton}
-          onPress={() => setOverlay('library')}
-          activeOpacity={0.7}
-          accessibilityRole="button"
-          accessibilityLabel="Open Library"
+      {selecting ? (
+        <SelectionHeader selection={selection} />
+      ) : (
+        <View
+          style={[styles.header, { borderBottomColor: theme.colors.border }]}
+          onLayout={({ nativeEvent }) => setHeaderHeight(nativeEvent.layout.height)}
         >
-          <Menu size={24} color={theme.colors.text} strokeWidth={1.75} />
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.spaceSwitch}
-          onPress={() => setOverlay('switcher')}
-          activeOpacity={0.7}
-          accessibilityRole="button"
-          accessibilityLabel={currentSpace ? `Switch space, ${currentSpace.name}` : 'Switch space'}
-          accessibilityState={{ expanded: overlay === 'switcher' }}
-        >
-          <Text style={[styles.headerTitle, { color: theme.colors.text }]} numberOfLines={1}>
-            {currentSpace?.name ?? 'Spaces'}
-          </Text>
-          <ChevronDown size={20} color={theme.colors.textMuted} strokeWidth={1.75} />
-        </TouchableOpacity>
-        {sync && SyncIcon ? (
-          <View style={styles.syncStatus}>
-            <SyncIcon size={20} color={theme.sync[sync.color]} strokeWidth={1.75} />
-            <Text style={[styles.syncLabel, { color: theme.colors.textMuted }]}>
-              {syncState === 'up-to-date' ? 'Synced' : sync.short}
-            </Text>
-          </View>
-        ) : null}
-        {currentSpace ? (
           <TouchableOpacity
             style={styles.headerButton}
-            onPress={() => setOverlay('options')}
+            onPress={() => setOverlay('library')}
+            activeOpacity={0.7}
             accessibilityRole="button"
-            accessibilityLabel="Space options"
+            accessibilityLabel="Open Library"
           >
-            <EllipsisVertical size={20} color={theme.colors.text} strokeWidth={1.75} />
+            <Menu size={24} color={theme.colors.text} strokeWidth={1.75} />
           </TouchableOpacity>
-        ) : null}
-      </View>
+          <TouchableOpacity
+            style={styles.spaceSwitch}
+            onPress={() => setOverlay('switcher')}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={currentSpace ? `Switch space, ${currentSpace.name}` : 'Switch space'}
+            accessibilityState={{ expanded: overlay === 'switcher' }}
+          >
+            <Text style={[styles.headerTitle, { color: theme.colors.text }]} numberOfLines={1}>
+              {currentSpace?.name ?? 'Spaces'}
+            </Text>
+            <ChevronDown size={20} color={theme.colors.textMuted} strokeWidth={1.75} />
+          </TouchableOpacity>
+          {sync && SyncIcon ? (
+            <View style={styles.syncStatus}>
+              <SyncIcon size={20} color={theme.sync[sync.color]} strokeWidth={1.75} />
+              <Text style={[styles.syncLabel, { color: theme.colors.textMuted }]}>
+                {syncState === 'up-to-date' ? 'Synced' : sync.short}
+              </Text>
+            </View>
+          ) : null}
+          {currentSpace ? (
+            <TouchableOpacity
+              style={styles.headerButton}
+              onPress={() => setOverlay('options')}
+              accessibilityRole="button"
+              accessibilityLabel="Space options"
+            >
+              <EllipsisVertical size={20} color={theme.colors.text} strokeWidth={1.75} />
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      )}
 
       <FlatList
         ref={listRef}
@@ -621,7 +672,9 @@ export default function Home({ scrollRequest, onCurrentSpaceChange }: HomeProps)
           ]}
         >
           <Text style={[styles.snackbarText, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="tail">
-            “{undoable.name || 'Untitled'}” deleted
+            {undoable.notes.length === 1
+              ? `“${undoable.notes[0].name || 'Untitled'}” deleted`
+              : `${undoable.notes.length} notes deleted`}
           </Text>
           <TouchableOpacity
             onPress={() => {
@@ -644,7 +697,7 @@ export default function Home({ scrollRequest, onCurrentSpaceChange }: HomeProps)
         onChanged={() => void fetchNotes()}
         onDeleted={(note) => {
           setNotes((items) => items.filter((item) => item.noteId !== note.noteId))
-          if (currentSpaceId !== null) showUndoBar(note, currentSpaceId)
+          if (currentSpaceId !== null) showUndoBar([note], currentSpaceId)
         }}
       />
       {overlay === 'options' && currentSpace ? (
@@ -657,6 +710,10 @@ export default function Home({ scrollRequest, onCurrentSpaceChange }: HomeProps)
             void push('createFolder', { spaceId: currentSpace.spaceId })
           }}
           onManageFolders={openFolders}
+          onSelectNotes={() => {
+            closeOverlay()
+            selection.start()
+          }}
         >
           {deleteConfirmation}
         </SpaceOptions>
@@ -699,6 +756,13 @@ export default function Home({ scrollRequest, onCurrentSpaceChange }: HomeProps)
       />
     </SafeAreaView>
   )
+  return (
+    <>
+      {content}
+      {selecting ? <SelectionBar selection={selection} /> : bottomBar}
+      {selection.movePicker && <MoveNotePicker {...selection.movePicker} />}
+    </>
+  )
 }
 
 function SpaceOptions({
@@ -707,6 +771,7 @@ function SpaceOptions({
   onClose,
   onNewFolder,
   onManageFolders,
+  onSelectNotes,
   children
 }: {
   space: Space
@@ -714,6 +779,7 @@ function SpaceOptions({
   onClose: () => void
   onNewFolder: () => void
   onManageFolders: () => void
+  onSelectNotes: () => void
   children: React.ReactNode
 }) {
   const { colors } = useTheme()
@@ -738,6 +804,7 @@ function SpaceOptions({
         {share ? row(UsersRound, share.text, share.onPress) : null}
         {space.writable && space.role !== 'viewer' ? row(FolderPlus, 'New folder', onNewFolder) : null}
         {row(FolderTree, 'Manage folders', onManageFolders)}
+        {space.writable && space.role !== 'viewer' ? row(ListChecks, 'Select notes', onSelectNotes) : null}
         {membership ? row(membership.style ? Trash2 : LogOut, membership.text, membership.onPress, true) : null}
       </ScrollView>
       {children}

@@ -395,6 +395,7 @@ test('Android ignores an initial read that races a reload or unmount', async (t)
       useCallback: (fn) => fn,
       spaceId: 'space',
       noteId: 'note',
+      draft: false,
       mountedRef: { current: true },
       reloadingRef: { current: false },
       noteRef: { current: null },

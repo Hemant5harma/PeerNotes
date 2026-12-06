@@ -30,11 +30,38 @@ export type BarItemId =
   | 'link'
   | 'strike'
 
-export function barFor(ctx: EditorContext): BarItemId[] {
+// Tools a person may put on the plain (no selection, list or code) keyboard
+// bar, in the order the customise screen lists them. More options (+) is always
+// first and Hide keyboard always last, so they are not choices.
+export const KEYBOARD_TOOL_CHOICES = [
+  'checklist',
+  'bullet',
+  'numbered',
+  'heading',
+  'photo',
+  'undo',
+  'bold',
+  'italic',
+  'highlight',
+  'link',
+  'strike'
+] as const satisfies readonly BarItemId[]
+
+export type KeyboardToolChoice = (typeof KEYBOARD_TOOL_CHOICES)[number]
+
+export const DEFAULT_KEYBOARD_TOOLS: KeyboardToolChoice[] = ['checklist', 'bullet', 'heading', 'photo', 'undo']
+
+// Keeps known tools once each, in the stored order (the setting is free text).
+export function cleanKeyboardTools(tools: readonly string[]): KeyboardToolChoice[] {
+  const known = new Set<string>(KEYBOARD_TOOL_CHOICES)
+  return [...new Set(tools)].filter((id): id is KeyboardToolChoice => known.has(id))
+}
+
+export function barFor(ctx: EditorContext, tools: readonly string[] = DEFAULT_KEYBOARD_TOOLS): BarItemId[] {
   if (ctx.inCode) return ['undo', 'hide']
   if (ctx.hasSelection) return ['bold', 'italic', 'highlight', 'link', 'strike', 'hide']
   if (ctx.list !== null) return ['outdent', 'indent', 'checklist', 'numbered', 'undo', 'hide']
-  return ['plus', 'checklist', 'bullet', 'heading', 'photo', 'undo', 'hide']
+  return ['plus', ...cleanKeyboardTools(tools), 'hide']
 }
 
 export interface FormatToolbarItem {

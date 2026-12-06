@@ -106,6 +106,14 @@ assert.deepEqual(
   const noteWrites = []
   let expireUndo
   let undoDelay
+  let keptPlace = null
+  let keptListener
+  let keptEvent
+  let keptLoadCount = 0
+  const setKeptPlace = (place) => {
+    keptPlace = place
+    keptListener?.(place)
+  }
   const summaries = Array.from({ length: 100 }, (_, i) => ({
     ...note(`n${i}`, false, i),
     excerpt: i < 2 ? '' : `Excerpt ${i}`,
@@ -133,7 +141,12 @@ assert.deepEqual(
           { writer: 'other-device', person: 'mira', label: 'Phone' }
         ]
       }
-    if (method === 'notes.get') return { body: 'Full note body' }
+    if (method === 'notes.get') {
+      const notes = params.spaceId === 'personal' ? summaries : teamNotes
+      const found = notes.find(({ noteId }) => noteId === params.noteId)
+      if (!found) throw new Error('Missing note')
+      return found
+    }
     if (['notes.move', 'notes.pin', 'notes.delete', 'notes.restore'].includes(method)) {
       assert.equal(noteActionsProps().note, undefined, 'The sheet closes before writing')
       noteWrites.push([method, params])
@@ -194,13 +207,18 @@ assert.deepEqual(
   const props = {
     onCurrentSpaceChange: (space) => {
       reportedSpace = space
-    }
+    },
+    bottomBar: { type: 'BrowsingBar', props: {} }
   }
   const confirm = {}
   const confirmMocks = {
     'react-native': native,
     './api': { call },
     './deeplinkParse': {},
+    './keptPlace': {
+      loadKeptPlace: () => kept.loadKeptPlace(),
+      clearKeptPlace: (spaceId, noteId) => kept.clearKeptPlace(spaceId, noteId)
+    },
     './labels': { userMessage: String },
     './settings': { getSetting: () => true }
   }
@@ -208,6 +226,50 @@ assert.deepEqual(
     assert.ok(id in confirmMocks, 'Missing mock for ' + id)
     return confirmMocks[id]
   }, confirm)
+  const kept = {
+    loadKeptPlace: async () => {
+      keptLoadCount++
+      return keptPlace
+    },
+    getKeptPlace: () => keptPlace,
+    subscribeKeptPlace: (listener) => {
+      keptListener = listener
+      return () => {
+        keptListener = undefined
+      }
+    },
+    clearKeptPlace: (spaceId, noteId) => {
+      if (keptPlace?.spaceId === spaceId && keptPlace?.noteId === noteId) setKeptPlace(null)
+    }
+  }
+  const resumeFile = '../src/components/ResumeCard.tsx'
+  const resumeMocks = {
+    ...common,
+    'react-native': native,
+    '../keptPlace': kept,
+    '../api': {
+      call,
+      onEvent: (listener) => {
+        keptEvent = listener
+        return () => {
+          keptEvent = undefined
+        }
+      }
+    }
+  }
+  const resume = component(resumeFile, resumeMocks, 'useResumePlace')
+  const card = component(resumeFile, resumeMocks, 'ResumeCard')
+  const selectionFile = '../src/components/SelectionBar.tsx'
+  const selectionMocks = {
+    ...common,
+    'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
+    '../confirm': confirm,
+    '../labels': { userMessage: String },
+    '../settings': { getSetting: () => true },
+    '../keptPlace': kept
+  }
+  const selection = component(selectionFile, selectionMocks, 'useNoteSelection')
+  const header = component(selectionFile, selectionMocks, 'SelectionHeader')
   const drawerExports = {}
   const drawerImports = {
     ...common,
@@ -248,6 +310,13 @@ assert.deepEqual(
     '../components/DeleteSpaceModal': { DeleteSpaceModal: 'DeleteSpaceModal' },
     '../components/NoteActionsSheet': { NoteActionsSheet: 'NoteActionsSheet' },
     '../components/NoteRow': { NoteRow: 'NoteRow' },
+    '../components/ResumeCard': { ResumeCard: 'ResumeCard', useResumePlace: resume.render },
+    '../components/SelectionBar': {
+      SelectionBar: 'SelectionBar',
+      SelectionHeader: 'SelectionHeader',
+      useNoteSelection: selection.render,
+      applyToNotes: (notes, update) => Promise.all(notes.map(update))
+    },
     '../components/SpaceSwitcher': { SpaceSwitcher: 'SpaceSwitcher' },
     '../homeList': { buildFolderPaths, buildHomeList },
     '../currentSpace': { resolveCurrentSpace },
@@ -355,7 +424,9 @@ assert.deepEqual(
   const options = () => sheetScreen.render(optionsScreen.render(optionsNode().props).props)
   renderList()
   const mountCleanup = screen.effects()
+  const resumeCleanup = resume.effects()
   await flush()
+  assert.equal(keptLoadCount, 1)
   renderList()
   screen.effects()
   await flush()
@@ -482,7 +553,7 @@ assert.deepEqual(
     nodes(personalOptions)
       .filter((n) => n.props.accessibilityRole === 'menuitem')
       .map((n) => n.props.accessibilityLabel),
-    ['New folder', 'Manage folders']
+    ['New folder', 'Manage folders', 'Select notes']
   )
   control(personalOptions, 'Manage folders').props.onPress()
   assert.deepEqual(routes.splice(0), [['folders', { spaceId: 'personal', spaceName: 'Personal' }]])
@@ -577,6 +648,8 @@ assert.deepEqual(
   assert.equal(activeNote().pinned, true)
 
   pressAction(openActions().panel, 'Delete')
+  // The place may still be loading when an action sheet opens.
+  keptPlace = { spaceId: 'personal', noteId: 'n99' }
   assert.equal(noteActionsProps().note, undefined)
   assert.equal(alerts.at(-1)[0], 'Delete note')
   assert.deepEqual(noteWrites, [])
@@ -587,11 +660,13 @@ assert.deepEqual(
   await flush()
   assert.deepEqual(noteWrites.shift(), ['notes.delete', { spaceId: 'personal', noteId: 'n99' }])
   assert.equal(activeNote(), undefined)
+  assert.equal(keptPlace, null)
   assert.equal(undoDelay, 5000)
   control(renderHome(), 'Undo').props.onPress()
   await flush()
   assert.deepEqual(noteWrites.shift(), ['notes.restore', { spaceId: 'personal', noteId: 'n99' }])
   assert.equal(activeNote().noteId, 'n99')
+  assert.equal(keptPlace, null, 'Undo restores the note without restoring its place')
   pressAction(openActions().panel, 'Delete')
   alerts
     .at(-1)[2]
@@ -605,6 +680,71 @@ assert.deepEqual(
     false
   )
   assert.equal(calls.filter(([method]) => method === 'notes.get').length, 0)
+
+  const place = {
+    spaceId: 'team',
+    noteId: 'team-note',
+    title: 'Trip to Lisbon',
+    excerpt: 'Take the first ferry.',
+    line: 8,
+    keptAt: 42
+  }
+  const resumeCard = () => nodes(renderList().ListHeaderComponent).find((node) => node.type === 'ResumeCard')
+  setKeptPlace(place)
+  await flush()
+  const visibleCard = card.render(resumeCard().props)
+  assert.equal(selected, 'personal', 'the Resume card follows the reader across spaces')
+  assert.match(text(visibleCard), /Keep my placeResumeTrip to LisbonTake the first ferry/)
+  control(visibleCard, 'Resume Trip to Lisbon').props.onPress()
+  assert.deepEqual(routes.pop(), ['editor', { spaceId: 'team', noteId: 'team-note', scrollTo: 8, resume: 42 }])
+  const forget = control(visibleCard, 'Forget kept place')
+  assert.equal(forget.props.style.width, 48)
+  assert.equal(forget.props.style.height, 48)
+  forget.props.onPress()
+  assert.equal(resumeCard(), undefined)
+  setKeptPlace({ ...place, noteId: 'missing' })
+  await flush()
+  assert.equal(keptPlace, null)
+  assert.equal(resumeCard(), undefined)
+  setKeptPlace(place)
+  await flush()
+  teamNotes[0] = { ...teamNotes[0], deleted: true }
+  keptEvent('space.changed', { spaceId: 'team' })
+  await flush()
+  assert.equal(keptPlace, null)
+  assert.equal(resumeCard(), undefined)
+  teamNotes[0] = { ...teamNotes[0], deleted: false }
+
+  const enterSelection = () => {
+    control(renderHome(), 'Space options').props.onPress()
+    control(options(), 'Select notes').props.onPress()
+  }
+  const selectionHeader = () => header.render(find(renderHome(), (node) => node.type === 'SelectionHeader').props)
+  const checkedRows = () => {
+    const list = renderList()
+    return list.data.filter((item) => item.kind === 'note').map((item) => list.renderItem({ item }).props)
+  }
+  enterSelection()
+  assert.ok(!nodes(renderHome()).some((node) => node.type === 'BrowsingBar'))
+  assert.ok(nodes(renderHome()).some((node) => node.type === 'SelectionBar'))
+  assert.equal(text(selectionHeader()), '0 selected')
+  const first = checkedRows()[0]
+  const checkbox = find(row.render(first), (node) => node.props.accessibilityRole === 'checkbox')
+  assert.equal(checkbox.props.accessibilityState.checked, false)
+  assert.equal(checkbox.props.onLongPress, undefined)
+  checkbox.props.onPress()
+  assert.equal(text(selectionHeader()), '1 selected')
+  assert.equal(checkedRows()[0].checked, true)
+  assert.deepEqual(routes, [])
+  control(selectionHeader(), 'Select all').props.onPress()
+  assert.ok(checkedRows().every((props) => props.checked))
+  control(selectionHeader(), 'Cancel selection').props.onPress()
+  assert.ok(nodes(renderHome()).some((node) => node.type === 'BrowsingBar'))
+  enterSelection()
+  renderHome()
+  assert.equal(back(), true)
+  assert.ok(nodes(renderHome()).some((node) => node.type === 'BrowsingBar'))
+  for (const cleanup of resumeCleanup) cleanup()
 
   syncStates = [{ spaceId: 'personal', state: 'update-required' }]
   syncPoll()
@@ -656,7 +796,7 @@ assert.deepEqual(
     nodes(options())
       .filter((n) => n.props.accessibilityRole === 'menuitem')
       .map((n) => n.props.accessibilityLabel),
-    ['Share & members', 'New folder', 'Manage folders']
+    ['Share & members', 'New folder', 'Manage folders', 'Select notes']
   )
   control(options(), 'Share & members').props.onPress()
   assert.deepEqual(routes.pop(), ['members', { spaceId: 'team', spaceName: 'Team' }])
@@ -720,6 +860,10 @@ assert.deepEqual(
     openOptions()
     assert.equal(
       nodes(options()).some((n) => n.props.accessibilityLabel === 'New folder'),
+      false
+    )
+    assert.equal(
+      nodes(options()).some((n) => n.props.accessibilityLabel === 'Select notes'),
       false
     )
     control(options(), 'Manage folders').props.onPress()
@@ -863,6 +1007,30 @@ assert.deepEqual(
   const visibility = component('../App.tsx', imports, 'showsTabBar', true)
   for (const route of ['home', 'search', 'today', 'folderNotes']) assert.equal(visibility.render(route), true)
   for (const route of ['editor', 'settings', 'folders']) assert.equal(visibility.render(route), false)
+  const root = component(
+    '../App.tsx',
+    {
+      ...imports,
+      'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 24 }) },
+      './src/deeplinks': { useDeepLinks() {} },
+      './src/screens/Home': { default: 'Home', __esModule: true },
+      './src/screens/FolderNotes': { default: 'FolderNotes', __esModule: true }
+    },
+    'Root',
+    true
+  )
+  for (const [route, screen] of [
+    ['home', 'Home'],
+    ['folderNotes', 'FolderNotes']
+  ]) {
+    nav.current = { name: route }
+    const layout = root.render()
+    const footer = find(layout, (node) => node.type === screen).props.bottomBar
+    assert.equal(footer.type.name, 'TabBar')
+    assert.equal(footer.props.bottomInset, 24)
+    assert.ok(!nodes(layout).includes(footer), 'The list screen controls which footer renders')
+  }
+  nav.current = { name: 'home' }
   let homeSpace = personal
   const render = () => bar.render({ homeSpace, onHomeReselect: () => homeReselects++, bottomInset: 24 })
   const newButton = () => control(render(), 'New note').props
@@ -912,7 +1080,10 @@ assert.deepEqual(
   finishCreate({ noteId: 'folder-note' })
   await flush()
   pendingCreate = undefined
-  assert.deepEqual(routes.pop(), ['editor', { spaceId: folderSpace.spaceId, noteId: 'folder-note', focus: 'body' }])
+  assert.partialDeepStrictEqual(routes.pop(), [
+    'editor',
+    { spaceId: folderSpace.spaceId, noteId: 'folder-note', focus: 'body' }
+  ])
 
   folderSpace.writable = false
   spaceEvents('space.changed')
@@ -933,7 +1104,7 @@ assert.deepEqual(
     ['folders.list', { spaceId: remembered.spaceId }],
     ['notes.createText', { spaceId: remembered.spaceId, folderId: 'live', name: 'Checklist', text: '- [ ] ' }]
   ])
-  assert.deepEqual(routes.pop(), ['editor', { spaceId: remembered.spaceId, noteId: 'new' }])
+  assert.partialDeepStrictEqual(routes.pop(), ['editor', { spaceId: remembered.spaceId, noteId: 'new' }])
   assert.equal(menu().visible, false)
 
   await switchRoute('today')
@@ -945,7 +1116,7 @@ assert.deepEqual(
   failCreate = false
   newButton().onPress()
   await flush()
-  assert.deepEqual(routes.pop(), ['editor', { spaceId: remembered.spaceId, noteId: 'new', focus: 'body' }])
+  assert.partialDeepStrictEqual(routes.pop(), ['editor', { spaceId: remembered.spaceId, noteId: 'new', focus: 'body' }])
   calls.splice(0)
 
   await createNewNote(personal.spaceId, null, 'note')

@@ -236,6 +236,13 @@ function Root() {
   const showTabBar = showsTabBar(current.name)
   const [homeSpace, setHomeSpace] = useState<Space | null>(null)
   const [homeScrollRequest, setHomeScrollRequest] = useState(0)
+  const tabBar = showTabBar ? (
+    <TabBar
+      homeSpace={homeSpace}
+      onHomeReselect={() => setHomeScrollRequest((request) => request + 1)}
+      bottomInset={insets.bottom}
+    />
+  ) : null
 
   let screen: React.ReactNode = null
   switch (current.name) {
@@ -243,7 +250,7 @@ function Root() {
       screen = <Starting {...current.params} />
       break
     case 'home':
-      screen = <Home scrollRequest={homeScrollRequest} onCurrentSpaceChange={setHomeSpace} />
+      screen = <Home scrollRequest={homeScrollRequest} onCurrentSpaceChange={setHomeSpace} bottomBar={tabBar} />
       break
     case 'createSpace':
       screen = <CreateSpace {...current.params} />
@@ -255,7 +262,7 @@ function Root() {
       screen = <CreateFolder {...current.params} />
       break
     case 'folderNotes':
-      screen = <FolderNotes {...current.params} />
+      screen = <FolderNotes bottomBar={tabBar} />
       break
     case 'editor':
       screen = <Editor key={`${current.params?.spaceId ?? ''}:${current.params?.noteId ?? ''}`} {...current.params} />
@@ -323,13 +330,7 @@ function Root() {
       ]}
     >
       {screen}
-      {showTabBar ? (
-        <TabBar
-          homeSpace={homeSpace}
-          onHomeReselect={() => setHomeScrollRequest((request) => request + 1)}
-          bottomInset={insets.bottom}
-        />
-      ) : null}
+      {current.name === 'home' || current.name === 'folderNotes' ? null : tabBar}
     </View>
   )
 }

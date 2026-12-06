@@ -9,7 +9,7 @@ import { EditorState } from '@codemirror/state'
 import * as Y from 'yjs'
 import { applyTypography } from '../src/mobile-typography.ts'
 import { findMarks, NoteFind } from '../src/note-find.ts'
-import { watchReadingScroll } from '../src/reading-scroll.ts'
+import { readingLineAtTop, watchReadingScroll } from '../src/reading-scroll.ts'
 import { renderMarkdown } from '../src/markdown.ts'
 import { toggleReadingTask } from '../src/editor.ts'
 import {
@@ -421,6 +421,23 @@ const b64 = __encodeBase64ForTests(bytes)
 assert.equal(typeof b64, 'string')
 assert.deepEqual(__decodeBase64ForTests(b64), bytes)
 
+// A reading container can straddle the viewport after its first item scrolls off.
+{
+  const block = (line, bottom, children = []) => ({
+    dataset: { pnLine: String(line) },
+    getBoundingClientRect: () => ({ bottom }),
+    contains: (item) => children.includes(item)
+  })
+  const first = block(3, -12)
+  const second = block(4, 40)
+  const list = block(3, 40, [first, second])
+  const pane = {
+    getBoundingClientRect: () => ({ top: 0 }),
+    querySelectorAll: () => [block(1, -34), list, first, second, block(6, 88)]
+  }
+  assert.equal(readingLineAtTop(pane), 4, 'the first visible list item has its own Markdown line')
+}
+
 // --- flush command acknowledges with 'flushed', even with no pending edits ---
 {
   const ydoc = new Y.Doc()
@@ -444,6 +461,8 @@ assert.deepEqual(__decodeBase64ForTests(b64), bytes)
     setReadOnly: () => {},
     setOriginalImages: () => {},
     scrollToLine: () => {},
+    topVisibleLine: () => 3,
+    view: { state: EditorState.create({ doc: 'First ferry\n\n> Meet at the ticket hall. The boat leaves soon.' }) },
     resetImageSize: () => {},
     startImageResize: () => {}
   }
@@ -460,6 +479,16 @@ assert.deepEqual(__decodeBase64ForTests(b64), bytes)
   assert.equal(local.length, 0, 'flush with no pending edits emits no localUpdate')
   assert.equal(posted.length, 1, 'flush posts a flushed ack')
   assert.equal(posted[0].type, 'flushed')
+  controller.handle({ type: 'command', payload: { name: 'getKeptPosition' } })
+  assert.deepEqual(posted.at(-1), { type: 'keptPosition', payload: { line: 3, excerpt: 'Meet at the ticket hall.' } })
+
+  controller.handle({ type: 'open', payload: { draft: true } })
+  assert.deepEqual(posted.at(-1), { type: 'draftState', payload: { hasText: false, firstLine: '' } })
+  ydoc.getText('md').insert(0, '\n  \n  First ferry\nA later line')
+  assert.deepEqual(posted.at(-1), { type: 'draftState', payload: { hasText: true, firstLine: 'First ferry' } })
+  const lastDraft = posted.at(-1)
+  ydoc.getText('md').insert(ydoc.getText('md').length, '\nOne more line')
+  assert.equal(posted.at(-1), lastDraft, 'edits below the first nonblank line need no new draft state')
   controller.destroy()
   ydoc.destroy()
 }

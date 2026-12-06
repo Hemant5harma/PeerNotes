@@ -92,7 +92,7 @@ function OpenDetails({ spaceId, noteId, onClose, onJumpToLine }: Omit<NoteSheetP
     close()
     return true
   }, [close])
-  useBackHandler(onBack)
+  useBackHandler(onBack, 'overlay')
 
   const verticalDrag = useMemo(
     () =>

@@ -24,6 +24,8 @@ export type BridgeMessageType =
   | 'findClose'
   | 'findResult'
   | 'scrollDir'
+  | 'keptPosition'
+  | 'draftState'
   | 'toolbar'
   | 'webImages'
   | 'insets'
@@ -74,6 +76,8 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'findClose',
   'findResult',
   'scrollDir',
+  'keptPosition',
+  'draftState',
   'toolbar',
   'webImages',
   'insets',
@@ -112,7 +116,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
 
  Direction: RN host → editor (call bridge.receive(data))
  ---------------------------------------------------------
-  open      { stateB64?: string, textB64?: string, pendingUpdates?: string[] }
+  open      { stateB64?: string, textB64?: string, pendingUpdates?: string[], draft?: boolean }
                                              Open a note. stateB64 is the backend's
                                              Yjs state (preferred: edits then merge
                                              with backend history); textB64 (UTF-8
@@ -140,6 +144,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
                                              - removeImage { arg: hash }
                                              - insertImage { arg: JSON ImageFile }
                                               - scrollToLine { arg: line } (1-based)
+                                              - getKeptPosition (sample the visible Markdown line)
                                               - resetImageSize { arg: pos }
                                               - startImageResize { arg: pos }
                                               - setSpellCheck { arg: true|false }
@@ -182,6 +187,8 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
                                                    should open it outside the editor.
   findResult  { count: number, index: number }     Current match is 1-based; index is 0 when there are no matches.
   scrollDir   { dir: 'up'|'down' }                  Reading scroll changed direction, at most once every 150 ms.
+  keptPosition { line: number, excerpt: string }    Top visible Markdown line and its first sentence.
+  draftState  { hasText: boolean, firstLine: string } Body metadata for an open draft.
 
   context    { hasSelection, list, listDepth,     The cursor context changed (list kind and depth,
                 heading, inCode, canUndo, canRedo }  heading level, code, selection, undo/redo
@@ -375,6 +382,19 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
   let pending: Uint8Array[] = []
   let timer: ReturnType<typeof setTimeout> | null = null
   let reloadTimer: ReturnType<typeof setTimeout> | null = null
+  let watchDraft = false
+  let lastDraftState = ''
+
+  const reportDraft = () => {
+    if (!watchDraft) return
+    const text = editor.getText()
+    const firstLine = text.match(/\S[^\r\n]{0,59}/u)?.[0].trimEnd() ?? ''
+    const hasText = text !== ''
+    const key = `${hasText}:${firstLine}`
+    if (key === lastDraftState) return
+    lastDraftState = key
+    opts.postToHost({ type: 'draftState', payload: { hasText, firstLine } })
+  }
 
   const flushPending = () => {
     if (timer !== null) {
@@ -391,7 +411,9 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
   }
 
   const updateHandler = (update: Uint8Array, origin: unknown) => {
-    if (destroyed || origin === REMOTE_ORIGIN) return
+    if (destroyed) return
+    reportDraft()
+    if (origin === REMOTE_ORIGIN) return
     pending.push(update)
     if (pending.length >= BATCH_MAX_OPS) flushPending()
     else if (timer === null) timer = setTimeout(flushPending, BATCH_MS)
@@ -455,6 +477,23 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       if (Number.isFinite(line)) editor.scrollToLine(line)
       return
     }
+    if (name === 'getKeptPosition') {
+      const doc = editor.view.state.doc
+      const line = Math.min(doc.lines, editor.topVisibleLine())
+      const text = doc
+        .line(line)
+        .text.trim()
+        .replace(/^(?:#{1,6}|>|[-*+]|\d+[.)])\s+/, '')
+        .replace(/^\[[ xX]\]\s*/, '')
+      const excerpt =
+        new Intl.Segmenter(undefined, { granularity: 'sentence' })
+          .segment(text)
+          [Symbol.iterator]()
+          .next()
+          .value?.segment.trim() ?? ''
+      opts.postToHost({ type: 'keptPosition', payload: { line, excerpt } })
+      return
+    }
     if (isFormatCommand(name)) {
       runFormatCommand(editor.view, name, arg)
       editor.focus()
@@ -513,6 +552,7 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
     if (destroyed) return
     switch (msg.type) {
       case 'open': {
+        watchDraft = false
         const stateB64 = readString(msg.payload, 'stateB64')
         if (stateB64) {
           Y.applyUpdate(ydoc, decodeBase64(stateB64), REMOTE_ORIGIN)
@@ -522,6 +562,9 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
         for (const update of readStringArray(msg.payload, 'pendingUpdates')) {
           Y.applyUpdate(ydoc, decodeBase64(update), REMOTE_ORIGIN)
         }
+        watchDraft = readBoolean(msg.payload, 'draft')
+        lastDraftState = ''
+        reportDraft()
         break
       }
       case 'applyRemote': {

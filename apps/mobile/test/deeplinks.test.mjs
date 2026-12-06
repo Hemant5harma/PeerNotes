@@ -218,7 +218,7 @@ assert.equal(linkNeedsConfirm(parseDeepLink('peernotes://link?c=12345678')), fal
     ['folders.create', { spaceId: 'selected', name: 'Notes' }],
     ['notes.createText', { spaceId: 'selected', folderId: 'notes', name: 'Untitled', text: '' }]
   ])
-  assert.deepEqual(routes.at(-1), ['editor', { spaceId: 'selected', noteId: 'draft', focus: 'body' }])
+  assert.deepEqual(routes.at(-1), ['editor', { spaceId: 'selected', noteId: 'draft', focus: 'body', draft: true }])
   assert.deepEqual(asked, ['new'], 'a new-note link asks before creating')
 
   nav.current = { name: 'folderNotes', params: { spaceId: 'personal', folderId: 'current-folder' } }
@@ -229,7 +229,7 @@ assert.equal(linkNeedsConfirm(parseDeepLink('peernotes://link?c=12345678')), fal
     ['spaces.list', {}],
     ['notes.createText', { spaceId: 'personal', folderId: 'current-folder', name: 'Untitled', text: '' }]
   ])
-  assert.deepEqual(routes.at(-1), ['editor', { spaceId: 'personal', noteId: 'draft', focus: 'body' }])
+  assert.deepEqual(routes.at(-1), ['editor', { spaceId: 'personal', noteId: 'draft', focus: 'body', draft: true }])
 
   failCreation = true
   listen('peernotes://new')

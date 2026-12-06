@@ -14,9 +14,17 @@ new Function('require', 'exports', compile(read('../src/labels.ts')))(() => ({ A
 const theme = { colors: new Proxy({}, { get: () => 'theme-color' }), elevation: { raised: {}, overlay: {} } }
 const alerts = []
 const native = Object.fromEntries(
-  ['View', 'Text', 'TextInput', 'TouchableOpacity', 'ScrollView', 'FlatList', 'KeyboardAvoidingView', 'Modal'].map(
-    (name) => [name, name]
-  )
+  [
+    'View',
+    'Text',
+    'TextInput',
+    'TouchableOpacity',
+    'Pressable',
+    'ScrollView',
+    'FlatList',
+    'KeyboardAvoidingView',
+    'Modal'
+  ].map((name) => [name, name])
 )
 Object.assign(native, {
   StyleSheet: { create: (s) => s, hairlineWidth: 1 },
@@ -263,6 +271,7 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
     '../components/NoteActionsSheet': { NoteActionsSheet: 'NoteActionsSheet' },
     '../noteActions': {},
     '../components/NoteRow': {},
+    '../components/SelectionBar': {},
     '../hooks/useLiveRefresh': {},
     '../api': {
       call: async (method, params) => {
@@ -339,6 +348,9 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
     },
     reset: (...args) => resets.push(args)
   }
+  const clearedPlaces = []
+  let keptNoteId = 'newer'
+  let deleteFailure = null
   const call = async (method, params) => {
     calls.push([method, params])
     if (method === 'notes.list') {
@@ -355,6 +367,7 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
       return
     }
     if (method === 'notes.delete' || method === 'notes.restore') {
+      if (method === 'notes.delete' && params.noteId === deleteFailure) throw new Error('Delete failed')
       summaries = summaries.map((n) => (n.noteId === params.noteId ? { ...n, deleted: method === 'notes.delete' } : n))
       return
     }
@@ -370,6 +383,13 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
     'react-native': common['react-native'],
     './api': { call },
     './deeplinkParse': {},
+    './keptPlace': {
+      loadKeptPlace: async () => {},
+      clearKeptPlace: (spaceId, noteId) => {
+        clearedPlaces.push({ spaceId, noteId })
+        if (keptNoteId === noteId) keptNoteId = null
+      }
+    },
     './labels': { userMessage: String },
     './settings': { getSetting: () => confirmBeforeDelete }
   }
@@ -388,6 +408,16 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
   }
   const menu = component('../src/components/NoteActionsSheet.tsx', sheetMocks, 'OpenNoteActions', true)
   const picker = component('../src/components/NoteActionsSheet.tsx', sheetMocks, 'MoveNotePicker', true)
+  const selectionFile = '../src/components/SelectionBar.tsx'
+  const selectionMocks = {
+    ...common,
+    '../api': { call },
+    '../confirm': confirm,
+    '../settings': { getSetting: () => confirmBeforeDelete }
+  }
+  const selection = component(selectionFile, selectionMocks, 'useNoteSelection')
+  const selectionBar = component(selectionFile, selectionMocks, 'SelectionBar')
+  const selectionHeader = component(selectionFile, selectionMocks, 'SelectionHeader')
   const screen = component(
     '../src/screens/FolderNotes.tsx',
     {
@@ -400,11 +430,17 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
         }
       },
       '../confirm': confirm,
-      '../components/NoteActionsSheet': { NoteActionsSheet: 'NoteActionsSheet' },
+      '../components/NoteActionsSheet': { NoteActionsSheet: 'NoteActionsSheet', MoveNotePicker: 'MoveNotePicker' },
       '../noteActions': {
         setNotePinned: (spaceId, note) => call('notes.pin', { spaceId, noteId: note.noteId, pinned: !note.pinned })
       },
       '../components/NoteRow': { NoteRow: 'NoteRow' },
+      '../components/SelectionBar': {
+        SelectionBar: 'SelectionBar',
+        SelectionHeader: 'SelectionHeader',
+        useNoteSelection: selection.render,
+        applyToNotes: (notes, update) => Promise.all(notes.map(update))
+      },
       '../hooks/useLiveRefresh': {
         useLiveRefresh: (cb) => {
           liveRefresh = cb
@@ -429,7 +465,8 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
       spaceName: 'Family',
       folderId: 'child',
       folderName: 'Portugal',
-      writerNames
+      writerNames,
+      bottomBar: { type: 'BrowsingBar', props: {} }
     })
   const route = render()
   assert.equal(list(route).refreshing, true)
@@ -534,6 +571,8 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
     .onPress()
   await flush()
   assert.ok(text(render()).includes('“Alpha” deleted'))
+  assert.equal(keptNoteId, null)
+  assert.deepEqual(clearedPlaces.splice(0), [{ spaceId: 'team', noteId: 'newer' }])
   assert.equal(
     list(render()).data.some((n) => n.noteId === 'newer'),
     false
@@ -600,6 +639,120 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
     false
   )
 
+  const isSelecting = () => nodes(render()).some((node) => node.type === 'SelectionBar')
+  const select = () => folderControl(render(), 'Select').props.onPress()
+  const header = () => selectionHeader.render(find(render(), (node) => node.type === 'SelectionHeader').props)
+  const bar = () => selectionBar.render(find(render(), (node) => node.type === 'SelectionBar').props)
+  const toggleRow = (id) => {
+    const props = renderRows(list(render())).find((row) => row.props.note.noteId === id).props
+    props.onOpen(props.note)
+  }
+  assert.ok(nodes(render()).some((node) => node.type === 'BrowsingBar'))
+  select()
+  assert.ok(isSelecting())
+  assert.equal(folderControl(bar(), 'Pin').props.disabled, true)
+  assert.equal(folderControl(bar(), 'Delete').props.disabled, true)
+  assert.equal(folderControl(bar(), 'Move').props.disabled, true)
+  folderControl(header(), 'Select all').props.onPress()
+  assert.ok(renderRows(list(render())).every((row) => row.props.checked))
+  folderControl(bar(), 'Pin').props.onPress()
+  await flush()
+  assert.ok(!isSelecting())
+  assert.ok(list(render()).data.every((note) => note.pinned))
+  select()
+  folderControl(header(), 'Select all').props.onPress()
+  folderControl(bar(), 'Unpin').props.onPress()
+  await flush()
+  assert.ok(!isSelecting())
+  assert.ok(list(render()).data.every((note) => !note.pinned))
+
+  // Restore a second note so the bulk delete can exercise confirmation and batch Undo.
+  const locallyDeleted = summaries.find((note) => note.deleted && note.noteId !== 'deleted')
+  await call('notes.restore', { spaceId: 'team', noteId: locallyDeleted.noteId })
+  await liveRefresh()
+  // Both notes use one folder choice. Cancelling the picker leaves the selection intact.
+  select()
+  folderControl(header(), 'Select all').props.onPress()
+  const movingIds = list(render()).data.map((note) => note.noteId)
+  assert.ok(movingIds.length > 1)
+  const selectedPicker = () => find(render(), (node) => node.type === 'MoveNotePicker').props
+  folderControl(bar(), 'Move').props.onPress()
+  assert.equal(selectedPicker().spaceId, 'team')
+  assert.equal(selectedPicker().currentFolder, 'child')
+  selectedPicker().onClose()
+  assert.ok(renderRows(list(render())).every((row) => row.props.checked))
+  folderControl(bar(), 'Move').props.onPress()
+  const bulkPicker = component('../src/components/NoteActionsSheet.tsx', sheetMocks, 'MoveNotePicker')
+  bulkPicker.render(selectedPicker())
+  bulkPicker.effects()
+  await flush()
+  const callIndex = calls.length
+  const bulkChoices = bulkPicker.render(selectedPicker())
+  assert.equal(bulkChoices.props.title, 'Move notes')
+  folderControl(bulkChoices, 'Move to other').props.onPress()
+  await flush()
+  assert.deepEqual(
+    calls.slice(callIndex).filter(([method]) => method === 'notes.move'),
+    movingIds.map((noteId) => ['notes.move', { spaceId: 'team', noteId, folderId: 'other' }])
+  )
+  assert.equal(list(render()).data.length, 0, 'the source folder refreshes after Move')
+  assert.ok(!isSelecting())
+  assert.ok(nodes(render()).some((node) => node.type === 'BrowsingBar'))
+
+  for (const noteId of movingIds) await call('notes.move', { spaceId: 'team', noteId, folderId: 'child' })
+  await liveRefresh()
+  clearedPlaces.splice(0)
+  keptNoteId = 'legacy'
+  confirmBeforeDelete = true
+  select()
+  const selectedIds = list(render()).data.map((note) => note.noteId)
+  folderControl(header(), 'Select all').props.onPress()
+  toggleRow(selectedIds[0])
+  assert.ok(!renderRows(list(render()))[0].props.checked)
+  toggleRow(selectedIds[0])
+  folderControl(bar(), 'Delete').props.onPress()
+  assert.equal(alerts.at(-1)[1], `Delete ${selectedIds.length} notes?`)
+  assert.deepEqual(clearedPlaces, [])
+  alerts
+    .at(-1)[2]
+    .find(({ text }) => text === 'Delete')
+    .onPress()
+  await flush()
+  assert.ok(!isSelecting())
+  assert.equal(list(render()).data.length, 0)
+  assert.deepEqual(
+    clearedPlaces,
+    selectedIds.map((noteId) => ({ spaceId: 'team', noteId }))
+  )
+  assert.equal(keptNoteId, null)
+  assert.equal(nodes(render()).filter((node) => node.props.accessibilityLabel === 'Undo').length, 1)
+  await folderControl(render(), 'Undo').props.onPress()
+  assert.deepEqual(
+    list(render()).data.map((note) => note.noteId),
+    selectedIds
+  )
+  assert.equal(keptNoteId, null)
+
+  confirmBeforeDelete = false
+  deleteFailure = selectedIds[0]
+  select()
+  folderControl(header(), 'Select all').props.onPress()
+  folderControl(bar(), 'Delete').props.onPress()
+  await flush()
+  assert.ok(!isSelecting())
+  assert.equal(alerts.at(-1)[0], 'Couldn’t delete the selected notes')
+  assert.deepEqual(
+    list(render()).data.map((note) => note.noteId),
+    [deleteFailure]
+  )
+  await folderControl(render(), 'Undo').props.onPress()
+  assert.deepEqual(
+    list(render()).data.map((note) => note.noteId),
+    selectedIds
+  )
+
+  select()
+  assert.ok(isSelecting())
   spaces = [{ ...spaces[0], role: 'viewer' }]
   list(render()).onRefresh()
   assert.equal(list(render()).refreshing, true)
@@ -608,6 +761,8 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
   assert.equal(props.refreshing, false)
   assert.ok(text(props.ListHeaderComponent).includes('This space is read-only on this device.'))
   assert.ok(renderRows(props).every((row) => !row.props.interactive))
+  assert.ok(!isSelecting())
+  assert.ok(!hasButton(render(), 'Select'))
   spaces = null
   await liveRefresh()
   assert.ok(list(render()).data.length > 0)
@@ -632,6 +787,7 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
       '../components/NoteActionsSheet': { NoteActionsSheet: 'NoteActionsSheet' },
       '../noteActions': {},
       '../components/NoteRow': { NoteRow: 'NoteRow' },
+      '../components/SelectionBar': { useNoteSelection: () => ({ ids: null }) },
       '../hooks/useLiveRefresh': { useLiveRefresh() {} },
       '../api': {
         call: async (method, params) => {

@@ -51,13 +51,16 @@ if (missing.length > 0) {
 register('../../../packages/shared/test/ts-extension-loader.mjs', import.meta.url)
 const schema = await import('@peernotes/shared/settings')
 const palette = await import('@peernotes/shared/palette')
+const { DEFAULT_KEYBOARD_TOOLS } = await import('@peernotes/shared/format-toolbar')
 let stored = {
   'appearance.mobileTextSize': 99,
   'appearance.lineSpacing': 1.36,
   'appearance.margins': 19,
   'appearance.writingFont': 'unavailable',
   'editor.typewriterScrolling': 'true',
-  'editor.focusMode': 1
+  'editor.focusMode': 1,
+  'editor.defaultView': 'source',
+  'editor.keyboardTools': 'undo'
 }
 let writePermission = Promise.resolve()
 const mocks = {
@@ -92,6 +95,8 @@ assert.equal(settings.getSetting('appearance.margins'), 20)
 assert.equal(settings.getSetting('appearance.writingFont'), 'serif')
 assert.equal(settings.getSetting('editor.typewriterScrolling'), false)
 assert.equal(settings.getSetting('editor.focusMode'), false)
+assert.equal(settings.getSetting('editor.defaultView'), 'live')
+assert.deepEqual(settings.getSetting('editor.keyboardTools'), DEFAULT_KEYBOARD_TOOLS)
 
 const notified = []
 const unsubscribe = settings.watchSetting('appearance.mobileTextSize', (value) => notified.push(value))
@@ -108,6 +113,19 @@ allowWrite()
 await Promise.all([firstWrite, secondWrite])
 assert.equal(stored['appearance.mobileTextSize'], 16)
 unsubscribe()
+
+for (const [key, value] of [
+  ['editor.defaultView', 'reading'],
+  ['editor.keyboardTools', ['undo', 'heading']],
+  ['editor.keyboardTools', []]
+]) {
+  assert.deepEqual(schema.settingsSchema[key].platforms, ['mobile'])
+  assert.equal(schema.settingsSchema[key].scope, 'device')
+  assert.ok(settings.appliers.has(key))
+  await settings.setSetting(key, value)
+  assert.deepEqual(settings.getSetting(key), value)
+  assert.deepEqual(stored[key], value)
+}
 
 const sheet = component(
   '../src/components/TypographySheet.tsx',

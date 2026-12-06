@@ -10,10 +10,14 @@ import {
   TextInput,
   TouchableOpacity,
   View,
-  type LayoutChangeEvent
+  type LayoutChangeEvent,
+  type TouchableOpacityProps
 } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import {
+  ArrowDown,
+  ArrowUp,
+  Bold,
   Check,
   ChevronDown,
   ChevronUp,
@@ -21,8 +25,17 @@ import {
   Download,
   FileDown,
   FileText,
+  Heading,
+  Highlighter,
+  Image,
   Info,
+  Italic,
+  KeyboardOff,
   Laptop,
+  Link,
+  List,
+  ListChecks,
+  ListOrdered,
   LockKeyhole,
   Minus,
   Palette,
@@ -30,11 +43,19 @@ import {
   RefreshCw,
   Search,
   Shield,
+  Strikethrough,
   TextCursorInput,
+  Undo2,
   X
 } from 'lucide-react-native'
 import { accentIds, fontIds } from '@peernotes/shared/tokens'
 import { settingsSchema, type SettingEntry } from '@peernotes/shared/settings'
+import {
+  cleanKeyboardTools,
+  DEFAULT_KEYBOARD_TOOLS,
+  KEYBOARD_TOOL_CHOICES,
+  type KeyboardToolChoice
+} from '@peernotes/shared/format-toolbar'
 import {
   themeFamilyList,
   hasVariant,
@@ -87,7 +108,7 @@ const groups = [
 type PageItem = (typeof groups)[number]['pages'][number]
 const pages = groups.flatMap<PageItem>(({ pages }) => pages)
 type Page = PageItem['id']
-type Destination = { page: Page; target?: string }
+type Destination = { page: Page; target?: string; subpage?: 'keyboardToolbar' }
 type SearchResult = Destination & { label: string; detail: string; icon: PageItem['icon'] }
 type OnLayout = (event: LayoutChangeEvent) => void
 type ScrollInstance = React.ComponentRef<typeof ScrollView>
@@ -104,6 +125,14 @@ function stateForRoute(route: Route): SettingsState {
 }
 
 const accentEntry = settingsSchema['appearance.accent']
+const defaultViewEntry = settingsSchema['editor.defaultView']
+const keyboardToolsEntry = settingsSchema['editor.keyboardTools']
+const editorTail = [
+  defaultViewEntry,
+  keyboardToolsEntry,
+  settingsSchema['editor.typewriterScrolling'],
+  settingsSchema['editor.focusMode']
+]
 const diagnosticsRows = [
   { id: 'diagnostics', label: 'View diagnostics', description: 'Local app and background sync information' },
   { id: 'diagnostics-export', label: 'Export diagnostics', description: 'Share a diagnostics snapshot' }
@@ -119,7 +148,26 @@ const updateRows = [
   { id: 'update-install', label: 'Install update', description: '' }
 ] as const
 
-const writingTools = new Set(['editor.typewriterScrolling', 'editor.focusMode'])
+const toolbarTools = {
+  plus: { label: 'More options', icon: Plus },
+  checklist: { label: 'Checklist', icon: ListChecks },
+  bullet: { label: 'Bullet list', icon: List },
+  numbered: { label: 'Numbered list', icon: ListOrdered },
+  heading: { label: 'Heading', icon: Heading },
+  photo: { label: 'Photo', icon: Image },
+  undo: { label: 'Undo', icon: Undo2 },
+  bold: { label: 'Bold', icon: Bold },
+  italic: { label: 'Italic', icon: Italic },
+  highlight: { label: 'Highlight', icon: Highlighter },
+  link: { label: 'Link', icon: Link },
+  strike: { label: 'Strike', icon: Strikethrough },
+  hide: { label: 'Hide keyboard', icon: KeyboardOff }
+} satisfies Record<KeyboardToolChoice | 'plus' | 'hide', { label: string; icon: typeof Plus }>
+
+const toolbarMoves = [
+  { name: 'moveUp', label: 'Move up', offset: -1, icon: ArrowUp },
+  { name: 'moveDown', label: 'Move down', offset: 1, icon: ArrowDown }
+] as const
 const units: Partial<Record<string, string>> = {
   'appearance.mobileTextSize': ' sp',
   'appearance.lineSpacing': '×',
@@ -312,13 +360,14 @@ function SettingToggle({
   label,
   hint,
   value,
-  select
+  select,
+  ...actions
 }: {
   label: string
   hint?: string
   value: boolean
   select: (value: boolean) => void
-}) {
+} & Pick<TouchableOpacityProps, 'accessibilityActions' | 'onAccessibilityAction'>) {
   const { colors } = useTheme()
   return (
     <TouchableOpacity
@@ -326,6 +375,7 @@ function SettingToggle({
       accessibilityLabel={label}
       accessibilityHint={hint}
       accessibilityState={{ checked: value }}
+      {...actions}
       onPress={() => {
         select(!value)
       }}
@@ -336,6 +386,90 @@ function SettingToggle({
         <Switch value={value} trackColor={{ false: colors.borderStrong, true: colors.accent }} />
       </View>
     </TouchableOpacity>
+  )
+}
+
+function KeyboardToolbarPage() {
+  const { colors } = useTheme()
+  const [stored, setTools] = useSetting<readonly string[]>(keyboardToolsEntry.key, DEFAULT_KEYBOARD_TOOLS)
+  const shown = cleanKeyboardTools(stored)
+  const hidden = KEYBOARD_TOOL_CHOICES.filter((id) => !shown.includes(id))
+  const save = (tools: readonly string[]) => {
+    void setTools(cleanKeyboardTools(tools))
+  }
+
+  return (
+    <ScrollView contentContainerStyle={s.content}>
+      <Text style={[s.inset, s.description, { color: colors.textMuted }]}>
+        More options stays first and Hide keyboard stays last.
+      </Text>
+      {(['plus', ...shown, 'hide', ...hidden] as const).map((id) => {
+        const { label, icon: Icon } = toolbarTools[id]
+        if (id === 'plus' || id === 'hide') {
+          return (
+            <SettingsRow key={id} label={label} icon={<Icon size={20} color={colors.textMuted} strokeWidth={1.75} />} />
+          )
+        }
+        const index = shown.indexOf(id)
+        const visible = index !== -1
+        const canMove = (offset: number) => visible && index + offset >= 0 && index + offset < shown.length
+        const move = (offset: number) => {
+          if (!canMove(offset)) return
+          const next = [...shown]
+          const destination = index + offset
+          next[index] = next[destination]
+          next[destination] = id
+          save(next)
+        }
+        return (
+          <React.Fragment key={id}>
+            {id === hidden[0] ? <SettingsHeading>Hidden tools</SettingsHeading> : null}
+            <View style={[s.setting, { borderBottomColor: colors.border }]}>
+              <Icon size={20} color={colors.textMuted} strokeWidth={1.75} />
+              <Text style={[s.body, s.settingCopy, { color: colors.text }]}>{label}</Text>
+              {visible
+                ? toolbarMoves.map(({ name, label: actionLabel, offset, icon: Arrow }) => {
+                    const disabled = !canMove(offset)
+                    return (
+                      <TouchableOpacity
+                        key={name}
+                        accessibilityRole="button"
+                        accessibilityLabel={actionLabel + ' for ' + label}
+                        accessibilityState={{ disabled }}
+                        disabled={disabled}
+                        onPress={() => move(offset)}
+                        style={s.iconButton}
+                      >
+                        <Arrow size={20} color={disabled ? colors.textMuted : colors.accent} strokeWidth={1.75} />
+                      </TouchableOpacity>
+                    )
+                  })
+                : null}
+              <SettingToggle
+                label={'Show ' + label}
+                value={visible}
+                select={(show) => save(show ? [...shown, id] : shown.filter((tool) => tool !== id))}
+                accessibilityActions={toolbarMoves
+                  .filter(({ offset }) => canMove(offset))
+                  .map(({ name, label }) => ({ name, label }))}
+                onAccessibilityAction={({ nativeEvent }) => {
+                  const action = toolbarMoves.find(({ name }) => name === nativeEvent.actionName)
+                  if (action) move(action.offset)
+                }}
+              />
+            </View>
+          </React.Fragment>
+        )
+      })}
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel="Reset to default"
+        onPress={() => save(DEFAULT_KEYBOARD_TOOLS)}
+        style={s.reset}
+      >
+        <Text style={[s.sectionLabel, { color: colors.accent }]}>Reset to default</Text>
+      </TouchableOpacity>
+    </ScrollView>
   )
 }
 
@@ -723,12 +857,17 @@ export default function Settings() {
   const scroll = useRef<ScrollInstance>(null)
   const targetY = useRef<{ route: Route; y: number } | null>(null)
   const [family] = useSetting<string>('appearance.theme')
+  const [defaultView] = useSetting<(typeof defaultViewEntry.options)[number]>(
+    defaultViewEntry.key,
+    defaultViewEntry.default
+  )
   const [background] = useSetting<boolean>('sync.backgroundSync')
   const [webImages] = useSetting<boolean>('privacy.webImages')
   const [channel] = useSetting<string>('updates.channel', 'stable')
 
   const back = () => {
-    if (query !== '') setQuery('')
+    if (destination?.subpage) setDestination({ page: destination.page, target: destination.target })
+    else if (query !== '') setQuery('')
     else if (destination) {
       targetY.current = null
       setDestination(null)
@@ -764,6 +903,8 @@ export default function Settings() {
     const accentIndex = appearance.findIndex((entry) => entry.key === 'appearance.mode')
     appearance.splice(accentIndex < 0 ? appearance.length : accentIndex + 1, 0, accentEntry)
     entries.set('Appearance', appearance)
+    const editor = (entries.get('Editor') ?? []).filter((entry) => !editorTail.some((item) => item.key === entry.key))
+    entries.set('Editor', [...editor, ...editorTail])
     return entries
   }, [byCategory])
 
@@ -771,7 +912,7 @@ export default function Settings() {
     profile: status?.displayName || 'Name and recovery',
     account: status ? status.devices.length + (status.devices.length === 1 ? ' device' : ' devices') : 'Linked devices',
     appearance: themeFamilyList.find((item) => item.id === family)?.label ?? 'PeerNotes',
-    editor: 'Live',
+    editor: defaultViewEntry.optionLabels[defaultView],
     sync: background ? 'Background on' : 'Background off',
     privacy: webImages ? 'Web images on' : 'Web images off',
     updates: displayName(channel ?? 'stable'),
@@ -788,7 +929,7 @@ export default function Settings() {
   return (
     <SafeAreaView edges={['top', 'left', 'right', 'bottom']} style={[s.screen, { backgroundColor: colors.paper }]}>
       <SettingsHeader
-        title={page?.title ?? 'Settings'}
+        title={destination?.subpage ? keyboardToolsEntry.label : (page?.title ?? 'Settings')}
         onBack={() => {
           if (!back()) nav.pop()
         }}
@@ -860,6 +1001,8 @@ export default function Settings() {
             ))
           )}
         </ScrollView>
+      ) : destination?.subpage ? (
+        <KeyboardToolbarPage />
       ) : page.id === 'updates' ? (
         <UpdatesPage target={target} onTargetLayout={selectTarget} scroll={scroll} onContentSizeChange={jumpToTarget} />
       ) : (
@@ -875,18 +1018,26 @@ export default function Settings() {
           ) : null}
           {page.id === 'about' ? <SettingsRow label="Installed version" value={installedVersion} /> : null}
           {page.id === 'editor' ? <SettingsHeading>While writing</SettingsHeading> : null}
-          {entries.map((entry, index) => (
+          {entries.map((entry) => (
             <React.Fragment key={entry.key}>
-              {page.id === 'editor' && writingTools.has(entry.key) && !writingTools.has(entries[index - 1]?.key) ? (
-                <SettingsHeading>Writing tools</SettingsHeading>
-              ) : null}
               {entry.key === 'appearance.mobileTextSize' ? (
                 <>
                   <SettingsHeading>Preview</SettingsHeading>
                   <TypographyPreview />
                 </>
               ) : null}
-              {entry.key === 'sync.backgroundSync' ? (
+              {entry.key === keyboardToolsEntry.key ? (
+                <>
+                  <SettingsHeading>Writing tools</SettingsHeading>
+                  <SettingsRow
+                    label={entry.label}
+                    detail={entry.description}
+                    highlighted={target === entry.key}
+                    onLayout={target === entry.key ? selectTarget : undefined}
+                    onPress={() => setDestination({ page: 'editor', target, subpage: 'keyboardToolbar' })}
+                  />
+                </>
+              ) : entry.key === 'sync.backgroundSync' ? (
                 <SettingsRow
                   icon={<Laptop size={20} color={colors.textMuted} strokeWidth={1.75} />}
                   label={entry.label}

@@ -21,8 +21,20 @@ const SLIDE_MS = 160
 const fontFamilies = { serif: 'serif', sans: 'sans-serif', mono: 'monospace' } as const
 const writingFont = settingsSchema['appearance.writingFont']
 type WritingFont = (typeof writingFont.options)[number]
+const viewOptions = { live: 'Live', source: 'Source', reading: 'Reading' } as const
+export type NoteView = keyof typeof viewOptions
 
-export function TypographySheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function TypographySheet({
+  open,
+  onClose,
+  view,
+  onViewChange
+}: {
+  open: boolean
+  onClose: () => void
+  view: NoteView
+  onViewChange: (view: NoteView) => void
+}) {
   const { colors } = useTheme()
   const [size, setSize] = useSetting<number>('appearance.mobileTextSize')
   const [spacing, setSpacing] = useSetting<number>('appearance.lineSpacing')
@@ -132,6 +144,39 @@ export function TypographySheet({ open, onClose }: { open: boolean; onClose: () 
             </Pressable>
           </View>
           <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
+            <View style={styles.viewSection}>
+              <Text style={[styles.label, { color: colors.text }]}>View</Text>
+              <View
+                accessibilityRole="radiogroup"
+                accessibilityLabel="View"
+                style={[styles.segments, { borderColor: colors.borderStrong }]}
+              >
+                {(Object.keys(viewOptions) as NoteView[]).map((option) => {
+                  const checked = view === option
+                  const label = viewOptions[option]
+                  return (
+                    <Pressable
+                      key={option}
+                      accessibilityRole="radio"
+                      accessibilityLabel={label}
+                      accessibilityState={{ checked }}
+                      onPress={() => onViewChange(option)}
+                      style={[
+                        styles.segment,
+                        {
+                          backgroundColor: checked ? colors.selected : colors.paper,
+                          borderColor: checked ? colors.accent : colors.paper
+                        }
+                      ]}
+                    >
+                      <Text style={[styles.segmentLabel, checked && styles.selectedLabel, { color: colors.text }]}>
+                        {label}
+                      </Text>
+                    </Pressable>
+                  )
+                })}
+              </View>
+            </View>
             <View style={[styles.preview, rule, { backgroundColor: colors.paper2, paddingHorizontal: margins }]}>
               <Text
                 style={{
@@ -345,6 +390,7 @@ const styles = StyleSheet.create({
     paddingTop: space.lg,
     gap: space.sm
   },
+  viewSection: { gap: space.sm, marginBottom: space.md },
   segments: {
     flexDirection: 'row',
     borderWidth: 1,
