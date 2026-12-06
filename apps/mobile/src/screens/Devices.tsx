@@ -64,6 +64,10 @@ function DeviceRow({ device, theme, onRename, onStop, version, busy }: DeviceRow
   }
 
   const name = device.name.trim() || unnamedLabel(device.deviceId)
+  const connection = device.thisDevice ? 'This device' : lastSeenText(device)
+  const appVersion = version?.app ? 'Version ' + version.app : null
+  const updateNeeded = version?.outdated ? 'Update needed' : null
+  const description = [connection, appVersion, updateNeeded].filter(Boolean).join('. ')
   const palette = Object.values(colors.devices)
   const identity = [...device.deviceId].reduce((hash, char) => (Math.imul(31, hash) + char.charCodeAt(0)) >>> 0, 0)
   const dotColor = palette[identity % palette.length] ?? colors.textMuted
@@ -101,6 +105,7 @@ function DeviceRow({ device, theme, onRename, onStop, version, busy }: DeviceRow
           disabled={busy}
           accessibilityRole="button"
           accessibilityLabel={'Rename ' + name}
+          accessibilityValue={{ text: description }}
         >
           <View style={styles.deviceName}>
             <View style={[styles.dot, { backgroundColor: dotColor }]} />
@@ -108,16 +113,16 @@ function DeviceRow({ device, theme, onRename, onStop, version, busy }: DeviceRow
           </View>
           {device.thisDevice ? (
             <View style={[styles.tag, { backgroundColor: colors.paper2 }]}>
-              <Text style={[styles.meta, { color: colors.textMuted }]}>This device</Text>
+              <Text style={[styles.meta, { color: colors.textMuted }]}>{connection}</Text>
             </View>
           ) : (
-            <Text style={[styles.secondary, { color: colors.textMuted }]}>{lastSeenText(device)}</Text>
+            <Text style={[styles.secondary, { color: colors.textMuted }]}>{connection}</Text>
           )}
-          {version?.app || version?.outdated ? (
+          {appVersion || updateNeeded ? (
             <Text style={[styles.meta, { color: colors.textMuted }]}>
-              {version.app ? 'Version ' + version.app : null}
-              {version.outdated ? (
-                <Text style={{ color: colors.danger }}>{version.app ? ' · ' : ''}Update needed</Text>
+              {appVersion}
+              {updateNeeded ? (
+                <Text style={{ color: colors.danger }}>{appVersion ? ' · ' + updateNeeded : updateNeeded}</Text>
               ) : null}
             </Text>
           ) : null}

@@ -443,6 +443,7 @@ assert.deepEqual(__decodeBase64ForTests(b64), bytes)
   const ydoc = new Y.Doc()
   const posted = []
   const local = []
+  let scrollTop = 340
   const fakeEditor = {
     getYDoc: () => ydoc,
     getText: () => ydoc.getText('md').toString(),
@@ -461,6 +462,8 @@ assert.deepEqual(__decodeBase64ForTests(b64), bytes)
     setReadOnly: () => {},
     setOriginalImages: () => {},
     scrollToLine: () => {},
+    getScrollTop: () => scrollTop,
+    restoreScrollTop: (value) => (scrollTop = value),
     topVisibleLine: () => 3,
     view: { state: EditorState.create({ doc: 'First ferry\n\n> Meet at the ticket hall. The boat leaves soon.' }) },
     resetImageSize: () => {},
@@ -479,6 +482,9 @@ assert.deepEqual(__decodeBase64ForTests(b64), bytes)
   assert.equal(local.length, 0, 'flush with no pending edits emits no localUpdate')
   assert.equal(posted.length, 1, 'flush posts a flushed ack')
   assert.equal(posted[0].type, 'flushed')
+  assert.equal(posted[0].payload.scrollTop, 340)
+  controller.handle({ type: 'command', payload: { name: 'restoreScroll', arg: '520' } })
+  assert.equal(scrollTop, 520, 'the WebView restores the route’s scroll offset')
   controller.handle({ type: 'command', payload: { name: 'getKeptPosition' } })
   assert.deepEqual(posted.at(-1), { type: 'keptPosition', payload: { line: 3, excerpt: 'Meet at the ticket hall.' } })
 

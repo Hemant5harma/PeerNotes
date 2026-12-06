@@ -2,7 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { z } from 'zod'
-import { settingsSchema, themeSchema, tokens } from '../../shared/src/index.ts'
+import { settingsFor, themeSchema, tokens, type SettingPlatform } from '../../shared/src/index.ts'
 import type { Dispatcher } from './types.ts'
 import type { McpPermissions } from './permissions.ts'
 import {
@@ -40,6 +40,8 @@ export interface ServerState {
 
 export interface CreateMcpServerOptions {
   dispatcher: Dispatcher
+  /** Defaults to the desktop registry in Electron and no settings on a headless host. */
+  settingsPlatform?: SettingPlatform
   permissions?: McpPermissions
   activity?: ActivityLog
   limiter?: RateLimiter
@@ -529,16 +531,22 @@ export function createMcpServer(opts: CreateMcpServerOptions) {
   }
 
   // Resources
+  const settingsPlatform = opts.settingsPlatform ?? (process.versions.electron ? 'desktop' : undefined)
+  const visibleSettings = settingsPlatform
+    ? settingsFor(settingsPlatform).filter((entry) => entry.mcp !== 'hidden')
+    : []
+  const hostSettingsSchema = Object.fromEntries(visibleSettings.map((entry) => [entry.key, entry]))
+
   server.registerResource(
     'settings-schema',
     'peernotes://settings-schema',
     {
       title: 'PeerNotes settings schema',
-      description: 'JSON schema of all configurable settings',
+      description: 'JSON schema of the settings supported by this host',
       mimeType: 'application/json'
     },
     async (uri) => ({
-      contents: [{ uri: uri.href, text: JSON.stringify(settingsSchema, null, 2), mimeType: 'application/json' }]
+      contents: [{ uri: uri.href, text: JSON.stringify(hostSettingsSchema, null, 2), mimeType: 'application/json' }]
     })
   )
 

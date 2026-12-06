@@ -14,6 +14,7 @@ import {
 } from 'lucide-react-native'
 
 import { call } from '../api'
+import { canWrite } from '../canWrite'
 import { NOTE_DELETE_UNDO_MS, requestNoteDelete } from '../confirm'
 import { userMessage } from '../labels'
 import { useNav, useBackHandler } from '../nav'
@@ -107,7 +108,7 @@ function FolderNotesList({
   const [space, setSpace] = useState<Space | null>(null)
   const [loading, setLoading] = useState(spaceId !== '')
   const [permissionKnown, setPermissionKnown] = useState(false)
-  const writable = space?.writable === true && space.role !== 'viewer'
+  const writable = canWrite(space)
   const [sort, setSort] = useState(() => listPreferences.sort)
   const [compact, setCompact] = useState(() => listPreferences.compact)
   const [sortOpen, setSortOpen] = useState(false)
@@ -130,7 +131,12 @@ function FolderNotesList({
     ])
     if (id !== request.id) return
     const currentSpace = spaceList.status === 'fulfilled' ? spaceList.value.find((s) => s.spaceId === spaceId) : null
-    if (currentSpace === undefined) {
+    const folderMissing =
+      folderId !== null &&
+      folderList.status === 'fulfilled' &&
+      !folderList.value.some((folder) => folder.folderId === folderId && !folder.deleted)
+    if (currentSpace === undefined || folderMissing) {
+      setSpace(null)
       setLoading(false)
       void reset('home')
       return
@@ -507,7 +513,12 @@ function FolderNotesList({
           </View>
         </Modal>
       ) : null}
-
+    </SafeAreaView>
+  )
+  return (
+    <>
+      {content}
+      {selecting ? <SelectionBar selection={selection} /> : bottomBar}
       <NoteActionsSheet
         spaceId={spaceId}
         note={actionNote}
@@ -516,12 +527,6 @@ function FolderNotesList({
         onChanged={afterChange}
         onDeleted={afterDelete}
       />
-    </SafeAreaView>
-  )
-  return (
-    <>
-      {content}
-      {selecting ? <SelectionBar selection={selection} /> : bottomBar}
       {selection.movePicker && <MoveNotePicker {...selection.movePicker} />}
     </>
   )

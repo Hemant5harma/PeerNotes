@@ -11,6 +11,7 @@ import { Alert } from 'react-native'
 import * as Linking from 'expo-linking'
 
 import { call } from './api'
+import { canWrite } from './canWrite'
 import { confirmLinkNote, confirmShareText } from './confirm'
 import { resolveCurrentSpace } from './currentSpace'
 import { linkNeedsConfirm, parseDeepLink, planShare } from './deeplinkParse'
@@ -40,48 +41,32 @@ async function inboxFolder(spaceId: string): Promise<string> {
   return created.folderId
 }
 
-function failureTitle(link: DeepLink): string {
-  if (link.kind === 'today') return 'Couldn’t open today’s note'
-  if (link.kind === 'share') return 'Couldn’t save shared text'
-  if (link.kind === 'link') return 'Couldn’t open the space link'
-  return 'Couldn’t create note'
-}
-
-async function handle(
-  link: DeepLink,
-  route: Route,
-  push: ReturnType<typeof useNav>['push'],
-  confirmed = false
-): Promise<void> {
+async function handle(link: DeepLink, route: Route, push: ReturnType<typeof useNav>['push']): Promise<void> {
   if (link.kind === 'link') {
     await push('joinSpace', { code: link.code })
     return
   }
-  if (!confirmed && linkNeedsConfirm(link)) {
-    confirmLinkNote(link.kind, () => {
-      void handle(link, route, push, true).catch((error) => Alert.alert(failureTitle(link), userMessage(error)))
-    })
-    return
-  }
+  // The queue waits for the answer, so a second link cannot replace this prompt.
+  if (linkNeedsConfirm(link) && !(await confirmLinkNote(link.kind))) return
   if (link.kind === 'new') {
     const [spaces, selected] = await Promise.all([call<Space[]>('spaces.list', {}), loadSelectedSpace()])
     const inFolder = route.name === 'folderNotes'
     const space = inFolder
       ? spaces.find((item) => item.spaceId === route.params?.spaceId)
       : resolveCurrentSpace(spaces, selected)
-    if (!space?.writable) {
+    if (!space || !canWrite(space)) {
       Alert.alert('Couldn’t create note', space ? 'This space is read-only.' : 'No space is available.')
       return
     }
     const folderId = inFolder ? (route.params?.folderId ?? null) : null
     const target = await createNewNote(space.spaceId, folderId, 'note')
-    await push('editor', target)
+    await push('editor', target, route)
     return
   }
   const space = await captureSpace()
   if (link.kind === 'today') {
     const r = await call<{ noteId: string }>('daily.open', { spaceId: space.spaceId })
-    await push('editor', { spaceId: space.spaceId, noteId: r.noteId })
+    await push('editor', { spaceId: space.spaceId, noteId: r.noteId }, route)
     return
   }
   if (link.kind === 'share') {
@@ -122,7 +107,15 @@ export function useDeepLinks(): void {
     busy.current = true
     handle(link, nav.current, push.current)
       .catch((error) => {
-        Alert.alert(failureTitle(link), userMessage(error))
+        const title =
+          link.kind === 'today'
+            ? 'Couldn’t open today’s note'
+            : link.kind === 'share'
+              ? 'Couldn’t save shared text'
+              : link.kind === 'link'
+                ? 'Couldn’t open the space link'
+                : 'Couldn’t create note'
+        Alert.alert(title, userMessage(error))
       })
       .finally(() => {
         busy.current = false

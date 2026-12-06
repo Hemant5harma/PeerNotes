@@ -9,7 +9,7 @@ const { SpacesCore, createDispatcher, ndjson, constants } = require('@peernotes/
 const { APP_VERSION } = constants
 
 let core = null
-const dispatcher = createDispatcher(() => (core && core.opened ? core : null))
+const dispatcher = createDispatcher(() => (core && core.opened ? core : null), { mobile: true })
 const reply = (id, res) => IPC.write(ndjson.encode({ t: 'res', id, ...res }))
 
 IPC.on(

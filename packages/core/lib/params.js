@@ -42,6 +42,7 @@ const TABLES = {
   'notes.move': { spaceId: 'hex64', noteId: 'hex32', folderId: 'hex32' },
   'notes.pin': { spaceId: 'hex64', noteId: 'hex32', pinned: 'boolean' },
   'notes.delete': { spaceId: 'hex64', noteId: 'hex32' },
+  'notes.deleteEmpty': { spaceId: 'hex64', noteId: 'hex32' },
   'notes.restore': { spaceId: 'hex64', noteId: 'hex32' },
   'notes.history': { spaceId: 'hex64', noteId: 'hex32' },
   'notes.version': { spaceId: 'hex64', noteId: 'hex32', versionId: 'hex32' },

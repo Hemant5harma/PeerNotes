@@ -96,14 +96,16 @@ function readingEditor(resolveAttachment) {
   // Use the actual refresh and resolution methods without a layout-dependent EditorView.
   const pane = fakeDocument.createElement('div')
   const querySelectorAll = pane.querySelectorAll.bind(pane)
-  pane.querySelectorAll = (selector) =>
-    selector === '[data-peernotes-attachment]'
-      ? pane.children.filter((el) => el.dataset.peernotesAttachment)
-      : querySelectorAll(selector)
+  let scans = 0
+  pane.querySelectorAll = (selector) => {
+    if (selector === '.peernotes-attachment-placeholder') scans++
+    return querySelectorAll(selector)
+  }
   const editor = Object.assign(Object.create(Editor.prototype), {
     mode: 'reading',
     readingEl: pane,
     readingPending: new Set(),
+    readingPlaceholders: new Map(),
     readingTimers: new Map(),
     resolveAttachment,
     view: { dispatch() {} }
@@ -120,7 +122,7 @@ function readingEditor(resolveAttachment) {
     }
     return pane.appendChild(span)
   }
-  return { editor, pane, addPlaceholder }
+  return { editor, pane, addPlaceholder, scans: () => scans }
 }
 
 const failures = []
@@ -195,6 +197,33 @@ try {
     assert.equal(handleCount(dom), IMAGE_HANDLE_DIRECTIONS.length)
   })
 
+  await check('An inline preview distinguishes adjacent occurrences at a shared boundary', () => {
+    const first = '![first](attachment:' + HASH + ')'
+    const second = '![second](attachment:' + HASH + ')'
+    const events = []
+    const state = EditorState.create({
+      doc: first + second,
+      extensions: [markdown({ base: markdownLanguage }), livePreview()]
+    })
+    ensureSyntaxTree(state, state.doc.length, 5000)
+    const view = {
+      state,
+      dom: { dispatchEvent: (event) => events.push(event) },
+      posAtDOM: () => first.length
+    }
+    const preview = new AttachmentImageWidget(HASH, 'first', URL1, 'end').toDOM(view)
+    const previousElement = globalThis.Element
+    globalThis.Element = preview.constructor
+    try {
+      preview.listeners.contextmenu[0]({ target: preview, preventDefault() {} })
+    } finally {
+      if (previousElement === undefined) delete globalThis.Element
+      else globalThis.Element = previousElement
+    }
+    assert.equal(events[0].detail.pos, first.length, 'resize keeps the widget position')
+    assert.equal(events[0].detail.removePos, 0, 'remove receives the selected Markdown occurrence')
+  })
+
   await check('Reading refresh skips already resolved images', async () => {
     let reads = 0
     const { editor, pane, addPlaceholder } = readingEditor(async () => {
@@ -202,6 +231,7 @@ try {
       return URL1
     })
     addPlaceholder()
+    editor.indexReadingPlaceholders()
     editor.refreshAttachments()
     await Promise.resolve()
     const img = pane.querySelector('img')
@@ -217,21 +247,25 @@ try {
   await check('Reading shares pending reads and fills the current placeholders', async () => {
     const requests = []
     const otherHash = 'c'.repeat(64)
-    const { editor, pane, addPlaceholder } = readingEditor(
+    const { editor, pane, addPlaceholder, scans } = readingEditor(
       (hash) => new Promise((resolve) => requests.push({ hash, resolve }))
     )
     const old = addPlaceholder()
+    editor.indexReadingPlaceholders()
     editor.refreshAttachments()
     pane.removeChild(old)
     addPlaceholder()
     addPlaceholder().dataset.w = '200'
     addPlaceholder(otherHash)
+    editor.indexReadingPlaceholders()
     editor.refreshAttachments()
     editor.refreshAttachments()
     assert.deepEqual(
       requests.map(({ hash }) => hash),
       [HASH, otherHash]
     )
+    const scansBeforeReads = scans()
+    assert.equal(scansBeforeReads, 2, 'refreshes reuse the index between pane renders')
 
     requests[1].resolve(URL2)
     await Promise.resolve()
@@ -248,6 +282,7 @@ try {
     )
     assert.equal(images[1].style.width, '200px')
     assert.equal(old.parentNode, null)
+    assert.equal(scans(), scansBeforeReads, 'completed reads use the latest placeholder index')
   })
 } finally {
   uninstall()

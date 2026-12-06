@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
-import { bindTableChrome, currentTable, layoutTableOverlay } from '../src/live-preview.ts'
+import { bindTableChrome, currentTable, layoutTableOverlay, livePreview } from '../src/live-preview.ts'
 import { chromeTheme, liveTheme } from '../src/live-preview-theme.ts'
 import { fakeDocument, install, uninstall } from './fake-dom.mjs'
 
@@ -134,6 +134,79 @@ try {
   mobile.className = ''
   layoutTableOverlay(mobile)
   assert.deepEqual([resize.style.width, column.style.height, row.style.width], ['8px', '9px', '9px'])
+  while (overlay.firstChild) overlay.removeChild(overlay.firstChild)
+  layoutTableOverlay(mobile)
+  assert.deepEqual(
+    overlay.children.map((grip) => [
+      grip.tagName,
+      grip.className,
+      grip.getAttribute('aria-label'),
+      grip.getAttribute('aria-haspopup'),
+      grip.title,
+      grip.style.left,
+      grip.style.top,
+      grip.style.width,
+      grip.style.height
+    ]),
+    [
+      [
+        'DIV',
+        'peernotes-col-resize',
+        null,
+        null,
+        'Drag to resize the column. Double-click to reset widths.',
+        '92px',
+        '96px',
+        '8px',
+        '96px'
+      ],
+      [
+        'DIV',
+        'peernotes-col-handle',
+        null,
+        null,
+        'Drag to move the column. Click for options.',
+        '60px',
+        '85px',
+        '24px',
+        '9px'
+      ],
+      [
+        'DIV',
+        'peernotes-col-resize',
+        null,
+        null,
+        'Drag to resize the column. Double-click to reset widths.',
+        '136px',
+        '96px',
+        '8px',
+        '96px'
+      ],
+      [
+        'DIV',
+        'peernotes-col-handle',
+        null,
+        null,
+        'Drag to move the column. Click for options.',
+        '108px',
+        '85px',
+        '24px',
+        '9px'
+      ],
+      [
+        'DIV',
+        'peernotes-row-handle',
+        null,
+        null,
+        'Drag to move the row. Click for options.',
+        '36px',
+        '156px',
+        '9px',
+        '24px'
+      ]
+    ],
+    'desktop grips retain main’s inert markup, tooltips and geometry'
+  )
 } finally {
   uninstall()
 }
@@ -155,7 +228,30 @@ assert.match(styles, /\.peernotes-checkbox-checked\s*\{[^}]*color:\s*var\(--pn-o
 assert.match(styles, /\.peernotes-highlight\s*\{[^}]*background-color:\s*var\(--pn-warning-soft,/)
 assert.doesNotMatch(styles, /#[0-9a-f]{3,8}\b|\brgba?\(/i)
 
+const desktopStyles = EditorState.create({ extensions: [livePreview()] })
+  .facet(EditorView.styleModule)
+  .flatMap((module) => module.rules)
+  .join('\n')
+for (const [kind, color] of [
+  ['note', 'var(--pn-accent, var(--accent, #0a84ff))'],
+  ['info', 'var(--pn-accent, var(--accent, #0a84ff))'],
+  ['tip', '#2da44e'],
+  ['success', '#2da44e'],
+  ['warning', '#d29922'],
+  ['danger', '#f85149'],
+  ['question', '#a371f7'],
+  ['quote', 'var(--pn-muted, var(--text-tertiary, #888))']
+]) {
+  assert.ok(desktopStyles.includes(`.peernotes-callout-${kind} {--co: ${color};}`), kind)
+}
+assert.doesNotMatch(desktopStyles, /\.peernotes-col-resize:focus-visible/)
+
 const mobileStyles = readFileSync(new URL('../src/mobile-editor.css', import.meta.url), 'utf8')
+assert.match(
+  mobileStyles,
+  /\.pn-mobile-editor \.cm-editor \.peernotes-img-handle\s*\{[^}]*width:\s*48px;[^}]*height:\s*48px;/
+)
+assert.match(mobileStyles, /\.peernotes-img-handle::before\s*\{[^}]*inset:\s*19px;/)
 assert.match(
   mobileStyles,
   /\.pn-reading-task-target,\s*\.peernotes-checkbox-target\)\s*\{[^}]*padding:\s*14px calc\(28px - var\(--pn-task-start-padding\)\) 14px var\(--pn-task-start-padding\);[^}]*margin:\s*-14px/

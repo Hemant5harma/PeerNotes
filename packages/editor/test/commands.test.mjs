@@ -9,7 +9,7 @@ import * as Y from 'yjs'
 import { EditorState } from '@codemirror/state'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { ensureSyntaxTree } from '@codemirror/language'
-import { planCommand } from '../src/commands.ts'
+import { planCommand, runFormatCommand } from '../src/commands.ts'
 import { applyImageSize } from '../src/live-preview.ts'
 import { clamp } from '../src/image-size.ts'
 
@@ -233,6 +233,31 @@ assert.equal(clamp(2000, 32, 1000), 1000)
     `![a](attachment:${h1})![b|300](attachment:${h2})`,
     'start-anchored position of second image changes the second image only'
   )
+}
+
+{
+  const first = `![first](attachment:${h64})`
+  const second = `![second|200](attachment:${h64})`
+  const doc = `${first}\n${second}\nAfter`
+  const pos = doc.indexOf(second)
+  const sel = { from: 0, to: 0 }
+  const view = {
+    state: makeState(doc),
+    dispatch(spec) {
+      this.state = this.state.update(spec).state
+    }
+  }
+  runFormatCommand(view, 'removeImage', h64, pos - 1)
+  assert.equal(view.state.doc.toString(), doc, 'a stale offset removes nothing')
+  runFormatCommand(view, 'removeImage', 'c'.repeat(64), pos)
+  assert.equal(view.state.doc.toString(), doc, 'the attachment hash must still match')
+  runFormatCommand(view, 'removeImage', h64, pos)
+  assert.equal(view.state.doc.toString(), first + '\n\nAfter', 'only the selected image is removed')
+  const literal = '~~~\n' + second + '\n~~~'
+  view.state = makeState(literal)
+  runFormatCommand(view, 'removeImage', h64, 4)
+  assert.equal(view.state.doc.toString(), literal, 'a Markdown example is not an attachment widget')
+  assert.equal(planCommand(doc, sel, 'removeImage', h64).changes.length, 2, 'desktop can still remove all occurrences')
 }
 
 console.log('PASS commands.test.mjs')

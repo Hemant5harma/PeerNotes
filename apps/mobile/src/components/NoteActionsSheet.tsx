@@ -185,39 +185,28 @@ function OpenNoteActions({
 export type NoteDestination = { spaceId: string; folderId: string; label: string }
 
 export function DraftDestinationPicker({
+  spaces,
+  error,
   onClose,
   onPick
 }: {
+  spaces: Space[] | null
+  error: string | null
   onClose: () => void
   onPick: (destination: NoteDestination) => void
 }) {
   const { colors } = useTheme()
-  const [spaces, setSpaces] = useState<Space[] | null>(null)
-  const [target, setTarget] = useState<Space | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    let active = true
-    void call<Space[]>('spaces.list', {}).then(
-      (list) => {
-        if (active) setSpaces(list.filter((space) => space.writable))
-      },
-      (e) => {
-        if (active) setError(userMessage(e))
-      }
-    )
-    return () => {
-      active = false
-    }
-  }, [])
+  const [targetId, setTargetId] = useState<string | null>(null)
 
-  if (target) {
+  const target = spaces?.find((space) => space.spaceId === targetId)
+  if (target && !error) {
     return (
       <MoveNotePicker
         key={target.spaceId}
         spaceId={target.spaceId}
         destination
         onClose={onClose}
-        onBack={() => setTarget(null)}
+        onBack={() => setTargetId(null)}
         onMove={(folderId, path) => onPick({ spaceId: target.spaceId, folderId, label: `${target.name} › ${path}` })}
       />
     )
@@ -232,7 +221,12 @@ export function DraftDestinationPicker({
         <ActivityIndicator accessibilityLabel="Loading spaces" style={styles.message} color={colors.accent} />
       ) : (
         spaces.map((space) => (
-          <ActionRow key={space.spaceId} icon={UsersRound} label={space.name} onPress={() => setTarget(space)} />
+          <ActionRow
+            key={space.spaceId}
+            icon={UsersRound}
+            label={space.name}
+            onPress={() => setTargetId(space.spaceId)}
+          />
         ))
       )}
       <ActionRow label="Cancel" icon={X} onPress={onClose} />

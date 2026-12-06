@@ -21,6 +21,7 @@ export default function Today() {
   const nav = useNav()
   const { colors } = useTheme()
   const route = nav.current
+  const activeRoute = useRef<typeof route | null>(route)
   const [date, setDate] = useState(() => getTodayDate(route))
   const [daily, setDaily] = useState<{ space: Space; notes: NoteSummary[] } | null>(null)
   const [loading, setLoading] = useState(true)
@@ -32,6 +33,13 @@ export default function Today() {
   const canOpen = Boolean(daily && (daily.space.writable || note))
 
   useBackHandler(() => false)
+
+  useEffect(() => {
+    activeRoute.current = route
+    return () => {
+      activeRoute.current = null
+    }
+  }, [route])
 
   useEffect(() => {
     let cancelled = false
@@ -76,14 +84,14 @@ export default function Today() {
     try {
       const spaceId = daily.space.spaceId
       const { noteId } = await call<{ noteId: string }>('daily.open', { spaceId, date: name })
-      await nav.push('editor', { spaceId, noteId })
+      if (activeRoute.current === route) await nav.push('editor', { spaceId, noteId })
     } catch (e) {
       Alert.alert(today ? 'Couldn’t open today’s note' : 'Couldn’t open the daily note', userMessage(e))
     } finally {
       openInFlight.current = false
       setOpening(false)
     }
-  }, [canOpen, daily, name, nav, today])
+  }, [canOpen, daily, name, nav, route, today])
 
   function chooseDate(value: Date) {
     setTodayDate(route, value)

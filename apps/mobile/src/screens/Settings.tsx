@@ -867,11 +867,11 @@ export default function Settings() {
 
   const back = () => {
     if (destination?.subpage) setDestination({ page: destination.page, target: destination.target })
-    else if (query !== '') setQuery('')
     else if (destination) {
       targetY.current = null
       setDestination(null)
-    } else return false
+    } else if (query !== '') setQuery('')
+    else return false
     return true
   }
   useBackHandler(back)
@@ -880,7 +880,6 @@ export default function Settings() {
     Keyboard.dismiss()
     if (page === 'profile') {
       // Profile is also reachable directly from the app shell.
-      setQuery('')
       nav.push('profile')
     } else {
       targetY.current = null
@@ -915,7 +914,7 @@ export default function Settings() {
     editor: defaultViewEntry.optionLabels[defaultView],
     sync: background ? 'Background on' : 'Background off',
     privacy: webImages ? 'Web images on' : 'Web images off',
-    updates: displayName(channel ?? 'stable'),
+    updates: channel === 'beta' ? 'Beta' : 'Stable',
     about: installedVersion
   }
   const page = pages.find((item) => item.id === destination?.page)

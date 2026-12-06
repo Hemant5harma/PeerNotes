@@ -9,10 +9,10 @@ import {
   type SettingEntry
 } from '@peernotes/shared/settings'
 import { isThemeFamilyId, isThemeModeSetting } from '@peernotes/shared/palette'
-import { initBackgroundSync, onBackgroundSyncEnabledChanged, setBackgroundSyncEnabled } from './foreground'
+import { readBackgroundSyncPreference, setBackgroundSyncEnabled } from './foreground'
+import { normalizeUpdateChannel } from './updates/store'
 
 const SETTINGS_FILE = 'settings.json'
-const BACKGROUND_SYNC_KEY = 'sync.backgroundSync'
 
 function documentUri(): string {
   return (LegacyFileSystem as { documentDirectory?: string | null }).documentDirectory ?? ''
@@ -40,7 +40,7 @@ async function readFile(): Promise<Record<string, unknown>> {
   try {
     const text = await LegacyFileSystem.readAsStringAsync(base + SETTINGS_FILE)
     const parsed = JSON.parse(text) as Record<string, unknown>
-    return typeof parsed === 'object' && parsed !== null ? parsed : {}
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed : {}
   } catch {
     return {}
   }
@@ -50,9 +50,9 @@ async function writeFile(values: Record<string, unknown>): Promise<void> {
   const base = documentUri()
   if (base === '') return
   try {
-    const persisted = { ...values }
-    delete persisted[BACKGROUND_SYNC_KEY]
-    await LegacyFileSystem.writeAsStringAsync(base + SETTINGS_FILE, JSON.stringify(persisted))
+    const local = { ...values }
+    delete local['sync.backgroundSync']
+    await LegacyFileSystem.writeAsStringAsync(base + SETTINGS_FILE, JSON.stringify(local))
   } catch {}
 }
 
@@ -79,26 +79,25 @@ function emit(key: string, value: unknown): void {
   }
 }
 
+function validateSetting(key: string, value: unknown): unknown {
+  if (!Object.hasOwn(settingsSchema, key)) return value
+  const entry = (settingsSchema as Record<string, SettingEntry>)[key]
+  // Steppers have an applier that snaps out-of-range numbers to a valid stop.
+  return entry.control === 'stepper' || isValidSettingValue(entry, value) ? value : entry.default
+}
+
 async function loadSettings(): Promise<void> {
   if (loaded) return
   const stored = await readFile()
   const values: Record<string, unknown> = { ...allDefaults, ...stored }
+  // The service file also holds Pause choices made by older versions.
+  const backgroundSync = await readBackgroundSyncPreference()
+  if (backgroundSync !== null) values['sync.backgroundSync'] = backgroundSync
   for (const key of Object.keys(values)) {
+    values[key] = validateSetting(key, values[key])
     if (!appliers.has(key)) continue
     try {
-      if (key === BACKGROUND_SYNC_KEY) {
-        onBackgroundSyncEnabledChanged((on) => {
-          // Also update values, which replaces the cache once loading ends.
-          values[key] = on
-          setInCache(key, on)
-          emit(key, on)
-        })
-        // The service preference includes notification actions. The Settings
-        // value is a fallback for old installs and carries the first-run default.
-        await initBackgroundSync(Boolean(values[key]))
-      } else {
-        values[key] = await applySetting(key, values[key])
-      }
+      values[key] = await applySetting(key, values[key])
     } catch {
       // Leave the stored value even if apply fails; the UI can show it.
     }
@@ -132,20 +131,12 @@ export function getSetting<T = unknown>(key: string, fallback?: T): T {
 export function setSetting<T = unknown>(key: string, value: T): Promise<void> {
   return (async () => {
     await initializeInner()
-    const entry = (settingsSchema as Record<string, SettingEntry>)[key]
-    // Steppers have an applier that snaps out-of-range numbers to a valid stop.
-    if (entry !== undefined && entry.control !== 'stepper' && !isValidSettingValue(entry, value)) {
-      value = defaults.get(key) as T
-    }
-    if (key === BACKGROUND_SYNC_KEY) {
-      await initializeInner()
-      await applySetting(key, value)
-      return
-    }
-    const effective = await applySetting(key, value)
+    const effective = await applySetting(key, validateSetting(key, value))
     setInCache(key, effective)
-    const snapshot = cache
-    pendingWrite = pendingWrite.then(() => writeFile(snapshot))
+    if (key !== 'sync.backgroundSync') {
+      const snapshot = cache
+      pendingWrite = pendingWrite.then(() => writeFile(snapshot))
+    }
     emit(key, effective)
     await pendingWrite
   })()
@@ -251,8 +242,14 @@ export function stepTypographyNumber(key: TypographyNumberKey, value: number, di
 }
 
 registerApplier('sync.backgroundSync', async (value) => {
-  return await setBackgroundSyncEnabled(Boolean(value))
+  return await setBackgroundSyncEnabled(value === true)
 })
+registerApplier('updates.channel', normalizeUpdateChannel)
+registerApplier('updates.autoCheck', (value) => value !== false)
+registerApplier('updates.mobileData', (value) => value === true)
+registerApplier('updates.lastCheck', (value) =>
+  typeof value === 'number' && Number.isFinite(new Date(value).getTime()) ? value : null
+)
 
 // appearance.theme holds the theme family, appearance.mode the variant
 // (docs/user/themes.md).

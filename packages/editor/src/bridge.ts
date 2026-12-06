@@ -141,7 +141,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
                                                tableDeleteRow, tableDeleteColumn,
                                                tableFormat (act on the table
                                                holding the caret)
-                                             - removeImage { arg: hash }
+                                             - removeImage { arg: hash, pos: Markdown offset }
                                              - insertImage { arg: JSON ImageFile }
                                               - scrollToLine { arg: line } (1-based)
                                               - getKeptPosition (sample the visible Markdown line)
@@ -434,7 +434,7 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
     opts.postToHost({ type: 'reloadReady', payload: {} })
   }
 
-  const runCommand = (name: string, arg?: string) => {
+  const runCommand = (name: string, arg?: string, pos?: number) => {
     if (name.startsWith('mode:')) {
       const mode = name.slice(5) as EditorMode
       if (mode === 'live' || mode === 'source' || mode === 'reading') {
@@ -444,7 +444,8 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
     }
     if (name === 'flush') {
       flushPending()
-      opts.postToHost({ type: 'flushed', payload: {} })
+      const scrollTop = editor.getScrollTop?.()
+      opts.postToHost({ type: 'flushed', payload: scrollTop === undefined ? {} : { scrollTop } })
       return
     }
     if (name === 'prepareReload') {
@@ -477,6 +478,11 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       if (Number.isFinite(line)) editor.scrollToLine(line)
       return
     }
+    if (name === 'restoreScroll') {
+      const top = Number(arg)
+      if (Number.isFinite(top) && top >= 0) editor.restoreScrollTop(top)
+      return
+    }
     if (name === 'getKeptPosition') {
       const doc = editor.view.state.doc
       const line = Math.min(doc.lines, editor.topVisibleLine())
@@ -495,7 +501,9 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       return
     }
     if (isFormatCommand(name)) {
-      runFormatCommand(editor.view, name, arg)
+      if (name !== 'removeImage' || (pos !== undefined && !editor.view.state.readOnly)) {
+        runFormatCommand(editor.view, name, arg, pos)
+      }
       editor.focus()
       return
     }
@@ -573,7 +581,11 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
         break
       }
       case 'command':
-        runCommand(readString(msg.payload, 'name'), readOptionalString(msg.payload, 'arg'))
+        runCommand(
+          readString(msg.payload, 'name'),
+          readOptionalString(msg.payload, 'arg'),
+          readNumber(msg.payload, 'pos')
+        )
         break
       case 'theme':
         opts.applyTheme(msg.payload as Record<string, unknown>)
@@ -718,12 +730,27 @@ export function mountEditorBridge(opts: {
     if (detail && typeof detail.hash === 'string') opts.onOpenImage?.(detail.hash)
   }
   const onImageMenuEvent = (event: Event) => {
-    const detail = (event as CustomEvent<{ hash?: string; x?: number; y?: number; pos?: number; hasSize?: boolean }>)
-      .detail
+    const detail = (
+      event as CustomEvent<{
+        hash?: string
+        x?: number
+        y?: number
+        pos?: number
+        removePos?: number
+        hasSize?: boolean
+      }>
+    ).detail
     if (detail && typeof detail.hash === 'string') {
       bridgePost({
         type: 'imageMenu',
-        payload: { hash: detail.hash, x: detail.x, y: detail.y, pos: detail.pos, hasSize: detail.hasSize === true }
+        payload: {
+          hash: detail.hash,
+          x: detail.x,
+          y: detail.y,
+          pos: detail.pos,
+          removePos: detail.removePos,
+          hasSize: detail.hasSize === true
+        }
       })
       opts.onImageMenu?.(detail.hash, { x: detail.x, y: detail.y })
     }

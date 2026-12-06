@@ -8,11 +8,13 @@ import { component, find, flush, nodes, text } from './component-harness.mjs'
 import {
   __resetScreenMemory,
   getEditorMode,
+  getEditorScrollPosition,
   getLastSearchQuery,
   getTodayDate,
   markScrollApplied,
   resetScrollApplied,
   setEditorMode,
+  setEditorScrollPosition,
   setLastSearchQuery,
   setTodayDate
 } from '../src/screenMemory.ts'
@@ -59,11 +61,16 @@ assert.equal(markScrollApplied('s1:n1:43'), false)
 
 // __resetScreenMemory clears everything, like a fresh app run.
 setLastSearchQuery('leftover')
+const readerRoute = {}
+setEditorScrollPosition(readerRoute, 412)
+assert.equal(getEditorScrollPosition(readerRoute), 412)
+assert.equal(getEditorScrollPosition({}), undefined, 'a new route to the same note starts without an offset')
 setEditorMode('s', 'n', 'reading')
 markScrollApplied('k')
 __resetScreenMemory()
 assert.equal(getLastSearchQuery(), '')
 assert.equal(getEditorMode('s', 'n'), undefined)
+assert.equal(getEditorScrollPosition(readerRoute), undefined)
 assert.equal(markScrollApplied('k'), true)
 
 const todayRoute = { name: 'today' }

@@ -133,6 +133,14 @@ settingsRegistrySchema.parse(settingsSchema)
   const font = settingsSchema['appearance.writingFont']
   assert(font.scope === 'synced', 'writing font keeps its synced scope')
   assert(font.platforms.includes('desktop') && font.platforms.includes('mobile'), 'both platforms show writing font')
+  assert(
+    settingsFor('desktop').find((entry) => entry.key === font.key) === font,
+    'desktop keeps the writing font entry'
+  )
+  assert(
+    settingsFor('mobile').find((entry) => entry.key === font.key)?.scope === 'device',
+    'mobile declares writing font device-local'
+  )
 }
 for (const e of Object.values(settingsSchema)) {
   assert(e.label && e.description && e.control, 'setting has label, help and control: ' + e.key)

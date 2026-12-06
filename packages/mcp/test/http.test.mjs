@@ -155,6 +155,8 @@ async function run() {
 
   // Successful SDK client round-trip.
   const client1 = await createClient(server.url, tokenStore.token)
+  const { contents } = await client1.client.readResource({ uri: 'peernotes://settings-schema' })
+  assert(contents[0]?.text === '{}', 'headless HTTP host should advertise no settings')
   const listResult = await client1.client.callTool({ name: 'list_spaces', arguments: {} })
   const listText = listResult.content.find((c) => c.type === 'text')?.text
   assert(listText && listText.includes('Personal'), 'list_spaces should return Personal space')

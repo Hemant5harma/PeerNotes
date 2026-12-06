@@ -488,4 +488,41 @@ const overlay = (tree) => find(tree, (node) => node.props?.pointerEvents)
   }
 }
 
+{
+  const daily = Promise.withResolvers()
+  const calls = []
+  const routes = []
+  const route = { name: 'today' }
+  const screen = component('../src/screens/Today.tsx', {
+    'react-native': {
+      StyleSheet: { create: (styles) => styles },
+      Alert: { alert: (...args) => assert.fail(args.join(' ')) }
+    },
+    'react-native-safe-area-context': {},
+    'lucide-react-native': {},
+    '../api': {
+      call: async (method, params) => {
+        calls.push([method, params])
+        if (method === 'spaces.list') return [{ spaceId: 'personal', kind: 'personal', writable: true }]
+        if (method === 'folders.list') return []
+        if (method === 'daily.open') return daily.promise
+        assert.fail(method)
+      }
+    },
+    '../labels': { userMessage: String },
+    '../nav': { useNav: () => ({ current: route, push: (...args) => routes.push(args) }), useBackHandler() {} },
+    '../screenMemory': { getTodayDate: () => new Date(2025, 0, 1) },
+    '../theme': { useTheme: () => ({ colors }) }
+  })
+  screen.render()
+  const cleanups = screen.effects()
+  await flush()
+  find(screen.render(), (node) => node.props?.accessibilityLabel === 'Open daily note').props.onPress()
+  assert.deepEqual(calls.at(-1), ['daily.open', { spaceId: 'personal', date: '2025-01-01' }])
+  for (const cleanup of cleanups) cleanup()
+  daily.resolve({ noteId: 'daily-note' })
+  await flush()
+  assert.deepEqual(routes, [], 'leaving Today while the RPC is pending prevents the editor push')
+}
+
 console.log('library.test: ok')

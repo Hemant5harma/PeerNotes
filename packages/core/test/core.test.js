@@ -86,3 +86,43 @@ test('spaces core: second note update appends (merge on read)', async function (
   const note = await core.noteGet({ spaceId, noteId })
   t.is(note.body, 'Hello world')
 })
+
+test('spaces core: draft cleanup checks committed text even with an empty live cache', async function (t) {
+  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await core.open()
+  t.teardown(() => core.close())
+  const space = await core.ensurePersonalSpace({ seed: false })
+  const spaceId = space.id
+  const { folderId } = await core.folderCreate({ spaceId, name: 'Notes' })
+  const { noteId } = await core.noteCreateText({ spaceId, folderId, name: 'Untitled', text: '' })
+  const params = { spaceId, noteId }
+  t.is(await core.cache.text(spaceId, noteId), '')
+
+  const deletions = []
+  const write = space.write.bind(space)
+  space.write = async (...args) => {
+    const event = await write(...args)
+    if (event?.type === 'note.delete') deletions.push(event)
+    return event
+  }
+
+  // Update the committed view without touching the live cache, as replication can do.
+  await space.write('note.update', { noteId, update: yjsUpdate(' ') })
+  t.is(await core.cache.text(spaceId, noteId), '', 'the cached body is still empty')
+  t.alike(await core.noteDelete(params, true), { deleted: false })
+  t.is((await core.noteGet(params)).body, ' ', 'even whitespace from an edit keeps the draft')
+  t.is((await core.noteGet(params)).deleted, false)
+  t.is(deletions.length, 0, 'a refusal appends no deletion event')
+
+  const empty = await core.noteCreateText({ spaceId, folderId, name: 'Untitled', text: '' })
+  t.alike(await core.noteDelete({ spaceId, ...empty }, true), { deleted: true })
+  t.is(deletions.length, 1)
+  t.alike(Object.keys(deletions[0]).sort(), ['id', 'noteId', 'sp', 'ts', 'type', 'v', 'writer'])
+  t.is(deletions[0].v, 2, 'cleanup writes an ordinary v2 note.delete')
+  await space.write('note.update', { noteId: empty.noteId, update: yjsUpdate('Late peer text') })
+  t.is((await core.noteGet({ spaceId, ...empty })).deleted, true, 'a late update leaves the note in Trash')
+  await core.noteRestore({ spaceId, ...empty })
+  const restored = await core.noteGet({ spaceId, ...empty })
+  t.is(restored.deleted, false, 'cleanup is restorable from Trash')
+  t.is(restored.body, 'Late peer text', 'restoring recovers the late edit')
+})

@@ -5,7 +5,7 @@ const SearchIndex = require('./search-index')
 // RPC dispatcher for the spaces core:
 // handle(method, params) -> { ok, result } | { ok:false, error }.
 
-function createDispatcher(getCore) {
+function createDispatcher(getCore, { mobile = false } = {}) {
   // Per-space search indexes, built lazily. An entry is marked stale whenever the
   // space emits 'update' (local or remote write) and then refreshed for the changed
   // notes only; it is dropped if the space object was replaced/closed (left,
@@ -83,19 +83,25 @@ function createDispatcher(getCore) {
     'folders.delete': (core, p) => core.folderDelete(p),
     'folders.restore': (core, p) => core.folderRestore(p),
     'notes.list': (core, p) => core.notesList({ spaceId: p.spaceId, folderId: p.folderId || null }),
-    'notes.get': (core, p) => core.noteGet(p),
+    'notes.get': async (core, p) => {
+      if (!mobile || p.query === undefined) return core.noteGet(p)
+      validateParams('search.query', p)
+      const note = await core.noteGet(p)
+      return { ...note, matchLine: SearchIndex.findMatchingLine(note.body, p.query) }
+    },
     'notes.open': (core, p) => core.notesOpen(p),
     'notes.close': (core, p) => core.notesClose(p),
     'notes.diff': (core, p) => core.notesDiff(p),
     'notes.create': (core, p) => core.noteCreate(p),
     'presence.publish': (core, p) => core.presencePublish(p),
     'notes.update': (core, p) => core.noteUpdate(p),
-    'notes.createText': (core, p) => core.noteCreateText(p),
+    'notes.createText': (core, p) => core.noteCreateText(p, mobile),
     'notes.updateText': (core, p) => core.noteUpdateText(p),
     'notes.rename': (core, p) => core.noteRename(p),
-    'notes.move': (core, p) => core.noteMove(p),
+    'notes.move': (core, p) => core.noteMove(p, mobile),
     'notes.pin': (core, p) => core.notePin(p),
     'notes.delete': (core, p) => core.noteDelete(p),
+    'notes.deleteEmpty': (core, p) => core.noteDelete(p, true),
     'notes.restore': (core, p) => core.noteRestore(p),
     'notes.history': (core, p) => core.noteHistory(p),
     'notes.version': (core, p) => core.noteVersionGet(p),

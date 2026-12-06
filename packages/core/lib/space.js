@@ -7,10 +7,18 @@ const crypto = require('hypercore-crypto')
 const Clock = require('./clock')
 const K = require('./keys')
 const { validateEvent } = require('./schema')
+const { isUnderDeleted } = require('./reader')
 const { createApply } = require('./apply')
 const { checkMemberOp, MEMBER_TYPES, ERROR_CODES } = require('./member-rules')
 const { PeerNotesError } = require('./errors')
 const { newId } = require('./ids')
+
+const NOTE_WRITE_ERRORS = {
+  'not-allowed': 'NOT_WRITABLE',
+  'unknown-folder': 'NOT_FOUND',
+  'unknown-parent': 'NOT_FOUND',
+  'unknown-note': 'NOT_FOUND'
+}
 
 async function getValue(view, key) {
   const node = await view.get(key)
@@ -225,7 +233,7 @@ class Space extends EventEmitter {
     return person ? person.role : null
   }
 
-  async write(type, payload, minTs = 0) {
+  async write(type, payload, minTs = 0, { requireApplied = false, beforeAppend } = {}) {
     const self = this
     const prev = this._queue
     let outerResolve
@@ -255,14 +263,25 @@ class Space extends EventEmitter {
           }
           const check = validateEvent(ev, self.myWriter)
           if (!check.ok) throw new PeerNotesError('INVALID_INPUT', check.reason || 'invalid event')
-          if (MEMBER_TYPES.has(type)) {
+          const memberOp = MEMBER_TYPES.has(type)
+          if (memberOp) {
             const reason = me && me.status === 'active' ? await checkMemberOp(self.view, me.person, ev) : 'not-a-member'
             if (reason) throw new PeerNotesError(ERROR_CODES[reason] || 'INVALID_INPUT', reason)
           }
+          const checkFolder = requireApplied && type === 'note.create'
+          if (checkFolder && (await isUnderDeleted(self.view, ev.folderId))) {
+            throw new PeerNotesError('NOT_FOUND', 'Folder not found')
+          }
+          if (beforeAppend && !(await beforeAppend())) return outerResolve(null)
           await self.base.append(ev)
-          if (MEMBER_TYPES.has(type)) {
+          const errorCodes = memberOp ? ERROR_CODES : requireApplied ? NOTE_WRITE_ERRORS : null
+          if (errorCodes) {
             const invalid = await getValue(self.view, K.invalid(ev.id))
-            if (invalid) throw new PeerNotesError(ERROR_CODES[invalid.reason] || 'INVALID_INPUT', invalid.reason)
+            if (invalid) throw new PeerNotesError(errorCodes[invalid.reason] || 'INVALID_INPUT', invalid.reason)
+          }
+          // A remote deletion can become visible during append.
+          if (checkFolder && (await isUnderDeleted(self.view, ev.folderId))) {
+            throw new PeerNotesError('NOT_FOUND', 'Folder not found')
           }
           outerResolve(ev)
         } catch (err) {

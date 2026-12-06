@@ -2,6 +2,10 @@ import { compareVersions } from './version'
 
 const RELEASES = 'https://github.com/Hemant5harma/PeerNotes/releases/'
 export const CHECK_PERIOD = 6 * 60 * 60 * 1000
+export function normalizeUpdateChannel(value: unknown): 'stable' | 'beta' {
+  return value === 'beta' ? 'beta' : 'stable'
+}
+
 export type Release = { version: string; notesUrl: string }
 export type UpdateState =
   | { state: 'idle' | 'checking' | 'up-to-date' }
@@ -113,7 +117,7 @@ export function createUpdateStore(deps: UpdateDependencies) {
       const lastCheck = deps.now()
       publish({ lastCheck })
       await deps.set('updates.lastCheck', lastCheck)
-      const channel = deps.get<string>('updates.channel', 'stable') === 'beta' ? 'beta' : 'stable'
+      const channel = normalizeUpdateChannel(deps.get<unknown>('updates.channel', 'stable'))
       const url = RELEASES + 'download/feed/' + channel + '.json'
       const [manifest, signature] = await Promise.all([deps.fetchText(url), deps.fetchText(url + '.sig')])
       try {
@@ -162,6 +166,20 @@ export function createUpdateStore(deps: UpdateDependencies) {
     if (candidate) await download()
   }
 
+  async function install() {
+    if (!deps.enabled || !verifiedUri || snapshot.status.state !== 'ready' || installing) return
+    installing = true
+    const uri = verifiedUri
+    try {
+      await deps.install(uri)
+    } catch {
+      /* Keep the verified APK ready for permission or installer retries. */
+    } finally {
+      installing = false
+      if (candidate) publish({ status: { state: 'ready', ...candidate.release } })
+    }
+  }
+
   return {
     getSnapshot: () => snapshot,
     subscribe: (listener: () => void) => {
@@ -191,18 +209,11 @@ export function createUpdateStore(deps: UpdateDependencies) {
         /* The cache is retried on the next start. */
       }
     },
-    async install() {
-      if (!deps.enabled || !verifiedUri || snapshot.status.state !== 'ready' || installing) return
-      installing = true
-      const uri = verifiedUri
-      try {
-        await deps.install(uri)
-      } catch {
-        /* Keep the verified APK ready for permission or installer retries. */
-      } finally {
-        installing = false
-        if (candidate) publish({ status: { state: 'ready', ...candidate.release } })
-      }
+    install,
+    async runRequiredUpdate(openUpdates: () => void) {
+      if (deps.enabled && snapshot.status.state === 'ready') return install()
+      openUpdates()
+      if (deps.enabled) await check()
     }
   }
 }

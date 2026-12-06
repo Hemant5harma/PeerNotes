@@ -24,12 +24,13 @@ function searchScreen(spaceIds, folders = {}) {
   const timers = []
   const routes = []
   let back
+  let selectedSpaceId = spaceIds[0]
   const screen = component('../src/screens/Search.tsx', {
     ...common,
     'react-native': { ...common['react-native'], ScrollView: 'ScrollView' },
     'lucide-react-native': {},
     '../folderTree': { folderTrail, indexFolderTree },
-    '../selectedSpace': { getSelectedSpace: () => spaceIds[0] },
+    '../selectedSpace': { getSelectedSpace: () => selectedSpaceId },
     '../nav': {
       useBackHandler: (handler) => {
         back = handler
@@ -58,6 +59,9 @@ function searchScreen(spaceIds, folders = {}) {
     calls,
     routes,
     back: () => back(),
+    selectSpace: (spaceId) => {
+      selectedSpaceId = spaceId
+    },
     render: screen.render,
     commit: () => {
       screen.render()
@@ -285,17 +289,48 @@ test('search intersects folder, pinned, recent and current space filters using b
     'Ferry'
   )
   control.props.onPress()
-  search.response('notes.get', 'A').resolve({ body: '# Timetable\r\n\r\nFirst FERRY\nNext ferry' })
+  search.response('notes.get', 'A', 'ferry').resolve({ matchLine: 3 })
   await flush()
   assert.deepEqual(search.routes, [['editor', { spaceId: 'A', noteId: 'hit', scrollTo: 3 }]])
   control.props.onPress()
-  search.response('notes.get', 'A').resolve({ body: 'The note body has no literal match.' })
+  search.response('notes.get', 'A', 'ferry').resolve({})
   await flush()
   assert.deepEqual(search.routes.at(-1), ['editor', { spaceId: 'A', noteId: 'hit' }])
   search.press('Clear search')
   assert.match(text(search.render()), /Recent searches.*ferry/)
   search.press('Search for ferry')
   assert.equal(find(search.render(), (node) => node.type === 'TextInput').props.value, 'ferry')
+})
+
+test('changing the current space clears the retained Search folder filter', async () => {
+  const travel = { folderId: 'travel', name: 'Travel', parentId: null, deleted: false }
+  const search = searchScreen(['Family', 'Personal'], { Family: [travel] })
+  await flush()
+  search.press('Search scope, All spaces')
+  search.press('This space')
+  search.press('Folder')
+  search.commit()
+  await flush()
+  search.press('Family › Travel')
+  assert.match(text(search.render()), /Family › Travel/)
+
+  search.selectSpace('Personal')
+  search.commit()
+  const folder = find(search.render(), (node) => node.props?.accessibilityLabel === 'Folder')
+  assert.equal(folder.props.accessibilityState.selected, false)
+  assert.doesNotMatch(text(search.render()), /Family › Travel/)
+  const callIndex = search.calls.length
+  search.changeQuery('ferry')
+  search.runDebounce()
+  assert.deepEqual(search.calls.slice(callIndex), [queryCall('Personal', 'ferry')])
+  search.response('search.query', 'Personal', 'ferry').resolve({ noteIds: ['ferry'] })
+  await flush()
+  search.response('notes.list', 'Personal').resolve([note('ferry', 'Ferry', Date.now())])
+  await flush()
+  assert.deepEqual(
+    search.results().map(({ noteId }) => noteId),
+    ['ferry']
+  )
 })
 
 const ready = { account: { state: 'ready' }, displayName: '' }

@@ -359,3 +359,39 @@
   background: var(--pn-accent);
   text-decoration-color: currentColor;
 }
+.pn-mobile-editor .cm-editor .peernotes-img-handle {
+  width: 48px;
+  height: 48px;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+}
+
+.pn-mobile-editor .cm-editor .peernotes-img-wrap.resizing .peernotes-img-handle {
+  pointer-events: auto;
+}
+
+.pn-mobile-editor .cm-editor .peernotes-img-handle::before {
+  content: '';
+  position: absolute;
+  inset: 19px;
+  border: 2px solid var(--pn-background);
+  border-radius: 50%;
+  background: var(--pn-accent);
+}
+
+.pn-mobile-editor .cm-editor :is(.peernotes-img-handle-nw, .peernotes-img-handle-n, .peernotes-img-handle-ne) {
+  top: -24px;
+}
+
+.pn-mobile-editor .cm-editor :is(.peernotes-img-handle-ne, .peernotes-img-handle-e, .peernotes-img-handle-se) {
+  right: -24px;
+}
+
+.pn-mobile-editor .cm-editor :is(.peernotes-img-handle-se, .peernotes-img-handle-s, .peernotes-img-handle-sw) {
+  bottom: -24px;
+}
+
+.pn-mobile-editor .cm-editor :is(.peernotes-img-handle-sw, .peernotes-img-handle-w, .peernotes-img-handle-nw) {
+  left: -24px;
+}

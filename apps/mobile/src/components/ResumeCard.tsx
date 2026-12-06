@@ -6,7 +6,7 @@ import { call, onEvent } from '../api'
 import { clearKeptPlace, getKeptPlace, loadKeptPlace, subscribeKeptPlace, type KeptPlace } from '../keptPlace'
 import { useTheme } from '../theme'
 import { radii, space, type, weight } from '../theme/tokens'
-import type { Note } from '../types'
+import type { NoteSummary } from '../types'
 
 export function useResumePlace() {
   const [place, setPlace] = useState<KeptPlace | null>(null)
@@ -21,9 +21,10 @@ export function useResumePlace() {
         return
       }
       const { spaceId, noteId } = candidate
-      const note = await call<Note>('notes.get', { spaceId, noteId }).catch(() => null)
+      const notes = await call<NoteSummary[]>('notes.list', { spaceId }).catch(() => null)
+      if (!notes) return
       if (!active || id !== request || getKeptPlace() !== candidate) return
-      if (note && !note.deleted) setPlace(candidate)
+      if (notes.some((note) => note.noteId === noteId && !note.deleted)) setPlace(candidate)
       else clearKeptPlace(spaceId, noteId)
     }
     const unsubscribe = subscribeKeptPlace((candidate) => {

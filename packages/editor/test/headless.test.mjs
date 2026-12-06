@@ -178,6 +178,13 @@ const inlineAlt = renderMarkdown('![**bold** text|120](https://example.com/x.png
 assert.ok(inlineAlt.includes('alt="bold text"'), 'image alt renders inline markup as text before stripping size')
 assert.ok(!inlineAlt.includes('alt="**bold** text|120"'), 'raw inline-markup alt is not emitted')
 
+// Fenced code supplies a line anchor after front matter, only on mobile.
+{
+  const fenced = '---\nfoo: bar\n---\n\nIntro\n\n```js\nconst next = 1\n```\n\nNext'
+  assert.match(renderMarkdown(fenced, { mobileReading: true }).html, /<pre data-pn-line="7"><code/)
+  assert.match(renderMarkdown(fenced).html, /<pre><code/)
+}
+
 // --- Image size in reading mode --------------------------------------------
 const h64 = 'a'.repeat(64)
 const sizedReading = renderMarkdown(`![diagram|320x180](attachment:${h64})`).html

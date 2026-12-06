@@ -688,7 +688,7 @@ md.core.ruler.push('peernotes_mobile_reading', ({ env, tokens }) => {
   if (skippedLines === undefined) return
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]
-    if (token.map && token.nesting === 1 && !token.hidden) {
+    if (token.map && (token.nesting === 1 || token.type === 'fence') && !token.hidden) {
       token.attrSet('data-pn-line', String(token.map[0] + skippedLines + 1))
     }
     if (token.type !== 'paragraph_open' || token.hidden) continue
@@ -741,18 +741,19 @@ md.renderer.rules.table_close = (tokens, idx, options, env, self) => {
 // Fenced code: mermaid → inert placeholder div (drawn by mermaid-render.ts),
 // `math` → display-mode KaTeX, everything else → highlight.js with a
 // plaintext fallback for unknown/failed languages.
-md.renderer.rules.fence = (tokens, idx, options, env) => {
+md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   const token = tokens[idx] as Token
   const flags = renderFlags(env)
   const lang = token.info ? (md.utils.unescapeAll(token.info).trim().split(/\s+/)[0] ?? '') : ''
   const source = token.content
+  const anchor = self.renderAttrs(token)
   if (lang === 'mermaid' && flags.mermaid) {
     // Trim the fence's trailing newline so the placeholder holds only the
     // diagram source; mermaid-render.ts draws it.
-    return `<div class="mermaid">${escapeHtml(source.replace(/\n$/, ''))}</div>\n`
+    return `<div class="mermaid"${anchor}>${escapeHtml(source.replace(/\n$/, ''))}</div>\n`
   }
   if (lang === 'math' && flags.math) {
-    return `<div class="math-block">${renderKatex(source, true)}</div>\n`
+    return `<div class="math-block"${anchor}>${renderKatex(source, true)}</div>\n`
   }
   let highlighted = ''
   if (lang && hljs.getLanguage(lang)) {
@@ -765,7 +766,7 @@ md.renderer.rules.fence = (tokens, idx, options, env) => {
   const langClass = lang ? ` language-${escapeHtml(lang)}` : ''
   const cls = highlighted ? `hljs${langClass}` : lang ? `language-${escapeHtml(lang)}` : ''
   const attr = cls ? ` class="${cls}"` : ''
-  return `<pre><code${attr}>${highlighted || escapeHtml(source)}</code></pre>\n`
+  return `<pre${anchor}><code${attr}>${highlighted || escapeHtml(source)}</code></pre>\n`
 }
 
 md.renderer.rules.math_inline = (tokens, idx, _options, env) => {

@@ -4,6 +4,7 @@ const b4a = require('b4a')
 const Y = require('yjs')
 const SpacesCore = require('../lib/core')
 const SearchIndex = require('../lib/search-index')
+const createDispatcher = require('../lib/dispatcher')
 
 function yjs(text) {
   const doc = new Y.Doc()
@@ -24,7 +25,7 @@ test('search index: build from space, full-text search', async function (t) {
   const docs = [
     ['Welcome', 'welcome to PeerNotes'],
     ['Projects', 'plan the work and track the roadmap'],
-    ['Travel', 'book flights to Tokyo']
+    ['Travel', 'book flights to Tokyo\r\n\r\nFirst **ferry** home\nTerminal']
   ]
   const ids = []
   for (const [name, body] of docs) {
@@ -41,4 +42,17 @@ test('search index: build from space, full-text search', async function (t) {
   // a term in the title
   t.alike(idx.search('Travel'), [ids[2]])
   t.alike(idx.search('nonexistent'), [])
+
+  const mobile = createDispatcher(() => core, { mobile: true })
+  const query = 'first fer'
+  t.alike(await mobile.handle('search.query', { spaceId, query }), { ok: true, result: { noteIds: [ids[2]] } })
+  const hit = await mobile.handle('notes.get', { spaceId, noteId: ids[2], query })
+  t.is(hit.result.matchLine, 3)
+  const wordsOnSeparateLines = await mobile.handle('notes.get', { spaceId, noteId: ids[2], query: 'ferry terminal' })
+  t.ok([3, 4].includes(wordsOnSeparateLines.result.matchLine))
+  const title = await mobile.handle('notes.get', { spaceId, noteId: ids[2], query: 'Travel' })
+  t.absent(title.result.matchLine)
+  const desktop = createDispatcher(() => core)
+  const original = await desktop.handle('notes.get', { spaceId, noteId: ids[2], query })
+  t.absent(original.result.matchLine)
 })

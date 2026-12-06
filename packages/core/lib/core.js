@@ -2504,7 +2504,7 @@ class SpacesCore extends EventEmitter {
     })
     await space.open()
 
-    const entry = { localId, key: space.id, name, addedAt: Date.now() }
+    const entry = { localId, key: space.id, name, addedAt: Date.now(), welcomeExcerptBackfilled: true }
     await space.write('space.init', {
       name,
       kind: 'personal',
@@ -2546,9 +2546,43 @@ class SpacesCore extends EventEmitter {
     if (this.account.data.restore && !this.account.personal()) return null
     for (const space of this.spaces.values()) {
       const meta = await reader.getMeta(space.view)
-      if (meta && meta.kind === 'personal') return space
+      if (meta && meta.kind === 'personal') {
+        if (seed) await this._backfillWelcomeExcerpt(space)
+        return space
+      }
     }
     return this.createPersonalSpace('Personal', { welcome: seed })
+  }
+
+  async _backfillWelcomeExcerpt(space) {
+    const entry = space._registryEntry
+    if (!entry || entry.welcomeExcerptBackfilled || !space.writable) return
+    if (!space._welcomeExcerptBackfill) {
+      space._welcomeExcerptBackfill = (async () => {
+        await space.syncReady
+        if (!(await this._canEdit(space))) return
+        for (const note of await reader.listNotes(space.view)) {
+          if (note.deleted || note.excerpt || note.name !== WELCOME_NOTE_NAME || note.seq !== 1) continue
+          if ((await reader.getNoteText(space.view, note.noteId)) !== WELCOME_NOTE_TEXT) continue
+          await this._setExcerpt(space, note.noteId, WELCOME_NOTE_TEXT)
+          break
+        }
+        entry.welcomeExcerptBackfilled = true
+        try {
+          this.registry.saveRegistry()
+        } catch (err) {
+          delete entry.welcomeExcerptBackfilled
+          throw err
+        }
+      })().finally(() => {
+        space._welcomeExcerptBackfill = null
+      })
+    }
+    try {
+      await space._welcomeExcerptBackfill
+    } catch {
+      this.log('warn', 'welcome-excerpt-backfill-failed', {})
+    }
   }
 
   // Sharing: a shared folder is its own space with members.
@@ -3088,8 +3122,10 @@ class SpacesCore extends EventEmitter {
     return filtered.map((n) => ({ ...n, excerpt: n.excerpt || '' }))
   }
 
-  async noteGet({ spaceId, noteId }) {
+  async noteGet({ spaceId, noteId, commitPending }) {
     const space = this._getSpace(spaceId)
+    // Mobile note actions need the last journaled edit before reading the view.
+    if (commitPending === true) await this.commitNote(space, noteId)
     const note = await reader.getNote(space.view, noteId)
     if (!note) throw new PeerNotesError('NOT_FOUND', 'Note not found')
     const doc = await reader.loadNoteDoc(space.view, noteId)
@@ -3112,13 +3148,15 @@ class SpacesCore extends EventEmitter {
   }
 
   // Create a note and set its initial body. `update` is a base64 Yjs update.
-  async noteCreate({ spaceId, folderId, name, order, update }) {
+  async noteCreate({ spaceId, folderId, name, order, update }, requireApplied = false) {
     const space = this._getSpace(spaceId)
-    return this._createNote(space, newId(), { folderId, name, order, update })
+    return this._createNote(space, newId(), { folderId, name, order, update }, requireApplied)
   }
 
-  async _createNote(space, noteId, { folderId, name, order, update }) {
-    await space.write('note.create', { noteId, folderId, name: name || '', order: order || 'a0' })
+  async _createNote(space, noteId, { folderId, name, order, update }, requireApplied = false) {
+    await space.write('note.create', { noteId, folderId, name: name || '', order: order || 'a0' }, 0, {
+      requireApplied
+    })
     if (update) {
       await space.write('note.update', { noteId, update })
       // history starts with the initial text; the list preview is stored with the note
@@ -3221,8 +3259,8 @@ class SpacesCore extends EventEmitter {
     return doc.getText('md').toString()
   }
 
-  async noteCreateText({ spaceId, folderId, name, order, text }) {
-    return this.noteCreate({ spaceId, folderId, name, order, update: this._textToUpdate(text) })
+  async noteCreateText({ spaceId, folderId, name, order, text }, requireApplied = false) {
+    return this.noteCreate({ spaceId, folderId, name, order, update: this._textToUpdate(text) }, requireApplied)
   }
 
   // Whole-text replace expressed as a minimal diff (common prefix/suffix kept,
@@ -3539,9 +3577,9 @@ class SpacesCore extends EventEmitter {
     return {}
   }
 
-  async noteMove({ spaceId, noteId, folderId }) {
+  async noteMove({ spaceId, noteId, folderId }, requireApplied = false) {
     const space = this._getSpace(spaceId)
-    await space.write('note.meta', { noteId, folderId })
+    await space.write('note.meta', { noteId, folderId }, 0, { requireApplied })
     this._invalidateBacklinks(space)
     return {}
   }
@@ -3553,17 +3591,38 @@ class SpacesCore extends EventEmitter {
     return {}
   }
 
-  async noteDelete(params) {
+  async noteDelete(params, ifEmpty = false) {
     const space = this._getSpace(params.spaceId)
     await this._readyForWrites(space)
     return this._queueNote(params.spaceId, params.noteId, async () => {
       await this._commitNote(space, params.noteId)
-      return this._noteDeleteInner(params)
+      return this._noteDeleteInner(params, ifEmpty)
     })
   }
 
-  async _noteDeleteInner({ spaceId, noteId }) {
+  async _noteDeleteInner({ spaceId, noteId }, ifEmpty) {
     const space = this._getSpace(spaceId)
+    if (ifEmpty) {
+      await this._requireEditor(space)
+      // If peer edits arrive after the local check, this soft delete leaves the note restorable from Trash.
+      const event = await space.write('note.delete', { noteId }, 0, {
+        requireApplied: true,
+        beforeAppend: async () => {
+          // The note lock already flushed the journal. Check committed text and edits still in the live cache.
+          const doc = await reader.loadNoteDoc(space.view, noteId)
+          if (doc) {
+            const hasEdits = doc.getText('md').length > 0 || doc.store.pendingStructs || doc.store.pendingDs
+            doc.destroy()
+            if (hasEdits) return false
+          }
+          return !this.liveSync || (await this.cache.text(spaceId, noteId)) === ''
+        }
+      })
+      if (!event) return { deleted: false }
+      this._invalidateBacklinks(space)
+      const note = await reader.getNote(space.view, noteId)
+      return { deleted: note?.deleted === true }
+    }
     await space.write('note.delete', { noteId })
     this._invalidateBacklinks(space)
     return {}

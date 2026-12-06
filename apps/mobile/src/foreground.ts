@@ -32,7 +32,7 @@ function documentUri(): string {
 }
 
 /** Read the persisted toggle, or null when it was never saved / is unreadable. */
-async function readPersisted(): Promise<boolean | null> {
+export async function readBackgroundSyncPreference(): Promise<boolean | null> {
   const base = documentUri()
   if (base === '') return null
   try {
@@ -59,9 +59,9 @@ async function writePersisted(on: boolean): Promise<void> {
 let backgroundSyncEnabled = false
 const listeners = new Set<(on: boolean) => void | Promise<void>>()
 
+// Waits for listeners, so Pause resolves only after App.tsx has suspended the worklet.
 async function setState(on: boolean): Promise<void> {
   backgroundSyncEnabled = on
-  await writePersisted(on)
   await Promise.all(
     [...listeners].map(async (cb) => {
       try {
@@ -94,15 +94,14 @@ async function handleSyncEvent(event: Event): Promise<void> {
   if (event.detail.pressAction?.id !== 'pause') return
   if (event.detail.notification?.id !== NOTIFICATION_ID) return
   // "Pause" turns background sync off, which also stops the service.
-  await setBackgroundSyncEnabled(false)
+  const { setSetting } = await import('./settings')
+  await setSetting('sync.backgroundSync', false)
 }
 
 // Notifee expects its background handler at startup (it warns otherwise), so
 // register it when this module loads; it only acts on the sync "Pause" action.
 if (Platform.OS === 'android') {
-  notifee.onBackgroundEvent(async (event) => {
-    handleSyncEvent(event)
-  })
+  notifee.onBackgroundEvent(handleSyncEvent)
 }
 
 /**
@@ -174,34 +173,41 @@ export async function stopForegroundService(): Promise<void> {
  * the resulting state, and resolves to the new effective state (starting can
  * fail, e.g. when native bits are unavailable).
  */
-export function setBackgroundSyncEnabled(on: boolean): Promise<boolean> {
-  const change = lastChange.then(async () => {
-    let enabled = false
-    if (on) {
-      enabled = await startForegroundService()
-    } else {
-      await stopForegroundService()
-      enabled = effectiveBackgroundSyncEnabled(false, false)
-    }
-    await setState(enabled)
-    return enabled
-  })
-  lastChange = change.catch(() => isBackgroundSyncEnabled())
+export async function setBackgroundSyncEnabled(on: boolean): Promise<boolean> {
+  const change = pendingChange.then(() => applyBackgroundSync(on))
+  // A failed change must not block the ones queued after it.
+  pendingChange = change.catch(() => isBackgroundSyncEnabled())
   return change
 }
 
-let lastChange = Promise.resolve(false)
+let pendingChange = Promise.resolve(false)
+
+async function applyBackgroundSync(on: boolean): Promise<boolean> {
+  let enabled = false
+  if (on) {
+    enabled = await startForegroundService()
+  } else {
+    await stopForegroundService()
+    enabled = effectiveBackgroundSyncEnabled(false, false)
+  }
+  await writePersisted(enabled)
+  await setState(enabled)
+  return enabled
+}
+
 let initialized: Promise<boolean> | null = null
 
 /**
  * Restore the persisted preference on app start, restarting the service when
  * background sync was previously enabled. Idempotent; never rejects.
  */
-export function initBackgroundSync(fallback: boolean): Promise<boolean> {
+export function initBackgroundSync(): Promise<boolean> {
   if (initialized === null) {
     initialized = (async () => {
-      const persisted = await readPersisted()
-      return setBackgroundSyncEnabled(persisted ?? fallback)
+      // Settings startup applies the same preference as the toggle and Pause.
+      const { initializeSettings } = await import('./settings')
+      await initializeSettings()
+      return isBackgroundSyncEnabled()
     })().catch(() => isBackgroundSyncEnabled())
   }
   return initialized

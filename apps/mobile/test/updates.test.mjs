@@ -15,7 +15,8 @@ function load(file, mocks = {}, globals = {}) {
   return exports
 }
 const version = load('../src/updates/version.ts')
-const { createUpdateStore, nativeFilePath, CHECK_PERIOD } = load('../src/updates/store.ts', { './version': version })
+const updateStore = load('../src/updates/store.ts', { './version': version })
+const { createUpdateStore, nativeFilePath, CHECK_PERIOD } = updateStore
 const config = JSON.parse(read('../app.json')).expo
 assert.ok(config.android.permissions.includes('REQUEST_INSTALL_PACKAGES'))
 assert.equal(config.extra.updater, true)
@@ -39,7 +40,8 @@ assert.equal(config.extra.updater, true)
     },
     '@peernotes/shared/settings': { defaultSettings: () => ({}), settingsSchema: {}, settingsFor: () => [] },
     '@peernotes/shared/palette': {},
-    './foreground': {}
+    './foreground': { readBackgroundSyncPreference: async () => null },
+    './updates/store': updateStore
   })
   const first = settings.initializeSettings()
   const second = settings.initializeSettings()
@@ -251,6 +253,11 @@ function fixture(options = {}) {
     calls.filter(([method]) => method === 'remove').map(([, uri]) => uri),
     [cache + 'PeerNotes-0.8.0.apk', cache + 'PeerNotes-0.9.0.apk']
   )
+}
+for (const channel of [17, {}, 'nightly', null]) {
+  const { store, calls } = fixture({ prefs: { 'updates.channel': channel } })
+  await store.check()
+  assert.ok(calls.find(([method, url]) => method === 'fetch' && url.endsWith('/feed/stable.json')))
 }
 for (const url of ['https://evil.example/update.apk', releases + 'download/v0.9.0/../../evil.apk?redirect=1']) {
   const { store, calls } = fixture({ feed: { artifacts: [{ platform: 'android-apk', url }] } })
@@ -573,15 +580,29 @@ function runtime(extra = {}, request) {
 }
 {
   const actions = []
+  const { store, calls } = fixture({ prefs: { 'updates.autoCheck': false } })
+  const storeBuild = fixture({ deps: { enabled: false } })
+  let updater = storeBuild.store
   const action = component('../src/updates/UpdateRequired.tsx', {
     'react-native': native,
     '../theme': { useTheme: () => theme },
-    '../nav': { useNav: () => ({ push: (...args) => actions.push(args) }) }
+    '../nav': { useNav: () => ({ push: (...args) => actions.push(args) }) },
+    './index': { updates: { runRequiredUpdate: (openUpdates) => updater.runRequiredUpdate(openUpdates) } }
   })
   const required = button(action.render(), 'Update to keep syncing this space').props
   assert.ok(required.style.minHeight >= 48 && required.style.minWidth >= 48)
-  required.onPress()
+  await required.onPress()
   assert.deepEqual(actions, [['settings', { page: 'updates' }]])
+  assert.deepEqual(storeBuild.calls, [])
+
+  updater = store
+  await required.onPress()
+  assert.deepEqual(actions.pop(), ['settings', { page: 'updates' }])
+  assert.equal(calls.filter(([method]) => method === 'fetch').length, 2, 'manual check works with automatic checks off')
+  assert.equal(store.getSnapshot().status.state, 'ready')
+  await required.onPress()
+  assert.equal(calls.at(-1)[0], 'install')
+  assert.deepEqual(actions, [['settings', { page: 'updates' }]], 'install leaves the current screen in place')
 }
 
 // Live device versions and the existing Devices rows consume backend reports.
@@ -677,6 +698,12 @@ function runtime(extra = {}, request) {
   const props = { device: { name: 'Mac', deviceId: 'remote' }, theme, version: { app: '0.1.0', outdated: true } }
   assert.ok(text(row.render(props)).includes('Version 0.1.0 · Update needed'))
   assert.ok(!text(row.render({ ...props, version: undefined })).includes('Version '))
+  assert.equal(
+    button(row.render(props), 'Rename Mac').props.accessibilityValue.text,
+    'Online. Version 0.1.0. Update needed'
+  )
+  const currentDevice = row.render({ ...props, device: { ...props.device, thisDevice: true }, version: undefined })
+  assert.equal(button(currentDevice, 'Rename Mac').props.accessibilityValue.text, 'This device')
 }
 
 console.log(

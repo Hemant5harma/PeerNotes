@@ -14,7 +14,7 @@ import type { EditorView, KeyBinding } from '@codemirror/view'
 import { yUndoManagerKeymap } from 'y-codemirror.next'
 import { applyFormat, planFormat, type FormatPlan, type TextChange } from './format.ts'
 import { slashInsertion, todayIso, type SlashInsertion } from './slash.ts'
-import { applyImageSize } from './live-preview.ts'
+import { applyImageSize, attachmentImageRange } from './live-preview.ts'
 import { type ImageSize } from './image-size.ts'
 import { planTableOp, type TableOp } from './table-edit.ts'
 
@@ -421,7 +421,12 @@ function dispatchPlan(view: EditorView, plan: FormatPlan | null): void {
   view.dispatch({ changes, selection: plan.selection, scrollIntoView: true })
 }
 
-export function runFormatCommand(view: EditorView, name: FormatCommand, arg?: string): void {
+export function runFormatCommand(view: EditorView, name: FormatCommand, arg?: string, pos?: number): void {
+  if (name === 'removeImage' && pos !== undefined) {
+    const range = attachmentImageRange(view.state, pos, arg)
+    if (range) view.dispatch({ changes: { ...range, insert: '' }, scrollIntoView: true })
+    return
+  }
   switch (name) {
     case 'bold':
       toggleWrap(view, '**')

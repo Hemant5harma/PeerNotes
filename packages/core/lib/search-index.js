@@ -1,6 +1,8 @@
 const Flex = require('flexsearch')
 const reader = require('./reader')
 
+const TOKENIZE = 'forward'
+
 // Local full-text index per space. Built from the space's
 // notes (name + merged body) using FlexSearch; persisted/rebuildable is the
 // app's concern (indexed data is derivable from the view). Full Unicode.
@@ -8,7 +10,7 @@ const reader = require('./reader')
 function newIndex() {
   return new Flex.Document({
     document: { id: 'id', index: ['name', 'body'] },
-    tokenize: 'forward',
+    tokenize: TOKENIZE,
     cache: true
   })
 }
@@ -32,6 +34,24 @@ class SearchIndex {
     this.built = false
     this.count = 0
     this.sigs = new Map() // noteId -> record signature at index time (see refresh)
+  }
+
+  // Use the same encoder and prefix matching as the indexed body field.
+  static findMatchingLine(body, query) {
+    const text = query.trim()
+    if (!text || !body) return undefined
+    const index = new Flex.Index({ tokenize: TOKENIZE })
+    const lines = body.split(/\r\n?|\n/)
+    for (const [i, line] of lines.entries()) index.add(i + 1, line)
+    const match = index.search(text, 1)[0]
+    if (match !== undefined) return match
+
+    // A body can match with its terms on different lines.
+    const bodyId = lines.length + 1
+    index.add(bodyId, body)
+    if (index.search(text, 1)[0] !== bodyId) return undefined
+    index.remove(bodyId)
+    return index.search(text, { limit: 1, suggest: true })[0]
   }
 
   // Rebuild the whole index from the space's view (note name + body).
