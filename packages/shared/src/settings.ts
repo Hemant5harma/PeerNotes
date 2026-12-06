@@ -407,7 +407,12 @@ export const settingsSchema = {
 
 /** Settings shown on `platform`, in schema order. */
 export function settingsFor(platform: SettingPlatform, schema: SettingsSchema = settingsSchema): SettingEntry[] {
-  return Object.values(schema).filter((e) => (e.platforms as readonly string[]).includes(platform))
+  return Object.values(schema)
+    .filter((entry) => entry.platforms.includes(platform))
+    .map((entry) =>
+      // Mobile stores settings locally; the desktop retains the registry scope.
+      platform === 'mobile' && entry.key === 'appearance.writingFont' ? { ...entry, scope: 'device' } : entry
+    )
 }
 
 /**

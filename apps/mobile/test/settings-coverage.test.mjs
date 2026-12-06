@@ -52,6 +52,7 @@ register('../../../packages/shared/test/ts-extension-loader.mjs', import.meta.ur
 const schema = await import('@peernotes/shared/settings')
 const palette = await import('@peernotes/shared/palette')
 const { DEFAULT_KEYBOARD_TOOLS } = await import('@peernotes/shared/format-toolbar')
+const { normalizeUpdateChannel } = await import('../src/updates/store.ts')
 let stored = {
   'appearance.mobileTextSize': 99,
   'appearance.lineSpacing': 1.36,
@@ -60,7 +61,13 @@ let stored = {
   'editor.typewriterScrolling': 'true',
   'editor.focusMode': 1,
   'editor.defaultView': 'source',
-  'editor.keyboardTools': 'undo'
+  'editor.keyboardTools': 'undo',
+  'editor.spellCheck': {},
+  'privacy.webImages': 'false',
+  'updates.channel': 17,
+  'updates.autoCheck': null,
+  'updates.mobileData': 'false',
+  'updates.lastCheck': { toString: null, valueOf: null }
 }
 let writePermission = Promise.resolve()
 const mocks = {
@@ -75,7 +82,11 @@ const mocks = {
   },
   '@peernotes/shared/settings': schema,
   '@peernotes/shared/palette': palette,
-  './foreground': { setBackgroundSyncEnabled: async (enabled) => enabled }
+  './foreground': {
+    readBackgroundSyncPreference: async () => null,
+    setBackgroundSyncEnabled: async (enabled) => enabled
+  },
+  './updates/store': { normalizeUpdateChannel }
 }
 const settings = {}
 const compiled = ts.transpileModule(fs.readFileSync(appliersSource, 'utf8'), {
@@ -97,6 +108,12 @@ assert.equal(settings.getSetting('editor.typewriterScrolling'), false)
 assert.equal(settings.getSetting('editor.focusMode'), false)
 assert.equal(settings.getSetting('editor.defaultView'), 'live')
 assert.deepEqual(settings.getSetting('editor.keyboardTools'), DEFAULT_KEYBOARD_TOOLS)
+assert.equal(settings.getSetting('editor.spellCheck'), true)
+assert.equal(settings.getSetting('privacy.webImages'), false)
+assert.equal(settings.getSetting('updates.channel'), 'stable')
+assert.equal(settings.getSetting('updates.autoCheck'), true)
+assert.equal(settings.getSetting('updates.mobileData'), false)
+assert.equal(settings.getSetting('updates.lastCheck'), null)
 
 const notified = []
 const unsubscribe = settings.watchSetting('appearance.mobileTextSize', (value) => notified.push(value))
@@ -113,6 +130,11 @@ allowWrite()
 await Promise.all([firstWrite, secondWrite])
 assert.equal(stored['appearance.mobileTextSize'], 16)
 unsubscribe()
+
+await settings.setSetting('updates.channel', 'beta')
+assert.equal(settings.getSetting('updates.channel'), 'beta')
+await settings.setSetting('updates.channel', { toString: null })
+assert.equal(settings.getSetting('updates.channel'), 'stable')
 
 for (const [key, value] of [
   ['editor.defaultView', 'reading'],

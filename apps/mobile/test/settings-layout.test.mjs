@@ -8,6 +8,7 @@ const schema = await import('@peernotes/shared/settings')
 const palette = await import('@peernotes/shared/palette')
 const tokens = await import('@peernotes/shared/tokens')
 const formatToolbar = await import('@peernotes/shared/format-toolbar')
+const { createUpdateStore } = await import('../src/updates/store.ts')
 
 const theme = {
   colors: new Proxy({}, { get: (_, role) => String(role) }),
@@ -20,6 +21,34 @@ const assignments = []
 const calls = []
 const share = []
 let update = { status: { state: 'idle' }, available: { version: '0.1.1' }, enabled: true, lastCheck: null }
+const profileUpdater = createUpdateStore({
+  enabled: true,
+  version: '0.1.0',
+  initialize: async () => calls.push(['check']),
+  get: (_key, fallback) => fallback,
+  set: async () => {},
+  now: () => 1234,
+  fetchText: async (url) =>
+    url.endsWith('.sig')
+      ? 'a'.repeat(128)
+      : JSON.stringify({
+          version: '0.1.1',
+          channel: 'stable',
+          artifacts: [
+            {
+              platform: 'android-apk',
+              url: 'https://github.com/Hemant5harma/PeerNotes/releases/download/v0.1.1/test.apk'
+            }
+          ]
+        }),
+  canDownload: async () => true,
+  download: async () => 'file:///cache/test.apk',
+  remove: async () => {},
+  listDownloads: async () => [],
+  verifyFeed: async () => {},
+  verify: async () => {},
+  install: async () => calls.push(['install'])
+})
 const status = {
   phraseSaved: false,
   displayName: 'Alex',
@@ -97,7 +126,10 @@ const common = {
     installedVersion: '0.1.0',
     useUpdates: () => update,
     updateResult: () => '',
-    updates: Object.fromEntries(['check', 'download', 'install'].map((action) => [action, () => calls.push([action])]))
+    updates: {
+      ...Object.fromEntries(['check', 'download', 'install'].map((action) => [action, () => calls.push([action])])),
+      runRequiredUpdate: profileUpdater.runRequiredUpdate
+    }
   },
   '../settings': {
     useSetting: (key, fallback) => [values.get(key) ?? fallback, (value) => storeSetting(key, value)],
@@ -150,6 +182,11 @@ assert.equal(row(tree, 'Profile').props.value, 'Alex')
 assert.equal(row(tree, 'Account & devices').props.value, '2 devices')
 assert.equal(row(tree, 'Editor').props.value, 'Live')
 assert.equal(row(tree, 'Updates').props.value, 'Stable')
+update = { ...update, enabled: false }
+values.set('updates.channel', 17)
+assert.equal(row(settings.render(), 'Updates').props.value, 'Stable', 'a store build can open malformed Settings')
+values.delete('updates.channel')
+update = { ...update, enabled: true }
 assert.equal(row(tree, 'About').props.value, '0.1.0')
 assert.deepEqual(entries(tree), [], 'the root renders links rather than live form controls')
 assert.ok(!has(tree, (node) => node.type === 'AccountSection'))
@@ -199,8 +236,10 @@ for (const [query, label, page, key] of [
   scroll.props.ref.current = { scrollTo: (position) => jumps.push(position) }
   match.props.onLayout({ nativeEvent: { layout: { y: 180 } } })
   assert.deepEqual(jumps, [{ y: 180, animated: false }])
-  assert.equal(back(), true, 'hardware Back clears the pending search before changing pages')
-  assert.equal(header(settings.render()).props.title, page)
+  assert.equal(back(), true, 'hardware Back closes the result destination')
+  assert.equal(header(settings.render()).props.title, 'Settings')
+  assert.equal(search(settings.render()).props.value, query)
+  assert.ok(row(settings.render(), label), 'search results remain visible')
   header(settings.render()).props.onBack()
   assert.equal(search(settings.render()).props.value, '')
 }
@@ -211,9 +250,11 @@ tree = settings.render()
 assert.equal(header(tree).props.title, 'Account & devices')
 assert.equal(find(tree, (node) => node.type === 'AccountSection').props.target, 'account-logout')
 header(tree).props.onBack()
-assert.equal(header(settings.render()).props.title, 'Account & devices')
-assert.equal(back(), true)
 assert.equal(header(settings.render()).props.title, 'Settings')
+assert.equal(search(settings.render()).props.value, 'log out')
+assert.ok(row(settings.render(), 'Log out of this device'))
+assert.equal(back(), true)
+assert.equal(search(settings.render()).props.value, '')
 assert.equal(back(), false, 'hardware Back leaves an unfiltered root to the router')
 header(settings.render()).props.onBack()
 assert.deepEqual(navigation.pop(), ['pop'])
@@ -223,7 +264,9 @@ assert.match(text(settings.render()), /No settings match/)
 labelled(settings.render(), 'Clear search').props.onPress()
 assert.equal(search(settings.render()).props.value, '')
 search(settings.render()).props.onChangeText('profile')
-assert.ok(row(settings.render(), 'Profile'))
+row(settings.render(), 'Profile').props.onPress()
+assert.deepEqual(navigation.pop(), ['profile'])
+assert.equal(search(settings.render()).props.value, 'profile')
 assert.doesNotMatch(text(settings.render()), /No settings match/)
 assert.equal(back(), true)
 for (const page of ['Editor', 'Devices & sync', 'Privacy', 'Updates', 'About']) {
@@ -286,8 +329,10 @@ toolbarMatch.props.onPress()
 header(settings.render()).props.onBack()
 assert.equal(header(settings.render()).props.title, 'Editor')
 assert.equal(back(), true)
-assert.equal(header(settings.render()).props.title, 'Editor')
+assert.equal(header(settings.render()).props.title, 'Settings')
+assert.equal(search(settings.render()).props.value, 'reorder or hide')
 assert.equal(back(), true)
+assert.equal(search(settings.render()).props.value, '')
 assert.deepEqual(navigation, [], 'keyboard toolbar uses internal Settings navigation')
 
 const toolbar = local('KeyboardToolbarPage')
@@ -372,8 +417,10 @@ row(settings.render(), 'Download over mobile data').props.onPress()
 assert.equal(header(settings.render()).props.title, 'Updates')
 assert.equal(find(settings.render(), (node) => node.props?.target === 'update-data').props.target, 'update-data')
 assert.equal(back(), true)
-assert.equal(header(settings.render()).props.title, 'Updates')
+assert.equal(header(settings.render()).props.title, 'Settings')
+assert.equal(search(settings.render()).props.value, 'mobile data')
 assert.equal(back(), true)
+assert.equal(search(settings.render()).props.value, '')
 
 const rootRoute = current
 row(settings.render(), 'Account & devices').props.onPress()
@@ -543,12 +590,13 @@ const profileSync = find(profile.render(), (node) => node.props?.sync === sync)
 const synced = component('../src/screens/Profile.tsx', common, 'ProfileSyncRows').render(profileSync.props)
 assert.equal(row(synced, 'Family').props.detail, 'Update required')
 const syncAction = component('../src/screens/Profile.tsx', common, 'SyncUpdateAction', true)
-labelled(syncAction.render(), 'Update to keep syncing this space').props.onPress()
+await labelled(syncAction.render(), 'Update to keep syncing this space').props.onPress()
 assert.deepEqual(navigation.pop(), ['settings', { page: 'updates' }])
 assert.deepEqual(calls.pop(), ['check'])
-update = { ...update, status: { state: 'ready' } }
-labelled(syncAction.render(), 'Update to keep syncing this space').props.onPress()
+assert.equal(profileUpdater.getSnapshot().status.state, 'ready')
+await labelled(syncAction.render(), 'Update to keep syncing this space').props.onPress()
 assert.deepEqual(calls.pop(), ['install'])
+assert.deepEqual(navigation, [])
 labelled(profile.render(), 'Change your name').props.onPress()
 profile.render()
 assert.equal(back(), true)

@@ -1,6 +1,7 @@
 // Run the actual folder screens with controlled RPCs, native UI and timers.
 import assert from 'node:assert/strict'
 import { component, nodes, find, text, flush, compile, read } from './component-harness.mjs'
+import { canWrite } from '../src/canWrite.ts'
 import { flattenFolders, folderTrail, indexFolderTree } from '../src/folderTree.ts'
 
 class ApiError extends Error {
@@ -268,6 +269,7 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
     'lucide-react-native': {},
     '../nav': { useNav: () => nav },
     '../confirm': {},
+    '../canWrite': { canWrite },
     '../components/NoteActionsSheet': { NoteActionsSheet: 'NoteActionsSheet' },
     '../noteActions': {},
     '../components/NoteRow': {},
@@ -333,7 +335,7 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
     note('pinned', 'Zulu', 5, 2, { pinned: true }),
     note('deleted', 'Hidden', 95, 90, { deleted: true })
   ]
-  const treeFolders = [
+  let treeFolders = [
     parent,
     { ...child, name: 'Portugal' },
     folder('booking', 'child', 'a0', 'Bookings'),
@@ -351,6 +353,7 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
   const clearedPlaces = []
   let keptNoteId = 'newer'
   let deleteFailure = null
+  let moveFailure = null
   const call = async (method, params) => {
     calls.push([method, params])
     if (method === 'notes.list') {
@@ -372,6 +375,7 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
       return
     }
     if (method === 'notes.move') {
+      if (params.noteId === moveFailure) throw new ApiError('NOT_FOUND')
       summaries = summaries.map((n) => (n.noteId === params.noteId ? { ...n, folderId: params.folderId } : n))
       return
     }
@@ -430,6 +434,7 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
         }
       },
       '../confirm': confirm,
+      '../canWrite': { canWrite },
       '../components/NoteActionsSheet': { NoteActionsSheet: 'NoteActionsSheet', MoveNotePicker: 'MoveNotePicker' },
       '../noteActions': {
         setNotePinned: (spaceId, note) => call('notes.pin', { spaceId, noteId: note.noteId, pinned: !note.pinned })
@@ -584,7 +589,13 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
     true
   )
 
-  const sheetProps = () => find(render(), (node) => node.type === 'NoteActionsSheet').props
+  const sheetProps = () => {
+    const tree = render()
+    const sheet = find(tree, (node) => node.type === 'NoteActionsSheet')
+    const bar = tree.props.children.find((node) => node?.type === 'BrowsingBar')
+    assert.ok(bar && tree.props.children.indexOf(sheet) > tree.props.children.indexOf(bar))
+    return sheet.props
+  }
   const openMenu = () => {
     renderRows(list(render()))[0].props.onLongPress()
     const props = sheetProps()
@@ -701,6 +712,21 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
 
   for (const noteId of movingIds) await call('notes.move', { spaceId: 'team', noteId, folderId: 'child' })
   await liveRefresh()
+  moveFailure = movingIds[0]
+  select()
+  folderControl(header(), 'Select all').props.onPress()
+  folderControl(bar(), 'Move').props.onPress()
+  selectedPicker().onMove('other')
+  await flush()
+  assert.match(alerts.at(-1)[0], /move the selected notes/)
+  assert.equal(alerts.at(-1)[1], labels.errorMessages.NOT_FOUND)
+  assert.deepEqual(
+    list(render()).data.map((note) => note.noteId),
+    [moveFailure]
+  )
+  moveFailure = null
+  for (const noteId of movingIds) await call('notes.move', { spaceId: 'team', noteId, folderId: 'child' })
+  await liveRefresh()
   clearedPlaces.splice(0)
   keptNoteId = 'legacy'
   confirmBeforeDelete = true
@@ -768,6 +794,12 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
   assert.ok(list(render()).data.length > 0)
   assert.ok(renderRows(list(render())).every((row) => !row.props.interactive))
   assert.deepEqual(resets, [])
+  spaces = [{ spaceId: 'team', name: 'Family', writable: true, role: 'editor' }]
+  const liveFolders = treeFolders
+  treeFolders = treeFolders.filter(({ folderId }) => folderId !== 'child')
+  await liveRefresh()
+  assert.deepEqual(resets.splice(0), [['home']], 'a successful refresh leaves a deleted folder route')
+  treeFolders = liveFolders
   spaces = []
   await liveRefresh()
   assert.deepEqual(resets, [['home']])
@@ -784,6 +816,7 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
       'lucide-react-native': {},
       '../nav': { useNav: () => ({}), useBackHandler() {} },
       '../confirm': {},
+      '../canWrite': { canWrite },
       '../components/NoteActionsSheet': { NoteActionsSheet: 'NoteActionsSheet' },
       '../noteActions': {},
       '../components/NoteRow': { NoteRow: 'NoteRow' },

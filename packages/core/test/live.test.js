@@ -7,6 +7,7 @@ const crypto = require('hypercore-crypto')
 const sodium = require('sodium-native')
 const c = require('compact-encoding')
 const SpacesCore = require('../lib/core')
+const createDispatcher = require('../lib/dispatcher')
 const reader = require('../lib/reader')
 const { testnet, waitFor } = require('./helpers')
 const { LIVE_MAX_FRAME_BYTES, LIVE_MAX_FRAMES_PER_SEC, LIVE_MAX_CHANNEL_FRAMES_PER_SEC } = require('../lib/constants')
@@ -58,6 +59,39 @@ function events(core, params) {
   })
   return got
 }
+
+test('live: draft cleanup keeps peer text visible only in the live cache', async (t) => {
+  t.timeout(120000)
+  const tn = await testnet(t)
+  const a = await make(t, tn)
+  const b = await make(t, tn)
+  const space = await a.createSharedSpace('Drafts')
+  const spaceId = space.id
+  await join(a, b, spaceId)
+  const { folderId } = await a.folderCreate({ spaceId, name: 'Notes' })
+  const peer = b.spaces.get(spaceId)
+  const dispatch = createDispatcher(() => a, { mobile: true })
+
+  const { noteId } = await a.noteCreateText({ spaceId, folderId, name: 'Untitled', text: '' })
+  const params = { spaceId, noteId }
+  await waitFor(() => reader.getNote(peer.view, noteId))
+  await subscribed(a, b, params)
+  const update = b4a.toString(await delta(b, params, 'A peer started writing'), 'base64')
+  await b.noteUpdate({ ...params, update })
+  t.ok(peer.pendingNotes.has(noteId), 'the edit is journaled on the other peer')
+  await waitFor(async () => (await a.cache.text(spaceId, noteId)) === 'A peer started writing')
+  t.is((await a.noteGet(params)).body, '', 'the edit is still absent from the committed view')
+
+  t.alike(await dispatch.handle('notes.deleteEmpty', params), { ok: true, result: { deleted: false } })
+  t.is((await a.noteGet(params)).deleted, false, 'cleanup leaves the draft open before the edit commits')
+  t.alike(await b.noteDelete(params, true), { deleted: false }, 'local cleanup flushes its journal')
+  await waitFor(async () => (await a.noteGet(params)).body === 'A peer started writing')
+  for (const core of [a, b]) {
+    const note = await core.noteGet(params)
+    t.is(note.body, 'A peer started writing')
+    t.is(note.deleted, false, 'both peers keep the draft after the journal commits')
+  }
+})
 
 // Send crafted sealed frames over the real Protomux channel. This intentionally
 // bypasses Live.publish validation to exercise the receiver's hostile-input path.

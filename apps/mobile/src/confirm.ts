@@ -18,6 +18,15 @@ export async function deleteNoteAndClearPlace(spaceId: string, noteId: string): 
   clearKeptPlace(spaceId, noteId)
 }
 
+export async function deleteEmptyDraftAndClearPlace(spaceId: string, noteId: string): Promise<boolean> {
+  const { deleted } = await call<{ deleted: boolean }>('notes.deleteEmpty', { spaceId, noteId })
+  if (deleted) {
+    await loadKeptPlace()
+    clearKeptPlace(spaceId, noteId)
+  }
+  return deleted
+}
+
 /**
  * Confirm (or skip) a note delete, then run `onConfirm`.
  * When "Confirm before deleting notes" is off, `onConfirm` runs immediately,
@@ -95,10 +104,17 @@ export function confirmShareText(preview: string, onSave: () => void): void {
  * Confirm a peernotes://new or peernotes://today link. `onOk` runs only when the
  * user agrees; cancelling creates nothing.
  */
-export function confirmLinkNote(kind: 'new' | 'today', onOk: () => void): void {
+export function confirmLinkNote(kind: 'new' | 'today'): Promise<boolean> {
   const [title, button] = kind === 'new' ? ['Create a new note?', 'Create'] : ['Open today’s note?', 'Open']
-  Alert.alert(title, 'A link opened PeerNotes and asked for this.', [
-    { text: 'Cancel', style: 'cancel' },
-    { text: button, onPress: onOk }
-  ])
+  return new Promise((resolve) => {
+    Alert.alert(
+      title,
+      'A link opened PeerNotes and asked for this.',
+      [
+        { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+        { text: button, onPress: () => resolve(true) }
+      ],
+      { cancelable: true, onDismiss: () => resolve(false) }
+    )
+  })
 }

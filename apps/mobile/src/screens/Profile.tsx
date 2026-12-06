@@ -11,7 +11,7 @@ import { userMessage } from '../labels'
 import { useNav, useBackHandler } from '../nav'
 import { useTheme } from '../theme'
 import { radii, space, type as size, weight } from '../theme/tokens'
-import { updates, useUpdates } from '../updates'
+import { updates } from '../updates'
 import { SettingsHeader, SettingsHeading, SettingsRow } from './AccountSection'
 
 type SyncStatus = {
@@ -101,19 +101,11 @@ export function ProfileSyncRows({ sync, error }: { sync: SyncStatus[] | null; er
 function SyncUpdateAction() {
   const nav = useNav()
   const { colors } = useTheme()
-  const { status, enabled } = useUpdates()
   return (
     <TouchableOpacity
       accessibilityRole="button"
       accessibilityLabel="Update to keep syncing this space"
-      onPress={() => {
-        if (enabled && status.state === 'ready') {
-          void updates.install()
-        } else {
-          void nav.push('settings', { page: 'updates' })
-          if (enabled) void updates.check()
-        }
-      }}
+      onPress={() => updates.runRequiredUpdate(() => nav.push('settings', { page: 'updates' }))}
       style={[s.update, { backgroundColor: colors.paper2, borderColor: colors.border }]}
     >
       <Text style={[s.updateText, { color: colors.accent }]}>Update to keep syncing this space</Text>

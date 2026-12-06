@@ -1,6 +1,7 @@
 const test = require('brittle')
 const tmp = require('test-tmp')
 const SpacesCore = require('../lib/core')
+const createDispatcher = require('../lib/dispatcher')
 const reader = require('../lib/reader')
 const SearchIndex = require('../lib/search-index')
 const { compareFolders, orderBetween } = require('../lib/order')
@@ -80,6 +81,42 @@ test('folder deletion hides the subtree in lists, search and cached backlinks; r
   t.is((await core.notesBacklinks({ spaceId, noteId: target })).length, 2)
   await index.build(space.view)
   t.is(index.search('needle').length, 2)
+})
+
+test('mobile create rejects a hidden destination and mobile move reports its apply rejection', async function (t) {
+  t.timeout(60000)
+  const { core, space, spaceId } = await setup(t)
+  const mobile = createDispatcher(() => core, { mobile: true })
+  const desktop = createDispatcher(() => core)
+  const { folderId: root } = await core.folderCreate({ spaceId, name: 'Root' })
+  const { folderId: child } = await core.folderCreate({ spaceId, name: 'Child', parentId: root })
+  const { folderId: outside } = await core.folderCreate({ spaceId, name: 'Outside' })
+  const created = await mobile.handle('notes.createText', { spaceId, folderId: outside, name: 'Source', text: 'Saved' })
+  t.is(created.ok, true)
+  const { noteId } = created.result
+  await core.folderDelete({ spaceId, folderId: root })
+
+  for (const folderId of [root, child]) {
+    const params = { spaceId, folderId, name: 'Hidden draft', text: 'Draft' }
+    t.alike(await mobile.handle('notes.createText', params), {
+      ok: false,
+      error: { code: 'NOT_FOUND', message: 'Folder not found' }
+    })
+  }
+  t.alike(
+    (await reader.listNotes(space.view)).map((note) => note.noteId),
+    [noteId]
+  )
+  const move = { spaceId, noteId, folderId: child }
+  t.alike(await mobile.handle('notes.move', move), {
+    ok: false,
+    error: { code: 'NOT_FOUND', message: 'unknown-parent' }
+  })
+  t.alike(await desktop.handle('notes.move', move), { ok: true, result: {} })
+  t.is((await reader.getNote(space.view, noteId)).folderId, outside)
+  await core.folderRestore({ spaceId, folderId: root })
+  t.alike(await mobile.handle('notes.move', move), { ok: true, result: {} })
+  t.is((await reader.getNote(space.view, noteId)).folderId, child)
 })
 
 test('folder default orders preserve creation order and reader ties agree across views', async function (t) {

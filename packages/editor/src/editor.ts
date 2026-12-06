@@ -237,6 +237,8 @@ export interface EditorHandle {
   setReadOnly(value: boolean): void
   /** Move the selection to the start of `line` (1-based) and scroll it into view. */
   scrollToLine(line: number): void
+  getScrollTop(): number
+  restoreScrollTop(top: number): void
   topVisibleLine(): number
   /** Remove a stored `|W` / `|WxH` size suffix from the image at `pos`. */
   resetImageSize(pos: number): void
@@ -281,10 +283,11 @@ function baseExtensions(hooks: {
 /** Mode-specific look: live preview, or plain source (also used while reading). */
 function modeExtensions(
   mode: EditorMode,
+  mobile: boolean,
   webImages: boolean,
   resolveAttachment?: (hash: string) => Promise<string | null>
 ): Extension {
-  return mode === 'live' ? livePreview({ webImages, resolveAttachment }) : sourceModeExtensions()
+  return mode === 'live' ? livePreview({ mobile, webImages, resolveAttachment }) : sourceModeExtensions(mobile)
 }
 
 /**
@@ -453,6 +456,7 @@ export class Editor implements EditorHandle {
   private destroyed = false
   private readonly resolveAttachment?: (hash: string) => Promise<string | null>
   private readonly readingPending = new Set<string>()
+  private readonly readingPlaceholders = new Map<string, HTMLElement[]>()
   // Reading-mode retry bookkeeping: the pending per-hash automatic retry
   // timers (same bounded delays as live preview), cleared on destroy.
   private readonly readingTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -529,7 +533,7 @@ export class Editor implements EditorHandle {
           this.presenceClassCompartment.of(EditorView.editorAttributes.of({ class: 'peernotes-show-cursors' })),
           presenceLabels(this.presence.awareness),
           presenceFocus(this.presence),
-          this.modeCompartment.of(modeExtensions(this.mode, this.webImages, this.resolveAttachment)),
+          this.modeCompartment.of(modeExtensions(this.mode, this.mobile, this.webImages, this.resolveAttachment)),
           this.spellCheckCompartment.of(spellCheckExtension(spellCheckOn)),
           this.readOnlyCompartment.of(EditorState.readOnly.of(false)),
           ...(this.mobile
@@ -661,7 +665,9 @@ export class Editor implements EditorHandle {
     // Reconfigure only when the live <-> source/reading flavour changed.
     if ((prev === 'live') !== (mode === 'live')) {
       this.view.dispatch({
-        effects: this.modeCompartment.reconfigure(modeExtensions(mode, this.webImages, this.resolveAttachment))
+        effects: this.modeCompartment.reconfigure(
+          modeExtensions(mode, this.mobile, this.webImages, this.resolveAttachment)
+        )
       })
     }
     if (this.mobile) {
@@ -772,6 +778,7 @@ export class Editor implements EditorHandle {
     for (const timer of this.readingTimers.values()) clearTimeout(timer)
     this.readingTimers.clear()
     this.readingPending.clear()
+    this.readingPlaceholders.clear()
     if (this.remoteTimer !== null) clearTimeout(this.remoteTimer)
     this.remoteQueue.length = 0
     this.view.contentDOM.removeEventListener('compositionend', this.onCompositionEnd)
@@ -799,6 +806,7 @@ export class Editor implements EditorHandle {
 
   private exitReading(): void {
     this.readingScroll?.reset()
+    this.readingPlaceholders.clear()
     this.readingEl.remove()
     this.view.dom.style.removeProperty('display')
     this.view.requestMeasure()
@@ -821,6 +829,7 @@ export class Editor implements EditorHandle {
       this.readingEl.querySelector<HTMLInputElement>(`[data-pn-task="${activeTask}"]`)?.focus({ preventScroll: true })
     }
     this.noteFind?.refresh()
+    this.indexReadingPlaceholders()
     this.fillAttachmentPlaceholders()
     // Late diagram results from an older render, or after leaving Reading
     // mode, are dropped.
@@ -831,18 +840,22 @@ export class Editor implements EditorHandle {
     )
   }
 
-  private fillAttachmentPlaceholders(): void {
+  private indexReadingPlaceholders(): void {
+    this.readingPlaceholders.clear()
     if (!this.resolveAttachment) return
     for (const el of Array.from(this.readingEl.querySelectorAll<HTMLElement>('.peernotes-attachment-placeholder'))) {
       const hash = el.dataset.peernotesAttachment
-      if (hash && !this.readingTimers.has(hash)) void this.resolveReadingAttachment(hash, 0)
+      if (!hash) continue
+      const placeholders = this.readingPlaceholders.get(hash)
+      if (placeholders) placeholders.push(el)
+      else this.readingPlaceholders.set(hash, [el])
     }
   }
 
-  private readingPlaceholders(hash: string): HTMLElement[] {
-    return Array.from(this.readingEl.querySelectorAll<HTMLElement>('.peernotes-attachment-placeholder')).filter(
-      (el) => el.isConnected && el.dataset.peernotesAttachment === hash
-    )
+  private fillAttachmentPlaceholders(): void {
+    for (const hash of this.readingPlaceholders.keys()) {
+      if (!this.readingTimers.has(hash)) void this.resolveReadingAttachment(hash, 0)
+    }
   }
 
   private async resolveReadingAttachment(hash: string, attempt: number): Promise<void> {
@@ -859,12 +872,14 @@ export class Editor implements EditorHandle {
     if (this.destroyed || this.mode !== 'reading') return
 
     // A render may have replaced the pane's contents while the read was pending.
-    const placeholders = this.readingPlaceholders(hash)
+    const placeholders = this.readingPlaceholders.get(hash)
+    if (!placeholders) return
     if (!url) {
       for (const el of placeholders) el.textContent = 'Image not available yet'
-      if (placeholders.length > 0) this.scheduleReadingRetry(hash, attempt)
+      this.scheduleReadingRetry(hash, attempt)
       return
     }
+    this.readingPlaceholders.delete(hash)
     for (const el of placeholders) {
       const img = document.createElement('img')
       img.className = 'peernotes-reading-image'
@@ -902,7 +917,7 @@ export class Editor implements EditorHandle {
     if (delay === null) return
     const timer = setTimeout(() => {
       this.readingTimers.delete(hash)
-      if (this.destroyed || this.mode !== 'reading' || this.readingPlaceholders(hash).length === 0) return
+      if (this.destroyed || this.mode !== 'reading' || !this.readingPlaceholders.has(hash)) return
       void this.resolveReadingAttachment(hash, attempt + 1)
     }, delay)
     this.readingTimers.set(hash, timer)
@@ -969,6 +984,15 @@ export class Editor implements EditorHandle {
       return
     }
     runFormatCommand(this.view, 'scrollToLine', String(Math.max(1, line)))
+  }
+
+  getScrollTop(): number {
+    return (this.mode === 'reading' ? this.readingEl : this.view.scrollDOM).scrollTop
+  }
+
+  restoreScrollTop(top: number): void {
+    const scroller = this.mode === 'reading' ? this.readingEl : this.view.scrollDOM
+    scroller.scrollTop = top
   }
 
   topVisibleLine(): number {

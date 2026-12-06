@@ -4,7 +4,8 @@ const SpacesCore = require('../lib/core')
 
 test('ensurePersonalSpace() default seeds Notes folder and welcome note', async function (t) {
   t.timeout(60000)
-  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  const storageDir = await tmp(t)
+  const core = new SpacesCore({ storageDir, bootstrap: [] })
   await core.open()
   t.teardown(() => core.close())
 
@@ -25,6 +26,22 @@ test('ensurePersonalSpace() default seeds Notes folder and welcome note', async 
   t.ok(full.body && full.body.length > 0, 'welcome note body is non-empty')
   t.ok(notes[0].excerpt.length > 0, 'welcome note has a list excerpt')
   t.ok(full.body.includes('Welcome to PeerNotes'), 'body mentions PeerNotes')
+
+  await personal.write('note.excerpt', { noteId: full.noteId, excerpt: '' })
+  delete personal._registryEntry.welcomeExcerptBackfilled
+  core.registry.saveRegistry()
+  await core.close()
+
+  const upgraded = new SpacesCore({ storageDir, bootstrap: [] })
+  await upgraded.open()
+  t.teardown(() => upgraded.close())
+  t.is((await upgraded.notesList({ spaceId }))[0].excerpt, '', 'the old welcome note has a blank preview')
+  const reopened = await upgraded.ensurePersonalSpace()
+  const [backfilled] = await upgraded.notesList({ spaceId })
+  t.is(backfilled.excerpt, notes[0].excerpt, 'upgrade restores the stored welcome excerpt')
+  await upgraded.ensurePersonalSpace()
+  t.alike((await upgraded.notesList({ spaceId }))[0].excerptStamp, backfilled.excerptStamp, 'the upgrade runs once')
+  t.is(reopened._registryEntry.welcomeExcerptBackfilled, true)
 })
 
 test('ensurePersonalSpace({ seed: false }) seeds nothing', async function (t) {

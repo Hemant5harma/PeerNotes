@@ -9,7 +9,7 @@ import { CalendarDays, PanelsTopLeft, Search, SquarePen } from 'lucide-react-nat
 
 import { backend, call, onEvent } from './src/api'
 import { flushAll } from './src/lifecycle'
-import { isBackgroundSyncEnabled, onBackgroundSyncEnabledChanged } from './src/foreground'
+import { initBackgroundSync, isBackgroundSyncEnabled, onBackgroundSyncEnabledChanged } from './src/foreground'
 import { NavProvider, useNav, type Route } from './src/nav'
 import { useDeepLinks } from './src/deeplinks'
 import { SettingsProvider } from './src/settings'
@@ -39,6 +39,7 @@ import ImageViewer from './src/screens/ImageViewer'
 import Members from './src/screens/Members'
 import LinkApprovalPrompt from './src/screens/LinkApprovalPrompt'
 import FabMenu from './src/screens/FabMenu'
+import { canWrite } from './src/canWrite'
 import { resolveCurrentSpace } from './src/currentSpace'
 import { userMessage } from './src/labels'
 import { createNewNote, type NewNoteKind } from './src/newNote'
@@ -120,14 +121,14 @@ function TabBar({
   const creatingRef = useRef(false)
 
   const create = async (kind: NewNoteKind) => {
-    if (creatingRef.current || !space?.writable) return
+    if (creatingRef.current || !space || !canWrite(space)) return
     creatingRef.current = true
     setCreating(true)
     setMenuRoute(null)
     try {
       const folderId = name === 'folderNotes' ? (current.params?.folderId ?? null) : null
       const target = await createNewNote(space.spaceId, folderId, kind)
-      await push('editor', target)
+      await push('editor', target, current)
     } catch (error) {
       Alert.alert('Couldn’t create note', userMessage(error))
     } finally {
@@ -136,7 +137,7 @@ function TabBar({
     }
   }
 
-  const disabled = creating || !space?.writable
+  const disabled = creating || !canWrite(space)
   return (
     <View
       style={[
@@ -283,7 +284,7 @@ function Root() {
       screen = <Join />
       break
     case 'joinSpace':
-      screen = <JoinSpace />
+      screen = <JoinSpace key={current.key} />
       break
     case 'scanQr':
       screen = <ScanQr />
@@ -341,6 +342,8 @@ function useBackendLifecycle() {
   const backgroundSync = useRef(isBackgroundSyncEnabled())
 
   useEffect(() => {
+    void initBackgroundSync()
+
     const enqueue = (task: () => Promise<void>) => {
       chain.current = chain.current.then(task).catch(() => {})
       return chain.current

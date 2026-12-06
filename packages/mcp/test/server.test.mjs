@@ -1,10 +1,12 @@
 import { register } from 'node:module'
+import assertEqual from 'node:assert/strict'
 
 // Enable extensionless relative import resolution for TypeScript source files.
 register(new URL('./ts-extension-loader.mjs', import.meta.url).toString())
 
 const { createMcpServer } = await import('../src/server.ts')
 const { ActivityLog } = await import('../src/activity.ts')
+const { settingsSchema } = await import('../../shared/src/settings.ts')
 
 // Keeps the raw log entries (ok / errorCode), which ActivityLog.list() drops.
 class RecordingLog extends ActivityLog {
@@ -51,6 +53,25 @@ function mockDispatcher() {
 }
 
 async function run() {
+  const uri = 'peernotes://settings-schema'
+  for (const settingsPlatform of ['desktop', 'mobile']) {
+    const host = await createMcpServer({ dispatcher: mockDispatcher(), settingsPlatform }).connect()
+    try {
+      const { contents } = await host.client.readResource({ uri })
+      const expected = Object.fromEntries(
+        Object.entries(settingsSchema)
+          .filter(([, entry]) => entry.platforms.includes(settingsPlatform) && entry.mcp !== 'hidden')
+          .map(([key, entry]) => [
+            key,
+            settingsPlatform === 'mobile' && key === 'appearance.writingFont' ? { ...entry, scope: 'device' } : entry
+          ])
+      )
+      assertEqual.deepEqual(contents, [{ uri, text: JSON.stringify(expected, null, 2), mimeType: 'application/json' }])
+    } finally {
+      await host.client.close()
+    }
+  }
+
   // Read tool works
   const dispatcher = mockDispatcher()
   const { connect } = createMcpServer({

@@ -76,6 +76,7 @@ import {
 } from 'lucide-react-native'
 
 import { call } from '../api'
+import { canWrite } from '../canWrite'
 import { insertImageFromClipboard } from '../editor/pasteImage'
 import { type PlusItemId } from '../editor/PlusPanel'
 import {
@@ -90,7 +91,7 @@ import { NoteSheet } from '../components/NoteSheet'
 import { TypographySheet, type NoteView } from '../components/TypographySheet'
 import { barFor, type BarItemId, type EditorContext } from '@peernotes/shared/format-toolbar'
 import editorHtml from '../generated/editorHtml'
-import { deleteNoteAndClearPlace } from '../confirm'
+import { deleteEmptyDraftAndClearPlace } from '../confirm'
 import { useBackendEvent } from '../hooks/useBackendEvent'
 import { clearKeptPlace, getKeptPlace, keepPlace, loadKeptPlace, subscribeKeptPlace } from '../keptPlace'
 import { registerFlush } from '../lifecycle'
@@ -99,7 +100,13 @@ import { useBackHandler, useBeforePop, useNav } from '../nav'
 import { createNewNote } from '../newNote'
 import { performImageAction, resolveNoteLink, type ImageAction, type ImageAttachment } from '../noteActions'
 import { editorChromeLayer } from '../sheetState'
-import { getEditorMode, markScrollApplied, setEditorMode } from '../screenMemory'
+import {
+  getEditorMode,
+  getEditorScrollPosition,
+  markScrollApplied,
+  setEditorMode,
+  setEditorScrollPosition
+} from '../screenMemory'
 import { useSetting } from '../settings'
 import { useAccountStatus } from '../account'
 import { useTheme } from '../theme'
@@ -272,10 +279,12 @@ export default function Editor() {
 
   const [note, setNote] = useState<Note | null>(null)
   const [missing, setMissing] = useState(false)
-  const [space, setSpace] = useState<Space | null>(null)
+  const [spaces, setSpaces] = useState<Space[] | null>(null)
+  const [spaceError, setSpaceError] = useState<string | null>(null)
+  const space = spaces?.find((item) => item.spaceId === spaceId)
   const [folders, setFolders] = useState<Folder[]>([])
   const [onlyOnThisDevice, setOnlyOnThisDevice] = useState(false)
-  const writable = space?.writable === true
+  const writable = canWrite(space)
   const [title, setTitle] = useState('')
   // The screen unmounts under pushed screens (App.tsx renders only the top
   // route) and remounts on the way back, so the mode is remembered per note
@@ -312,7 +321,12 @@ export default function Editor() {
   const [destinationOpen, setDestinationOpen] = useState(false)
   const [draftHasText, setDraftHasText] = useState(false)
   const [kept, setKept] = useState(getKeptPlace)
-  const [imageMenu, setImageMenu] = useState<{ hash: string; pos?: number; hasSize?: boolean } | null>(null)
+  const [imageMenu, setImageMenu] = useState<{
+    hash: string
+    pos?: number
+    removePos?: number
+    hasSize?: boolean
+  } | null>(null)
   const [typographyOpen, setTypographyOpen] = useState(false)
   const [readingBarVisible, setReadingBarVisible] = useState(true)
   const [findQuery, setFindQuery] = useState<string | null>(null)
@@ -349,6 +363,7 @@ export default function Editor() {
   // Remote updates that arrived before the note was opened in the WebView.
   const queuedRemoteRef = useRef<string[]>([])
   const openedRef = useRef(false)
+  const scrollRouteRef = useRef<{ route: typeof route; webVersion: number } | null>(null)
   const noteRef = useRef<Note | null>(null)
   const titleDirtyRef = useRef(false)
   const bodyDirtyRef = useRef(false)
@@ -416,21 +431,24 @@ export default function Editor() {
     return unsubscribe
   }, [])
 
-  useEffect(() => {
-    let cancelled = false
-    void (async () => {
-      try {
-        const list = await call<Space[]>('spaces.list', {})
-        const space = list.find((s) => s.spaceId === spaceId)
-        if (!cancelled) setSpace(space ?? null)
-      } catch {
-        if (!cancelled) setSpace(null)
+  const spaceRequest = useRef(0)
+  const refreshSpace = useCallback(async () => {
+    const request = ++spaceRequest.current
+    try {
+      const list = await call<Space[]>('spaces.list', {})
+      if (mountedRef.current && request === spaceRequest.current) {
+        setSpaces(list)
+        setSpaceError(null)
       }
-    })()
-    return () => {
-      cancelled = true
+    } catch (e) {
+      if (mountedRef.current && request === spaceRequest.current) {
+        setSpaces(null)
+        setSpaceError(userMessage(e))
+      }
     }
-  }, [spaceId])
+  }, [])
+  useEffect(() => void refreshSpace(), [refreshSpace])
+  useBackendEvent('spaces.changed', refreshSpace)
 
   const refreshFolders = useCallback(async () => {
     try {
@@ -510,29 +528,34 @@ export default function Editor() {
 
   const flushBody = useCallback(async () => {
     // Ask the WebView to emit anything it is still batching, then send.
+    let acknowledged = true
     if (openedRef.current) {
       postToWebRef.current('command', { name: 'flush' })
-      await new Promise<void>((resolve) => {
+      acknowledged = await new Promise<boolean>((resolve) => {
         const timeout = setTimeout(() => {
           flushAckWaitersRef.current.delete(handler)
-          resolve()
+          resolve(false)
         }, FLUSH_ACK_TIMEOUT_MS)
         const handler = () => {
           clearTimeout(timeout)
           flushAckWaitersRef.current.delete(handler)
-          resolve()
+          resolve(true)
         }
         flushAckWaitersRef.current.add(handler)
       })
     }
     await sendPending()
+    return acknowledged
   }, [sendPending])
 
   const flush = useCallback(async () => {
     if (draft) {
-      await flushBody()
+      const acknowledged = await flushBody()
       await flushTitle()
-    } else await Promise.all([flushTitle(), flushBody()])
+      return acknowledged
+    }
+    const [, acknowledged] = await Promise.all([flushTitle(), flushBody()])
+    return acknowledged
   }, [draft, flushTitle, flushBody])
 
   // Keep the latest flush handle for cleanup / background-flush subscribers.
@@ -565,7 +588,9 @@ export default function Editor() {
   }, [spaceId, noteId, applyError])
 
   useEffect(() => {
-    return registerFlush(() => flushRef.current())
+    return registerFlush(async () => {
+      await flushRef.current()
+    })
   }, [])
 
   // Confirm any editor leave: flush the WebView, await the pending save, and
@@ -893,6 +918,7 @@ export default function Editor() {
           x?: number
           y?: number
           pos?: number
+          removePos?: number
           hasSize?: boolean
           name?: string
           mime?: string
@@ -908,6 +934,7 @@ export default function Editor() {
           excerpt?: string
           hasText?: boolean
           firstLine?: string
+          scrollTop?: number
         }
       }
       try {
@@ -969,6 +996,10 @@ export default function Editor() {
         applyError(null)
         void sendPending()
       } else if (msg.type === 'flushed') {
+        const scrollTop = msg.payload?.scrollTop
+        if (typeof scrollTop === 'number' && Number.isFinite(scrollTop) && scrollTop >= 0) {
+          setEditorScrollPosition(route, scrollTop)
+        }
         const waiters = [...flushAckWaitersRef.current]
         flushAckWaitersRef.current.clear()
         for (const w of waiters) w()
@@ -1006,6 +1037,7 @@ export default function Editor() {
         setImageMenu({
           hash: msg.payload.hash,
           pos: typeof msg.payload.pos === 'number' ? msg.payload.pos : undefined,
+          removePos: typeof msg.payload.removePos === 'number' ? msg.payload.removePos : undefined,
           hasSize: msg.payload.hasSize === true
         })
       } else if (msg.type === 'presence' && typeof msg.payload?.update === 'string') {
@@ -1050,7 +1082,8 @@ export default function Editor() {
       draft,
       writable,
       onTitleChange,
-      flushTitle
+      flushTitle,
+      route
     ]
   )
 
@@ -1326,6 +1359,7 @@ export default function Editor() {
   const onSpaceChanged = useCallback(
     (data: unknown) => {
       const changedSpaceId = (data as { spaceId?: string } | undefined)?.spaceId
+      if (changedSpaceId === spaceId || destinationOpen) void refreshSpace()
       if (changedSpaceId !== spaceId) return
       if (titlesTimer.current !== null) clearTimeout(titlesTimer.current)
       titlesTimer.current = setTimeout(() => {
@@ -1335,7 +1369,7 @@ export default function Editor() {
       }, TITLES_DEBOUNCE_MS)
       postToWebRef.current('attachmentsChanged', {})
     },
-    [spaceId, sendTitles, refreshFolders, refreshSync]
+    [spaceId, destinationOpen, sendTitles, refreshFolders, refreshSync, refreshSpace]
   )
   useBackendEvent('space.changed', onSpaceChanged)
   useEffect(
@@ -1361,17 +1395,22 @@ export default function Editor() {
   }, [])
 
   const flushForNoteAction = useCallback(async () => {
-    await flush()
-    return errRef.current === null
-  }, [flush])
+    if (!(await flush())) throw new Error('The editor did not finish saving.')
+    if (errRef.current !== null || titleDirtyRef.current || bodyDirtyRef.current) return false
+    await call('notes.get', { spaceId, noteId, commitPending: true })
+    return true
+  }, [flush, spaceId, noteId])
 
   // Flush pending edits before Details loads the outline and metadata.
   const openSheet = useCallback(() => {
     Keyboard.dismiss()
     setMenuOpen(false)
-    void flush()
-    setSheetOpen(true)
-  }, [flush])
+    void flushForNoteAction()
+      .then((saved) => {
+        if (saved && mountedRef.current) setSheetOpen(true)
+      })
+      .catch((e) => Alert.alert('Couldn’t open details', userMessage(e)))
+  }, [flushForNoteAction])
 
   const closeSheet = useCallback(() => {
     setSheetOpen(false)
@@ -1416,35 +1455,52 @@ export default function Editor() {
     const targetSpaceId = destination.spaceId
     const { folderId } = destination
     let replacement: Awaited<ReturnType<typeof createNewNote>> | undefined
+    let originalKept = false
     try {
-      if (!(await flushForNoteAction()) || titleDirtyRef.current || bodyDirtyRef.current) return
+      if (!(await flush()) || errRef.current !== null || titleDirtyRef.current || bodyDirtyRef.current) return
+      const spaces = await call<Space[]>('spaces.list', {})
+      if (
+        !canWrite(spaces.find((item) => item.spaceId === spaceId)) ||
+        !canWrite(spaces.find((item) => item.spaceId === targetSpaceId))
+      ) {
+        throw new Error('This space is read-only for you.')
+      }
       if (targetSpaceId === spaceId) {
         if (folderId !== noteRef.current.folderId) {
           await call('notes.move', { spaceId, noteId, folderId })
           applyNoteChanges(noteRef.current, { folderId })
         }
       } else {
-        replacement = await createNewNote(targetSpaceId, folderId, 'note')
-        // Check the saved draft after creation in case a peer wrote to it
-        // while the picker was open.
+        const created = await createNewNote(targetSpaceId, folderId, 'note')
+        replacement = created
+        const notes = await call<NoteSummary[]>('notes.list', { spaceId: targetSpaceId, folderId })
+        if (!notes.some((item) => item.noteId === created.noteId && item.folderId === folderId && !item.deleted)) {
+          replacement = undefined
+          throw new Error('The draft could not be created in that folder.')
+        }
         const latest = await call<Note>('notes.get', { spaceId, noteId })
-        if (latest.body !== '' || latest.name !== 'Untitled') throw new Error('The draft now has text.')
-        await deleteNoteAndClearPlace(spaceId, noteId)
-        const target = replacement
+        if (latest.name !== 'Untitled' || !(await deleteEmptyDraftAndClearPlace(spaceId, noteId))) {
+          originalKept = true
+          throw new Error('The original draft was kept because it has edits.')
+        }
         replacement = undefined
         leavingAfterSaveRef.current = true
-        await nav.replace('editor', target)
+        await nav.replace('editor', created)
       }
       if (Platform.OS === 'android') ToastAndroid.show(`Destination set to ${destination.label}`, ToastAndroid.SHORT)
     } catch (e) {
+      let message = originalKept ? 'The original draft was kept because it has edits.' : userMessage(e)
       if (replacement) {
         try {
-          await deleteNoteAndClearPlace(replacement.spaceId, replacement.noteId)
+          const { spaceId, noteId } = replacement
+          if (!(await deleteEmptyDraftAndClearPlace(spaceId, noteId))) {
+            message += `\n\nThe draft in ${destination.label} was also kept because it has edits.`
+          }
         } catch {
-          // The original draft stays available if the empty copy cannot be removed.
+          message += `\n\nThe draft in ${destination.label} may still be there.`
         }
       }
-      Alert.alert('Couldn’t change destination', userMessage(e))
+      Alert.alert('Couldn’t change destination', message)
     } finally {
       movingDestinationRef.current = false
       if (mountedRef.current) closeDestination()
@@ -1458,7 +1514,7 @@ export default function Editor() {
       editable,
       spellCheck,
       marginsDp,
-      title: titleRef.current,
+      title,
       focusTitle:
         mode !== 'reading' &&
         !focusBody &&
@@ -1475,7 +1531,7 @@ export default function Editor() {
       focusedNewRef.current = true
       postToWeb('focus')
     }
-  }, [webReady, note, mode, editable, spellCheck, marginsDp, scrollToLine, focusBody, postToWeb])
+  }, [webReady, note, mode, editable, spellCheck, marginsDp, title, scrollToLine, focusBody, postToWeb])
 
   useEffect(() => {
     if (webReady && note) editorRouteViews.set(route, mode)
@@ -1484,7 +1540,18 @@ export default function Editor() {
   // Apply the jump after setting the WebView mode, wrapping and title so the
   // command scrolls the final reading or editing surface.
   useEffect(() => {
-    if (!openedRef.current || !scrollParams || scrollToLine === null) return
+    if (
+      !openedRef.current ||
+      (scrollRouteRef.current?.route === route && scrollRouteRef.current.webVersion === webVersion)
+    )
+      return
+    scrollRouteRef.current = { route, webVersion }
+    const previous = getEditorScrollPosition(route)
+    if (previous !== undefined) {
+      postToWeb('command', { name: 'restoreScroll', arg: String(previous) })
+      return
+    }
+    if (!scrollParams || scrollToLine === null) return
     if (resume !== null) {
       if (!markScrollApplied(`${spaceId}:${noteId}:${scrollToLine}:${resume}`, route)) return
     } else if (scrollParams.fromWikilink) {
@@ -1492,7 +1559,7 @@ export default function Editor() {
       appliedWikilinks.add(scrollParams)
     } else if (!markScrollApplied(`${spaceId}:${noteId}:${scrollToLine}`)) return
     postToWeb('command', { name: 'scrollToLine', arg: String(scrollToLine) })
-  }, [webReady, note, scrollParams, scrollToLine, resume, route, spaceId, noteId, postToWeb])
+  }, [webReady, webVersion, note, scrollParams, scrollToLine, resume, route, spaceId, noteId, postToWeb])
 
   const focusTitle = useCallback(() => {
     webRef.current?.injectJavaScript('window.__pnFocusNoteTitle?.();true;')
@@ -1867,7 +1934,12 @@ export default function Editor() {
         }}
       />
       {destinationOpen && (
-        <DraftDestinationPicker onClose={closeDestination} onPick={(target) => void changeDestination(target)} />
+        <DraftDestinationPicker
+          spaces={spaces?.filter(canWrite) ?? null}
+          error={spaceError}
+          onClose={closeDestination}
+          onPick={(target) => void changeDestination(target)}
+        />
       )}
       {imageMenu && (
         <ActionPanel title="Image" closeLabel="Close image actions" onClose={closeImageMenu}>
@@ -1906,12 +1978,14 @@ export default function Editor() {
               )}
             </>
           )}
-          {writable && (
+          {writable && imageMenu.removePos !== undefined && (
             <ActionRow
               label="Remove"
               icon={Trash2}
               danger
-              onPress={chooseImageAction(() => postToWeb('command', { name: 'removeImage', arg: imageMenu.hash }))}
+              onPress={chooseImageAction(() =>
+                postToWeb('command', { name: 'removeImage', arg: imageMenu.hash, pos: imageMenu.removePos })
+              )}
             />
           )}
           <ActionRow label="Cancel" icon={X} onPress={closeImageMenu} />

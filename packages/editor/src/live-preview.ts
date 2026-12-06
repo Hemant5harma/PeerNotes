@@ -99,7 +99,14 @@ import {
   wikilinkMarkers,
   type Span
 } from './live-preview-plan.ts'
-import { chromeTheme, liveHighlighting, liveTheme, LIVE_ROOT_CLASS } from './live-preview-theme.ts'
+import {
+  chromeTheme,
+  desktopChromeTheme,
+  desktopLiveTheme,
+  liveHighlighting,
+  liveTheme,
+  LIVE_ROOT_CLASS
+} from './live-preview-theme.ts'
 import { clamp, formatImageAlt, parseImageAlt, type ImageSize } from './image-size.ts'
 
 export { calloutTypeClass, livePreviewClasses, scanDecorations } from './live-preview-scan.ts'
@@ -564,6 +571,17 @@ function findImageNode(state: EditorState, pos: number, anchor?: ImageAnchor): S
   return null
 }
 
+export function attachmentImageRange(state: EditorState, pos: number, hash: string | undefined) {
+  if (!hash || !Number.isInteger(pos) || pos < 0 || pos >= state.doc.length) return null
+  const node = findImageNode(state, pos, 'start')
+  if (!node || node.from !== pos) return null
+  const urlNode = node.getChild('URL')
+  if (!urlNode) return null
+  const url = state.doc.sliceString(urlNode.from, urlNode.to).replace(/^<|>$/g, '')
+  if (!isAttachmentUrl(url) || url.slice('attachment:'.length) !== hash) return null
+  return { from: node.from, to: node.to }
+}
+
 /**
  * Build a transaction that rewrites just the alt suffix on the image whose
  * widget starts at `imageFrom`. Returns null when the position no longer
@@ -897,6 +915,7 @@ export class AttachmentImageWidget extends WidgetType {
       if (isHandleTarget(e)) return
       e.preventDefault()
       const pos = view.posAtDOM(wrap)
+      const removePos = findImageNode(view.state, pos, this.anchor)?.from
       view.dom.dispatchEvent(
         new CustomEvent('peernotes:image-menu', {
           detail: {
@@ -905,6 +924,7 @@ export class AttachmentImageWidget extends WidgetType {
             y: (e as MouseEvent).clientY,
             menu: true,
             pos,
+            removePos,
             hasSize: this.size !== null
           },
           bubbles: true
@@ -919,9 +939,10 @@ export class AttachmentImageWidget extends WidgetType {
         longPressTimer = null
         e.preventDefault()
         const pos = view.posAtDOM(wrap)
+        const removePos = findImageNode(view.state, pos, this.anchor)?.from
         view.dom.dispatchEvent(
           new CustomEvent('peernotes:image-menu', {
-            detail: { hash: this.hash, menu: true, pos, hasSize: this.size !== null },
+            detail: { hash: this.hash, menu: true, pos, removePos, hasSize: this.size !== null },
             bubbles: true
           })
         )
@@ -1165,18 +1186,20 @@ export function layoutTableOverlay(wrap: HTMLElement): void {
   ) => {
     let el = overlay.children[n] as HTMLElement | undefined
     if (!el || el.className !== className) {
-      const fresh = document.createElement('button')
-      fresh.type = 'button'
+      const fresh = document.createElement(mobile ? 'button' : 'div')
       fresh.className = className
-      fresh.setAttribute('aria-haspopup', 'menu')
-      if (className === 'peernotes-col-resize') fresh.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight')
+      if (mobile) {
+        ;(fresh as HTMLButtonElement).type = 'button'
+        fresh.setAttribute('aria-haspopup', 'menu')
+        if (className === 'peernotes-col-resize') fresh.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight')
+      }
       if (el) overlay.replaceChild(fresh, el)
       else overlay.appendChild(fresh)
       el = fresh
     }
     n++
     el.dataset[key] = String(index)
-    el.setAttribute('aria-label', label)
+    if (mobile) el.setAttribute('aria-label', label)
     el.title = title
     el.style.left = `${left}px`
     el.style.top = `${top}px`
@@ -1192,7 +1215,9 @@ export function layoutTableOverlay(wrap: HTMLElement): void {
       'col',
       c,
       `Resize column ${c + 1}`,
-      'Drag or use arrow keys to resize. Double-click to reset widths. Enter for options.',
+      mobile
+        ? 'Drag or use arrow keys to resize. Double-click to reset widths. Enter for options.'
+        : 'Drag to resize the column. Double-click to reset widths.',
       tx + th.offsetLeft + th.offsetWidth - (mobile ? TABLE_TOUCH_SIZE : last ? 8 : 4),
       mobile ? ty - TABLE_TOUCH_SIZE : ty,
       mobile ? TABLE_TOUCH_SIZE : 8,
@@ -1273,7 +1298,7 @@ export function bindTableChrome(wrap: HTMLElement, view: EditorView): void {
   // Pointer gestures are handled below. Native buttons also send a click with
   // detail 0 for keyboard and assistive technology activation.
   wrap.addEventListener('click', (e) => {
-    if (e.detail !== 0 || view.state.readOnly) return
+    if (!wrap.classList.contains('pn-mobile-table') || e.detail !== 0 || view.state.readOnly) return
     const handle = e.target as HTMLElement
     if (handle.classList.contains('peernotes-col-resize')) openGripMenu(view, wrap, handle, 'resize')
     else if (handle.classList.contains('peernotes-col-handle')) openGripMenu(view, wrap, handle, 'col')
@@ -1282,7 +1307,12 @@ export function bindTableChrome(wrap: HTMLElement, view: EditorView): void {
 
   wrap.addEventListener('keydown', (e) => {
     const handle = e.target as HTMLElement
-    if (view.state.readOnly || !handle.classList.contains('peernotes-col-resize')) return
+    if (
+      !wrap.classList.contains('pn-mobile-table') ||
+      view.state.readOnly ||
+      !handle.classList.contains('peernotes-col-resize')
+    )
+      return
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
     e.preventDefault()
     e.stopPropagation()
@@ -1477,7 +1507,8 @@ function openGripMenu(view: EditorView, wrap: HTMLElement, handle: HTMLElement, 
   const rect = handle.getBoundingClientRect()
   const row = kind === 'row' ? Number(handle.dataset.row) : 0
   const col = kind === 'row' ? 0 : Number(handle.dataset.col)
-  openTableMenu(view, wrap, row, col, rect.right, rect.bottom, kind, handle)
+  const trigger = wrap.classList.contains('pn-mobile-table') ? handle : undefined
+  openTableMenu(view, wrap, row, col, rect.right, rect.bottom, kind, trigger)
 }
 
 /**
@@ -2312,6 +2343,7 @@ const linkClicks = EditorView.domEventHandlers({
 })
 
 export interface LivePreviewOptions {
+  mobile?: boolean
   /** Preview `![](http(s)://…)` images. Default false (privacy: a placeholder chip is shown). */
   webImages?: boolean
   /**
@@ -2345,8 +2377,8 @@ export function livePreview(options: LivePreviewOptions = {}): Extension {
     EditorView.atomicRanges.of((view) => view.plugin(livePreviewPlugin)?.atomic ?? Decoration.none),
     EditorView.focusChangeEffect.of((_state, focusing) => setFocusEffect.of(focusing)),
     linkClicks,
-    chromeTheme,
-    liveTheme,
+    options.mobile ? chromeTheme : desktopChromeTheme,
+    options.mobile ? liveTheme : desktopLiveTheme,
     liveHighlighting,
     EditorView.editorAttributes.of({ class: LIVE_ROOT_CLASS })
   ]

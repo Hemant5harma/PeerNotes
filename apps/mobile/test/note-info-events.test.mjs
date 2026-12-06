@@ -7,13 +7,15 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 import ts from 'typescript'
 import { isNoteInfoEvent } from '../src/components/noteinfo/noteInfoEvents.ts'
+import { attachmentFileName } from '../src/components/noteinfo/attachmentFileName.ts'
 import * as formatToolbar from '../../../packages/shared/src/format-toolbar.ts'
 import { compile, component, find, flush, nodes, read, text } from './component-harness.mjs'
 
 import * as markdown from '../../../packages/shared/src/note-info.ts'
 import * as sheetState from '../src/sheetState.ts'
 import * as folderTree from '../src/folderTree.ts'
-import { markScrollApplied } from '../src/screenMemory.ts'
+import { getEditorScrollPosition, markScrollApplied, setEditorScrollPosition } from '../src/screenMemory.ts'
+import { canWrite } from '../src/canWrite.ts'
 const S = 'sp1'
 const N = 'note1'
 
@@ -139,7 +141,13 @@ function editorFixture({
   resume,
   savedPlace = null,
   memory = new Map(),
-  failDelete = false
+  failDelete = false,
+  missingReplacement = false,
+  keepOriginalDraft = false,
+  keepReplacementDraft = false,
+  journaledBody,
+  commitGate,
+  route
 } = {}) {
   const note = {
     noteId: N,
@@ -147,6 +155,7 @@ function editorFixture({
     body: untitled ? '' : 'First ferry\n\n## Boarding times',
     folderId: 'child'
   }
+  const replacement = { noteId: 'replacement', name: 'Untitled', body: '', folderId: 'inbox', deleted: false }
   const folders = [
     { folderId: 'parent', name: 'Travel', parentId: null },
     { folderId: 'child', name: 'Portugal', parentId: 'parent' }
@@ -166,10 +175,18 @@ function editorFixture({
   }
   let back
   let beforePop
-  let rejectNextUpdate = true
+  let rejectNextUpdate = journaledBody === undefined
+  let role = 'editor'
+  let scrollTop
+  const events = new Map()
+  const sharedCopies = []
   const nav = {
-    current: { params: { spaceId: S, noteId: N, focus, scrollTo, fromWikilink, draft, resume } },
-    push: (...args) => routes.push(args),
+    current: route ?? { params: { spaceId: S, noteId: N, focus, scrollTo, fromWikilink, draft, resume } },
+    push: (...args) => {
+      // History uses the navigator's before-pop gate to flush the editor before pushing.
+      if (args[0] === 'history') return beforePop().then((allow) => allow && routes.push(args))
+      return routes.push(args)
+    },
     replace: (...args) => routes.push(['replace', ...args]),
     reset: (...args) => routes.push(args),
     pop: () => routes.push(['back'])
@@ -178,19 +195,37 @@ function editorFixture({
   const call = async (method, params) => {
     calls.push([method, params])
     if (method === 'notes.get') {
-      return params.noteId === N ? note : { body: 'Schedule\n\n## Boarding times', name: 'Ferries' }
+      if (params.commitPending && journaledBody !== undefined) {
+        await commitGate
+        note.body = journaledBody
+      }
+      if (params.noteId === N) return note
+      if (params.noteId === replacement.noteId) return replacement
+      return { body: 'Schedule\n\n## Boarding times', name: 'Ferries' }
     }
     if (method === 'spaces.list')
       return [
-        { spaceId: S, name: 'Family', writable },
+        { spaceId: S, name: 'Family', writable, role },
         { spaceId: 'other', name: 'Personal', writable: true },
+        { spaceId: 'viewer', name: 'Viewer space', writable: true, role: 'viewer' },
         { spaceId: 'readonly', name: 'Read only', writable: false }
       ]
     if (method === 'folders.list')
       return params.spaceId === 'other' ? [{ folderId: 'inbox', name: 'Inbox', parentId: null }] : folders
     if (method === 'notes.createText') return { noteId: 'replacement' }
-    if (method === 'notes.delete' && params.noteId === N && failDelete) throw new Error('Storage full')
-    if (method === 'notes.list') return [{ noteId: 'ferry', name: 'Ferries' }]
+    if ((method === 'notes.delete' || method === 'notes.deleteEmpty') && params.noteId === N && failDelete) {
+      throw new Error('Storage full')
+    }
+    if (method === 'notes.deleteEmpty') {
+      const deletingOriginal = params.noteId === N
+      const deleted = deletingOriginal ? !keepOriginalDraft : !keepReplacementDraft
+      if (deleted) (deletingOriginal ? note : replacement).deleted = true
+      return { deleted }
+    }
+    if (method === 'notes.list') {
+      if (params.spaceId === 'other') return missingReplacement ? [] : [{ noteId: 'replacement', folderId: 'inbox' }]
+      return [{ noteId: 'ferry', name: 'Ferries' }]
+    }
     if (method === 'attachment.get') return { mime: 'image/jpeg', name: 'Ferry.jpg', data: 'bytes' }
     if (method === 'sync.status') return [{ spaceId: S, state: solo ? 'solo' : 'up-to-date' }]
     if (method === 'notes.update' && rejectNextUpdate) {
@@ -200,7 +235,17 @@ function editorFixture({
   }
   const Alert = { alert: (...args) => alerts.push(args) }
   const noteActions = makeNoteActions(call, {
-    'react-native': { Platform: { OS: 'android' } },
+    'react-native': { Platform: { OS: 'android' }, Share: { share: (data) => sharedCopies.push(data.message) } },
+    'expo-file-system': {
+      File: class {
+        create() {}
+        write(body) {
+          sharedCopies.push(body)
+        }
+      },
+      Paths: { cache: 'cache' }
+    },
+    'expo-sharing': { shareAsync() {} },
     'expo-file-system/legacy': {
       EncodingType: { Base64: 'base64' },
       StorageAccessFramework: {
@@ -287,6 +332,7 @@ function editorFixture({
     b4a: { from: Buffer.from, toString: (data, encoding) => data.toString(encoding) },
     '@peernotes/shared/format-toolbar': formatToolbar,
     '../api': { call },
+    '../canWrite': { canWrite },
     '../editor/pasteImage': {},
     '../components/NoteSheet': { NoteSheet: 'NoteSheet' },
     '../components/NoteActionsSheet': {
@@ -314,7 +360,7 @@ function editorFixture({
       }
     },
     '../generated/editorHtml': { __esModule: true, default: '<html></html>' },
-    '../hooks/useBackendEvent': { useBackendEvent() {} },
+    '../hooks/useBackendEvent': { useBackendEvent: (name, callback) => events.set(name, callback) },
     '../lifecycle': { registerFlush() {} },
     '../labels': { saveLabels: { editing: 'Editing…', saving: 'Saving…' }, userMessage: (err) => err.message },
     '../nav': {
@@ -331,8 +377,10 @@ function editorFixture({
     },
     '../screenMemory': {
       getEditorMode: (spaceId, noteId) => memory.get(`${spaceId}:${noteId}`) ?? initialMode,
+      getEditorScrollPosition,
       markScrollApplied,
-      setEditorMode: (spaceId, noteId, mode) => memory.set(`${spaceId}:${noteId}`, mode)
+      setEditorMode: (spaceId, noteId, mode) => memory.set(`${spaceId}:${noteId}`, mode),
+      setEditorScrollPosition
     },
     '../settings': { useSetting: (key, fallback) => [settings.get(key) ?? fallback] },
     '../account': { useAccountStatus: () => ({ status: null }) },
@@ -381,7 +429,7 @@ function editorFixture({
         }
         const message = JSON.parse(JSON.parse(match[1]))
         messages.push(message)
-        if (message.payload?.name === 'flush') queueMicrotask(() => receive('flushed'))
+        if (message.payload?.name === 'flush') queueMicrotask(() => receive('flushed', { scrollTop }))
       }
     }
     receive('ready')
@@ -397,6 +445,10 @@ function editorFixture({
   return {
     render,
     nav,
+    sharedCopies,
+    setScrollTop: (top) => (scrollTop = top),
+    setRole: (value) => (role = value),
+    event: (name, payload) => events.get(name)(payload),
     imageWrites,
     ready,
     press,
@@ -503,7 +555,9 @@ function editorFixture({
   assert.ok(editor.control('More note actions'))
   editor.press('Library')
   assert.deepEqual(editor.routes.at(-1), ['home', { openLibrary: true }])
-  assert.equal(find(editor.press('Details'), (node) => node.type === 'NoteSheet').props.noteId, N)
+  editor.press('Details')
+  await flush()
+  assert.equal(find(editor.render(), (node) => node.type === 'NoteSheet').props.noteId, N)
 }
 
 {
@@ -624,14 +678,19 @@ function editorFixture({
   assert.deepEqual(editor.routes.at(-1), ['editor', { spaceId: S, noteId: 'ferry', scrollTo: 3, fromWikilink: true }])
 
   editor.receive('openWikilink', { target: '#Boarding times' })
+  const sourceRoute = editor.nav.current
+  editor.setScrollTop(290)
   await flush()
   const [, sameNote] = editor.routes.at(-1)
   assert.deepEqual(sameNote, { spaceId: S, noteId: N, scrollTo: 3, fromWikilink: true })
   editor.nav.current = { params: sameNote }
   editor.render()
   assert.deepEqual(editor.messages.at(-1).payload, { name: 'scrollToLine', arg: '3' })
+  editor.nav.current = sourceRoute
+  editor.render()
+  assert.deepEqual(editor.messages.at(-1).payload, { name: 'restoreScroll', arg: '290' })
 
-  const imageMenu = { hash: 'image', pos: 12, hasSize: true }
+  const imageMenu = { hash: 'image', pos: 12, removePos: 4, hasSize: true }
   editor.receive('imageMenu', imageMenu)
   assert.deepEqual(
     nodes(editor.render())
@@ -654,12 +713,63 @@ function editorFixture({
   for (const [label, payload] of [
     ['Resize', { name: 'startImageResize', arg: '12' }],
     ['Reset size', { name: 'resetImageSize', arg: '12' }],
-    ['Remove', { name: 'removeImage', arg: 'image' }]
+    ['Remove', { name: 'removeImage', arg: 'image', pos: 4 }]
   ]) {
     editor.receive('imageMenu', imageMenu)
     editor.render()
     editor.press(label)
     assert.deepEqual(editor.messages.at(-1).payload, payload)
+  }
+}
+
+for (const destination of ['imageViewer', 'history', 'detailsHistory']) {
+  const reader = editorFixture({ resume: 81, scrollTo: 3 })
+  await reader.ready()
+  if (destination === 'detailsHistory') {
+    reader.press('Details')
+    await flush()
+  }
+  reader.setScrollTop(450)
+  if (destination === 'imageViewer') reader.receive('openImage', { hash: 'image' })
+  else if (destination === 'history') {
+    reader.press('More note actions')
+    reader.press('Version history')
+  } else {
+    assert.ok(find(reader.render(), (node) => node.type === 'NoteSheet'))
+    void reader.nav.push('history', { spaceId: S, noteId: N })
+  }
+  await flush()
+  assert.equal(reader.routes.at(-1)[0], destination === 'detailsHistory' ? 'history' : destination)
+  const returned = editorFixture({ route: reader.nav.current })
+  await returned.ready()
+  assert.deepEqual(returned.messages.find(({ payload }) => payload.name === 'restoreScroll')?.payload, {
+    name: 'restoreScroll',
+    arg: '450'
+  })
+  assert.ok(!returned.messages.some(({ payload }) => payload.name === 'scrollToLine'))
+}
+
+for (const action of ['Share a copy', 'Export Markdown', 'Duplicate', 'Details']) {
+  const journaledBody = '# Last edit'
+  const commit = Promise.withResolvers()
+  const editor = editorFixture({ journaledBody, commitGate: commit.promise })
+  await editor.ready()
+  editor.receive('localUpdate', { updateB64: 'journaled' })
+  editor.press('More note actions')
+  editor.press(action)
+  await flush()
+  assert.ok(editor.calls.some(([method, params]) => method === 'notes.get' && params.commitPending))
+  assert.deepEqual(editor.sharedCopies, [])
+  assert.ok(!editor.calls.some(([method]) => method === 'notes.createText'))
+  assert.ok(!nodes(editor.render()).some((node) => node.type === 'NoteSheet'))
+  commit.resolve()
+  await flush()
+  if (action === 'Duplicate') {
+    assert.equal(editor.calls.find(([method]) => method === 'notes.createText')[1].text, journaledBody)
+  } else if (action === 'Details') {
+    assert.ok(find(editor.render(), (node) => node.type === 'NoteSheet'))
+  } else {
+    assert.deepEqual(editor.sharedCopies, ['Trip to Lisbon\n\n' + journaledBody])
   }
 }
 
@@ -770,6 +880,7 @@ console.log('editor chrome preserves note actions and sends reading, find, typog
     await flush()
     editor.render()
     assert.equal(editor.control('Read only'), undefined)
+    assert.equal(editor.control('Viewer space'), undefined)
     editor.press(target)
     await flush()
     editor.render()
@@ -801,6 +912,7 @@ console.log('editor chrome preserves note actions and sends reading, find, typog
   assert.equal(editor.messages.filter(({ type }) => type === 'focus').length, 2)
   editor.receive('draftState', { hasText: true, firstLine: 'First ferry' })
   editor.render()
+  assert.ok(editor.scripts.at(-1).includes('"title":"First ferry"'), 'WebView shows the generated title immediately')
   assert.equal(editor.control('Change destination'), undefined)
   await editor.beforePop()
   assert.deepEqual(
@@ -820,18 +932,71 @@ console.log('editor chrome preserves note actions and sends reading, find, typog
           method === 'notes.createText' && p.spaceId === 'other' && p.folderId === 'inbox' && p.text === ''
       )
     )
-    const deletes = transfer.calls.filter(([method]) => method === 'notes.delete')
-    assert.deepEqual(deletes[0], ['notes.delete', { spaceId: S, noteId: N }])
+    const deletes = transfer.calls.filter(([method]) => method === 'notes.deleteEmpty' || method === 'notes.delete')
+    assert.deepEqual(deletes[0], ['notes.deleteEmpty', { spaceId: S, noteId: N }])
     if (failDelete) {
-      assert.deepEqual(deletes[1], ['notes.delete', { spaceId: 'other', noteId: 'replacement' }])
+      assert.deepEqual(deletes[1], ['notes.deleteEmpty', { spaceId: 'other', noteId: 'replacement' }])
       assert.equal(transfer.routes.length, 0)
     } else {
       assert.deepEqual(transfer.routes, [
-        ['replace', 'editor', { spaceId: 'other', noteId: 'replacement', draft: true, focus: 'body' }]
+        [
+          'replace',
+          'editor',
+          {
+            spaceId: 'other',
+            noteId: 'replacement',
+            draft: true,
+            focus: 'body'
+          }
+        ]
       ])
       assert.equal(transfer.toasts.at(-1), 'Destination set to Personal › Inbox')
     }
   }
+
+  for (const keepReplacementDraft of [false, true]) {
+    const savedPlace = { spaceId: S, noteId: N, title: 'Untitled', excerpt: '', line: 1, keptAt: 1 }
+    const conflict = editorFixture({ ...options, savedPlace, keepOriginalDraft: true, keepReplacementDraft })
+    await openPicker(conflict, 'Personal')
+    conflict.press('Select Inbox')
+    conflict.press('Use this folder')
+    await new Promise(setImmediate)
+    assert.deepEqual(
+      conflict.calls.filter(([method]) => method === 'notes.deleteEmpty' || method === 'notes.delete'),
+      [
+        ['notes.deleteEmpty', { spaceId: S, noteId: N }],
+        ['notes.deleteEmpty', { spaceId: 'other', noteId: 'replacement' }]
+      ]
+    )
+    assert.equal(conflict.routes.length, 0, 'the original stays open when a peer edit blocks cleanup')
+    assert.equal(conflict.toasts.length, 0, 'the editor does not report a successful transfer')
+    assert.deepEqual(conflict.kept(), savedPlace, 'the original reading position is preserved')
+    assert.match(conflict.alerts.at(-1)[1], /original draft was kept/)
+    assert.equal(conflict.alerts.at(-1)[1].includes('Personal › Inbox'), keepReplacementDraft)
+    if (keepReplacementDraft) assert.match(conflict.alerts.at(-1)[1], /was also kept because it has edits/)
+  }
+  const failed = editorFixture({ ...options, missingReplacement: true })
+  await openPicker(failed, 'Personal')
+  failed.press('Select Inbox')
+  failed.press('Use this folder')
+  await flush()
+  assert.ok(failed.calls.some(([method]) => method === 'notes.createText'))
+  assert.ok(failed.calls.some(([method, params]) => method === 'notes.list' && params.folderId === 'inbox'))
+  assert.ok(
+    !failed.calls.some(([method]) => method === 'notes.deleteEmpty' || method === 'notes.delete'),
+    'a rejected replacement keeps the original'
+  )
+  assert.equal(failed.routes.length, 0)
+
+  const demoted = editorFixture(options)
+  await demoted.ready()
+  demoted.setRole('viewer')
+  demoted.event('space.changed', { spaceId: S })
+  await flush()
+  demoted.render()
+  assert.equal(demoted.control('Change destination'), undefined)
+  demoted.press('More note actions')
+  for (const action of ['Move', 'Duplicate', 'Rename', 'Delete']) assert.equal(demoted.control(action), undefined)
 }
 
 // Exercise the live backend subscription and every tab against the same note data.
@@ -866,6 +1031,7 @@ console.log('editor chrome preserves note actions and sends reading, find, typog
     { folderId: 'portugal', name: 'Portugal', parentId: 'travel' }
   ]
   let writable = true
+  let conflict = false
   versions = [{ versionId: 'v1', kind: 'restore', createdAt: now, deviceName: 'Tablet' }]
   const call = async (method, args) => {
     calls.push([method, args])
@@ -874,6 +1040,9 @@ console.log('editor chrome preserves note actions and sends reading, find, typog
         if (args.noteId === 'ferry') return { body: 'Schedules\n\n## Morning sailings' }
         return { ...note, body: noteBody }
       case 'notes.updateText':
+        assert.equal(typeof args.expectedText, 'string')
+        if (conflict) noteBody += '\n## Peer edit'
+        if (args.expectedText !== noteBody) throw Object.assign(new Error('Note changed'), { code: 'CONFLICT' })
         noteBody = args.text
         return {}
       case 'spaces.list':
@@ -916,12 +1085,14 @@ console.log('editor chrome preserves note actions and sends reading, find, typog
           }
         }
       },
+      '../../canWrite': { canWrite },
       '../../noteActions': makeNoteActions(call),
       '../../format': { formatRelativeTime: () => '12 min ago' },
       '../../labels': { userMessage: (error) => String(error) },
       '../../nav': { useNav: () => nav },
       '@peernotes/shared/note-info': markdown,
       './noteInfoEvents': { isNoteInfoEvent },
+      './attachmentFileName': { attachmentFileName },
       setInterval: () => assert.fail('Details must not poll for Markdown'),
       setTimeout: (callback, ms) => {
         assert.equal(ms, 750)
@@ -1055,6 +1226,18 @@ console.log('editor chrome preserves note actions and sends reading, find, typog
   )
   assert.equal(info.attachments.length, 0)
   assert.equal(row(select('History'), 'Empty').children[0], 'No versions yet.')
+  writable = true
+  noteBody = `## Current heading\n![Photo](attachment:${attachmentHash})`
+  receive('space.changed', { spaceId: S })
+  timers.pop()()
+  await flush()
+  conflict = true
+  await getInfo().removeAttachment(attachmentHash)
+  assert.ok(noteBody.includes(attachmentHash), 'a concurrent peer edit prevents the stale replacement')
+  assert.ok(
+    getInfo().headings.some(({ text }) => text === 'Peer edit'),
+    'Details refetches the concurrent edit'
+  )
   cleanups.forEach((cleanup) => cleanup())
   assert.equal(receive, undefined)
 }

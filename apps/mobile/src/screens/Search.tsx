@@ -19,7 +19,7 @@ import { getLastSearchQuery, resetScrollApplied, setLastSearchQuery } from '../s
 import { getSelectedSpace } from '../selectedSpace'
 import { useTheme } from '../theme'
 import { radii, space, type, weight } from '../theme/tokens'
-import type { Folder, Note, NoteSummary, Space } from '../types'
+import type { Folder, NoteSummary, Space } from '../types'
 
 type Result = {
   noteId: string
@@ -136,7 +136,7 @@ export default function Search() {
   const [spaceLoad, setSpaceLoad] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [spaceAttempt, setSpaceAttempt] = useState(0)
   const [input, setInput] = useState(() => ({ text: getLastSearchQuery() }))
-  const [filters, setFilters] = useState(() => rememberedFilters)
+  const [savedFilters, setFilters] = useState(() => rememberedFilters)
   const [menu, setMenu] = useState<'scope' | 'folder' | null>(null)
   const [destinations, setDestinations] = useState<Destination[]>([])
   const [loadingFolders, setLoadingFolders] = useState(false)
@@ -150,6 +150,16 @@ export default function Search() {
   const query = input.text.trim()
   const selectedSpaceId = getSelectedSpace()
   const currentSpace = spaces.find((item) => item.spaceId === selectedSpaceId) ?? spaces[0]
+  const filters = useMemo(
+    () =>
+      !savedFilters.allSpaces &&
+      savedFilters.folder &&
+      currentSpace &&
+      savedFilters.folder.spaceId !== currentSpace.spaceId
+        ? { ...savedFilters, folder: null }
+        : savedFilters,
+    [currentSpace, savedFilters]
+  )
   const isCurrent = nav.current.name === 'search'
   const scopePath = filters.folder?.path ?? (!filters.allSpaces ? currentSpace?.name : undefined)
 
@@ -295,6 +305,13 @@ export default function Search() {
     list.current?.scrollToOffset({ offset: 0, animated: false })
   }, [])
 
+  useEffect(() => {
+    if (filters === savedFilters) return
+    rememberedFilters = filters
+    setFilters(filters)
+    resetOffset()
+  }, [filters, savedFilters, resetOffset])
+
   const changeQuery = useCallback(
     (value: string) => {
       runId.current = null
@@ -326,13 +343,11 @@ export default function Search() {
       rememberQuery(query)
       const request = Symbol()
       openRequest.current = request
-      const note = await call<Note>('notes.get', { spaceId, noteId }).catch(() => null)
+      const hit = await call<{ matchLine?: number }>('notes.get', { spaceId, noteId, query }).catch(() => null)
       if (openRequest.current !== request) return
 
-      const body = note?.body?.replace(/\r\n?/g, '\n').toLowerCase()
-      const match = body?.indexOf(query.toLowerCase()) ?? -1
-      if (body !== undefined && match >= 0) {
-        const scrollTo = body.slice(0, match).split('\n').length
+      const scrollTo = hit?.matchLine
+      if (scrollTo !== undefined) {
         resetScrollApplied(spaceId, noteId, scrollTo)
         await nav.push('editor', { spaceId, noteId, scrollTo })
       } else {

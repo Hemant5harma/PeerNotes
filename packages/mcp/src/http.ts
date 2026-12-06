@@ -8,7 +8,7 @@ import type { LogEntry } from './activity.ts'
 import { defaultPermissions } from './permissions.ts'
 import type { McpPermissions } from './permissions.ts'
 import type { Dispatcher } from './types.ts'
-import type { ApproveWrite, ServerState } from './server.ts'
+import type { ApproveWrite, CreateMcpServerOptions, ServerState } from './server.ts'
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024
 const REQUEST_TIMEOUT_MS = 60_000
@@ -21,6 +21,7 @@ export interface Logger {
 
 export interface StartMcpHttpOptions {
   dispatcher: Dispatcher
+  settingsPlatform?: CreateMcpServerOptions['settingsPlatform']
   getPermissions?: () => McpPermissions
   getToken?: () => string
   host?: string
@@ -284,6 +285,7 @@ export async function startMcpHttp(options: StartMcpHttpOptions): Promise<McpHtt
       const wrappedDispatcher = wrapDispatcher(dispatcher, requestActivity)
       const mcp = createMcpServer({
         dispatcher: wrappedDispatcher,
+        settingsPlatform: options.settingsPlatform,
         permissions: getPermissions(),
         activity: requestActivity,
         limiter,

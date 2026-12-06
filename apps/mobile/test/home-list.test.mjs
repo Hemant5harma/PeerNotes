@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import { deviceColorIds } from '../../../packages/shared/src/palette.ts'
 import { buildFolderPaths, buildHomeList } from '../src/homeList.ts'
+import { canWrite } from '../src/canWrite.ts'
 import { resolveCurrentSpace } from '../src/currentSpace.ts'
 import { folderTrail, indexFolderTree } from '../src/folderTree.ts'
 import * as styleTokens from '../src/theme/tokens.ts'
@@ -110,6 +111,8 @@ assert.deepEqual(
   let keptListener
   let keptEvent
   let keptLoadCount = 0
+  let failResumeLookup = false
+  let hideResumeFolder = false
   const setKeptPlace = (place) => {
     keptPlace = place
     keptListener?.(place)
@@ -248,7 +251,12 @@ assert.deepEqual(
     'react-native': native,
     '../keptPlace': kept,
     '../api': {
-      call,
+      call: async (method, params) => {
+        assert.equal(method, 'notes.list', 'Resume looks up live metadata without reading note bodies')
+        if (failResumeLookup) throw new Error('Backend timed out')
+        if (hideResumeFolder) return []
+        return call(method, params)
+      },
       onEvent: (listener) => {
         keptEvent = listener
         return () => {
@@ -286,6 +294,7 @@ assert.deepEqual(
     return drawerImports[id]
   }, drawerExports)
   const homeMocks = {
+    '../canWrite': { canWrite },
     ...common,
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
     '../account': { useAccountStatus: () => ({ status: account }) },
@@ -415,7 +424,13 @@ assert.deepEqual(
     await flush()
   }
   const renderHome = () => screen.render({ ...props, scrollRequest })
-  const noteActionsProps = () => find(renderHome(), (n) => n.type === 'NoteActionsSheet').props
+  const noteActionsProps = () => {
+    const tree = renderHome()
+    const sheet = find(tree, (n) => n.type === 'NoteActionsSheet')
+    const bar = tree.props.children.find((node) => node?.type === 'BrowsingBar')
+    assert.ok(bar && tree.props.children.indexOf(sheet) > tree.props.children.indexOf(bar))
+    return sheet.props
+  }
   const renderList = () => find(renderHome(), (n) => n.type === 'FlatList').props
   const drawer = () => find(renderHome(), (n) => n.type === 'Drawer').props
   const switcherProps = () => find(renderHome(), (n) => n.type === 'SpaceSwitcher').props
@@ -702,6 +717,19 @@ assert.deepEqual(
   assert.equal(forget.props.style.height, 48)
   forget.props.onPress()
   assert.equal(resumeCard(), undefined)
+  failResumeLookup = true
+  setKeptPlace(place)
+  await flush()
+  assert.equal(keptPlace, place, 'a timeout preserves the saved place')
+  failResumeLookup = false
+  keptEvent('space.changed', { spaceId: 'team' })
+  await flush()
+  assert.ok(resumeCard(), 'Resume returns after the backend recovers')
+  hideResumeFolder = true
+  keptEvent('space.changed', { spaceId: 'team' })
+  await flush()
+  assert.equal(keptPlace, null, 'a successful lookup without the folder’s notes clears the saved place')
+  hideResumeFolder = false
   setKeptPlace({ ...place, noteId: 'missing' })
   await flush()
   assert.equal(keptPlace, null)
@@ -931,7 +959,9 @@ assert.deepEqual(
   const routes = []
   const alerts = []
   let homeReselects = 0
-  nav.push = async (...args) => routes.push(args)
+  nav.push = async (name, params, from) => {
+    if (!from || from === nav.current) routes.push([name, params])
+  }
   nav.reset = async (...args) => routes.push(args)
   let spaceEvents
   const native = {
@@ -998,6 +1028,7 @@ assert.deepEqual(
     './src/nav': { useNav: () => nav },
     './src/theme': { useTheme: () => theme },
     './src/screens/FabMenu': { default: 'FabMenu', __esModule: true },
+    './src/canWrite': { canWrite },
     './src/currentSpace': { resolveCurrentSpace },
     './src/labels': { userMessage: (error) => error.message },
     './src/newNote': { createNewNote },
@@ -1014,7 +1045,8 @@ assert.deepEqual(
       'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 24 }) },
       './src/deeplinks': { useDeepLinks() {} },
       './src/screens/Home': { default: 'Home', __esModule: true },
-      './src/screens/FolderNotes': { default: 'FolderNotes', __esModule: true }
+      './src/screens/FolderNotes': { default: 'FolderNotes', __esModule: true },
+      './src/screens/JoinSpace': { default: 'JoinSpace', __esModule: true }
     },
     'Root',
     true
@@ -1030,6 +1062,37 @@ assert.deepEqual(
     assert.equal(footer.props.bottomInset, 24)
     assert.ok(!nodes(layout).includes(footer), 'The list screen controls which footer renders')
   }
+  const provider = component(
+    '../src/nav.tsx',
+    {
+      'react-native': {},
+      './updates': { useUpdaterLifecycle() {} }
+    },
+    'NavProvider'
+  )
+  const state = () => provider.render({ initial: 'home' }).props.value
+  await state().push('joinSpace', { code: '11111111' })
+  nav.current = state().current
+  const firstJoin = find(root.render(), (node) => node.type === 'JoinSpace')
+  await state().push('joinSpace', { code: '22222222' })
+  nav.current = state().current
+  const secondJoin = find(root.render(), (node) => node.type === 'JoinSpace')
+  assert.notEqual(firstJoin.props.key, secondJoin.props.key, 'a second invite remounts the join form')
+  assert.equal(secondJoin.props.key, state().current.key)
+  await state().pop()
+  assert.equal(state().current.key, firstJoin.props.key)
+
+  await state().reset('home')
+  const originatingHome = state().current
+  const gate = Promise.withResolvers()
+  const unregister = state().registerBeforePop(() => gate.promise)
+  const pendingPush = state().push('editor', {}, originatingHome)
+  unregister()
+  await state().reset('search')
+  gate.resolve(true)
+  await pendingPush
+  assert.equal(state().current.name, 'search', 'navigation rechecks the route when committing the push')
+
   nav.current = { name: 'home' }
   let homeSpace = personal
   const render = () => bar.render({ homeSpace, onHomeReselect: () => homeReselects++, bottomInset: 24 })
@@ -1051,6 +1114,14 @@ assert.deepEqual(
   newButton().onPress()
   await flush()
   assert.deepEqual(calls, [])
+
+  homeSpace = { ...personal, role: 'viewer' }
+  assert.equal(newButton().accessibilityState.disabled, true)
+  newButton().onPress()
+  newButton().onLongPress()
+  await flush()
+  assert.deepEqual(calls, [])
+  assert.equal(find(render(), (node) => node.type === 'FabMenu').props.visible, false)
 
   const switchRoute = async (name, params) => {
     nav.current = { name, params }
@@ -1084,6 +1155,17 @@ assert.deepEqual(
     'editor',
     { spaceId: folderSpace.spaceId, noteId: 'folder-note', focus: 'body' }
   ])
+
+  const late = Promise.withResolvers()
+  pendingCreate = late.promise
+  newButton().onPress()
+  assert.equal(calls.at(-1)[0], 'notes.createText')
+  await switchRoute('search')
+  late.resolve({ noteId: 'late-folder-note' })
+  await flush()
+  assert.deepEqual(routes, [], 'a delayed New note leaves the new tab active')
+  pendingCreate = undefined
+  await switchRoute('folderNotes', { spaceId: folderSpace.spaceId, folderId: 'portugal' })
 
   folderSpace.writable = false
   spaceEvents('space.changed')

@@ -1,6 +1,7 @@
 // Deep-link parsing, share planning and launcher capture.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { canWrite } from '../src/canWrite.ts'
 import { stripTypeScriptTypes } from 'node:module'
 import { compileFunction } from 'node:vm'
 import { resolveCurrentSpace } from '../src/currentSpace.ts'
@@ -123,7 +124,7 @@ assert.equal(linkNeedsConfirm(parseDeepLink('peernotes://link?c=12345678')), fal
   const handler = readFileSync(new URL('../src/deeplinks.ts', import.meta.url), 'utf8')
   assert.match(
     handler,
-    /if \(!confirmed && linkNeedsConfirm\(link\)\) \{\s+confirmLinkNote\(/,
+    /if \(linkNeedsConfirm\(link\) && !\(await confirmLinkNote\(link\.kind\)\)\) return/,
     'deeplinks.ts asks before new / today'
   )
   assert.match(handler, /planShare\(link\.text, link\.truncated === true\)/)
@@ -145,15 +146,17 @@ assert.equal(linkNeedsConfirm(parseDeepLink('peernotes://link?c=12345678')), fal
   const routes = []
   const nav = {
     current: { name: 'starting' },
-    push: async (...args) => {
-      routes.push(args)
+    push: async (name, params, from) => {
+      if (!from || from === nav.current) routes.push([name, params])
     }
   }
   const shared = { spaceId: 'selected', kind: 'shared', writable: true }
   let listen
   let acceptShare
   const asked = []
+  let gate = null
   let failCreation = false
+  let pendingCreation
   const api = {
     call: async (method, params) => {
       calls.push([method, params])
@@ -162,9 +165,10 @@ assert.equal(linkNeedsConfirm(parseDeepLink('peernotes://link?c=12345678')), fal
         return params.spaceId === 'personal' ? [{ folderId: 'inbox', parentId: null, name: 'Inbox' }] : []
       }
       if (method === 'folders.create') return { folderId: 'notes' }
+      if (method === 'daily.open') return { noteId: 'today' }
       if (method === 'notes.createText') {
         if (failCreation) throw new Error('Storage is unavailable')
-        return { noteId: 'draft' }
+        return pendingCreation ?? { noteId: 'draft' }
       }
       assert.fail(`Unexpected RPC: ${method}`)
     }
@@ -186,11 +190,12 @@ assert.equal(linkNeedsConfirm(parseDeepLink('peernotes://link?c=12345678')), fal
         }
       },
       './api': api,
+      './canWrite': { canWrite },
       './currentSpace': { resolveCurrentSpace },
       './confirm': {
-        confirmLinkNote: (kind, ok) => {
+        confirmLinkNote: async (kind) => {
           asked.push(kind)
-          ok()
+          return gate ?? true
         },
         confirmShareText: (_preview, save) => {
           acceptShare = save
@@ -251,8 +256,46 @@ assert.equal(linkNeedsConfirm(parseDeepLink('peernotes://link?c=12345678')), fal
   assert.deepEqual(notices.at(-1), ['Couldn’t create note', 'This space is read-only.'])
   assert.deepEqual(calls.at(-1), ['spaces.list', {}])
 
+  shared.writable = true
+  shared.role = 'viewer'
   calls.length = 0
+  listen('peernotes://new')
+  await flush()
+  assert.equal(notices.at(-1)[1], 'This space is read-only.')
+  assert.deepEqual(calls, [['spaces.list', {}]])
+  assert.equal(routes.length, 2)
+
+  shared.role = 'editor'
   failCreation = false
+  const delayed = Promise.withResolvers()
+  pendingCreation = delayed.promise
+  listen('peernotes://new')
+  await flush()
+  assert.equal(calls.at(-1)[0], 'notes.createText')
+  nav.current = { name: 'search' }
+  hook.render()
+  delayed.resolve({ noteId: 'delayed-draft' })
+  await flush()
+  assert.equal(routes.length, 2, 'a delayed launcher shortcut leaves the new route active')
+  pendingCreation = undefined
+
+  // Two links at once: the second prompt waits for the answer to the first.
+  let answer
+  gate = new Promise((resolve) => (answer = resolve))
+  asked.length = 0
+  const before = routes.length
+  listen('peernotes://new')
+  listen('peernotes://today')
+  await flush()
+  assert.deepEqual(asked, ['new'], 'one link prompt at a time')
+  gate = null
+  answer(false)
+  await flush()
+  assert.deepEqual(asked, ['new', 'today'])
+  assert.equal(routes.length, before + 1)
+  assert.equal(routes.at(-1)[1].noteId, 'today', 'cancelling the first link keeps the second')
+
+  calls.length = 0
   await Promise.all([
     creator.createNewNote('selected', null, 'note'),
     creator.createNewNote('selected', null, 'checklist')

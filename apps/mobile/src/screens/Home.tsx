@@ -14,6 +14,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { call, onEvent } from '../api'
+import { canWrite } from '../canWrite'
 import { useAccountStatus } from '../account'
 import { confirmDeleteNote, deleteNoteAndClearPlace, NOTE_DELETE_UNDO_MS } from '../confirm'
 import { PhraseReminder } from '../account/Reminder'
@@ -333,7 +334,7 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }:
   const listIsCurrent = listSpaceId === currentSpaceId
   const folderPaths = useMemo(() => buildFolderPaths(folders), [folders])
   const writerNames = writers?.spaceId === currentSpaceId ? writers.names : null
-  const interactive = currentSpace?.writable === true && currentSpace.role !== 'viewer'
+  const interactive = canWrite(currentSpace)
   const selectedNote =
     interactive && listIsCurrent && actionNote?.spaceId === currentSpaceId
       ? notes.find((note) => note.noteId === actionNote.noteId)
@@ -689,17 +690,6 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }:
         </View>
       ) : null}
 
-      <NoteActionsSheet
-        spaceId={currentSpaceId ?? ''}
-        note={selectedNote}
-        writable={interactive}
-        onClose={() => setActionNote(null)}
-        onChanged={() => void fetchNotes()}
-        onDeleted={(note) => {
-          setNotes((items) => items.filter((item) => item.noteId !== note.noteId))
-          if (currentSpaceId !== null) showUndoBar([note], currentSpaceId)
-        }}
-      />
       {overlay === 'options' && currentSpace ? (
         <SpaceOptions
           space={currentSpace}
@@ -760,6 +750,17 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }:
     <>
       {content}
       {selecting ? <SelectionBar selection={selection} /> : bottomBar}
+      <NoteActionsSheet
+        spaceId={currentSpaceId ?? ''}
+        note={selectedNote}
+        writable={interactive}
+        onClose={() => setActionNote(null)}
+        onChanged={() => void fetchNotes()}
+        onDeleted={(note) => {
+          setNotes((items) => items.filter((item) => item.noteId !== note.noteId))
+          if (currentSpaceId !== null) showUndoBar([note], currentSpaceId)
+        }}
+      />
       {selection.movePicker && <MoveNotePicker {...selection.movePicker} />}
     </>
   )
@@ -802,9 +803,9 @@ function SpaceOptions({
     <HomeActionSheet title={space.name} label="space options" onClose={onClose}>
       <ScrollView accessibilityRole="menu" accessibilityLabel="Space options" style={actionStyles.options}>
         {share ? row(UsersRound, share.text, share.onPress) : null}
-        {space.writable && space.role !== 'viewer' ? row(FolderPlus, 'New folder', onNewFolder) : null}
+        {canWrite(space) ? row(FolderPlus, 'New folder', onNewFolder) : null}
         {row(FolderTree, 'Manage folders', onManageFolders)}
-        {space.writable && space.role !== 'viewer' ? row(ListChecks, 'Select notes', onSelectNotes) : null}
+        {canWrite(space) ? row(ListChecks, 'Select notes', onSelectNotes) : null}
         {membership ? row(membership.style ? Trash2 : LogOut, membership.text, membership.onPress, true) : null}
       </ScrollView>
       {children}

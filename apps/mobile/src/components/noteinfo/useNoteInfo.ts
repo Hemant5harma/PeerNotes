@@ -5,6 +5,7 @@ import { Directory, File, Paths } from 'expo-file-system'
 import * as b4a from 'b4a'
 
 import { call, onEvent } from '../../api'
+import { canWrite } from '../../canWrite'
 import { formatRelativeTime } from '../../format'
 import { userMessage } from '../../labels'
 import { useNav } from '../../nav'
@@ -156,7 +157,7 @@ export function useNoteInfo({ spaceId, noteId }: UseNoteInfoOptions) {
       ])
       const current = spaces.find((s) => s.spaceId === spaceId) ?? null
       setSpace(current)
-      setWritable(current?.writable === true && current.role !== 'viewer')
+      setWritable(canWrite(current))
       setFolders(allFolders.filter((f) => !f.deleted))
     } catch (e) {
       setError(userMessage(e))
@@ -332,9 +333,10 @@ export function useNoteInfo({ spaceId, noteId }: UseNoteInfoOptions) {
           Alert.alert('Nothing to remove', 'This attachment is no longer linked in the note.')
           return
         }
-        await call('notes.updateText', { spaceId, noteId, text: body })
+        await call('notes.updateText', { spaceId, noteId, text: body, expectedText: latest.body })
         await loadNote()
       } catch (e) {
+        if ((e as { code?: string } | null)?.code === 'CONFLICT') await loadNote()
         Alert.alert('Couldn\u2019t remove attachment', userMessage(e))
       }
     },

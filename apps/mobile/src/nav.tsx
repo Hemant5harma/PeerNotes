@@ -2,7 +2,13 @@ import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } 
 import { BackHandler } from 'react-native'
 import { useUpdaterLifecycle } from './updates'
 
-export type Route = { name: string; params?: any }
+export type Route = { key: number; name: string; params?: any }
+
+let nextRouteKey = 0
+
+function makeRoute(name: string, params: any = {}): Route {
+  return { key: nextRouteKey++, name, params }
+}
 
 /** Params for the full-screen attachment image viewer. */
 export type ImageViewerParams = { spaceId: string; hash: string }
@@ -17,7 +23,7 @@ type BeforePopFn = () => Promise<boolean>
 type NavContextValue = {
   stack: Route[]
   current: Route
-  push: (name: string, params?: any) => Promise<void>
+  push: (name: string, params?: any, from?: Route) => Promise<void>
   pop: () => Promise<void>
   replace: (name: string, params?: any) => Promise<void>
   reset: (name: string, params?: any) => Promise<void>
@@ -48,13 +54,14 @@ export function useBeforePop(handler: BeforePopFn): void {
 }
 
 export function NavProvider({ initial, children }: { initial: string; children: React.ReactNode }) {
-  const [stack, setStack] = useState<Route[]>([{ name: initial, params: {} }])
+  const [stack, setStack] = useState<Route[]>(() => [makeRoute(initial)])
   const backHandlers = useRef<BackHandlerFn[]>([])
   const overlayBackHandlers = useRef<BackHandlerFn[]>([])
   const beforePopHandlers = useRef<BeforePopFn[]>([])
 
-  const pushInternal = useCallback((name: string, params: any = {}) => {
-    setStack((prev) => [...prev, { name, params }])
+  const pushInternal = useCallback((name: string, params: any, from?: Route) => {
+    const route = makeRoute(name, params)
+    setStack((prev) => (from && prev.at(-1) !== from ? prev : [...prev, route]))
   }, [])
 
   const popInternal = useCallback(() => {
@@ -62,14 +69,17 @@ export function NavProvider({ initial, children }: { initial: string; children: 
   }, [])
 
   const replaceInternal = useCallback((name: string, params: any = {}) => {
-    setStack((prev) => [...prev.slice(0, -1), { name, params }])
+    const route = makeRoute(name, params)
+    setStack((prev) => [...prev.slice(0, -1), route])
   }, [])
 
   const resetInternal = useCallback((name: string, params: any = {}) => {
-    setStack([{ name, params }])
+    setStack([makeRoute(name, params)])
   }, [])
 
   const current = useMemo(() => stack[stack.length - 1], [stack])
+  const activeRoute = useRef(current)
+  activeRoute.current = current
   useUpdaterLifecycle(current.name !== 'starting')
 
   const registerBackHandler = useCallback((handler: BackHandlerFn, layer: BackLayer = 'screen') => {
@@ -100,8 +110,9 @@ export function NavProvider({ initial, children }: { initial: string; children: 
   }, [])
 
   const push = useCallback(
-    async (name: string, params: any = {}) => {
-      if (await runBeforePop()) pushInternal(name, params)
+    async (name: string, params: any = {}, from?: Route) => {
+      if (from && activeRoute.current !== from) return
+      if (await runBeforePop()) pushInternal(name, params, from)
     },
     [runBeforePop, pushInternal]
   )

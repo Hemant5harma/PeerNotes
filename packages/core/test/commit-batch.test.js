@@ -4,6 +4,7 @@ const Y = require('yjs')
 const SpacesCore = require('../lib/core')
 const Journal = require('../lib/journal')
 const reader = require('../lib/reader')
+const createDispatcher = require('../lib/dispatcher')
 const { waitFor } = require('./helpers')
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -74,6 +75,16 @@ test('batch: a pause commits within the idle deadline, duplicate saves add no ev
   t.ok(Date.now() - start < 500, 'idle commit is prompt')
   await core.noteUpdate({ ...params, update })
   t.is(events.filter((e) => e.type === 'note.update').length, 1, 'duplicate is a no-op')
+  t.is(space.pendingNotes.size, 0)
+})
+
+test('batch: a committed note read includes the last journaled edit', async (t) => {
+  const { core, params, edit, space } = await setup(t)
+  await edit(' last sentence')
+  const { handle: dispatch } = createDispatcher(() => core)
+  t.is((await dispatch('notes.get', params)).result.body, 'start', 'ordinary reads stay committed-only')
+  const saved = await dispatch('notes.get', { ...params, commitPending: true })
+  t.is(saved.result.body, 'start last sentence', 'the mobile action can read across the commit boundary')
   t.is(space.pendingNotes.size, 0)
 })
 

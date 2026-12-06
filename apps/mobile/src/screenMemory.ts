@@ -57,6 +57,15 @@ export function setEditorMode(spaceId: string, noteId: string, mode: string): vo
 // the image viewer or History must not yank the user back to that line.
 const scrollApplied = new Set<string>()
 let resumeScrolls = new WeakMap<object, Set<string>>()
+let editorScrollPositions = new WeakMap<object, number>()
+
+export function getEditorScrollPosition(route: object): number | undefined {
+  return editorScrollPositions.get(route)
+}
+
+export function setEditorScrollPosition(route: object, scrollTop: number): void {
+  editorScrollPositions.set(route, scrollTop)
+}
 
 // Returns true when the key was not applied before (and records it).
 export function markScrollApplied(key: string, resumeRoute?: object): boolean {
@@ -83,4 +92,5 @@ export function __resetScreenMemory(): void {
   editorModes.clear()
   scrollApplied.clear()
   resumeScrolls = new WeakMap()
+  editorScrollPositions = new WeakMap()
 }

@@ -1,9 +1,13 @@
-// Cover the effective-state decision and exercise the service and Settings
-// modules together with Android and filesystem stubs.
+// Regression test for the background-sync toggle OFF bug.
+//
+// `foreground.ts` imports native modules that cannot run under Node, so the
+// effective-state decision lives in `backgroundSyncDecision.ts` and is tested
+// here. The original bug set `enabled = true` after stopping the service, so
+// turning sync off persisted and returned "on"; the helper must return false
+// whenever `on` is false.
 
 import assert from 'node:assert/strict'
-import * as palette from '@peernotes/shared/palette'
-import { z } from 'zod'
+import { register } from 'node:module'
 import { effectiveBackgroundSyncEnabled } from '../src/backgroundSyncDecision.ts'
 import { compile, read } from './component-harness.mjs'
 
@@ -15,118 +19,140 @@ assert.equal(effectiveBackgroundSyncEnabled(true, false), false)
 assert.equal(effectiveBackgroundSyncEnabled(false, true), false)
 assert.equal(effectiveBackgroundSyncEnabled(false, false), false)
 
-function load(source, imports) {
-  const exports = {}
-  new Function('require', 'exports', source)((id) => {
-    assert.ok(id in imports, `Missing mock ${id}`)
-    return imports[id]
-  }, exports)
-  return exports
-}
-
+register('../../../packages/shared/test/ts-extension-loader.mjs', import.meta.url)
+const schema = await import('@peernotes/shared/settings')
+const palette = await import('@peernotes/shared/palette')
+const { normalizeUpdateChannel } = await import('../src/updates/store.ts')
 const key = 'sync.backgroundSync'
-const tokens = load(compile(read('../../../packages/shared/src/tokens.ts')), { zod: { z }, './palette': palette })
-const sharedSettings = load(compile(read('../../../packages/shared/src/settings.ts')), {
-  zod: { z },
-  './tokens': tokens
-})
-const settingsSource = compile(read('../src/settings.tsx'))
-const foregroundSource = compile(read('../src/foreground.ts'))
-const directory = 'file:///data/app/'
+const directory = 'file:///documents/'
+const settingsFile = directory + 'settings.json'
+const serviceFile = directory + 'background-sync.json'
+const pause = { type: 1, detail: { pressAction: { id: 'pause' }, notification: { id: 'peernotes-sync' } } }
 
-function launch(files) {
-  let onBackgroundEvent
-  let displayed = 0
+function startApp(files) {
+  const events = {}
+  const nativeCalls = []
   let runner
-  const fileSystem = {
+  let beforeWrite = async () => {}
+  const filesystem = {
     documentDirectory: directory,
-    async readAsStringAsync(uri) {
-      if (!files.has(uri)) throw new Error('File does not exist')
-      return files.get(uri)
-    },
-    async writeAsStringAsync(uri, contents) {
-      files.set(uri, contents)
+    readAsStringAsync: async (uri) => JSON.stringify(files.get(uri)),
+    writeAsStringAsync: async (uri, value) => {
+      await beforeWrite(uri, JSON.parse(value))
+      files.set(uri, JSON.parse(value))
     }
   }
-  const foreground = load(foregroundSource, {
+  const settings = {}
+  const foreground = {}
+  const load = (file, exports, mocks) =>
+    new Function('require', 'exports', compile(read(file)))((id) => {
+      assert.ok(id in mocks, `Missing mock ${id}`)
+      return mocks[id]
+    }, exports)
+  load('../src/foreground.ts', foreground, {
     'react-native': { Platform: { OS: 'android' } },
     '@notifee/react-native': {
-      __esModule: true,
-      EventType: { ACTION_PRESS: 1 },
-      AndroidImportance: { LOW: 1 },
-      AndroidForegroundServiceType: { FOREGROUND_SERVICE_TYPE_DATA_SYNC: 1 },
-      default: {
-        registerForegroundService: (callback) => {
-          runner = callback
-        },
-        requestPermission: async () => {},
-        createChannel: async () => {},
-        displayNotification: async () => {
-          displayed++
-          void runner()
-        },
-        stopForegroundService: async () => {},
-        cancelNotification: async () => {},
-        onForegroundEvent: () => {},
-        onBackgroundEvent: (callback) => {
-          onBackgroundEvent = callback
-        }
-      }
+      AndroidForegroundServiceType: {},
+      AndroidImportance: {},
+      EventType: { ACTION_PRESS: pause.type },
+      onBackgroundEvent: (handle) => (events.background = handle),
+      onForegroundEvent: (handle) => (events.foreground = handle),
+      registerForegroundService: (run) => (runner = run),
+      requestPermission: async () => {},
+      createChannel: async () => {},
+      displayNotification: async () => {
+        nativeCalls.push('start')
+        void runner()
+      },
+      stopForegroundService: async () => nativeCalls.push('stop'),
+      cancelNotification: async () => {}
     },
     'expo-file-system': { Paths: { document: { uri: directory } } },
-    'expo-file-system/legacy': fileSystem,
-    './backgroundSyncDecision': { effectiveBackgroundSyncEnabled }
+    'expo-file-system/legacy': filesystem,
+    './backgroundSyncDecision': { effectiveBackgroundSyncEnabled },
+    './settings': settings
   })
-  const settings = load(settingsSource, {
+  load('../src/settings.tsx', settings, {
     react: { createContext: () => ({}) },
-    'expo-file-system/legacy': fileSystem,
-    '@peernotes/shared/settings': sharedSettings,
+    'expo-file-system/legacy': filesystem,
+    '@peernotes/shared/settings': schema,
     '@peernotes/shared/palette': palette,
-    './foreground': foreground
+    './foreground': foreground,
+    './updates/store': { normalizeUpdateChannel }
   })
-  return {
-    settings,
-    foreground,
-    notifications: () => displayed,
-    pause: () =>
-      onBackgroundEvent({
-        type: 1,
-        detail: { pressAction: { id: 'pause' }, notification: { id: 'peernotes-sync' } }
-      })
-  }
+  return { settings, foreground, events, nativeCalls, beforeWrite: (fn) => (beforeWrite = fn) }
 }
 
-const firstRun = launch(new Map())
-await firstRun.settings.initializeSettings()
-assert.equal(firstRun.settings.getSetting(key), true, 'first run uses the enabled default')
-assert.equal(firstRun.notifications(), 1)
+// Upgrade with a stale enabled value in Settings and a previous notification Pause.
+const files = new Map([
+  [settingsFile, { [key]: true, 'editor.spellCheck': false }],
+  [serviceFile, { enabled: false }]
+])
+const { settings, foreground, events, nativeCalls, beforeWrite } = startApp(files)
+assert.equal(await foreground.initBackgroundSync(), false)
+assert.equal(settings.getSetting(key), false)
+assert.equal(nativeCalls.includes('start'), false)
 
-const files = new Map([[directory + 'settings.json', JSON.stringify({ [key]: true })]])
-const running = launch(files)
-await running.settings.initializeSettings()
-const changes = []
-running.settings.watchSetting(key, (on) => changes.push(on))
-await running.pause()
-assert.equal(JSON.parse(files.get(directory + 'background-sync.json')).enabled, false)
+const values = []
+settings.watchSetting(key, (value) => values.push(value))
+await settings.setSetting(key, true)
+assert.deepEqual(files.get(serviceFile), { enabled: true })
+assert.equal(foreground.isBackgroundSyncEnabled(), true)
+await settings.setSetting('updates.autoCheck', false)
+assert.equal(key in files.get(settingsFile), false, 'settings writes leave sync preference in the service file')
+assert.equal(files.get(settingsFile)['editor.spellCheck'], false)
 
-const relaunched = launch(files)
-await relaunched.settings.initializeSettings()
-assert.equal(relaunched.settings.getSetting(key), false, 'Pause survives relaunch with an older enabled setting')
-assert.equal(relaunched.foreground.isBackgroundSyncEnabled(), false)
-assert.equal(relaunched.notifications(), 0, 'a paused service is not restarted')
-assert.equal(running.settings.getSetting(key), false, 'the Settings switch reflects Pause immediately')
-assert.deepEqual(changes, [false])
+let allowWrite
+const writeBlocked = new Promise((resolve) => (allowWrite = resolve))
+let writing
+const writeStarted = new Promise((resolve) => (writing = resolve))
+beforeWrite(async (uri, value) => {
+  assert.equal(uri, serviceFile)
+  assert.deepEqual(value, { enabled: false })
+  writing()
+  await writeBlocked
+})
+let pauseFinished = false
+const paused = events.background(pause).then(() => (pauseFinished = true))
+await writeStarted
+assert.equal(pauseFinished, false, 'the notification action waits for its preference write')
+assert.deepEqual(files.get(serviceFile), { enabled: true })
+allowWrite()
+await paused
+assert.deepEqual(files.get(serviceFile), { enabled: false })
+assert.equal(settings.getSetting(key), false)
+assert.equal(foreground.isBackgroundSyncEnabled(), false)
+assert.deepEqual(values, [true, false])
 
-await relaunched.settings.setSetting(key, true)
-assert.equal(relaunched.settings.getSetting(key), true)
-assert.equal(relaunched.notifications(), 1)
-assert.equal(JSON.parse(files.get(directory + 'background-sync.json')).enabled, true)
+beforeWrite(async () => {})
+await settings.setSetting(key, true)
+// Pause also waits for listeners, e.g. App.tsx suspending the sync engine.
+let allowSuspend
+const suspendBlocked = new Promise((resolve) => (allowSuspend = resolve))
+const stopListening = foreground.onBackgroundSyncEnabledChanged((on) => (on ? undefined : suspendBlocked))
+let suspendFinished = false
+const pausedWithListener = events.background(pause).then(() => (suspendFinished = true))
+await new Promise((resolve) => setTimeout(resolve, 20))
+assert.equal(suspendFinished, false, 'Pause waits for the sync engine to suspend')
+allowSuspend()
+await pausedWithListener
+stopListening()
+await settings.setSetting(key, true)
+await events.foreground(pause)
+assert.equal(settings.getSetting(key), false)
+assert.equal(foreground.isBackgroundSyncEnabled(), false)
+assert.deepEqual(files.get(serviceFile), { enabled: false })
 
-await relaunched.settings.setSetting(key, false)
+const relaunched = startApp(files)
+await Promise.all([relaunched.settings.initializeSettings(), relaunched.foreground.initBackgroundSync()])
 assert.equal(relaunched.settings.getSetting(key), false)
-assert.equal(JSON.parse(files.get(directory + 'background-sync.json')).enabled, false)
+assert.equal(relaunched.nativeCalls.includes('start'), false)
 
-await relaunched.settings.setSetting('updates.autoCheck', false)
-assert.ok(!(key in JSON.parse(files.get(directory + 'settings.json'))), 'settings writes omit the service preference')
+const legacyFiles = new Map([[settingsFile, { [key]: true }]])
+const legacy = startApp(legacyFiles)
+await Promise.all([legacy.settings.initializeSettings(), legacy.foreground.initBackgroundSync()])
+assert.equal(legacy.settings.getSetting(key), true)
+assert.deepEqual(legacy.nativeCalls, ['start'], 'Settings and app startup start the service once')
+assert.deepEqual(legacyFiles.get(serviceFile), { enabled: true })
 
 console.log('background-sync.test: ok')
