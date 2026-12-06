@@ -42,7 +42,7 @@ export function setLastSearchQuery(query: string): void {
   lastSearchQuery = query
 }
 
-// The editor's live/reading mode, remembered per note. M is the caller's
+// The editor's view, remembered per note. M is the caller's
 // mode union; only values of that union are ever stored.
 export function getEditorMode<M extends string>(spaceId: string, noteId: string): M | undefined {
   return editorModes.get(`${spaceId}:${noteId}`) as M | undefined
@@ -56,11 +56,19 @@ export function setEditorMode(spaceId: string, noteId: string, mode: string): vo
 // that (spaceId, noteId, scrollTo) is shown in this app run — a remount after
 // the image viewer or History must not yank the user back to that line.
 const scrollApplied = new Set<string>()
+let resumeScrolls = new WeakMap<object, Set<string>>()
 
 // Returns true when the key was not applied before (and records it).
-export function markScrollApplied(key: string): boolean {
-  if (scrollApplied.has(key)) return false
-  scrollApplied.add(key)
+export function markScrollApplied(key: string, resumeRoute?: object): boolean {
+  // The same kept place can be opened again on a new route. Only a return to
+  // that route (e.g. after History) should suppress its jump.
+  let applied = scrollApplied
+  if (resumeRoute) {
+    applied = resumeScrolls.get(resumeRoute) ?? new Set()
+    resumeScrolls.set(resumeRoute, applied)
+  }
+  if (applied.has(key)) return false
+  applied.add(key)
   return true
 }
 
@@ -74,4 +82,5 @@ export function __resetScreenMemory(): void {
   todayDates = new WeakMap()
   editorModes.clear()
   scrollApplied.clear()
+  resumeScrolls = new WeakMap()
 }

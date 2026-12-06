@@ -39,6 +39,7 @@ import {
   Copy,
   Download,
   FileSymlink,
+  Folder as FolderIcon,
   Heading,
   Heading1,
   Heading2,
@@ -77,15 +78,25 @@ import {
 import { call } from '../api'
 import { insertImageFromClipboard } from '../editor/pasteImage'
 import { type PlusItemId } from '../editor/PlusPanel'
-import { ActionPanel, ActionRow, NoteActionsSheet, type NoteActionChanges } from '../components/NoteActionsSheet'
+import {
+  ActionPanel,
+  ActionRow,
+  DraftDestinationPicker,
+  NoteActionsSheet,
+  type NoteActionChanges,
+  type NoteDestination
+} from '../components/NoteActionsSheet'
 import { NoteSheet } from '../components/NoteSheet'
-import { TypographySheet } from '../components/TypographySheet'
+import { TypographySheet, type NoteView } from '../components/TypographySheet'
 import { barFor, type BarItemId, type EditorContext } from '@peernotes/shared/format-toolbar'
 import editorHtml from '../generated/editorHtml'
+import { deleteNoteAndClearPlace } from '../confirm'
 import { useBackendEvent } from '../hooks/useBackendEvent'
+import { clearKeptPlace, getKeptPlace, keepPlace, loadKeptPlace, subscribeKeptPlace } from '../keptPlace'
 import { registerFlush } from '../lifecycle'
 import { saveLabels, userMessage } from '../labels'
 import { useBackHandler, useBeforePop, useNav } from '../nav'
+import { createNewNote } from '../newNote'
 import { performImageAction, resolveNoteLink, type ImageAction, type ImageAttachment } from '../noteActions'
 import { editorChromeLayer } from '../sheetState'
 import { getEditorMode, markScrollApplied, setEditorMode } from '../screenMemory'
@@ -101,6 +112,8 @@ type EditorParams = {
   scrollTo?: number
   fromWikilink?: boolean
   focus?: 'body'
+  draft?: boolean
+  resume?: number
 }
 
 type SaveStatus = 'clean' | 'dirty' | 'saving' | 'error'
@@ -197,6 +210,8 @@ const DOCUMENT_TITLE_SCRIPT = `
     }, true);
     window.__pnDocumentTitle = (state) => {
       const reading = state.mode === 'reading';
+      const body = document.querySelector('.cm-content');
+      body?.setAttribute('aria-label', state.mode === 'source' ? 'Markdown source' : 'Note body');
       const nextHost = document.querySelector(reading ? '.peernotes-reading' : '.cm-scroller');
       if (!nextHost) return false;
       if (scrollHost !== nextHost) {
@@ -233,6 +248,7 @@ const DOCUMENT_TITLE_SCRIPT = `
 `
 
 const appliedWikilinks = new WeakSet<EditorParams>()
+const editorRouteViews = new WeakMap<object, NoteView>()
 
 // v2 editor: the body is the shared CodeMirror editor in a WebView, bound to
 // the note's Yjs document. The WebView emits incremental Yjs updates, batched
@@ -251,6 +267,8 @@ export default function Editor() {
   const spaceId = params.spaceId ?? ''
   const noteId = params.noteId ?? ''
   const focusBody = params.focus === 'body'
+  const draft = params.draft === true
+  const [defaultView] = useSetting<'live' | 'reading'>('editor.defaultView', 'live')
 
   const [note, setNote] = useState<Note | null>(null)
   const [missing, setMissing] = useState(false)
@@ -262,9 +280,14 @@ export default function Editor() {
   // The screen unmounts under pushed screens (App.tsx renders only the top
   // route) and remounts on the way back, so the mode is remembered per note
   // in screenMemory — reading mode survives the image viewer and History.
-  const [mode, setMode] = useState<'live' | 'reading'>(
-    () => getEditorMode<'live' | 'reading'>(spaceId, noteId) ?? 'live'
-  )
+  const [mode, setMode] = useState<NoteView>(() => {
+    const routeView = editorRouteViews.get(route)
+    if (routeView) return routeView
+    if (typeof params.resume === 'number') return 'reading'
+    if (focusBody || draft || (typeof params.scrollTo === 'number' && !params.fromWikilink)) return 'live'
+    return getEditorMode<NoteView>(spaceId, noteId) ?? defaultView
+  })
+  const [keyboardTools] = useSetting<string[]>('editor.keyboardTools')
   const [webReady, setWebReady] = useState(false)
   const [webVersion, setWebVersion] = useState(0)
   const [keyboardUp, setKeyboardUp] = useState(false)
@@ -286,6 +309,9 @@ export default function Editor() {
   const [plusOpen, setPlusOpen] = useState(false)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [destinationOpen, setDestinationOpen] = useState(false)
+  const [draftHasText, setDraftHasText] = useState(false)
+  const [kept, setKept] = useState(getKeptPlace)
   const [imageMenu, setImageMenu] = useState<{ hash: string; pos?: number; hasSize?: boolean } | null>(null)
   const [typographyOpen, setTypographyOpen] = useState(false)
   const [readingBarVisible, setReadingBarVisible] = useState(true)
@@ -293,7 +319,11 @@ export default function Editor() {
   const [findResult, setFindResult] = useState({ count: 0, index: 0 })
   const [recents, setRecents] = useState<PlusItemId[]>([])
   const lastKeyboardHeightRef = useRef(DEFAULT_PANEL_HEIGHT)
-  const focusedNewRef = useRef(false)
+  const focusedNewRef = useRef(focusBody && editorRouteViews.has(route))
+  const autoTitleRef = useRef(false)
+  const movingDestinationRef = useRef(false)
+  const restoreDestinationFocus = useRef(false)
+  const keepRequestedRef = useRef(false)
   const [context, setContext] = useState<EditorContext>({
     hasSelection: false,
     list: null,
@@ -359,6 +389,8 @@ export default function Editor() {
       setTitle(n.name)
       noteRef.current = n
       titleRef.current = n.name
+      autoTitleRef.current = draft && n.name === 'Untitled'
+      setDraftHasText(draft && n.body !== '')
       titleDirtyRef.current = false
       bodyDirtyRef.current = false
       savingRef.current = 0
@@ -370,11 +402,19 @@ export default function Editor() {
       setNote(null)
       setMissing(true)
     }
-  }, [spaceId, noteId, applyError])
+  }, [spaceId, noteId, draft, applyError])
 
   useEffect(() => {
     void loadNote()
   }, [loadNote])
+
+  useEffect(() => {
+    const unsubscribe = subscribeKeptPlace(setKept)
+    void loadKeptPlace().then(() => {
+      if (mountedRef.current) setKept(getKeptPlace())
+    })
+    return unsubscribe
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -489,8 +529,11 @@ export default function Editor() {
   }, [sendPending])
 
   const flush = useCallback(async () => {
-    await Promise.all([flushTitle(), flushBody()])
-  }, [flushTitle, flushBody])
+    if (draft) {
+      await flushBody()
+      await flushTitle()
+    } else await Promise.all([flushTitle(), flushBody()])
+  }, [draft, flushTitle, flushBody])
 
   // Keep the latest flush handle for cleanup / background-flush subscribers.
   const flushRef = useRef(flush)
@@ -570,6 +613,7 @@ export default function Editor() {
 
   const beforePop = useCallback(async (): Promise<boolean> => {
     if (leavingAfterSaveRef.current) return true
+    if (movingDestinationRef.current) return false
     return confirmLeave()
   }, [confirmLeave])
 
@@ -860,6 +904,10 @@ export default function Editor() {
           index?: number
           dir?: string
           title?: string
+          line?: number
+          excerpt?: string
+          hasText?: boolean
+          firstLine?: string
         }
       }
       try {
@@ -878,7 +926,22 @@ export default function Editor() {
         if (dir === 'down' || dir === 'up') setReadingBarVisible(dir === 'up')
       } else if (msg.type === 'readingTap' && mode === 'reading') {
         setReadingBarVisible(true)
+      } else if (msg.type === 'keptPosition' && keepRequestedRef.current) {
+        keepRequestedRef.current = false
+        const { line, excerpt } = msg.payload ?? {}
+        if (typeof line === 'number' && Number.isInteger(line) && line > 0 && typeof excerpt === 'string') {
+          keepPlace({ spaceId, noteId, title: titleRef.current || 'Untitled', line, excerpt })
+          if (Platform.OS === 'android') ToastAndroid.show('Place kept', ToastAndroid.SHORT)
+        }
+      } else if (msg.type === 'draftState' && draft) {
+        if (msg.payload?.hasText === true) setDraftHasText(true)
+        const firstLine = msg.payload?.firstLine
+        if (writable && autoTitleRef.current && typeof firstLine === 'string') {
+          const name = firstLine || 'Untitled'
+          if (name !== titleRef.current) onTitleChange(name)
+        }
       } else if (msg.type === 'noteTitleInput' && writable && typeof msg.payload?.title === 'string') {
+        autoTitleRef.current = false
         onTitleChange(msg.payload.title)
       } else if (msg.type === 'noteTitleBlur') {
         void flushTitle()
@@ -984,6 +1047,7 @@ export default function Editor() {
       nav,
       proposeLeave,
       mode,
+      draft,
       writable,
       onTitleChange,
       flushTitle
@@ -998,16 +1062,16 @@ export default function Editor() {
     if (n.ydoc) {
       // Build the editor's Y.Doc from the backend's Yjs state so local edits
       // merge with the stored history instead of duplicating the text.
-      postToWeb('open', { stateB64: n.ydoc, pendingUpdates: reloadPendingRef.current })
+      postToWeb('open', { stateB64: n.ydoc, pendingUpdates: reloadPendingRef.current, ...(draft && { draft }) })
     } else {
-      postToWeb('open', { textB64: b4a.toString(b4a.from(n.body, 'utf8'), 'base64') })
+      postToWeb('open', { textB64: b4a.toString(b4a.from(n.body, 'utf8'), 'base64'), ...(draft && { draft }) })
     }
     for (const u of queuedRemoteRef.current) postToWeb('applyRemote', { updateB64: u })
     queuedRemoteRef.current = []
     reloadPendingRef.current = []
     reloadingRef.current = false
     void sendPending()
-  }, [webReady, note, postToWeb, sendPending])
+  }, [webReady, note, draft, postToWeb, sendPending])
 
   const reloadNote = useCallback(async () => {
     if (reloadingRef.current) {
@@ -1068,6 +1132,7 @@ export default function Editor() {
   // push its own Back entry without remounting the editor.
   const scrollParams = route.params as EditorParams | undefined
   const scrollToLine = typeof scrollParams?.scrollTo === 'number' ? scrollParams.scrollTo : null
+  const resume = typeof scrollParams?.resume === 'number' ? scrollParams.resume : null
 
   const onRemoteUpdate = useCallback(
     (data: unknown) => {
@@ -1136,7 +1201,7 @@ export default function Editor() {
     postToWeb('theme', editorTheme)
   }, [webReady, editorTheme, postToWeb])
 
-  const editable = note !== null && writable
+  const editable = note !== null && writable && !destinationOpen
   useEffect(() => {
     if (!webReady) return
     postToWeb('command', { name: `readonly:${editable ? 'false' : 'true'}` })
@@ -1148,16 +1213,16 @@ export default function Editor() {
     postToWeb('command', { name: `mode:${mode}` })
   }, [webReady, mode, postToWeb])
 
-  // Remember the mode per note for the next mount of this editor.
-  useEffect(() => {
-    setEditorMode(spaceId, noteId, mode)
-  }, [spaceId, noteId, mode])
-
-  const toggleMode = useCallback(() => {
-    hideKeyboard()
-    setReadingBarVisible(true)
-    setMode((m) => (m === 'reading' ? 'live' : 'reading'))
-  }, [hideKeyboard])
+  const selectMode = useCallback(
+    (view: NoteView) => {
+      hideKeyboard()
+      setTypographyOpen(false)
+      setReadingBarVisible(true)
+      setMode(view)
+      setEditorMode(spaceId, noteId, view)
+    },
+    [hideKeyboard, spaceId, noteId]
+  )
 
   useEffect(() => {
     if (webReady) postToWeb('typography', { font, sizeSp, lineHeight, marginsDp, typewriter, focus })
@@ -1212,8 +1277,8 @@ export default function Editor() {
   // Spell checking / autocorrect on the editor content.
   useEffect(() => {
     if (!webReady) return
-    postToWebRef.current('command', { name: 'setSpellCheck', arg: spellCheck === true ? 'true' : 'false' })
-  }, [webReady, spellCheck])
+    postToWebRef.current('command', { name: 'setSpellCheck', arg: spellCheck && mode !== 'source' ? 'true' : 'false' })
+  }, [webReady, spellCheck, mode])
 
   // Live cursors: announce the local user and honour the device setting.
   useEffect(() => {
@@ -1330,6 +1395,62 @@ export default function Editor() {
 
   const closeTypography = useCallback(() => setTypographyOpen(false), [])
 
+  const isKept = kept?.spaceId === spaceId && kept.noteId === noteId
+  const toggleKeep = () => {
+    if (isKept) clearKeptPlace(spaceId, noteId)
+    else {
+      keepRequestedRef.current = true
+      sendCommand('getKeptPosition')
+    }
+  }
+
+  const closeDestination = () => {
+    if (movingDestinationRef.current) return
+    restoreDestinationFocus.current = true
+    setDestinationOpen(false)
+  }
+
+  const changeDestination = async (destination: NoteDestination) => {
+    if (movingDestinationRef.current || !noteRef.current) return
+    movingDestinationRef.current = true
+    const targetSpaceId = destination.spaceId
+    const { folderId } = destination
+    let replacement: Awaited<ReturnType<typeof createNewNote>> | undefined
+    try {
+      if (!(await flushForNoteAction()) || titleDirtyRef.current || bodyDirtyRef.current) return
+      if (targetSpaceId === spaceId) {
+        if (folderId !== noteRef.current.folderId) {
+          await call('notes.move', { spaceId, noteId, folderId })
+          applyNoteChanges(noteRef.current, { folderId })
+        }
+      } else {
+        replacement = await createNewNote(targetSpaceId, folderId, 'note')
+        // Check the saved draft after creation in case a peer wrote to it
+        // while the picker was open.
+        const latest = await call<Note>('notes.get', { spaceId, noteId })
+        if (latest.body !== '' || latest.name !== 'Untitled') throw new Error('The draft now has text.')
+        await deleteNoteAndClearPlace(spaceId, noteId)
+        const target = replacement
+        replacement = undefined
+        leavingAfterSaveRef.current = true
+        await nav.replace('editor', target)
+      }
+      if (Platform.OS === 'android') ToastAndroid.show(`Destination set to ${destination.label}`, ToastAndroid.SHORT)
+    } catch (e) {
+      if (replacement) {
+        try {
+          await deleteNoteAndClearPlace(replacement.spaceId, replacement.noteId)
+        } catch {
+          // The original draft stays available if the empty copy cannot be removed.
+        }
+      }
+      Alert.alert('Couldn’t change destination', userMessage(e))
+    } finally {
+      movingDestinationRef.current = false
+      if (mountedRef.current) closeDestination()
+    }
+  }
+
   useEffect(() => {
     if (!webReady || !note) return
     const state = {
@@ -1339,33 +1460,46 @@ export default function Editor() {
       marginsDp,
       title: titleRef.current,
       focusTitle:
-        !focusBody && !focusedNewRef.current && scrollToLine === null && note.name === 'Untitled' && note.body === ''
+        mode !== 'reading' &&
+        !focusBody &&
+        !focusedNewRef.current &&
+        scrollToLine === null &&
+        note.name === 'Untitled' &&
+        note.body === ''
     }
     webRef.current?.injectJavaScript(
       '(function () {' + DOCUMENT_TITLE_SCRIPT + 'window.__pnDocumentTitle(' + JSON.stringify(state) + ');})();true;'
     )
-    if (focusBody && !focusedNewRef.current && editable && mode === 'live' && note.body === '') {
+    if (editable && mode !== 'reading' && (restoreDestinationFocus.current || (focusBody && !focusedNewRef.current))) {
+      restoreDestinationFocus.current = false
       focusedNewRef.current = true
       postToWeb('focus')
     }
   }, [webReady, note, mode, editable, spellCheck, marginsDp, scrollToLine, focusBody, postToWeb])
 
+  useEffect(() => {
+    if (webReady && note) editorRouteViews.set(route, mode)
+  }, [webReady, note, route, mode])
+
   // Apply the jump after setting the WebView mode, wrapping and title so the
   // command scrolls the final reading or editing surface.
   useEffect(() => {
     if (!openedRef.current || !scrollParams || scrollToLine === null) return
-    if (scrollParams.fromWikilink) {
+    if (resume !== null) {
+      if (!markScrollApplied(`${spaceId}:${noteId}:${scrollToLine}:${resume}`, route)) return
+    } else if (scrollParams.fromWikilink) {
       if (appliedWikilinks.has(scrollParams)) return
       appliedWikilinks.add(scrollParams)
     } else if (!markScrollApplied(`${spaceId}:${noteId}:${scrollToLine}`)) return
     postToWeb('command', { name: 'scrollToLine', arg: String(scrollToLine) })
-  }, [webReady, note, scrollParams, scrollToLine, spaceId, noteId, postToWeb])
+  }, [webReady, note, scrollParams, scrollToLine, resume, route, spaceId, noteId, postToWeb])
 
   const focusTitle = useCallback(() => {
     webRef.current?.injectJavaScript('window.__pnFocusNoteTitle?.();true;')
   }, [])
 
-  const layer = editorChromeLayer({ sheetOpen, menuOpen: menuOpen || imageMenu !== null })
+  const menuVisible = menuOpen || imageMenu !== null || destinationOpen
+  const layer = editorChromeLayer({ sheetOpen, menuOpen: menuVisible })
   const onHardwareBack = useCallback(() => {
     if (layer === 'sheet' || layer === 'menu' || typographyOpen) return false
     if (findQuery !== null) closeFind()
@@ -1378,6 +1512,7 @@ export default function Editor() {
   const folderNames = useMemo(() => new Map(folders.map((folder) => [folder.folderId, folder])), [folders])
   const breadcrumb = [space?.name, folderPath(folderNames, note?.folderId)].filter(Boolean).join(' › ')
   const reading = mode === 'reading'
+  const showDestination = draft && !draftHasText && title === 'Untitled' && writable && !reading
   const failed = status === 'error'
   const receiptLabel =
     status === 'clean'
@@ -1429,8 +1564,8 @@ export default function Editor() {
       <KeyboardAvoidingView
         style={[styles.container, { paddingBottom: keyboardUp ? 0 : insets.bottom }]}
         behavior="padding"
-        importantForAccessibility={menuOpen || imageMenu !== null ? 'no-hide-descendants' : 'auto'}
-        accessibilityElementsHidden={menuOpen || imageMenu !== null}
+        importantForAccessibility={menuVisible ? 'no-hide-descendants' : 'auto'}
+        accessibilityElementsHidden={menuVisible}
       >
         {findQuery !== null ? (
           <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
@@ -1500,7 +1635,14 @@ export default function Editor() {
                   </View>
                 ))}
             </View>
-            {!reading && <ChromeButton label="Read" icon={BookOpen} onPress={toggleMode} disabled={note === null} />}
+            {!reading && (
+              <ChromeButton
+                label="Read"
+                icon={BookOpen}
+                onPress={() => selectMode('reading')}
+                disabled={note === null}
+              />
+            )}
             <ChromeButton label="Typography" glyph="Aa" onPress={openTypography} disabled={note === null} />
             <ChromeButton
               label="More note actions"
@@ -1549,6 +1691,33 @@ export default function Editor() {
               </View>
             )}
 
+            {showDestination && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Change destination"
+                accessibilityHint={breadcrumb}
+                accessibilityState={{ expanded: destinationOpen }}
+                style={styles.destinationTarget}
+                onPress={() => {
+                  hideKeyboard()
+                  setDestinationOpen(true)
+                }}
+              >
+                <View
+                  style={[
+                    styles.destination,
+                    { backgroundColor: theme.colors.paper2, borderColor: theme.colors.borderStrong }
+                  ]}
+                >
+                  <FolderIcon size={16} strokeWidth={ICON_STROKE} color={theme.colors.textMuted} />
+                  <Text numberOfLines={1} style={[styles.destinationLabel, { color: theme.colors.text }]}>
+                    {breadcrumb}
+                  </Text>
+                  <ChevronDown size={16} strokeWidth={ICON_STROKE} color={theme.colors.textMuted} />
+                </View>
+              </Pressable>
+            )}
+
             <WebView
               key={webVersion}
               ref={webRef}
@@ -1575,7 +1744,7 @@ export default function Editor() {
                 style={[styles.accessory, { borderColor: theme.colors.borderStrong }]}
                 contentContainerStyle={styles.accessoryCells}
               >
-                {barFor(context).map((id) => (
+                {barFor(context, keyboardTools).map((id) => (
                   <ChromeButton
                     key={id}
                     label={KEYBOARD_TOOLS[id].label}
@@ -1663,7 +1832,7 @@ export default function Editor() {
                   icon={SquarePen}
                   showLabel
                   style={styles.readingButton}
-                  onPress={toggleMode}
+                  onPress={() => selectMode('live')}
                   accent
                   disabled={!writable}
                 />
@@ -1688,6 +1857,8 @@ export default function Editor() {
         onChanged={applyNoteChanges}
         onDetails={openSheet}
         onRename={focusTitle}
+        kept={isKept}
+        onToggleKeep={webReady ? toggleKeep : undefined}
         beforeRead={flushForNoteAction}
         beforeDelete={confirmLeave}
         onDeleted={() => void nav.pop()}
@@ -1695,6 +1866,9 @@ export default function Editor() {
           leavingAfterSaveRef.current = false
         }}
       />
+      {destinationOpen && (
+        <DraftDestinationPicker onClose={closeDestination} onPick={(target) => void changeDestination(target)} />
+      )}
       {imageMenu && (
         <ActionPanel title="Image" closeLabel="Close image actions" onClose={closeImageMenu}>
           <ActionRow
@@ -1746,7 +1920,7 @@ export default function Editor() {
       {sheetOpen && (
         <NoteSheet open={sheetOpen} spaceId={spaceId} noteId={noteId} onClose={closeSheet} onJumpToLine={jumpToLine} />
       )}
-      <TypographySheet open={typographyOpen} onClose={closeTypography} />
+      <TypographySheet open={typographyOpen} onClose={closeTypography} view={mode} onViewChange={selectMode} />
     </SafeAreaView>
   )
 }
@@ -1884,6 +2058,22 @@ const styles = StyleSheet.create({
   glyph: { fontSize: textSize.title, fontWeight: textWeight.semibold },
   identity: { flex: 1, minWidth: 0, gap: spacing.tight },
   breadcrumb: { fontSize: textSize.ui, fontWeight: textWeight.semibold, lineHeight: 20 },
+  destinationTarget: {
+    alignSelf: 'flex-start',
+    minHeight: spacing.xxxl,
+    justifyContent: 'center',
+    marginHorizontal: spacing.lg,
+    maxWidth: '90%'
+  },
+  destination: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    padding: spacing.sm,
+    borderRadius: corner.pill,
+    borderWidth: StyleSheet.hairlineWidth
+  },
+  destinationLabel: { fontSize: textSize.ui, flexShrink: 1 },
   receipt: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   receiptText: { fontSize: textSize.small, lineHeight: 16, flexShrink: 1 },
   retryReceipt: { minHeight: spacing.xxxl },

@@ -17,8 +17,9 @@ import { call } from '../api'
 import { NOTE_DELETE_UNDO_MS, requestNoteDelete } from '../confirm'
 import { userMessage } from '../labels'
 import { useNav, useBackHandler } from '../nav'
-import { NoteActionsSheet, type NoteActionChanges } from '../components/NoteActionsSheet'
+import { MoveNotePicker, NoteActionsSheet, type NoteActionChanges } from '../components/NoteActionsSheet'
 import { NoteRow } from '../components/NoteRow'
+import { applyToNotes, SelectionBar, SelectionHeader, useNoteSelection } from '../components/SelectionBar'
 import { folderTrail, indexFolderTree } from '../folderTree'
 import { setNotePinned } from '../noteActions'
 import { useLiveRefresh } from '../hooks/useLiveRefresh'
@@ -47,7 +48,7 @@ type FolderRoster = {
   devices: { writer: string; person: string; label: string; thisDevice: boolean }[]
 }
 
-export default function FolderNotes() {
+export default function FolderNotes({ bottomBar }: { bottomBar?: React.ReactNode }) {
   const { current } = useNav()
   const { spaceId = '', spaceName = '', folderId, folderName = null } = (current.params ?? {}) as FolderNotesParams
   const id = typeof folderId === 'string' && folderId !== '' ? folderId : null
@@ -82,6 +83,7 @@ export default function FolderNotes() {
       folderId={id}
       folderName={folderName}
       writerNames={writers?.spaceId === spaceId ? writers.names : undefined}
+      bottomBar={bottomBar}
     />
   )
 }
@@ -91,9 +93,11 @@ function FolderNotesList({
   spaceName,
   folderId,
   folderName,
-  writerNames
+  writerNames,
+  bottomBar
 }: Required<FolderNotesParams> & {
   writerNames?: ReadonlyMap<string, string>
+  bottomBar?: React.ReactNode
 }) {
   const { push, pop, reset } = useNav()
   const theme = useTheme()
@@ -109,26 +113,11 @@ function FolderNotesList({
   const [sortOpen, setSortOpen] = useState(false)
   const refresh = useRef({ id: 0, active: false })
 
-  // The last deleted note, shown in the undo bar until restored or dismissed.
-  const [undoable, setUndoable] = useState<NoteSummary | null>(null)
+  const [undoable, setUndoable] = useState<NoteSummary[] | null>(null)
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const [actionNoteId, setActionNoteId] = useState<string | null>(null)
   const actionNote = writable ? notes.find((note) => note.noteId === actionNoteId) : undefined
-
-  useBackHandler(
-    useCallback(() => {
-      if (undoable !== null) {
-        setUndoable(null)
-        if (undoTimer.current !== null) {
-          clearTimeout(undoTimer.current)
-          undoTimer.current = null
-        }
-        return true
-      }
-      return false
-    }, [undoable])
-  )
 
   const fetchList = useCallback(async () => {
     const request = refresh.current
@@ -178,8 +167,8 @@ function FolderNotesList({
     [spaceId]
   )
 
-  const showUndoBar = useCallback((note: NoteSummary) => {
-    setUndoable(note)
+  const showUndoBar = useCallback((notes: NoteSummary[]) => {
+    setUndoable(notes)
     if (undoTimer.current !== null) clearTimeout(undoTimer.current)
     undoTimer.current = setTimeout(() => {
       setUndoable(null)
@@ -187,10 +176,41 @@ function FolderNotesList({
     }, NOTE_DELETE_UNDO_MS)
   }, [])
 
+  const selection = useNoteSelection({
+    spaceId,
+    writable,
+    notes,
+    refresh: fetchList,
+    onDeleted: (deleted) => {
+      if (!refresh.current.active) return
+      const ids = new Set(deleted.map((note) => note.noteId))
+      setNotes((items) => items.filter((note) => !ids.has(note.noteId)))
+      showUndoBar(deleted)
+    }
+  })
+  const { ids: selectedIds, toggle: toggleSelection, cancel: cancelSelection } = selection
+  const selecting = selectedIds !== null
+
+  useBackHandler(
+    useCallback(() => {
+      if (selecting) {
+        cancelSelection()
+        return true
+      }
+      if (undoable === null) return false
+      setUndoable(null)
+      if (undoTimer.current !== null) {
+        clearTimeout(undoTimer.current)
+        undoTimer.current = null
+      }
+      return true
+    }, [selecting, cancelSelection, undoable])
+  )
+
   const afterDelete = useCallback(
     (note: NoteSummary) => {
       setNotes((prev) => prev.filter((n) => n.noteId !== note.noteId))
-      showUndoBar(note)
+      showUndoBar([note])
       void fetchList()
     },
     [fetchList, showUndoBar]
@@ -206,14 +226,13 @@ function FolderNotesList({
       clearTimeout(undoTimer.current)
       undoTimer.current = null
     }
-    const note = undoable
     setUndoable(null)
-    if (note === null) return
-    try {
-      await call('notes.restore', { spaceId, noteId: note.noteId })
-    } catch (e) {
-      Alert.alert('Couldn\u2019t restore the note', userMessage(e))
-    }
+    if (undoable === null) return
+    await applyToNotes(
+      undoable,
+      ({ noteId }) => call('notes.restore', { spaceId, noteId }),
+      undoable.length === 1 ? 'Couldn’t restore the note' : 'Couldn’t restore the selected notes'
+    )
     await fetchList()
   }, [undoable, spaceId, fetchList])
 
@@ -276,10 +295,9 @@ function FolderNotesList({
           folderName={getFolderPath(item.folderId).join(PATH_SEPARATOR) || null}
           writerName={writerNames?.get(item.updatedBy)}
           interactive={writable}
+          checked={selectedIds?.has(item.noteId)}
           theme={theme}
-          onOpen={() => {
-            void push('editor', { spaceId, noteId: item.noteId })
-          }}
+          onOpen={selecting ? toggleSelection : () => void push('editor', { spaceId, noteId: item.noteId })}
           onTogglePin={() => {
             if (writable) void togglePin(item)
           }}
@@ -294,7 +312,20 @@ function FolderNotesList({
       rows.set(item, row)
       return row
     }
-  }, [compact, getFolderPath, writerNames, writable, theme, push, spaceId, togglePin, deleteNote])
+  }, [
+    compact,
+    getFolderPath,
+    writerNames,
+    writable,
+    theme,
+    push,
+    spaceId,
+    togglePin,
+    deleteNote,
+    selectedIds,
+    selecting,
+    toggleSelection
+  ])
 
   const listHeader = (
     <View>
@@ -360,16 +391,35 @@ function FolderNotesList({
 
   const keyExtractor = useCallback((item: NoteSummary) => item.noteId, [])
 
-  return (
+  const content = (
     <SafeAreaView edges={['top', 'left', 'right']} style={styles.container}>
-      <View style={styles.header}>
-        <TouchableOpacity style={styles.iconButton} accessibilityRole="button" accessibilityLabel="Back" onPress={pop}>
-          <ArrowLeft size={20} strokeWidth={1.75} color={theme.colors.text} />
-        </TouchableOpacity>
-        <Text style={styles.breadcrumb} numberOfLines={1} ellipsizeMode="middle">
-          {breadcrumb}
-        </Text>
-      </View>
+      {selecting ? (
+        <SelectionHeader selection={selection} />
+      ) : (
+        <View style={styles.header}>
+          <TouchableOpacity
+            style={styles.iconButton}
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+            onPress={pop}
+          >
+            <ArrowLeft size={20} strokeWidth={1.75} color={theme.colors.text} />
+          </TouchableOpacity>
+          <Text style={styles.breadcrumb} numberOfLines={1} ellipsizeMode="middle">
+            {breadcrumb}
+          </Text>
+          {writable ? (
+            <TouchableOpacity
+              style={styles.sortControl}
+              accessibilityRole="button"
+              accessibilityLabel="Select"
+              onPress={selection.start}
+            >
+              <Text style={[styles.controlText, { color: theme.colors.accent }]}>Select</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      )}
 
       <FlatList
         data={visible}
@@ -391,7 +441,7 @@ function FolderNotesList({
       {undoable !== null ? (
         <View style={[styles.snackbar, theme.elevation.raised]}>
           <Text style={styles.snackbarText} numberOfLines={1} accessibilityLiveRegion="polite">
-            “{undoable.name || 'Untitled'}” deleted
+            {undoable.length === 1 ? `“${undoable[0].name || 'Untitled'}” deleted` : `${undoable.length} notes deleted`}
           </Text>
           <TouchableOpacity
             accessibilityRole="button"
@@ -467,6 +517,13 @@ function FolderNotesList({
         onDeleted={afterDelete}
       />
     </SafeAreaView>
+  )
+  return (
+    <>
+      {content}
+      {selecting ? <SelectionBar selection={selection} /> : bottomBar}
+      {selection.movePicker && <MoveNotePicker {...selection.movePicker} />}
+    </>
   )
 }
 

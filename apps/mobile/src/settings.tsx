@@ -269,6 +269,14 @@ registerApplier('appearance.writingFont', (value) => {
 })
 registerApplier('editor.typewriterScrolling', (value) => value === true)
 registerApplier('editor.focusMode', (value) => value === true)
+registerApplier('editor.defaultView', (value) => {
+  const entry = settingsSchema['editor.defaultView']
+  return isValidSettingValue(entry, value) ? value : entry.default
+})
+registerApplier('editor.keyboardTools', (value) => {
+  const entry = settingsSchema['editor.keyboardTools']
+  return isValidSettingValue(entry, value) ? value : entry.default
+})
 // Read by the editor screen (sent to the WebView as the `webImages` message).
 registerApplier('privacy.webImages', (value) => value)
 // Read by the editor screen (sent to the WebView as the `originalImages`

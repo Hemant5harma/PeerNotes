@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { barFor, DESKTOP_TOOLBAR } from '../src/format-toolbar.ts'
+import { barFor, cleanKeyboardTools, DESKTOP_TOOLBAR } from '../src/format-toolbar.ts'
 import { COMMANDS } from '../src/commands.ts'
 
 function ctx(overrides = {}) {
@@ -94,3 +94,9 @@ for (const item of DESKTOP_TOOLBAR) {
 }
 
 console.log('PASS format-toolbar.test.mjs')
+
+// Customised plain bar: + first, Hide last, unknown and repeated ids dropped.
+assert.deepStrictEqual(barFor(ctx(), ['bold', 'heading', 'nope', 'bold']), ['plus', 'bold', 'heading', 'hide'])
+assert.deepStrictEqual(barFor(ctx(), []), ['plus', 'hide'])
+assert.deepStrictEqual(barFor(ctx({ hasSelection: true }), ['bold'])[0], 'bold')
+assert.deepStrictEqual(cleanKeyboardTools(['hide', 'plus', 'undo']), ['undo'])

@@ -1,6 +1,6 @@
 import React, { useMemo, useRef } from 'react'
 import { Animated, PanResponder, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
-import { Pin } from 'lucide-react-native'
+import { Check, Pin } from 'lucide-react-native'
 import { deviceColorIds } from '@peernotes/shared/palette'
 
 import { formatRelativeTime } from '../format'
@@ -20,6 +20,7 @@ export interface NoteRowProps {
   folderName?: string | null
   writerName?: string | null
   compact?: boolean
+  checked?: boolean
   onOpen: (note: NoteSummary) => void
   onTogglePin: (note: NoteSummary) => void
   onDelete: (note: NoteSummary) => void
@@ -40,15 +41,18 @@ export function NoteRow({
   folderName = null,
   writerName = null,
   compact = false,
+  checked,
   onOpen,
   onTogglePin,
   onDelete,
   onLongPress
 }: NoteRowProps) {
+  const selecting = checked !== undefined
+  const canManage = interactive && !selecting
   const translateX = useMemo(() => new Animated.Value(0), [])
   const lastDx = useRef(0)
-  const actions = useRef({ interactive, note, onTogglePin, onDelete })
-  actions.current = { interactive, note, onTogglePin, onDelete }
+  const actions = useRef({ interactive: canManage, note, onTogglePin, onDelete })
+  actions.current = { interactive: canManage, note, onTogglePin, onDelete }
 
   const panResponder = useMemo(() => {
     const resetSwipe = () => {
@@ -83,7 +87,7 @@ export function NoteRow({
     const c = theme.colors
     return (
       <View style={styles.swipeWrap}>
-        {interactive ? (
+        {canManage ? (
           <>
             <View
               style={[styles.revealAction, styles.pinReveal, { backgroundColor: c.successSoft }]}
@@ -103,53 +107,69 @@ export function NoteRow({
             </View>
           </>
         ) : null}
-        <Animated.View style={{ backgroundColor: c.paper, transform: [{ translateX }] }} {...panResponder.panHandlers}>
+        <Animated.View
+          style={{ backgroundColor: checked ? c.selected : c.paper, transform: [{ translateX }] }}
+          {...(selecting ? {} : panResponder.panHandlers)}
+        >
           <TouchableOpacity
             style={[styles.noteItem, compact && styles.compact, { borderBottomColor: c.border }]}
             onPress={() => onOpen(note)}
-            onLongPress={interactive ? () => onLongPress(note) : undefined}
+            onLongPress={canManage ? () => onLongPress(note) : undefined}
             activeOpacity={0.7}
-            accessibilityRole="button"
+            accessibilityRole={selecting ? 'checkbox' : 'button'}
+            accessibilityState={selecting ? { checked } : undefined}
             accessibilityLabel={[title, note.pinned && 'Pinned', time, !compact && note.excerpt, folderName, writer]
               .filter(Boolean)
               .join(', ')}
-            accessibilityHint={interactive ? 'Long-press for note actions' : undefined}
-            accessibilityActions={interactive ? [{ name: 'longpress', label: 'Note actions' }] : undefined}
+            accessibilityHint={canManage ? 'Long-press for note actions' : undefined}
+            accessibilityActions={canManage ? [{ name: 'longpress', label: 'Note actions' }] : undefined}
             onAccessibilityAction={({ nativeEvent }) => {
-              if (interactive && nativeEvent.actionName === 'longpress') onLongPress(note)
+              if (canManage && nativeEvent.actionName === 'longpress') onLongPress(note)
             }}
           >
-            <View style={styles.noteTop}>
-              <Text style={[styles.noteTitle, { color: c.text }]} numberOfLines={1}>
-                {title}
-              </Text>
-              {note.pinned ? <Pin size={14} color={c.textMuted} strokeWidth={1.75} /> : null}
-              <Text style={[styles.noteTime, { color: c.textHint }]} numberOfLines={1}>
-                {time}
-              </Text>
-            </View>
-            {!compact ? (
-              <Text style={[styles.noteExcerpt, { color: c.textMuted }]} numberOfLines={1}>
-                {note.excerpt || ' '}
-              </Text>
-            ) : null}
-            {folderName || writer ? (
-              <View style={styles.metadata}>
-                {folderName ? (
-                  <Text style={[styles.noteFolder, { color: c.textHint }]} numberOfLines={1}>
-                    {folderName}
-                  </Text>
-                ) : null}
-                {writer ? (
-                  <View style={styles.writer}>
-                    <View style={[styles.deviceDot, { backgroundColor: writerColor(theme, note.updatedBy) }]} />
-                    <Text style={[styles.noteMeta, { color: c.textHint }]} numberOfLines={1}>
-                      {writer}
-                    </Text>
-                  </View>
-                ) : null}
+            {selecting ? (
+              <View
+                style={[
+                  styles.checkbox,
+                  { borderColor: checked ? c.accent : c.borderStrong, backgroundColor: checked ? c.accent : c.paper }
+                ]}
+              >
+                {checked ? <Check size={16} strokeWidth={1.75} color={c.onAccent} /> : null}
               </View>
             ) : null}
+            <View style={styles.copy}>
+              <View style={styles.noteTop}>
+                <Text style={[styles.noteTitle, { color: c.text }]} numberOfLines={1}>
+                  {title}
+                </Text>
+                {note.pinned ? <Pin size={14} color={c.textMuted} strokeWidth={1.75} /> : null}
+                <Text style={[styles.noteTime, { color: c.textHint }]} numberOfLines={1}>
+                  {time}
+                </Text>
+              </View>
+              {!compact ? (
+                <Text style={[styles.noteExcerpt, { color: c.textMuted }]} numberOfLines={1}>
+                  {note.excerpt || ' '}
+                </Text>
+              ) : null}
+              {folderName || writer ? (
+                <View style={styles.metadata}>
+                  {folderName ? (
+                    <Text style={[styles.noteFolder, { color: c.textHint }]} numberOfLines={1}>
+                      {folderName}
+                    </Text>
+                  ) : null}
+                  {writer ? (
+                    <View style={styles.writer}>
+                      <View style={[styles.deviceDot, { backgroundColor: writerColor(theme, note.updatedBy) }]} />
+                      <Text style={[styles.noteMeta, { color: c.textHint }]} numberOfLines={1}>
+                        {writer}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
           </TouchableOpacity>
         </Animated.View>
       </View>
@@ -157,7 +177,9 @@ export function NoteRow({
   }, [
     theme,
     note,
-    interactive,
+    canManage,
+    selecting,
+    checked,
     compact,
     title,
     time,
@@ -178,11 +200,21 @@ const styles = StyleSheet.create({
   revealText: { fontSize: textSize.ui, fontWeight: textWeight.semibold },
   noteItem: {
     minHeight: 80,
-    justifyContent: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
     borderBottomWidth: 1,
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.sm,
-    gap: spacing.tight
+    gap: spacing.md
+  },
+  copy: { flex: 1, minWidth: 0, gap: spacing.tight },
+  checkbox: {
+    width: 20,
+    height: 20,
+    borderWidth: 1,
+    borderRadius: corner.control,
+    alignItems: 'center',
+    justifyContent: 'center'
   },
   compact: { minHeight: 56, paddingVertical: spacing.xs },
   noteTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },

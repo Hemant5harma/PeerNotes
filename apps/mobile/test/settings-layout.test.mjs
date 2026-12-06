@@ -7,6 +7,7 @@ register('../../../packages/shared/test/ts-extension-loader.mjs', import.meta.ur
 const schema = await import('@peernotes/shared/settings')
 const palette = await import('@peernotes/shared/palette')
 const tokens = await import('@peernotes/shared/tokens')
+const formatToolbar = await import('@peernotes/shared/format-toolbar')
 
 const theme = {
   colors: new Proxy({}, { get: (_, role) => String(role) }),
@@ -104,6 +105,7 @@ const common = {
     setSetting: storeSetting
   },
   '@peernotes/shared/settings': schema,
+  '@peernotes/shared/format-toolbar': formatToolbar,
   '@peernotes/shared/tokens': tokens,
   '@peernotes/shared/palette': palette,
   './AccountSection': {
@@ -146,6 +148,7 @@ assert.deepEqual(
 )
 assert.equal(row(tree, 'Profile').props.value, 'Alex')
 assert.equal(row(tree, 'Account & devices').props.value, '2 devices')
+assert.equal(row(tree, 'Editor').props.value, 'Live')
 assert.equal(row(tree, 'Updates').props.value, 'Stable')
 assert.equal(row(tree, 'About').props.value, '0.1.0')
 assert.deepEqual(entries(tree), [], 'the root renders links rather than live form controls')
@@ -228,6 +231,135 @@ for (const page of ['Editor', 'Devices & sync', 'Privacy', 'Updates', 'About']) 
   assert.equal(header(settings.render()).props.title, page)
   header(settings.render()).props.onBack()
 }
+
+row(settings.render(), 'Editor').props.onPress()
+tree = settings.render()
+assert.deepEqual(
+  nodes(tree).flatMap((node) =>
+    node.type === 'SettingsHeading'
+      ? [text(node)]
+      : (node.props?.entry?.key ?? (node.type === 'SettingsRow' ? node.props.label : []))
+  ),
+  [
+    'While writing',
+    'editor.spellCheck',
+    'editor.showCursors',
+    'editor.originalImages',
+    'notes.confirmDelete',
+    'editor.defaultView',
+    'Writing tools',
+    'Keyboard toolbar',
+    'editor.typewriterScrolling',
+    'editor.focusMode'
+  ]
+)
+const defaultView = schema.settingsSchema['editor.defaultView']
+const viewSegments = () => {
+  const control = local('Control').render({ entry: defaultView })
+  return local('Segments').render(control.props)
+}
+assert.equal(labelled(viewSegments(), 'Live').props.accessibilityState.checked, true)
+const reading = labelled(viewSegments(), 'Reading')
+assert.equal(reading.props.accessibilityRole, 'radio')
+assert.ok(styleOf(reading).minHeight >= 48 && styleOf(reading).minWidth >= 48)
+reading.props.onPress()
+assert.deepEqual(assignments.pop(), ['editor.defaultView', 'reading'])
+assert.equal(labelled(viewSegments(), 'Reading').props.accessibilityState.checked, true)
+
+const toolbarRow = row(tree, 'Keyboard toolbar')
+assert.equal(toolbarRow.props.detail, 'Reorder or hide tools')
+toolbarRow.props.onPress()
+assert.equal(header(settings.render()).props.title, 'Keyboard toolbar')
+assert.equal(back(), true)
+assert.equal(header(settings.render()).props.title, 'Editor')
+header(settings.render()).props.onBack()
+assert.equal(row(settings.render(), 'Editor').props.value, 'Reading')
+search(settings.render()).props.onChangeText('reading')
+assert.equal(row(settings.render(), 'Editor').props.detail, 'Reading')
+assert.equal(back(), true)
+
+search(settings.render()).props.onChangeText('reorder or hide')
+row(settings.render(), 'Keyboard toolbar').props.onPress()
+const toolbarMatch = row(settings.render(), 'Keyboard toolbar')
+assert.equal(toolbarMatch.props.highlighted, true)
+toolbarMatch.props.onPress()
+header(settings.render()).props.onBack()
+assert.equal(header(settings.render()).props.title, 'Editor')
+assert.equal(back(), true)
+assert.equal(header(settings.render()).props.title, 'Editor')
+assert.equal(back(), true)
+assert.deepEqual(navigation, [], 'keyboard toolbar uses internal Settings navigation')
+
+const toolbar = local('KeyboardToolbarPage')
+const toolbarKey = schema.settingsSchema['editor.keyboardTools'].key
+const toolSwitch = (label) => find(toolbar.render(), (node) => node.props?.label === 'Show ' + label)
+const pressSwitch = (label) => labelled(local('SettingToggle').render(toolSwitch(label).props), 'Show ' + label)
+const toolRows = () =>
+  nodes(toolbar.render()).flatMap((node) => {
+    if (node.type === 'SettingsHeading') return [text(node)]
+    const label = node.props?.label
+    return node.type === 'SettingsRow' || label?.startsWith('Show ') ? [label.replace(/^Show /, '')] : []
+  })
+assert.deepEqual(toolRows(), [
+  'More options',
+  'Checklist',
+  'Bullet list',
+  'Heading',
+  'Photo',
+  'Undo',
+  'Hide keyboard',
+  'Hidden tools',
+  'Numbered list',
+  'Bold',
+  'Italic',
+  'Highlight',
+  'Link',
+  'Strike'
+])
+assert.match(text(toolbar.render()), /More options stays first and Hide keyboard stays last/)
+assert.equal(row(toolbar.render(), 'More options').props.icon.type, 'Plus')
+assert.equal(row(toolbar.render(), 'Hide keyboard').props.icon.type, 'KeyboardOff')
+assert.equal(row(toolbar.render(), 'More options').props.onPress, undefined)
+assert.equal(row(toolbar.render(), 'Hide keyboard').props.onPress, undefined)
+
+const move = (direction, label) => labelled(toolbar.render(), 'Move ' + direction + ' for ' + label)
+assert.equal(move('up', 'Checklist').props.disabled, true)
+assert.equal(move('down', 'Undo').props.disabled, true)
+move('up', 'Checklist').props.onPress()
+assert.deepEqual(assignments, [])
+const down = move('down', 'Checklist')
+assert.equal(down.props.accessibilityRole, 'button')
+assert.ok(styleOf(down).minHeight >= 48 && styleOf(down).minWidth >= 48)
+down.props.onPress()
+assert.deepEqual(assignments.pop(), [toolbarKey, ['bullet', 'checklist', 'heading', 'photo', 'undo']])
+const checklist = pressSwitch('Checklist')
+assert.equal(checklist.props.accessibilityRole, 'switch')
+assert.ok(styleOf(checklist).minHeight >= 48 && styleOf(checklist).minWidth >= 48)
+assert.deepEqual(
+  checklist.props.accessibilityActions.map(({ name }) => name),
+  ['moveUp', 'moveDown']
+)
+checklist.props.onAccessibilityAction({ nativeEvent: { actionName: 'moveUp' } })
+assert.deepEqual(assignments.pop(), [toolbarKey, formatToolbar.DEFAULT_KEYBOARD_TOOLS])
+
+pressSwitch('Checklist').props.onPress()
+assert.deepEqual(assignments.pop(), [toolbarKey, ['bullet', 'heading', 'photo', 'undo']])
+assert.equal(toolRows().indexOf('Checklist'), toolRows().indexOf('Hidden tools') + 1)
+assert.equal(pressSwitch('Checklist').props.accessibilityState.checked, false)
+assert.ok(!has(toolbar.render(), (node) => node.props?.accessibilityLabel === 'Move up for Checklist'))
+pressSwitch('Checklist').props.onPress()
+assert.deepEqual(assignments.pop(), [toolbarKey, ['bullet', 'heading', 'photo', 'undo', 'checklist']])
+
+values.set(toolbarKey, ['hide', 'photo', 'photo', 'missing'])
+assert.deepEqual(toolRows().slice(0, 4), ['More options', 'Photo', 'Hide keyboard', 'Hidden tools'])
+pressSwitch('Photo').props.onPress()
+assert.deepEqual(assignments.pop(), [toolbarKey, []])
+assert.deepEqual(toolRows().slice(0, 3), ['More options', 'Hide keyboard', 'Hidden tools'])
+const resetToolbar = labelled(toolbar.render(), 'Reset to default')
+assert.ok(styleOf(resetToolbar).minHeight >= 48 && styleOf(resetToolbar).minWidth >= 48)
+resetToolbar.props.onPress()
+assert.deepEqual(assignments.pop(), [toolbarKey, formatToolbar.DEFAULT_KEYBOARD_TOOLS])
+
 row(settings.render(), 'Devices & sync').props.onPress()
 tree = settings.render()
 assert.ok(!entries(tree).includes('sync.backgroundSync'))

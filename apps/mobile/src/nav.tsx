@@ -11,6 +11,7 @@ export type ImageViewerParams = { spaceId: string; hash: string }
 export type NoteInfoParams = { spaceId?: string; noteId?: string }
 
 type BackHandlerFn = () => boolean
+type BackLayer = 'screen' | 'overlay'
 type BeforePopFn = () => Promise<boolean>
 
 type NavContextValue = {
@@ -20,7 +21,7 @@ type NavContextValue = {
   pop: () => Promise<void>
   replace: (name: string, params?: any) => Promise<void>
   reset: (name: string, params?: any) => Promise<void>
-  registerBackHandler: (handler: BackHandlerFn) => () => void
+  registerBackHandler: (handler: BackHandlerFn, layer?: BackLayer) => () => void
   registerBeforePop: (handler: BeforePopFn) => () => void
 }
 
@@ -35,9 +36,9 @@ export function useNav(): NavContextValue {
 }
 
 /** Register a one-time back action, e.g. closing an open sheet or menu. */
-export function useBackHandler(handler: BackHandlerFn): void {
+export function useBackHandler(handler: BackHandlerFn, layer: BackLayer = 'screen'): void {
   const { registerBackHandler } = useNav()
-  useEffect(() => registerBackHandler(handler), [handler, registerBackHandler])
+  useEffect(() => registerBackHandler(handler, layer), [handler, layer, registerBackHandler])
 }
 
 /** Register an async gate that runs before any pop/replace/reset. */
@@ -49,6 +50,7 @@ export function useBeforePop(handler: BeforePopFn): void {
 export function NavProvider({ initial, children }: { initial: string; children: React.ReactNode }) {
   const [stack, setStack] = useState<Route[]>([{ name: initial, params: {} }])
   const backHandlers = useRef<BackHandlerFn[]>([])
+  const overlayBackHandlers = useRef<BackHandlerFn[]>([])
   const beforePopHandlers = useRef<BeforePopFn[]>([])
 
   const pushInternal = useCallback((name: string, params: any = {}) => {
@@ -70,10 +72,11 @@ export function NavProvider({ initial, children }: { initial: string; children: 
   const current = useMemo(() => stack[stack.length - 1], [stack])
   useUpdaterLifecycle(current.name !== 'starting')
 
-  const registerBackHandler = useCallback((handler: BackHandlerFn) => {
-    backHandlers.current.push(handler)
+  const registerBackHandler = useCallback((handler: BackHandlerFn, layer: BackLayer = 'screen') => {
+    const handlers = layer === 'overlay' ? overlayBackHandlers : backHandlers
+    handlers.current.push(handler)
     return () => {
-      backHandlers.current = backHandlers.current.filter((h) => h !== handler)
+      handlers.current = handlers.current.filter((h) => h !== handler)
     }
   }, [])
 
@@ -123,7 +126,7 @@ export function NavProvider({ initial, children }: { initial: string; children: 
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      const handlers = backHandlers.current
+      const handlers = [...backHandlers.current, ...overlayBackHandlers.current]
       for (let i = handlers.length - 1; i >= 0; i--) {
         if (handlers[i]()) return true
       }

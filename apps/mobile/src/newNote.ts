@@ -30,5 +30,5 @@ export async function createNewNote(spaceId: string, folderId: string | null, ki
     name: checklist ? 'Checklist' : 'Untitled',
     text: checklist ? '- [ ] ' : ''
   })
-  return checklist ? { spaceId, noteId } : { spaceId, noteId, focus: 'body' as const }
+  return { spaceId, noteId, focus: 'body' as const, ...(!checklist && { draft: true as const }) }
 }

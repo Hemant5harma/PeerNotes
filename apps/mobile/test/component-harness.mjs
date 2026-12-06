@@ -30,6 +30,7 @@ function component(file, mocks, name = 'default', exposeLocal = false) {
   const react = {
     createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat() } }),
     Fragment: 'Fragment',
+    createContext: () => ({ Provider: 'ContextProvider' }),
     useState: (initial) => {
       const index = cursor++
       if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial

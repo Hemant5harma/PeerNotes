@@ -6,10 +6,17 @@
 
 import { Alert } from 'react-native'
 import { call } from './api'
+import { clearKeptPlace, loadKeptPlace } from './keptPlace'
 import { userMessage } from './labels'
 import { getSetting } from './settings'
 
 export const NOTE_DELETE_UNDO_MS = 5000
+
+export async function deleteNoteAndClearPlace(spaceId: string, noteId: string): Promise<void> {
+  await call('notes.delete', { spaceId, noteId })
+  await loadKeptPlace()
+  clearKeptPlace(spaceId, noteId)
+}
 
 /**
  * Confirm (or skip) a note delete, then run `onConfirm`.
@@ -47,7 +54,7 @@ export function requestNoteDelete({
       void (async () => {
         try {
           if (beforeDelete && !(await beforeDelete())) return
-          await call('notes.delete', { spaceId, noteId: note.noteId })
+          await deleteNoteAndClearPlace(spaceId, note.noteId)
         } catch (e) {
           onDeleteFailed?.()
           Alert.alert('Couldn’t delete the note', userMessage(e))

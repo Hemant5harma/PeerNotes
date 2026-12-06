@@ -13,6 +13,7 @@ import { compile, component, find, flush, nodes, read, text } from './component-
 import * as markdown from '../../../packages/shared/src/note-info.ts'
 import * as sheetState from '../src/sheetState.ts'
 import * as folderTree from '../src/folderTree.ts'
+import { markScrollApplied } from '../src/screenMemory.ts'
 const S = 'sp1'
 const N = 'note1'
 
@@ -125,7 +126,21 @@ function makeNoteActions(call, mocks = {}) {
   ])
 }
 
-function editorFixture({ writable = true, solo = false, untitled = false, focus, initialMode, scrollTo } = {}) {
+function editorFixture({
+  writable = true,
+  solo = false,
+  untitled = false,
+  focus,
+  initialMode,
+  scrollTo,
+  fromWikilink = scrollTo !== undefined,
+  defaultView,
+  draft,
+  resume,
+  savedPlace = null,
+  memory = new Map(),
+  failDelete = false
+} = {}) {
   const note = {
     noteId: N,
     name: untitled ? 'Untitled' : 'Trip to Lisbon',
@@ -141,17 +156,21 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus,
   const scripts = []
   const routes = []
   const alerts = []
+  const toasts = []
   const keyboard = {}
   const settings = new Map()
+  settings.set('editor.defaultView', defaultView)
   const theme = {
     colors: new Proxy({}, { get: (_, name) => name }),
     fonts: { writing: 'serif', mono: 'monospace' }
   }
   let back
+  let beforePop
   let rejectNextUpdate = true
   const nav = {
-    current: { params: { spaceId: S, noteId: N, focus, scrollTo, fromWikilink: scrollTo !== undefined } },
+    current: { params: { spaceId: S, noteId: N, focus, scrollTo, fromWikilink, draft, resume } },
     push: (...args) => routes.push(args),
+    replace: (...args) => routes.push(['replace', ...args]),
     reset: (...args) => routes.push(args),
     pop: () => routes.push(['back'])
   }
@@ -161,8 +180,16 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus,
     if (method === 'notes.get') {
       return params.noteId === N ? note : { body: 'Schedule\n\n## Boarding times', name: 'Ferries' }
     }
-    if (method === 'spaces.list') return [{ spaceId: S, name: 'Family', writable }]
-    if (method === 'folders.list') return folders
+    if (method === 'spaces.list')
+      return [
+        { spaceId: S, name: 'Family', writable },
+        { spaceId: 'other', name: 'Personal', writable: true },
+        { spaceId: 'readonly', name: 'Read only', writable: false }
+      ]
+    if (method === 'folders.list')
+      return params.spaceId === 'other' ? [{ folderId: 'inbox', name: 'Inbox', parentId: null }] : folders
+    if (method === 'notes.createText') return { noteId: 'replacement' }
+    if (method === 'notes.delete' && params.noteId === N && failDelete) throw new Error('Storage full')
     if (method === 'notes.list') return [{ noteId: 'ferry', name: 'Ferries' }]
     if (method === 'attachment.get') return { mime: 'image/jpeg', name: 'Ferry.jpg', data: 'bytes' }
     if (method === 'sync.status') return [{ spaceId: S, state: solo ? 'solo' : 'up-to-date' }]
@@ -190,6 +217,12 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus,
     'react-native': { Alert },
     './api': { call },
     './deeplinkParse': {},
+    './keptPlace': {
+      loadKeptPlace: async () => kept,
+      clearKeptPlace: (spaceId, noteId) => {
+        if (kept?.spaceId === spaceId && kept.noteId === noteId) saveKept(null)
+      }
+    },
     './labels': { userMessage: String },
     './settings': { getSetting: () => false }
   })
@@ -208,6 +241,13 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus,
   }
   let openActions
   const movePicker = component('../src/components/NoteActionsSheet.tsx', sheetMocks, 'MoveNotePicker', true)
+  const destinationPicker = component('../src/components/NoteActionsSheet.tsx', sheetMocks, 'DraftDestinationPicker')
+  let kept = savedPlace
+  let keptListener
+  const saveKept = (next) => {
+    kept = next
+    keptListener?.(next)
+  }
   const screen = component('../src/screens/Editor.tsx', {
     'react-native': {
       ActivityIndicator: 'ActivityIndicator',
@@ -226,7 +266,7 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus,
       Text: 'Text',
       TextInput: 'TextInput',
       TouchableOpacity: 'TouchableOpacity',
-      ToastAndroid: { show() {} },
+      ToastAndroid: { show: (message) => toasts.push(message) },
       View: 'View',
       StyleSheet: { create: (styles) => styles },
       useWindowDimensions: () => ({ width: 360, height: 800, fontScale: 1.3 })
@@ -251,17 +291,36 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus,
     '../components/NoteSheet': { NoteSheet: 'NoteSheet' },
     '../components/NoteActionsSheet': {
       NoteActionsSheet: 'NoteActionsSheet',
+      DraftDestinationPicker: 'DraftDestinationPicker',
       ActionPanel: 'ActionPanel',
       ActionRow: 'ActionRow'
     },
     '../components/TypographySheet': { TypographySheet: 'TypographySheet' },
+    '../confirm': confirm,
     '../noteActions': noteActions,
+    '../newNote': loadOwned('../src/newNote.ts', { './api': { call } }),
+    '../keptPlace': {
+      getKeptPlace: () => kept,
+      loadKeptPlace: async () => kept,
+      subscribeKeptPlace: (listener) => {
+        keptListener = listener
+        return () => {
+          keptListener = undefined
+        }
+      },
+      keepPlace: (place) => saveKept({ ...place, keptAt: 6 }),
+      clearKeptPlace: (spaceId, noteId) => {
+        if (kept?.spaceId === spaceId && kept.noteId === noteId) saveKept(null)
+      }
+    },
     '../generated/editorHtml': { __esModule: true, default: '<html></html>' },
     '../hooks/useBackendEvent': { useBackendEvent() {} },
     '../lifecycle': { registerFlush() {} },
     '../labels': { saveLabels: { editing: 'Editing…', saving: 'Saving…' }, userMessage: (err) => err.message },
     '../nav': {
-      useBeforePop() {},
+      useBeforePop: (fn) => {
+        beforePop = fn
+      },
       useBackHandler: (fn) => {
         back = fn
       },
@@ -270,7 +329,11 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus,
     '../sheetState': {
       editorChromeLayer: ({ sheetOpen, menuOpen }) => (sheetOpen ? 'sheet' : menuOpen ? 'menu' : 'none')
     },
-    '../screenMemory': { getEditorMode: () => initialMode, markScrollApplied: () => true, setEditorMode() {} },
+    '../screenMemory': {
+      getEditorMode: (spaceId, noteId) => memory.get(`${spaceId}:${noteId}`) ?? initialMode,
+      markScrollApplied,
+      setEditorMode: (spaceId, noteId, mode) => memory.set(`${spaceId}:${noteId}`, mode)
+    },
     '../settings': { useSetting: (key, fallback) => [settings.get(key) ?? fallback] },
     '../account': { useAccountStatus: () => ({ status: null }) },
     '../theme': { useTheme: () => theme }
@@ -279,7 +342,9 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus,
   let actions
   let wasOpen = false
   const control = (label) =>
-    nodes([tree, actions]).find((node) => (node.props.accessibilityLabel ?? node.props.label) === label)
+    nodes([tree, actions, actions?.props.footer]).find(
+      (node) => (node.props.accessibilityLabel ?? node.props.label) === label
+    )
   const web = () => find(tree, (node) => node.type === 'WebView')
   const receive = (type, payload = {}) =>
     web().props.onMessage({ nativeEvent: { data: JSON.stringify({ type, payload }) } })
@@ -290,6 +355,11 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus,
     if (props.note && !wasOpen)
       openActions = component('../src/components/NoteActionsSheet.tsx', sheetMocks, 'OpenNoteActions', true)
     actions = props.note ? openActions.render(props) : null
+    const destination = nodes(tree).find((node) => node.type === 'DraftDestinationPicker')
+    if (destination) {
+      actions = destinationPicker.render(destination.props)
+      destinationPicker.effects()
+    }
     if (actions?.type.name === 'MoveNotePicker') {
       actions = movePicker.render(actions.props)
       movePicker.effects()
@@ -339,8 +409,11 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus,
     settings,
     scripts,
     alerts,
+    toasts,
+    kept: () => kept,
     web,
-    back: () => back()
+    back: () => back(),
+    beforePop: () => beforePop()
   }
 }
 
@@ -599,6 +672,167 @@ function editorFixture({ writable = true, solo = false, untitled = false, focus,
 }
 
 console.log('editor chrome preserves note actions and sends reading, find, typography and formatting commands')
+
+{
+  const memory = new Map()
+  const editor = editorFixture({ defaultView: 'reading', memory })
+  await editor.ready()
+  assert.ok(editor.control('Edit'))
+  const typography = find(editor.press('Typography'), (n) => n.type === 'TypographySheet').props
+  assert.equal(typography.view, 'reading')
+  typography.onViewChange('source')
+  assert.equal(find(editor.render(), (n) => n.type === 'TypographySheet').props.view, 'source')
+  assert.ok(editor.messages.some(({ payload }) => payload.name === 'mode:source'))
+  const reopened = editorFixture({ defaultView: 'reading', memory })
+  await reopened.ready()
+  assert.ok(reopened.messages.some(({ payload }) => payload.name === 'mode:source'))
+  reopened.press('Read')
+  reopened.press('Edit')
+  assert.ok(reopened.messages.some(({ payload }) => payload.name === 'mode:live'))
+
+  const jump = editorFixture({ defaultView: 'reading', initialMode: 'reading', scrollTo: 4, fromWikilink: false })
+  await jump.ready()
+  assert.ok(jump.control('Read'))
+  assert.deepEqual(jump.messages.find(({ payload }) => payload.name === 'scrollToLine').payload, {
+    name: 'scrollToLine',
+    arg: '4'
+  })
+}
+
+{
+  const editor = editorFixture()
+  await editor.ready()
+  editor.keyboard.keyboardDidShow({ endCoordinates: { height: 304 } })
+  const tools = ['numbered', 'bold', 'italic', 'highlight', 'link', 'strike']
+  editor.settings.set('editor.keyboardTools', [...tools, 'invalid', 'bold'])
+  const labels = ['Numbered list', 'Bold', 'Italic', 'Highlight', 'Link', 'Strike']
+  const accessory = find(editor.render(), (n) => n.props.horizontal && n.type === 'ScrollView')
+  assert.deepEqual(
+    accessory.props.children.map((n) => n.props.label),
+    ['More options', ...labels, 'Hide keyboard']
+  )
+  for (const [index, label] of labels.entries()) {
+    editor.press(label)
+    assert.equal(editor.messages.at(-1).payload.name, tools[index])
+  }
+  editor.receive('context', { hasSelection: true })
+  editor.render()
+  assert.equal(editor.control('Numbered list'), undefined)
+  assert.ok(editor.control('Bold'))
+}
+
+{
+  const editor = editorFixture()
+  await editor.ready()
+  editor.press('More note actions')
+  assert.equal(editor.control('Keep my place').props.icon, 'Bookmark')
+  editor.press('Keep my place')
+  assert.equal(editor.messages.at(-1).payload.name, 'getKeptPosition')
+  editor.receive('keptPosition', { line: 3, excerpt: 'Boarding times' })
+  const place = { spaceId: S, noteId: N, title: 'Trip to Lisbon', excerpt: 'Boarding times', line: 3, keptAt: 6 }
+  assert.deepEqual(editor.kept(), place)
+  assert.deepEqual(editor.toasts, ['Place kept'])
+  editor.press('More note actions')
+  editor.press('Forget kept place')
+  assert.equal(editor.kept(), null)
+
+  for (let visit = 0; visit < 2; visit++) {
+    const resumed = editorFixture({
+      initialMode: 'source',
+      resume: place.keptAt,
+      scrollTo: place.line,
+      savedPlace: place
+    })
+    await resumed.ready()
+    const commands = resumed.messages.map(({ payload }) => payload.name)
+    assert.ok(commands.includes('mode:reading'))
+    assert.ok(commands.indexOf('scrollToLine') > commands.indexOf('mode:reading'))
+    resumed.render()
+    assert.equal(resumed.messages.filter(({ payload }) => payload.name === 'scrollToLine').length, 1)
+    resumed.press('More note actions')
+    resumed.press('Delete')
+    resumed.alerts
+      .at(-1)[2]
+      .find((button) => button.text === 'Delete')
+      .onPress()
+    await flush()
+    assert.equal(resumed.kept(), null)
+  }
+}
+
+{
+  const openPicker = async (editor, target) => {
+    await editor.ready()
+    assert.ok(editor.control('Read'), 'Drafts open Live even with a Reading default')
+    assert.ok(editor.messages.some(({ type }) => type === 'focus'))
+    assert.equal(editor.control('Change destination').props.accessibilityHint, 'Family › Travel › Portugal')
+    editor.press('Change destination')
+    await flush()
+    editor.render()
+    assert.equal(editor.control('Read only'), undefined)
+    editor.press(target)
+    await flush()
+    editor.render()
+  }
+  const options = { draft: true, focus: 'body', untitled: true, defaultView: 'reading' }
+  const cancel = editorFixture(options)
+  await openPicker(cancel, 'Family')
+  cancel.press('Cancel')
+  assert.equal(
+    cancel.messages.filter(({ type }) => type === 'focus').length,
+    2,
+    'closing the picker refocuses the draft'
+  )
+  assert.ok(!cancel.calls.some(([method]) => method === 'notes.move'))
+
+  const editor = editorFixture(options)
+  await openPicker(editor, 'Family')
+  editor.press('Select Travel')
+  assert.ok(!editor.calls.some(([method]) => method === 'notes.move'))
+  editor.press('Use this folder')
+  await flush()
+  editor.render()
+  assert.deepEqual(
+    editor.calls.find(([method]) => method === 'notes.move'),
+    ['notes.move', { spaceId: S, noteId: N, folderId: 'parent' }]
+  )
+  assert.equal(editor.control('Change destination').props.accessibilityHint, 'Family › Travel')
+  assert.equal(editor.toasts.at(-1), 'Destination set to Family › Travel')
+  assert.equal(editor.messages.filter(({ type }) => type === 'focus').length, 2)
+  editor.receive('draftState', { hasText: true, firstLine: 'First ferry' })
+  editor.render()
+  assert.equal(editor.control('Change destination'), undefined)
+  await editor.beforePop()
+  assert.deepEqual(
+    editor.calls.find(([method]) => method === 'notes.rename'),
+    ['notes.rename', { spaceId: S, noteId: N, name: 'First ferry' }]
+  )
+
+  for (const failDelete of [false, true]) {
+    const transfer = editorFixture({ ...options, failDelete })
+    await openPicker(transfer, 'Personal')
+    transfer.press('Select Inbox')
+    transfer.press('Use this folder')
+    await new Promise(setImmediate)
+    assert.ok(
+      transfer.calls.some(
+        ([method, p]) =>
+          method === 'notes.createText' && p.spaceId === 'other' && p.folderId === 'inbox' && p.text === ''
+      )
+    )
+    const deletes = transfer.calls.filter(([method]) => method === 'notes.delete')
+    assert.deepEqual(deletes[0], ['notes.delete', { spaceId: S, noteId: N }])
+    if (failDelete) {
+      assert.deepEqual(deletes[1], ['notes.delete', { spaceId: 'other', noteId: 'replacement' }])
+      assert.equal(transfer.routes.length, 0)
+    } else {
+      assert.deepEqual(transfer.routes, [
+        ['replace', 'editor', { spaceId: 'other', noteId: 'replacement', draft: true, focus: 'body' }]
+      ])
+      assert.equal(transfer.toasts.at(-1), 'Destination set to Personal › Inbox')
+    }
+  }
+}
 
 // Exercise the live backend subscription and every tab against the same note data.
 {

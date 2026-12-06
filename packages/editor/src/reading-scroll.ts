@@ -1,6 +1,20 @@
 export type ScrollDirection = 'up' | 'down'
 const SCROLL_REPORT_MS = 150
 
+export function readingLineAtTop(pane: HTMLElement): number {
+  const top = pane.getBoundingClientRect().top
+  let visible: HTMLElement | undefined
+  let lastLine = 1
+  for (const block of Array.from(pane.querySelectorAll<HTMLElement>('[data-pn-line]'))) {
+    // A list or quote can span the top edge while its first items are above it.
+    // Use the first visible item inside it when there is a more precise line.
+    if (visible && !visible.contains(block)) break
+    lastLine = Number(block.dataset.pnLine)
+    if (block.getBoundingClientRect().bottom > top) visible = block
+  }
+  return visible ? Number(visible.dataset.pnLine) : lastLine
+}
+
 /** Coalesce reversals during the interval and report the latest direction. */
 export function watchReadingScroll(pane: HTMLElement, report: (direction: ScrollDirection) => void) {
   let top = Math.max(0, pane.scrollTop)

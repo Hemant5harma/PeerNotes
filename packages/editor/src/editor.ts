@@ -64,7 +64,7 @@ import {
   type Typography
 } from './mobile-typography.ts'
 import { findMarks, NoteFind, type FindDirection, type FindResult } from './note-find.ts'
-import { watchReadingScroll, type ScrollDirection } from './reading-scroll.ts'
+import { readingLineAtTop, watchReadingScroll, type ScrollDirection } from './reading-scroll.ts'
 
 /** The Y.Text field inside the Y.Doc that holds the note body. */
 const MD_KEY = 'md'
@@ -237,6 +237,7 @@ export interface EditorHandle {
   setReadOnly(value: boolean): void
   /** Move the selection to the start of `line` (1-based) and scroll it into view. */
   scrollToLine(line: number): void
+  topVisibleLine(): number
   /** Remove a stored `|W` / `|WxH` size suffix from the image at `pos`. */
   resetImageSize(pos: number): void
   /** Show touch resize handles on the image at `pos` (mobile host entry point). */
@@ -968,6 +969,14 @@ export class Editor implements EditorHandle {
       return
     }
     runFormatCommand(this.view, 'scrollToLine', String(Math.max(1, line)))
+  }
+
+  topVisibleLine(): number {
+    if (this.mobile && this.mode === 'reading') return readingLineAtTop(this.readingEl)
+    const { scrollDOM, state } = this.view
+    const top = scrollDOM.getBoundingClientRect().top + scrollDOM.clientTop
+    const block = this.view.lineBlockAtHeight(top - this.view.documentTop)
+    return state.doc.lineAt(block.from).number
   }
 
   resetImageSize(pos: number): void {

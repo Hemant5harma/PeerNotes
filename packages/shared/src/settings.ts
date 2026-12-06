@@ -277,6 +277,34 @@ export const settingsSchema = {
     description: 'Keep the current line near the centre.',
     mcp: 'write'
   },
+  'editor.defaultView': {
+    key: 'editor.defaultView',
+    type: 'enum',
+    default: 'live',
+    options: ['live', 'reading'],
+    optionLabels: { live: 'Live', reading: 'Reading' },
+    control: 'segmented',
+    platforms: ['mobile'],
+    scope: 'device',
+    category: 'Editor',
+    label: 'Default view',
+    description: 'How a note looks when you open it.',
+    mcp: 'write'
+  },
+  'editor.keyboardTools': {
+    key: 'editor.keyboardTools',
+    type: 'stringList',
+    // More options (+) stays first and Hide keyboard last; this is the order of the tools between them.
+    // Same as DEFAULT_KEYBOARD_TOOLS in format-toolbar.ts.
+    default: ['checklist', 'bullet', 'heading', 'photo', 'undo'],
+    control: 'multiselect',
+    platforms: ['mobile'],
+    scope: 'device',
+    category: 'Editor',
+    label: 'Keyboard toolbar',
+    description: 'Reorder or hide tools',
+    mcp: 'write'
+  },
   'editor.focusMode': {
     key: 'editor.focusMode',
     type: 'boolean',
