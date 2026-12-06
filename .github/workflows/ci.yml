@@ -151,7 +151,7 @@ jobs:
           if [ "$code" -ne 3 ]; then echo "::error::status exited $code, expected 3"; exit 1; fi
           if ! echo "$out" | grep -q "not running"; then echo "::error::status output lacks 'not running'"; exit 1; fi
 
-      - name: Smoke test (run refuses when unlinked, exit 1)
+      - name: Smoke test (run refuses when unlinked, exit 78)
         run: |
           set +e
           # The image binds 0.0.0.0, so `run` needs an allow-list before it
@@ -160,7 +160,7 @@ jobs:
           code=$?
           set -e
           echo "$out"
-          if [ "$code" -ne 1 ]; then echo "::error::run exited $code, expected 1"; exit 1; fi
+          if [ "$code" -ne 78 ]; then echo "::error::run exited $code, expected 78"; exit 1; fi
           if ! echo "$out" | grep -q "not linked"; then echo "::error::run output lacks 'not linked'"; exit 1; fi
 
       - name: Smoke test (runs as uid 10001)
