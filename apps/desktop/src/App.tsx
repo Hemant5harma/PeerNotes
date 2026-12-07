@@ -43,7 +43,7 @@ import { errorMessages, userMessage } from './labels'
 import { appliedKeys, allSettingValues, useSetting } from './settings-runtime'
 import { setSetting } from './settings-store'
 import { settingsFor, settingsSchema } from '@peernotes/shared/settings'
-import { headingLineFor } from '@peernotes/shared/note-info'
+import { headingLineFor, splitWikilinkTarget } from '@peernotes/shared/note-info'
 import { Modal } from './components/Modal'
 import { Folder, Note, NoteSummary, Space, Person } from './types'
 import { TitleBar } from './shell/TitleBar'
@@ -1666,9 +1666,8 @@ function AppInner() {
    */
   async function openWikilink(target: string) {
     if (!selectedSpaceId) return
-    const hash = target.indexOf('#')
-    const name = (hash < 0 ? target : target.slice(0, hash)).trim()
-    const heading = hash < 0 ? '' : target.slice(hash + 1)
+    const { page, heading } = splitWikilinkTarget(target)
+    const name = page.trim()
     if (!name) {
       if (heading) jumpToHeading(heading)
       return

@@ -89,6 +89,7 @@ import {
 import { NoteSheet } from '../components/NoteSheet'
 import { TypographySheet, type NoteView } from '../components/TypographySheet'
 import { barFor, type BarItemId, type EditorContext } from '@peernotes/shared/format-toolbar'
+import { extractHeadings } from '@peernotes/shared/note-info'
 import {
   noteSaveReceipt,
   SAVE_RECEIPT_DELAY_MS,
@@ -1067,6 +1068,30 @@ export default function Editor() {
           setEditorScrollPosition(route, scrollTop)
         }
         acknowledge()
+      } else if (msg.type === 'pickPhoto' && writable && mode !== 'reading') {
+        void onPickPhoto()
+      } else if (msg.type === 'pickFile' && writable && mode !== 'reading') {
+        void onPickFile()
+      } else if (
+        msg.type === 'noteHeadings' &&
+        typeof msg.payload?.title === 'string' &&
+        typeof msg.payload?.reqId === 'number'
+      ) {
+        const { reqId, title } = msg.payload
+        void (async () => {
+          let headings: string[] = []
+          try {
+            const all = await call<NoteSummary[]>('notes.list', { spaceId })
+            const match = all.find((n) => !n.deleted && n.name?.toLowerCase() === title.toLowerCase())
+            if (match) {
+              const { body } = await call<Note>('notes.get', { spaceId, noteId: match.noteId })
+              headings = extractHeadings(body).map((heading) => heading.text)
+            }
+          } catch {
+            // The note may have been removed while completing the link.
+          }
+          postToWebRef.current('noteHeadingsResult', { reqId, headings })
+        })()
       } else if (msg.type === 'openWikilink' && typeof msg.payload?.target === 'string') {
         void openWikilink(msg.payload.target)
       } else if (msg.type === 'openLink' && typeof msg.payload?.href === 'string') {
@@ -1140,6 +1165,8 @@ export default function Editor() {
       sendPending,
       openWikilink,
       openLink,
+      onPickPhoto,
+      onPickFile,
       spaceId,
       noteId,
       nav,

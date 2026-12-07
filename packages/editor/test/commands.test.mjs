@@ -81,13 +81,19 @@ assert.equal(run('mark', range(0, 4), 'highlight').text, '==mark==')
 assert.equal(run('==mark==', range(2, 6), 'highlight').text, 'mark')
 
 // --- quote ------------------------------------------------------------------
+assert.equal(run('\nnext', caret(0), 'quote').text, '> \nnext', 'quote formats a blank first line')
+assert.equal(run('\nnext', caret(0), 'numbered').text, '1. \nnext', 'numbered list formats a blank first line')
 assert.equal(run('quote', caret(0), 'quote').text, '> quote')
 assert.equal(run('> quote', caret(2), 'quote').text, 'quote')
 assert.equal(run('a\nb', range(0, 3), 'quote').text, '> a\n> b')
 
 // --- divider ----------------------------------------------------------------
 assert.equal(run('', caret(0), 'divider').text, '---\n')
-assert.equal(run('hello', caret(5), 'divider').text, 'hello\n---\n', 'mid-line starts a new line')
+assert.equal(
+  run('hello', caret(5), 'divider').text,
+  'hello\n\n---\n',
+  'mid-line divider cannot become a setext heading'
+)
 {
   const r = run('hello\n', caret(6), 'divider')
   assert.equal(r.text, 'hello\n\n---\n', 'a rule under text is not a setext heading')
@@ -297,6 +303,15 @@ assert.equal(clamp(2000, 32, 1000), 1000)
       this.state = this.state.update(spec).state
     }
   })
+  for (const [name, marker] of [
+    ['heading', '# '],
+    ['list', '- '],
+    ['checklist', '- [ ] ']
+  ]) {
+    const blank = view('\nnext', 0)
+    runFormatCommand(blank, name)
+    assert.equal(blank.state.doc.toString(), marker + '\nnext', name + ' formats the blank first line')
+  }
   const word = view('make this bold', 7)
   runFormatCommand(word, 'bold')
   assert.equal(word.state.doc.toString(), 'make **this** bold', 'caret in a word bolds the word')

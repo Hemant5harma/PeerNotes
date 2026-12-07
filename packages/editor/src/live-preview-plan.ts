@@ -1,4 +1,5 @@
 import type { SyntaxNode, Tree } from '@lezer/common'
+import { wikilinkDelimiter } from '../../shared/src/note-info.ts'
 import { previewLink, type PreviewReferences } from './markdown.ts'
 import { nodeSource, parseLiveMarkdown, type ReadSource } from './live-preview-scan.ts'
 
@@ -62,19 +63,26 @@ export function wikilinkMarkers(src: string, base: number): Span[] {
   const open = src.startsWith('![[') ? 3 : src.startsWith('[[') ? 2 : 0
   if (!open || !src.endsWith(']]')) return []
   const close = src.length - 2
-  const bar = src.indexOf('|', open)
+  const inner = src.slice(open, close)
+  const delimiter = wikilinkDelimiter(inner, '|')
+  const bar = delimiter < 0 ? -1 : open + delimiter
   const target = src.slice(open, bar < 0 ? close : bar)
   const alias = bar < 0 ? '' : src.slice(bar + 1, close)
   const trimmed = target.trim()
   if (!trimmed) return []
-  const heading = trimmed.indexOf('#')
+  const heading = wikilinkDelimiter(trimmed, '#')
   const page = open === 2 && heading > 0 ? trimmed.slice(0, heading) : trimmed
   const label = alias.trim() || page
   const labelFrom = alias.trim()
     ? bar + 1 + alias.length - alias.trimStart().length
     : open + target.length - target.trimStart().length
+  const escapes = Array.from(label.matchAll(/\\[\\|#[\]]/g), ({ index }) => ({
+    from: base + labelFrom + index,
+    to: base + labelFrom + index + 1
+  }))
   return [
     { from: base, to: base + labelFrom },
+    ...escapes,
     { from: base + labelFrom + label.length, to: base + src.length }
   ]
 }
@@ -93,10 +101,9 @@ export type LinkTarget = { kind: 'external'; href: string } | { kind: 'wikilink'
 
 export function parsedLink(node: SyntaxNode, read: ReadSource, references: PreviewReferences): LinkTarget | null {
   if (node.name === 'WikiLink' || node.name === 'Embed') {
-    const target = nodeSource(node, read)
-      .slice(node.name === 'Embed' ? 3 : 2, -2)
-      .split('|', 1)[0]
-      .trim()
+    const inner = nodeSource(node, read).slice(node.name === 'Embed' ? 3 : 2, -2)
+    const bar = wikilinkDelimiter(inner, '|')
+    const target = (bar < 0 ? inner : inner.slice(0, bar)).trim()
     return { kind: 'wikilink', target }
   }
   if (node.name !== 'Link' && node.name !== 'Autolink' && node.name !== 'URL') return null

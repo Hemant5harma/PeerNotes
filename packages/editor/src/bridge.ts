@@ -31,6 +31,10 @@ export type BridgeMessageType =
   | 'webImages'
   | 'insets'
   | 'noteTitles'
+  | 'noteHeadings'
+  | 'noteHeadingsResult'
+  | 'pickPhoto'
+  | 'pickFile'
   | 'focus'
   | 'blur'
   | 'ready'
@@ -86,6 +90,10 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'webImages',
   'insets',
   'noteTitles',
+  'noteHeadings',
+  'noteHeadingsResult',
+  'pickPhoto',
+  'pickFile',
   'focus',
   'blur',
   'ready',
@@ -707,6 +715,8 @@ export function shellCallbacks(post: (msg: BridgeMessage) => void): {
   onOpenLink: (href: string) => void
   onContext: (ctx: EditorContext) => void
   onOpenImage: (hash: string) => void
+  onPickImage: () => void
+  onPickAttachment: () => void
   onPresence: (update: string) => void
 } {
   return {
@@ -718,6 +728,8 @@ export function shellCallbacks(post: (msg: BridgeMessage) => void): {
     onOpenLink: (href) => post({ type: 'openLink', payload: { href } }),
     onContext: (ctx) => post({ type: 'context', payload: ctx }),
     onOpenImage: (hash) => post({ type: 'openImage', payload: { hash } }),
+    onPickImage: () => post({ type: 'pickPhoto', payload: {} }),
+    onPickAttachment: () => post({ type: 'pickFile', payload: {} }),
     onPresence: (update) => post({ type: 'presence', payload: { update } })
   }
 }
@@ -733,6 +745,9 @@ export function mountEditorBridge(opts: {
   onResolveAttachment?: (hash: string) => Promise<string | null>
   onOpenImage?: (hash: string) => void
   onInsertImage?: InsertImageCallback
+  onPickImage?: () => void
+  onPickAttachment?: () => void
+  getNoteHeadings?: import('./wikilink-complete.ts').HeadingProvider
   onImageMenu?: (hash: string, detail?: { x?: number; y?: number }) => void
   onPresence?: (update: string) => void
 }): BridgeController {
@@ -750,6 +765,9 @@ export function mountEditorBridge(opts: {
       onCopyText: nativeWebView()?.postMessage ? opts.onCopyText : undefined,
       getNoteTitles: () => [],
       resolveAttachmentName: (name) => attachments.get(name),
+      getNoteHeadings: opts.getNoteHeadings,
+      onPickImage: opts.onPickImage,
+      onPickAttachment: opts.onPickAttachment,
       onContext: opts.onContext,
       resolveAttachment: opts.onResolveAttachment,
       onInsertImage: opts.onInsertImage,

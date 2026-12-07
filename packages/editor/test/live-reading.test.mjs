@@ -657,6 +657,56 @@ test('Live table cells keep numbered footnotes when a wiki image finishes loadin
   assert.match(cell(), /<img src="data:image\/png;base64,AAAA"[^>]*width:80px/)
 })
 
+test('Reading and Live resolve escaped wiki image names and preserve their dimensions', async () => {
+  const name = 'Route|[draft]#.png'
+  const hash = 'c'.repeat(64)
+  const url = 'data:image/png;base64,AAAA'
+  const embed = String.raw`![[Route\|\[draft\]\#.png|80x40]]`
+  const table = '| Heading |\n| --- |\n| ' + embed.replace(/\|/g, '\\|') + ' |'
+  const doc = embed + '\n\n' + table
+  const options = {
+    resolveAttachmentName: (target) => (target === name ? { hash, name, mime: 'image/png' } : undefined)
+  }
+  const dimensions = /data-w="80" data-h="40"/g
+  assert.equal([...renderMarkdown(doc, options).html.matchAll(dimensions)].length, 2)
+
+  const requested = []
+  let state = EditorState.create({
+    doc,
+    extensions: [
+      livePreview({
+        ...options,
+        resolveAttachment: async (target) => {
+          requested.push(target)
+          return url
+        }
+      })
+    ]
+  })
+  const view = {
+    visibleRanges: [{ from: 0, to: doc.length }],
+    get state() {
+      return state
+    },
+    dispatch(spec) {
+      state = state.update(spec).state
+    }
+  }
+  const inline = () => ranges(inlineDecorations(state).atomic, state).find((d) => d.widget?.markup).widget.markup
+  const cell = () => {
+    const widget = blockDecorations(state).find((d) => d.widget?.table).widget
+    return widget.cellHtml(widget.table.rows[0][0].text)
+  }
+  assert.match(inline(), /data-w="80" data-h="40"/)
+  assert.match(cell(), /data-w="80" data-h="40"/)
+
+  new AttachmentResolverPlugin().update({ state, view })
+  await Promise.resolve()
+  assert.deepEqual(requested, [hash])
+  assert.match(inline(), /<img [^>]+width:80px/)
+  assert.match(cell(), /<img [^>]+width:80px/)
+})
+
 test('Wiki embeds render next to math in a folded callout and its footnote definition', () => {
   const text = [
     'Reference[^note] and $y$![[Note]].',

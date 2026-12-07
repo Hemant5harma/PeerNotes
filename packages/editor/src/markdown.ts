@@ -36,6 +36,7 @@ import {
 } from './live-preview-blocks.ts'
 import { isAttachmentUrl } from './live-preview-plan.ts'
 import { parseImageAlt, type ImageSize } from './image-size.ts'
+import { splitWikilinkTarget, unescapeWikilinkPart, WIKILINK_RE } from '../../shared/src/note-info.ts'
 import { INTERRUPTED_UPLOAD_TEXT, UPLOAD_ERROR_TEXT, UPLOAD_OVERSIZED_TEXT } from './paste.ts'
 
 // ---------------------------------------------------------------------------
@@ -190,22 +191,13 @@ export function renderKatex(tex: string, displayMode: boolean): string {
 // Custom inline rules
 // ---------------------------------------------------------------------------
 
-// A character-safe target: no brackets or pipes inside `[[…]]`.
-const WIKILINK_RE = /\[\[([^[\]|]+)(?:\|([^[\]|]*))?\]\]/y
 const TAG_RE = /^#([\p{L}\p{N}_/-]+)/u
 // GFM: `[x]`/`[ ]` must be followed by whitespace in the first paragraph. The
 // lookahead is zero-width so the space stays in the output after the checkbox.
 const TASK_ITEM_RE = /^\[([ xX])\](?=[ \t\n])/
 
-/** Splits `Name#heading` (also `#heading`, `Name#h1#h2`) into its parts. */
-function splitWikilinkTarget(target: string): { page: string; heading: string } {
-  const hash = target.indexOf('#')
-  if (hash === -1) return { page: target, heading: '' }
-  return { page: target.slice(0, hash), heading: target.slice(hash + 1) }
-}
-
 export function resolveEmbedAttachment(target: string, resolvers: EmbedResolvers): EmbedAttachment | undefined {
-  const attachment = resolvers.resolveAttachmentName?.(target)
+  const attachment = resolvers.resolveAttachmentName?.(unescapeWikilinkPart(target))
   return attachment && !attachment.deleted && isAttachmentUrl(`attachment:${attachment.hash}`) ? attachment : undefined
 }
 
@@ -230,7 +222,12 @@ function attachmentPlaceholder(hash: string, size: ImageSize | null, alt?: strin
 }
 
 export function embedTarget(source: string): string {
-  return source.slice(3, -2).split('|', 1)[0].trim()
+  return matchEmbed(source, 0)?.[1]?.trim() ?? ''
+}
+
+function matchEmbed(source: string, from: number): RegExpExecArray | null {
+  WIKILINK_RE.lastIndex = from + 1
+  return WIKILINK_RE.exec(source)
 }
 
 function renderEmbed(target: string, suffix: string, resolvers: EmbedResolvers): string {
@@ -255,11 +252,12 @@ function renderEmbed(target: string, suffix: string, resolvers: EmbedResolvers):
     const label = escapeHtml(heading ? `${title} › ${heading}` : title)
     return `<button type="button" class="pn-embed-card" data-wikilink="${escapeHtml(target)}" aria-label="Open ${label}">${label} <span class="pn-embed-action" aria-hidden="true">Open</span></button>`
   }
-  return `<span class="pn-embed-card">Not found: ${escapeHtml(target)}</span>`
+  return `<span class="pn-embed-card">Not found: ${escapeHtml(unescapeWikilinkPart(target))}</span>`
 }
 
 export function renderEmbedSource(source: string, resolvers: EmbedResolvers): string {
-  return renderEmbed(embedTarget(source), source.slice(3, -2).split('|')[1]?.trim() ?? '', resolvers)
+  const match = matchEmbed(source, 0)
+  return match ? renderEmbed(match[1].trim(), unescapeWikilinkPart(match[2]?.trim() ?? ''), resolvers) : ''
 }
 
 /**
@@ -270,11 +268,10 @@ function embedRule(state: StateInline, silent: boolean): boolean {
   const pos = state.pos
   if (state.src.charCodeAt(pos) !== 0x21 /* ! */) return false
   if (state.src.charCodeAt(pos + 1) !== 0x5b || state.src.charCodeAt(pos + 2) !== 0x5b) return false
-  WIKILINK_RE.lastIndex = pos + 1
-  const m = WIKILINK_RE.exec(state.src)
+  const m = matchEmbed(state.src, pos)
   if (!m) return false
   const target = (m[1] ?? '').trim()
-  const alias = (m[2] ?? '').trim()
+  const alias = unescapeWikilinkPart((m[2] ?? '').trim())
   // Regex guarantees a non-empty target, but stay defensive.
   if (!target) return false
   // silent mode (inside link labels) must still move past the match, or markdown-it throws
@@ -346,7 +343,7 @@ function wikilinkRule(state: StateInline, silent: boolean): boolean {
   open.attrSet('data-wikilink', target)
   if (heading) open.attrSet('data-wikilink-heading', heading)
   const text = state.push('text', '', 0)
-  text.content = alias || page || target
+  text.content = unescapeWikilinkPart(alias) || page || unescapeWikilinkPart(target)
   state.push('wikilink_close', 'a', -1)
   state.pos += m[0]?.length ?? 0
   return true

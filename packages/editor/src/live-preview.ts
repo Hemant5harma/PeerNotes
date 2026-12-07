@@ -240,10 +240,14 @@ export class AttachmentResolverPlugin {
             const image = previewImage(nodeSource(ref.node, read), references)
             if (image && isAttachmentUrl(image.url)) hash = image.url.slice('attachment:'.length)
           } else if (ref.name === 'Embed') {
-            const attachment = resolveEmbedAttachment(
-              embedTarget(read(ref.from, ref.to).replace(/\\\|/g, '|')),
-              embedResolvers
-            )
+            let source = read(ref.from, ref.to)
+            for (let parent = ref.node.parent; parent; parent = parent.parent) {
+              if (parent.name !== 'TableCell' && parent.name !== 'TableHeader') continue
+              // Remove the table's pipe escapes before interpreting the wiki link.
+              source = source.replace(/\\\|/g, '|')
+              break
+            }
+            const attachment = resolveEmbedAttachment(embedTarget(source), embedResolvers)
             if (attachment?.mime.startsWith('image/')) hash = attachment.hash
           }
           if (!hash || cache.has(hash) || this.pending.has(hash)) return

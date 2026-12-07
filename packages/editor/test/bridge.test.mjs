@@ -335,6 +335,27 @@ assert.equal(received.length, 2)
 assert.equal(received[0].type, 'openWikilink')
 assert.equal(received[1].type, 'openLink')
 
+test('Android slash picker callbacks send photo and file bridge messages', () => {
+  const messages = []
+  const callbacks = shellCallbacks((message) => messages.push(message))
+  callbacks.onPickImage()
+  callbacks.onPickAttachment()
+  assert.deepEqual(messages, [
+    { type: 'pickPhoto', payload: {} },
+    { type: 'pickFile', payload: {} }
+  ])
+})
+
+test('Android heading requests and replies are accepted by the bridge', () => {
+  const messages = []
+  const channel = createBridge({ onMessage: (message) => messages.push(message) })
+  const request = { type: 'noteHeadings', payload: { reqId: 1, title: 'Project' }, nonce: 1 }
+  const reply = { type: 'noteHeadingsResult', payload: { reqId: 1, headings: ['Overview'] }, nonce: 2 }
+  channel.receive(JSON.stringify(request))
+  channel.receive(JSON.stringify(reply))
+  assert.deepEqual(messages, [request, reply])
+})
+
 // --- New `context` editor→host message and the `command` arg -----------------
 received.length = 0
 bridge.receive(

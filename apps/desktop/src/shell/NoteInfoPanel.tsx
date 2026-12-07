@@ -20,6 +20,7 @@ import type { NoteEditorHandle } from '../components/NoteEditor'
 import type { Note, Person, Space } from '../types'
 import type { StatusDevice } from './StatusBar'
 import {
+  escapeWikilinkPart,
   extractAttachmentRefs,
   extractHeadings,
   extractWikilinks,
@@ -430,7 +431,7 @@ export function NoteInfoPanel({
                 <button
                   key={`${item.direction}-${item.name}-${idx}`}
                   className="right-panel-link"
-                  onClick={() => onOpenWikilink(item.name)}
+                  onClick={() => onOpenWikilink(escapeWikilinkPart(item.name))}
                 >
                   <span
                     className="right-panel-avatar"

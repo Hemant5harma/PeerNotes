@@ -200,6 +200,7 @@ function editorFixture({
   const imageWrites = []
   const codeCopies = []
   const sharedAttachments = []
+  const picked = []
   const call = async (method, params) => {
     calls.push([method, params])
     if (method === 'notes.get') {
@@ -348,12 +349,24 @@ function editorFixture({
       }
     },
     'expo-sharing': {},
-    'expo-image-picker': {},
-    'expo-document-picker': {},
+    'expo-image-picker': {
+      requestMediaLibraryPermissionsAsync: async () => ({ status: 'granted' }),
+      launchImageLibraryAsync: async () => {
+        picked.push('photo')
+        return { canceled: true }
+      }
+    },
+    'expo-document-picker': {
+      getDocumentAsync: async () => {
+        picked.push('file')
+        return { canceled: true }
+      }
+    },
     'expo-haptics': { impactAsync: async () => {}, ImpactFeedbackStyle: { Light: 'light' } },
     'lucide-react-native': new Proxy({}, { get: (_, name) => name }),
     b4a: { from: Buffer.from, toString: (data, encoding) => data.toString(encoding) },
     '@peernotes/shared/format-toolbar': formatToolbar,
+    '@peernotes/shared/note-info': markdown,
     '@peernotes/shared/note-save-receipt': saveReceipt,
     '../api': { call },
     '../canWrite': { canWrite },
@@ -479,6 +492,7 @@ function editorFixture({
     event: (name, payload) => events.get(name)(payload),
     imageWrites,
     codeCopies,
+    picked,
     ready,
     press,
     control,
@@ -498,6 +512,32 @@ function editorFixture({
     beforePop: () => beforePop()
   }
 }
+
+test('Android slash messages open the native photo and file pickers', async () => {
+  const editor = editorFixture()
+  await editor.ready()
+  editor.receive('pickPhoto')
+  await flush()
+  editor.receive('pickFile')
+  await flush()
+  assert.deepEqual(editor.picked, ['photo', 'file'])
+  assert.ok(!editor.messages.some(({ payload }) => payload?.name === 'insertImage' || payload?.name === 'insertText'))
+})
+
+test('Android heading completion looks up the linked note and replies with its headings', async () => {
+  const editor = editorFixture()
+  await editor.ready()
+  editor.receive('noteHeadings', { reqId: 8, title: 'Ferries' })
+  await flush()
+  assert.ok(editor.calls.some(([method, params]) => method === 'notes.get' && params.noteId === 'ferry'))
+  assert.deepEqual(
+    editor.messages.find(({ type }) => type === 'noteHeadingsResult'),
+    {
+      type: 'noteHeadingsResult',
+      payload: { reqId: 8, headings: ['Boarding times'] }
+    }
+  )
+})
 
 test('Android Reading copies exact code to the native clipboard and acknowledges it', async () => {
   const editor = editorFixture({ defaultView: 'reading' })

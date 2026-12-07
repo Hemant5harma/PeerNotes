@@ -111,7 +111,11 @@ const chromeRules = (
     fontFamily: font
   },
   '.cm-tooltip.cm-tooltip-autocomplete > ul': { fontFamily: font, maxHeight: '18em', maxWidth: 'min(320px, 90vw)' },
-  '.cm-tooltip-autocomplete > ul > li': { padding: '4px 10px', lineHeight: '1.5' },
+  '.cm-tooltip-autocomplete > ul > li': {
+    padding: mobile ? '12px 10px' : '4px 10px',
+    lineHeight: '1.5',
+    ...(mobile ? { minHeight: '48px', boxSizing: 'border-box' } : {})
+  },
   '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: accent, color: onAccent },
   '.cm-tooltip-autocomplete ul li[aria-selected] .cm-completionDetail': { color: 'inherit', opacity: '0.8' },
   '.cm-completionDetail': { color: muted, fontStyle: 'normal', marginLeft: '1em', float: 'right' },
