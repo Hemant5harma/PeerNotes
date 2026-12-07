@@ -3,7 +3,7 @@ import * as Clipboard from 'expo-clipboard'
 import { File, Paths } from 'expo-file-system'
 import * as FileSystem from 'expo-file-system/legacy'
 import * as Sharing from 'expo-sharing'
-import { extractHeadings } from '@peernotes/shared/note-info'
+import { extractHeadings, splitWikilinkTarget } from '@peernotes/shared/note-info'
 
 import { call } from './api'
 import type { Folder, Note, NoteSummary } from './types'
@@ -29,11 +29,8 @@ export async function shareNoteCopy(spaceId: string, noteId: string, exportMarkd
 }
 
 export function splitNoteLink(target: string) {
-  const link = target.split('|', 1)[0]
-  const hash = link.indexOf('#')
-  return hash < 0
-    ? { name: link.trim(), heading: '' }
-    : { name: link.slice(0, hash).trim(), heading: link.slice(hash + 1).trim() }
+  const { page, heading } = splitWikilinkTarget(target)
+  return { name: page.trim(), heading: heading.trim() }
 }
 
 const headingSlug = (text: string) =>

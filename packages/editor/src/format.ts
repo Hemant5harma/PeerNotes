@@ -119,11 +119,41 @@ function wrapPlan(text: string, sel: Range, mark: string): FormatPlan {
   }
 }
 
-/** Fenced block for a multi-line selection; plain backticks otherwise. */
+function inlineCodePlan(text: string, sel: Range): FormatPlan {
+  if (sel.from === sel.to) return wrapPlan(text, sel, '`')
+  const { from, to } = sel
+  const selected = text.slice(from, to)
+  const span = /^(`+)([^`].*?[^`]|[^`])\1$/.exec(selected)
+  if (span && !span[2].match(/`+/g)?.some((run) => run.length === span[1].length)) {
+    const padded = /^ .* $/.test(span[2]) && /\S/.test(span[2])
+    return unwrapPlan(from, to, span[1].length + Number(padded), true)
+  }
+
+  const longest = (selected.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 0)
+  const padded = /[^ ]/.test(selected) && (longest > 0 || /^ .* $/.test(selected))
+  const padding = Number(padded && text[from - 1] === ' ' && text[to] === ' ')
+  const left = runLength(text, from - padding, -1, '`')
+  const right = runLength(text, to + padding, 1, '`')
+  if (left > longest && left === right) return unwrapPlan(from, to, left + padding, false)
+
+  // CommonMark strips one space at each end of a padded code span.
+  const fence = '`'.repeat(longest + 1)
+  const opening = fence + (padded ? ' ' : '')
+  const closing = (padded ? ' ' : '') + fence
+  return {
+    changes: [
+      { from, to: from, insert: opening },
+      { from: to, to, insert: closing }
+    ],
+    selection: { anchor: from + opening.length, head: to + opening.length }
+  }
+}
+
+/** Fenced block for a multi-line selection; inline code otherwise. */
 function codePlan(text: string, sel: Range): FormatPlan {
   const first = lineBounds(text, sel.from)
   const last = lineBounds(text, sel.to)
-  if (first.from === last.from) return wrapPlan(text, sel, '`')
+  if (first.from === last.from) return inlineCodePlan(text, sel)
   const fenceOpen = text.slice(first.from, first.to) === '```'
   const fenceClose = text.slice(last.from, last.to) === '```'
   if (fenceOpen && fenceClose && last.from > first.from) {
@@ -159,8 +189,8 @@ function codePlan(text: string, sel: Range): FormatPlan {
   }
 }
 
-function lineBounds(text: string, pos: number): Range {
-  const start = text.lastIndexOf('\n', pos - 1) + 1
+export function lineBounds(text: string, pos: number): Range {
+  const start = pos === 0 ? 0 : text.lastIndexOf('\n', pos - 1) + 1
   let end = text.indexOf('\n', pos)
   if (end === -1) end = text.length
   return { from: start, to: end }

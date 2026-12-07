@@ -11,7 +11,7 @@
 import { startCompletion } from '@codemirror/autocomplete'
 import type { EditorView, KeyBinding } from '@codemirror/view'
 import { yUndoManagerKeymap } from 'y-codemirror.next'
-import { applyFormat, planFormat, type FormatPlan, type TextChange } from './format.ts'
+import { applyFormat, lineBounds, planFormat, type FormatPlan, type TextChange } from './format.ts'
 import { slashInsertion, todayIso, type SlashInsertion } from './slash.ts'
 import { applyImageSize, attachmentImageRange } from './live-preview.ts'
 import { type ImageSize } from './image-size.ts'
@@ -103,6 +103,7 @@ export function numberedLines(lines: string[]): string[] {
   if (allNumbered) {
     return lines.map((l) => (/^\s*\d+\.\s+/.test(l) ? l.replace(/^(\s*)\d+\.\s+/, '$1') : l))
   }
+  if (lines.length === 1 && nonEmpty.length === 0) return [lines[0] + '1. ']
   let n = 1
   return lines.map((l) => {
     if (l.trim() === '') return l
@@ -116,14 +117,6 @@ export function numberedLines(lines: string[]): string[] {
 // ---------------------------------------------------------------------------
 // Pure planners
 // ---------------------------------------------------------------------------
-
-/** Bounds of the line holding `pos` (excluding the trailing newline). */
-function lineBounds(text: string, pos: number): { from: number; to: number } {
-  const start = text.lastIndexOf('\n', pos - 1) + 1
-  let end = text.indexOf('\n', pos)
-  if (end === -1) end = text.length
-  return { from: start, to: end }
-}
 
 /** Map an original-doc position through a set of whole-line replacements. */
 function mapPos(pos: number, changes: TextChange[]): number {

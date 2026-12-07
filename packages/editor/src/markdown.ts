@@ -34,6 +34,7 @@ import { findFrontMatter, FRONT_MATTER_KEY_RE } from '../../core/lib/front-matte
 import { imagePlaceholderText, isRemoteImageUrl, parseTableMeta, type TableMeta } from './live-preview-blocks.ts'
 import { isAttachmentUrl } from './live-preview-plan.ts'
 import { parseImageAlt } from './image-size.ts'
+import { splitWikilinkTarget, unescapeWikilinkPart, WIKILINK_RE } from '../../shared/src/note-info.ts'
 import { INTERRUPTED_UPLOAD_TEXT, UPLOAD_ERROR_TEXT, UPLOAD_OVERSIZED_TEXT } from './paste.ts'
 
 // ---------------------------------------------------------------------------
@@ -174,21 +175,12 @@ export function renderKatex(tex: string, displayMode: boolean): string {
 // Custom inline rules
 // ---------------------------------------------------------------------------
 
-// A character-safe target: no brackets or pipes inside `[[…]]`.
-const WIKILINK_RE = /\[\[([^[\]|]+)(?:\|([^[\]|]*))?\]\]/y
 const TAG_RE = /^#([\p{L}\p{N}_/-]+)/u
 // GFM: `[x]`/`[ ]` must be followed by whitespace in the first paragraph. The
 // lookahead is zero-width so the space stays in the output after the checkbox.
 const TASK_ITEM_RE = /^\[([ xX])\](?=[ \t\n])/
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'avif', 'ico'])
-
-/** Splits `Name#heading` (also `#heading`, `Name#h1#h2`) into its parts. */
-function splitWikilinkTarget(target: string): { page: string; heading: string } {
-  const hash = target.indexOf('#')
-  if (hash === -1) return { page: target, heading: '' }
-  return { page: target.slice(0, hash), heading: target.slice(hash + 1) }
-}
 
 function classifyEmbed(target: string): 'image' | 'pdf' | 'note' | 'file' {
   const page = splitWikilinkTarget(target).page
@@ -211,7 +203,7 @@ function embedRule(state: StateInline, silent: boolean): boolean {
   const m = WIKILINK_RE.exec(state.src)
   if (!m) return false
   const target = (m[1] ?? '').trim()
-  const alias = (m[2] ?? '').trim()
+  const alias = unescapeWikilinkPart((m[2] ?? '').trim())
   // Regex guarantees a non-empty target, but stay defensive.
   if (!target) return false
   // silent mode (inside link labels) must still move past the match, or markdown-it throws
@@ -220,7 +212,7 @@ function embedRule(state: StateInline, silent: boolean): boolean {
     return true
   }
   const token = state.push('embed', 'span', 0)
-  token.content = alias || target
+  token.content = alias || unescapeWikilinkPart(target)
   token.meta = { target, kind: classifyEmbed(target) }
   state.pos += 1 + (m[0]?.length ?? 0)
   return true
@@ -289,7 +281,7 @@ function wikilinkRule(state: StateInline, silent: boolean): boolean {
   open.attrSet('data-wikilink', target)
   if (heading) open.attrSet('data-wikilink-heading', heading)
   const text = state.push('text', '', 0)
-  text.content = alias || page || target
+  text.content = unescapeWikilinkPart(alias) || page || unescapeWikilinkPart(target)
   state.push('wikilink_close', 'a', -1)
   state.pos += m[0]?.length ?? 0
   return true

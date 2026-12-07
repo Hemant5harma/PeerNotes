@@ -19,11 +19,17 @@ import {
   type FormatCommand,
   type FormatKind
 } from '@peernotes/editor'
+import { extractHeadings } from '@peernotes/shared/note-info'
 import { useSetting } from '../settings-runtime'
+import type { Note, NoteSummary } from '../types'
 import { ApiError, call, onEvent } from '../api'
 import { useToasts } from '../hooks/useToasts'
 import { Preview } from './Preview'
 import { imageDownloadName } from './image-file-name'
+
+async function insertEditorImage(editor: EditorHandle, file: File): Promise<void> {
+  editor.insertImageFile(await fileToImageFile(file))
+}
 
 export interface NoteEditorHandle {
   readonly noteId: string
@@ -230,6 +236,40 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     const hostDoc = state ? loadDoc(state, seed?.pending) : null
     reloadSeedRef.current = null
 
+    function pickFile(imageOnly: boolean) {
+      const input = document.createElement('input')
+      input.type = 'file'
+      if (imageOnly) input.accept = 'image/*'
+      input.addEventListener(
+        'change',
+        () => {
+          const file = input.files?.[0]
+          if (!file || disabledRef.current || modeRef.current === 'reading') return
+          void (async () => {
+            try {
+              if (imageOnly || file.type.startsWith('image/')) {
+                await insertEditorImage(editor, file)
+                return
+              }
+              const { hash } = await call<{ hash: string }>('attachment.put', {
+                spaceId,
+                name: file.name,
+                mime: file.type || 'application/octet-stream',
+                data: b4a.toString(b4a.from(await file.arrayBuffer()), 'base64')
+              })
+              if (editorRef.current !== editor || disabledRef.current || modeRef.current === 'reading') return
+              const label = file.name.replace(/[\\[\]]/g, '\\$&')
+              runFormatCommand(editor.view, 'insertText', '[' + label + '](attachment:' + hash + ')')
+            } catch {
+              addToast({ message: 'Couldn’t add the file.' })
+            }
+          })()
+        },
+        { once: true }
+      )
+      input.click()
+    }
+
     const editor = createEditor({
       parent: parentRef.current,
       doc: hostDoc,
@@ -241,6 +281,20 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
         spellCheck: spellCheckRef.current,
         // Read through a ref so the prop can change without recreating the editor.
         getNoteTitles: () => getNoteTitlesRef.current?.() ?? [],
+        getNoteHeadings: spaceId
+          ? async (title, currentText) => {
+              const all = await call<NoteSummary[]>('notes.list', { spaceId })
+              const match = all.find((n) => !n.deleted && n.name?.toLowerCase() === title.toLowerCase())
+              if (!match) return []
+              const body =
+                match.noteId === noteId
+                  ? currentText
+                  : (await call<Note>('notes.get', { spaceId, noteId: match.noteId })).body
+              return extractHeadings(body).map((heading) => heading.text)
+            }
+          : undefined,
+        onPickImage: spaceId ? () => pickFile(true) : undefined,
+        onPickAttachment: spaceId ? () => pickFile(false) : undefined,
         onContext: (ctx) => onContextRef.current?.(ctx),
         resolveAttachment: spaceId
           ? async (hash) => {
@@ -695,7 +749,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       async insertImage(file) {
         const handle = editorRef.current
         if (!handle || disabledRef.current || modeRef.current === 'reading') return
-        handle.insertImageFile(await fileToImageFile(file))
+        await insertEditorImage(handle, file)
       },
 
       scrollToLine(line) {

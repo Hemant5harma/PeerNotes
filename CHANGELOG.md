@@ -12,6 +12,13 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Inline Code keeps backticks in the selection by using a longer fence.
+- Heading, quote and list commands format the first line when it’s blank.
+- Dividers inserted after text leave a blank line so the text stays a paragraph.
+- The slash menu stays closed inside code and front matter.
+- The slash menu opens file pickers for images and attachments and adds note links, math blocks, Mermaid diagrams, headings 4–6 and footnotes.
+- Note link completion preserves existing aliases and headings, handles special characters in titles and suggests headings.
+
 - Live mode opens complete link destinations and supports reference links.
 - Live mode shows checkboxes for ordered tasks, and Reading keeps non-task markers as text.
 - Live mode recognises nested callouts, and Reading preserves their escaped text and entities.

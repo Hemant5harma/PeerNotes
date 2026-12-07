@@ -45,7 +45,7 @@ import { sourceModeExtensions } from './live-preview-theme.ts'
 import { renderMarkdown } from './markdown.ts'
 import { mountReadingDiagrams, observeDiagramTheme, renderDiagrams } from './mermaid-render.ts'
 import { slashCompletion } from './slash.ts'
-import { wikilinkCompletion, type TitleProvider } from './wikilink-complete.ts'
+import { wikilinkCompletion, type HeadingProvider, type TitleProvider } from './wikilink-complete.ts'
 import {
   imagePasteAndDrop,
   insertImageFile,
@@ -157,6 +157,9 @@ export interface EditorOptions {
    * return a fresh list. Without it `[[` has no menu.
    */
   getNoteTitles?: TitleProvider
+  getNoteHeadings?: HeadingProvider
+  onPickImage?: () => void
+  onPickAttachment?: () => void
   /**
    * Called when the cursor context (list kind and depth, heading, code,
    * selection, undo/redo availability) changes. Fired from an updateListener
@@ -293,11 +296,14 @@ export interface EditorHandle {
 function baseExtensions(hooks: {
   getTitles: () => TitleProvider | undefined
   margins: { top: number; bottom: number }
+  getNoteHeadings?: HeadingProvider
+  onPickImage?: () => void
+  onPickAttachment?: () => void
 }): Extension[] {
   return [
     // `/` insert menu and `[[` note-title menu (both do their own filtering).
     autocompletion({
-      override: [slashCompletion(), wikilinkCompletion(hooks.getTitles)],
+      override: [slashCompletion(hooks), wikilinkCompletion(hooks.getTitles, hooks.getNoteHeadings)],
       icons: false,
       defaultKeymap: true,
       closeOnBlur: true
@@ -565,7 +571,13 @@ export class Editor implements EditorHandle {
           // retains both characters, including in updates received after binding.
           // CodeMirror inserts LF when typing, so edited notes may have mixed endings.
           EditorState.lineSeparator.of('\n'),
-          ...baseExtensions({ getTitles: () => this.titleProvider, margins: this.margins }),
+          ...baseExtensions({
+            getTitles: () => this.titleProvider,
+            margins: this.margins,
+            getNoteHeadings: options.getNoteHeadings,
+            onPickImage: options.onPickImage,
+            onPickAttachment: options.onPickAttachment
+          }),
           markdown({
             base: markdownLanguage,
             codeLanguages: languages,

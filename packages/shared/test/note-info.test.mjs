@@ -27,6 +27,11 @@ const assert = (cond, msg) => {
 }
 
 // extractWikilinks
+assert(
+  JSON.stringify(extractWikilinks('[[A\\|B|Label]] [[A\\#B#Heading]] [[A\\]B]] [[A\\[B]]')) ===
+    JSON.stringify(['A|B', 'A#B', 'A]B', 'A[B']),
+  'backlinks use the original title when delimiters are escaped'
+)
 {
   const md = 'See [[Project plan]] and [[Project plan#roadmap]].\nAlso [[Team|the team]] and ![[Photo]].\n'
   const links = extractWikilinks(md)

@@ -94,8 +94,31 @@ function start() {
       bridge.post({ type: 'copyText', payload: { reqId, text } })
     })
 
+  const pendingHeadings = new Map<number, (headings: string[]) => void>()
+  const getNoteHeadings = (title: string): Promise<string[]> =>
+    new Promise((resolve) => {
+      const reqId = nextReqId++
+      const timeout = setTimeout(() => {
+        pendingHeadings.delete(reqId)
+        resolve([])
+      }, 5000)
+      pendingHeadings.set(reqId, (headings) => {
+        clearTimeout(timeout)
+        pendingHeadings.delete(reqId)
+        resolve(headings)
+      })
+      bridge.post({ type: 'noteHeadings', payload: { reqId, title } })
+    })
+
   const bridge = createBridge({
     onMessage: (msg) => {
+      if (msg.type === 'noteHeadingsResult') {
+        const { reqId, headings } = msg.payload ?? {}
+        if (typeof reqId === 'number' && Array.isArray(headings)) {
+          pendingHeadings.get(reqId)?.(headings.filter((heading): heading is string => typeof heading === 'string'))
+        }
+        return
+      }
       if (msg.type === 'copyTextResult') {
         const { reqId, ok } = msg.payload as { reqId?: string; ok?: boolean }
         if (typeof reqId === 'string') pendingCopies.get(reqId)?.(ok === true)
@@ -138,6 +161,7 @@ function start() {
     ...shellCallbacks((msg) => bridge.post(msg)),
     onResolveAttachment: resolveAttachment,
     onInsertImage: insertImage,
+    getNoteHeadings,
     onCopyText: copyText
   })
 

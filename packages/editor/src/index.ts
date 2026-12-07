@@ -38,7 +38,7 @@ export { scanTables, scanFrontMatter, calloutHeader, calloutKind, renderCellHtml
 export type { TableBlock, FrontMatterBlock, CalloutKind } from './live-preview-blocks'
 export { SLASH_ITEMS, filterSlash, slashInsertion } from './slash'
 export { rankTitles, normalizeTitle } from './wikilink-complete'
-export type { TitleProvider } from './wikilink-complete'
+export type { HeadingProvider, TitleProvider } from './wikilink-complete'
 
 // Image paste, drop, and upload.
 export { fileToImageFile, imagePasteAndDrop, insertImageFile, setOriginalImagesEffect, scalePlan } from './paste'
