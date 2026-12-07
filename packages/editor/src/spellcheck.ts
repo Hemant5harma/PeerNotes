@@ -95,7 +95,7 @@ function scanInlineMath(text: string): Span[] {
     const start = i
     const pos = start + (double ? 2 : 1)
     const next = text[pos]
-    if (next === ' ' || next === '\t' || next === '\n' || (!double && /\d/.test(next ?? ''))) continue
+    if (next === ' ' || next === '\t' || next === '\n' || next === '\r' || (!double && /\d/.test(next ?? ''))) continue
 
     let close = -1
     for (let p = pos; p < text.length; p++) {

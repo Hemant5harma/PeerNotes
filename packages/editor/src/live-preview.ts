@@ -1252,7 +1252,7 @@ export function layoutTableOverlay(wrap: HTMLElement): void {
   while (overlay.children.length > n) overlay.lastElementChild!.remove()
 }
 
-/** Run a whole-table plan from the table chrome; optionally focus a cell after. */
+/** Run a table plan from the table chrome; optionally focus a cell after. */
 function dispatchTablePlan(
   view: EditorView,
   from: number,
