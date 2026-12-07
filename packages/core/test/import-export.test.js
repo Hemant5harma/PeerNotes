@@ -23,6 +23,21 @@ function folderPath(folderId, byId) {
   return parts.join('/')
 }
 
+test('Markdown import preserves the body between horizontal rules', async function (t) {
+  const content = '---\n# Title\n\nKeep this.\n\n---\nTail'
+  const notes = []
+  const core = {
+    foldersList: async () => [],
+    noteCreate: async ({ name, update }) => {
+      const doc = new Y.Doc()
+      Y.applyUpdate(doc, b4a.from(update, 'base64'))
+      notes.push({ name, text: doc.getText('md').toString() })
+    }
+  }
+  await ie.importMarkdownFolder(core, 'space', [{ name: 'Rule.md', content }])
+  t.alike(notes, [{ name: 'Rule', text: content }])
+})
+
 test('export space with nested folders and import into fresh space', async function (t) {
   t.timeout(60000)
 

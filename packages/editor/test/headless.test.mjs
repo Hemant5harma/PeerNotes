@@ -2,6 +2,7 @@
 // the markdown reading renderer's web-image gate, and attachment resolution.
 
 import assert from 'node:assert/strict'
+import { test } from 'node:test'
 import { EditorState } from '@codemirror/state'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { syntaxTree, ensureSyntaxTree } from '@codemirror/language'
@@ -46,6 +47,36 @@ assert.ok(unclosed.includes('HorizontalRule') && unclosed.includes('ATXHeading1'
 
 // Not at the top: a --- block is not front matter.
 assert.ok(!names('hello\n\n---\na: b\n---\n', [frontMatterExtension]).includes('FrontMatter'))
+
+const ruledNote = '---\n# Title\n\nKeep this.\n\n---\nTail'
+
+test('the Live syntax tree keeps the heading between horizontal rules', () => {
+  const nodes = names(ruledNote, [frontMatterExtension])
+  assert.ok(!nodes.includes('FrontMatter'))
+  assert.ok(nodes.includes('ATXHeading1'))
+})
+
+test('Reading keeps the body between horizontal rules', () => {
+  const { frontMatter, html } = renderMarkdown(ruledNote)
+  assert.equal(frontMatter, null)
+  assert.match(html, /<h1[^>]*>Title<\/h1>/)
+  assert.match(html, /<p>Keep this\.<\/p>/)
+  assert.match(html, /<p>Tail<\/p>/)
+})
+
+test('Reading still parses regular and empty front matter', () => {
+  const { frontMatter, html } = renderMarkdown('---\r\n# comment\r\ntitle: Example\r\ntags: [a, b]\r\n---\r\n# After')
+  assert.deepEqual(frontMatter, { title: 'Example', tags: ['a', 'b'] })
+  assert.match(html, /<h1[^>]*>After<\/h1>/)
+  assert.deepEqual(renderMarkdown('---\n---\n# After').frontMatter, {})
+})
+
+test('Reading preserves deeply nested front matter as a string and renders the body', () => {
+  const items = '['.repeat(5000) + 'value' + ']'.repeat(5000)
+  const { frontMatter, html } = renderMarkdown('---\nitems: ' + items + '\n---\n# After')
+  assert.equal(frontMatter?.items, items)
+  assert.match(html, /<h1[^>]*>After<\/h1>/)
+})
 
 // --- Reading mode: remote images are blocked unless allowed ------------------
 const md = '![alt](https://tracker.example.com/p.png) ![d](data:image/png;base64,AAAA)'

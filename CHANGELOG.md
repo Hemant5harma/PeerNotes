@@ -6,6 +6,11 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Notes that start with a horizontal rule keep their text in Live, Reading, previews, and Markdown imports.
+- Reading opens notes with deeply nested properties and shows those values as text.
+
 ## [0.1.1] - 2026-12-06
 
 ### Added

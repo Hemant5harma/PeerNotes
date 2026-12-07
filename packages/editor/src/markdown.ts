@@ -30,6 +30,7 @@ import MarkdownIt from 'markdown-it'
 import type { Env, StateBlock, StateCore, StateInline, Token } from 'markdown-it'
 import hljs from 'highlight.js'
 import katex from 'katex'
+import { findFrontMatter, FRONT_MATTER_KEY_RE } from '../../core/lib/front-matter.mjs'
 import { imagePlaceholderText, isRemoteImageUrl, parseTableMeta, type TableMeta } from './live-preview-blocks.ts'
 import { isAttachmentUrl } from './live-preview-plan.ts'
 import { parseImageAlt } from './image-size.ts'
@@ -98,48 +99,34 @@ function escapeHtml(text: string): string {
 // NOT supported (skipped, kept simple on purpose): nested maps, block scalars
 // (`|` / `>`), anchors/aliases, multi-line lists — indented continuation and
 // `- item` lines are ignored rather than guessed at.
-const FRONT_MATTER_DELIM_RE = /^-{3}[ \t]*\r?$/
+const MAX_FRONT_MATTER_DEPTH = 32
 
 function splitFrontMatter(body: string): { frontMatter: FrontMatter; markdown: string; skippedLines: number } {
-  const lines = body.split('\n')
-  if (!FRONT_MATTER_DELIM_RE.test(lines[0] ?? '')) {
-    return { frontMatter: null, markdown: body, skippedLines: 0 }
-  }
-  let closeIdx = -1
-  for (let i = 1; i < lines.length; i++) {
-    if (FRONT_MATTER_DELIM_RE.test(lines[i] ?? '')) {
-      closeIdx = i
-      break
-    }
-  }
-  if (closeIdx === -1) {
-    // Leading `---` with no closing delimiter: it is a thematic break, not
-    // front matter — render the body untouched.
-    return { frontMatter: null, markdown: body, skippedLines: 0 }
-  }
-  const frontMatter = parseFrontMatterYaml(lines.slice(1, closeIdx))
-  const skippedLines = closeIdx + 1
-  return { frontMatter, markdown: lines.slice(skippedLines).join('\n'), skippedLines }
+  const block = findFrontMatter(body)
+  if (!block) return { frontMatter: null, markdown: body, skippedLines: 0 }
+  const lines = body.slice(block.start, block.close).split('\n')
+  const frontMatter = parseFrontMatterYaml(lines)
+  return { frontMatter, markdown: body.slice(block.to + 1), skippedLines: lines.length + 1 }
 }
 
 function parseFrontMatterYaml(lines: string[]): Record<string, unknown> {
   const result: Record<string, unknown> = {}
   for (const raw of lines) {
-    const line = raw.replace(/\r$/, '')
-    if (!line.trim() || line.startsWith('#')) continue
-    // Indented lines are nested structures / continuations — out of scope.
-    if (/^\s/.test(line)) continue
-    const m = /^([^\s:#][^:]*):[ \t]*(.*)$/.exec(line)
+    const m = FRONT_MATTER_KEY_RE.exec(raw.replace(/\r$/, ''))
     if (!m) continue
     let key = m[1].trim()
     const keyQuoted = /^"(.*)"$/.exec(key) ?? /^'(.*)'$/.exec(key)
     if (keyQuoted) key = keyQuoted[1] ?? key
-    result[key] = parseFrontMatterScalar(m[2].trim())
+    const value = m[2].trim()
+    const parsed = parseFrontMatterScalar(value)
+    result[key] = parsed === undefined ? value : parsed
   }
   return result
 }
 
-function parseFrontMatterScalar(value: string): unknown {
+type FrontMatterScalar = string | number | boolean | null | FrontMatterScalar[]
+
+function parseFrontMatterScalar(value: string, depth = 0): FrontMatterScalar | undefined {
   if (value === '' || value === '~' || value === 'null') return null
   const dq = /^"(.*)"$/.exec(value)
   if (dq) return (dq[1] ?? '').replace(/\\(["\\])/g, '$1')
@@ -149,9 +136,17 @@ function parseFrontMatterScalar(value: string): unknown {
   if (value === 'false') return false
   if (/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) return Number(value)
   if (value.startsWith('[') && value.endsWith(']')) {
+    // Keep the original property value if any array nests too deeply.
+    if (depth === MAX_FRONT_MATTER_DEPTH) return undefined
     const inner = value.slice(1, -1).trim()
     if (!inner) return []
-    return inner.split(',').map((item) => parseFrontMatterScalar(item.trim()))
+    const items: FrontMatterScalar[] = []
+    for (const item of inner.split(',')) {
+      const parsed = parseFrontMatterScalar(item.trim(), depth + 1)
+      if (parsed === undefined) return undefined
+      items.push(parsed)
+    }
+    return items
   }
   return value
 }

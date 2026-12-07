@@ -1,6 +1,8 @@
 // Note excerpts: the first ~140 characters of a note body as plain text, for
 // the note list preview. Pure function, no I/O.
 
+const { findFrontMatter } = require('./front-matter.mjs')
+
 const EXCERPT_LENGTH = 140
 const INPUT_CAP = 8000 // only the head of a note is ever looked at
 
@@ -32,14 +34,6 @@ function stripBlock(line) {
     .replace(/^\s*\[[ xX]\]\s*/, '') // task box
 }
 
-function frontMatterEnd(text) {
-  if (!/^---[ \t]*\r?\n/.test(text)) return 0
-  const re = /\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/g
-  re.lastIndex = 3
-  const m = re.exec(text)
-  return m ? m.index + m[0].length : 0
-}
-
 function clip(s, n) {
   if (s.length <= n) return s
   let end = n
@@ -51,7 +45,8 @@ function clip(s, n) {
 function excerptOf(text, name) {
   if (typeof text !== 'string' || text === '') return ''
   let src = text.length > INPUT_CAP ? text.slice(0, INPUT_CAP) : text
-  src = src.slice(frontMatterEnd(src))
+  const block = findFrontMatter(src, true)
+  if (block) src = src.slice(block.to + 1)
   const lines = src.split(/\r?\n/)
 
   const parts = []

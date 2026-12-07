@@ -19,6 +19,16 @@ const longIndent = ' '.repeat(2001)
 assert.equal(notePreview(`${longIndent}Hello`, 'Title'), 'Hello')
 assert.equal(notePreview(`First\n${longIndent}second`, 'Title'), 'First second')
 assert.equal(notePreview('   - A list item', 'Title'), 'A list item')
+assert.match(
+  notePreview('---\n# Title\n\nKeep this.\n\n---\nTail', 'Title'),
+  /^Keep this\./,
+  'preview keeps text between horizontal rules'
+)
+assert.equal(
+  notePreview('---\ntitle: Example\n---\nKeep this.', 'Title'),
+  'Keep this.',
+  'preview skips valid front matter'
+)
 assert.equal(notePreview(`${longIndent}- Indented text`, 'Title'), '- Indented text')
 
 console.log('preview tests OK')

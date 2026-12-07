@@ -4,6 +4,7 @@
 // tests (test/blocks.test.mjs) can run it directly.
 
 import { frontMatterEnd, FRONT_MATTER_RE } from './live-preview-scan.ts'
+import { findFrontMatter } from '../../core/lib/front-matter.mjs'
 import type { Span } from './live-preview-plan.ts'
 
 // ---------------------------------------------------------------------------
@@ -295,17 +296,11 @@ export interface FrontMatterBlock extends Span {
 
 /** The leading `--- … ---` block: `from` = 0, `to` = end of the closing `---` line. */
 export function scanFrontMatter(text: string): FrontMatterBlock | null {
-  const nl0 = text.indexOf('\n')
-  if (nl0 === -1 || !FRONT_MATTER_RE.test(text.slice(0, nl0))) return null
-  const end = frontMatterEnd(text, nl0 + 1)
-  if (end === -1) return null
-  const to = Math.min(end - 1, text.length)
-  const body = text.slice(nl0 + 1, to)
-  let keys = 0
-  for (const l of body.split('\n')) if (/^(?!- )[^\s#:][^:]*:(?:\s|$)/.test(l)) keys++
-  const nl1 = text.indexOf('\n', nl0 + 1)
-  const caret = nl1 === -1 || nl1 > to ? Math.min(nl0, to) : nl1
-  return { from: 0, to, keys, caret: Math.max(caret, 1) }
+  const block = findFrontMatter(text)
+  if (!block) return null
+  const { start, close, to, keys } = block
+  const caret = keys > 0 ? text.indexOf('\n', start) : close
+  return { from: 0, to, keys, caret }
 }
 
 /**
