@@ -4,7 +4,7 @@
 // and the typed dispatch. Node ≥ 23.6 strips TypeScript types natively.
 
 import assert from 'node:assert/strict'
-import { mock } from 'node:test'
+import { mock, test } from 'node:test'
 import { EditorState } from '@codemirror/state'
 import * as Y from 'yjs'
 import { applyTypography } from '../src/mobile-typography.ts'
@@ -498,6 +498,51 @@ assert.deepEqual(__decodeBase64ForTests(b64), bytes)
   controller.destroy()
   ydoc.destroy()
 }
+
+test('Flush commits the IME text and sends its localUpdate before flushed', (t) => {
+  const ydoc = new Y.Doc()
+  const messages = []
+  const reopened = new Y.Doc()
+  const editContext = new EventTarget()
+  let blurred = false
+  let afterMeasure
+  const view = {
+    compositionStarted: true,
+    contentDOM: { editContext },
+    requestMeasure: ({ write }) => (afterMeasure = write)
+  }
+  const controller = createBridgeCore({
+    editor: { getYDoc: () => ydoc, getText: () => ydoc.getText('md').toString(), view },
+    onLocalUpdate: (updateB64, text) => messages.push({ type: 'localUpdate', payload: { updateB64, text } }),
+    postToHost: (msg) => messages.push(msg),
+    applyTheme() {},
+    setToolbar() {},
+    blurActive: () => (blurred = true),
+    setNoteTitles() {}
+  })
+  t.after(() => {
+    controller.destroy()
+    ydoc.destroy()
+    reopened.destroy()
+  })
+
+  controller.handle({ type: 'command', payload: { name: 'flush', reqId: 5 } })
+  assert.deepEqual(messages, [], 'flush waits for active composition')
+  assert.equal(blurred, true, 'blur asks the IME to commit')
+  view.compositionStarted = false
+  editContext.dispatchEvent(new Event('compositionend'))
+  assert.deepEqual(messages, [], 'CodeMirror still needs to read the final DOM change')
+  ydoc.getText('md').insert(0, '漢')
+  afterMeasure()
+  assert.deepEqual(
+    messages.map(({ type }) => type),
+    ['localUpdate', 'flushed']
+  )
+  assert.equal(messages[0].payload.text, '漢')
+  Y.applyUpdate(reopened, __decodeBase64ForTests(messages[0].payload.updateB64))
+  assert.equal(reopened.getText('md').toString(), '漢')
+  assert.deepEqual(messages[1].payload, { reqId: 5 })
+})
 
 // --- Android sends just the edit, while text-bearing callbacks still work ---
 for (const [size, android] of [

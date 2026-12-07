@@ -6,6 +6,13 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Android: leaving a note saves the last body edits, including composed text,
+  and warns if the editor does not finish saving.
+- Android: delayed title updates no longer erase characters while typing.
+- Android: leaving a note waits for a pending rename and warns if it fails.
+
 ## [0.1.1] - 2026-12-06
 
 ### Added
