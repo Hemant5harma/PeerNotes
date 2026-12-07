@@ -3,7 +3,7 @@ import { Search, Command as CommandIcon, FileText, Folder, Hash } from 'lucide-r
 import React, { useEffect, useMemo, useState } from 'react'
 import { call } from '../api'
 import { commandIcon } from '../command-icons'
-import { availableCommands, run, type CommandContext, type CommandId } from '../commands'
+import { availableCommands, run, shortcutLabel, type CommandContext, type CommandId } from '../commands'
 import { Folder as FolderType, NoteSummary } from '../types'
 import { formatTime } from '../format'
 
@@ -210,7 +210,7 @@ export function CommandPalette(props: PaletteProps) {
                     >
                       <Icon size={16} />
                       <span className="cmdk-item-label">{item.title}</span>
-                      {item.shortcut ? <span className="cmdk-item-meta">{item.shortcut}</span> : null}
+                      {item.shortcut ? <span className="cmdk-item-meta">{shortcutLabel(item.id)}</span> : null}
                     </Command.Item>
                   )
                 })}

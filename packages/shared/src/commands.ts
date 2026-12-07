@@ -456,7 +456,7 @@ export const COMMANDS: Command[] = [
     id: 'daily.open',
     title: 'Daily note',
     icon: 'calendar-days',
-    shortcut: 'Ctrl+D',
+    shortcut: 'Ctrl+Shift+D',
     category: 'Notes',
     platforms: DESKTOP,
     when: 'space'
