@@ -119,8 +119,12 @@ endings after editing. Live tables and Reading mode handle both.
    suppresses duplicate frames and stops forwarding loops. The desktop's 5 s safety
    poll uses `notes.diff` with the editor's state vector to fetch only missing
    changes. Membership or device removal and role changes drop the space's
-   cached documents and emit `note.reload`. Hosts rebuild open editors from
-   `notes.get` and re-apply unsent local edits.
+   cached documents and emit `note.reload`. Hosts fetch the refreshed state
+   with `notes.diff` and replay unsent local edits. Desktop keeps its current
+   editor and undo history when the refreshed state includes the editor's
+   Yjs history. If the refresh drops live changes, desktop rebuilds from the
+   refreshed state. Android waits for composition to finish, flushes edits
+   through the WebView bridge, and remounts the WebView, clearing undo history.
 8. A scheduler (`lib/scheduler.js`) rediscovers peers after network changes,
    wake or resume, backing off while a space has no connected peer.
 

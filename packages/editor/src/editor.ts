@@ -224,6 +224,8 @@ export interface EditorHandle {
    * lands mid-composition. Hosts should prefer this over `Y.applyUpdate`.
    */
   applyRemoteUpdate(update: Uint8Array, origin?: unknown): void
+  /** Merge a refreshed document in place if it includes the editor's current history. */
+  mergeReloadState(doc: Y.Doc, origin?: unknown): boolean
   /**
    * Retry resolving any missing `attachment:<hash>` references and refresh the
    * reading pane placeholders. Called by hosts when attachment data may have
@@ -786,6 +788,21 @@ export class Editor implements EditorHandle {
       return
     }
     Y.applyUpdate(this.ydoc, update, origin)
+  }
+
+  mergeReloadState(doc: Y.Doc, origin: unknown = 'peernotes-remote'): boolean {
+    if (this.destroyed) return false
+    // A membership reload can revoke deletions as well as inserts.
+    if (!Y.snapshotContainsUpdate(Y.snapshot(doc), Y.encodeStateAsUpdate(this.ydoc))) return false
+
+    // Queued live updates can predate the refresh and include rejected edits.
+    this.remoteQueue.length = 0
+    if (this.remoteTimer !== null) {
+      clearTimeout(this.remoteTimer)
+      this.remoteTimer = null
+    }
+    this.applyRemoteUpdate(Y.encodeStateAsUpdate(doc), origin)
+    return true
   }
 
   private scheduleRemoteFlush(): void {
