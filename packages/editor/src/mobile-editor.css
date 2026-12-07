@@ -308,11 +308,6 @@
   color: var(--pn-on-accent);
 }
 
-.pn-mobile-editor .cm-editor .peernotes-table-wrap {
-  /* Two separate 48 px strips keep move and resize targets off the editable cells. */
-  padding: 96px 0 0 48px;
-}
-
 .pn-mobile-editor .cm-editor .peernotes-table :is(th, td) {
   box-sizing: border-box;
   height: 48px;
@@ -359,11 +354,6 @@
 .pn-mobile-editor .cm-editor :is(.peernotes-table-action, .peernotes-table-menu-item) {
   min-height: 48px;
   min-width: 48px;
-}
-
-.pn-mobile-editor .cm-editor .peernotes-table-menu {
-  max-height: calc(100dvh - 8px);
-  overflow-y: auto;
 }
 
 .pn-mobile-editor .peernotes-reading .pn-table-scroll {

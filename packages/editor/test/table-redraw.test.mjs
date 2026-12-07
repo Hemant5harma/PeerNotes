@@ -7,16 +7,16 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as Y from 'yjs'
-import { ySync } from 'y-codemirror.next'
+import { yCollab, ySync, ySyncFacet } from 'y-codemirror.next'
 import { Editor } from '../src/editor.ts'
 import { planSetCell } from '../src/table-edit.ts'
 import { readFileSync } from 'node:fs'
-import { EditorState } from '@codemirror/state'
+import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView, runScopeHandlers } from '@codemirror/view'
 import { bindTableChrome, currentTable, layoutTableOverlay, livePreview, MermaidWidget } from '../src/live-preview.ts'
 import { renderMarkdown } from '../src/markdown.ts'
 import { chromeTheme, liveTheme } from '../src/live-preview-theme.ts'
-import { fakeDocument, install, uninstall } from './fake-dom.mjs'
+import { FakeElement, fakeDocument, install, uninstall } from './fake-dom.mjs'
 
 const state = EditorState.create({ doc: '| Day | Place |\n| --- | --- |\n| Mon | Kyoto |\n' })
 const wrap = { isConnected: true }
@@ -140,78 +140,16 @@ try {
   mobile.className = ''
   layoutTableOverlay(mobile)
   assert.deepEqual([resize.style.width, column.style.height, row.style.width], ['8px', '9px', '9px'])
-  while (overlay.firstChild) overlay.removeChild(overlay.firstChild)
-  layoutTableOverlay(mobile)
   assert.deepEqual(
-    overlay.children.map((grip) => [
-      grip.tagName,
-      grip.className,
-      grip.getAttribute('aria-label'),
-      grip.getAttribute('aria-haspopup'),
-      grip.title,
-      grip.style.left,
-      grip.style.top,
-      grip.style.width,
-      grip.style.height
-    ]),
+    overlay.children.map((grip) => [grip.tagName, grip.getAttribute('aria-label'), grip.getAttribute('aria-haspopup')]),
     [
-      [
-        'DIV',
-        'peernotes-col-resize',
-        null,
-        null,
-        'Drag to resize the column. Double-click to reset widths.',
-        '92px',
-        '96px',
-        '8px',
-        '96px'
-      ],
-      [
-        'DIV',
-        'peernotes-col-handle',
-        null,
-        null,
-        'Drag to move the column. Click for options.',
-        '60px',
-        '85px',
-        '24px',
-        '9px'
-      ],
-      [
-        'DIV',
-        'peernotes-col-resize',
-        null,
-        null,
-        'Drag to resize the column. Double-click to reset widths.',
-        '136px',
-        '96px',
-        '8px',
-        '96px'
-      ],
-      [
-        'DIV',
-        'peernotes-col-handle',
-        null,
-        null,
-        'Drag to move the column. Click for options.',
-        '108px',
-        '85px',
-        '24px',
-        '9px'
-      ],
-      [
-        'DIV',
-        'peernotes-row-handle',
-        null,
-        null,
-        'Drag to move the row. Click for options.',
-        '36px',
-        '156px',
-        '9px',
-        '24px'
-      ]
+      ['BUTTON', 'Resize column 1', 'menu'],
+      ['BUTTON', 'Column 1 options', 'menu'],
+      ['BUTTON', 'Resize column 2', 'menu'],
+      ['BUTTON', 'Column 2 options', 'menu'],
+      ['BUTTON', 'Row 1 options', 'menu']
     ],
-    'desktop grips retain main’s inert markup, tooltips and geometry'
+    'desktop grips preserve compact geometry and are accessible as native buttons'
   )
 } finally {
   uninstall()
@@ -250,7 +188,7 @@ for (const [kind, color] of [
 ]) {
   assert.ok(desktopStyles.includes(`.peernotes-callout-${kind} {--co: ${color};}`), kind)
 }
-assert.doesNotMatch(desktopStyles, /\.peernotes-col-resize:focus-visible/)
+assert.match(desktopStyles, /\.peernotes-col-resize:focus-visible/)
 
 const mobileStyles = readFileSync(new URL('../src/mobile-editor.css', import.meta.url), 'utf8')
 assert.match(
@@ -428,3 +366,442 @@ test('Enter continues a CRLF task with LF and leaves mixed-ending tables editabl
 })
 
 console.log('table-redraw tests passed')
+
+function tableFixture(text, { mobile = false, undoManager, extensions = [] } = {}) {
+  install()
+  const savedWindow = globalThis.window
+  const savedFrame = globalThis.requestAnimationFrame
+  const savedElement = globalThis.Element
+  globalThis.Element = FakeElement
+  globalThis.window = Object.assign(new EventTarget(), { innerWidth: 360, innerHeight: 800 })
+  globalThis.requestAnimationFrame = () => 0
+  const root = fakeDocument.createElement('div')
+  root.className = mobile ? 'pn-mobile-editor' : ''
+  root.isConnected = true
+  const dom = root.appendChild(fakeDocument.createElement('div'))
+  const contentDOM = dom.appendChild(fakeDocument.createElement('div'))
+  const wraps = new Map()
+  let sync
+  const view = {
+    dom,
+    contentDOM,
+    scrollDOM: new EventTarget(),
+    state: EditorState.create({ doc: text, extensions: [livePreview({ mobile, undoManager }), ...extensions] }),
+    dispatch(spec) {
+      const tr = this.state.update(spec)
+      this.state = tr.state
+      if (tr.docChanged) this.changes.push(tr)
+      if (sync) sync.update({ changes: tr.changes, docChanged: tr.docChanged, transactions: [tr] })
+      draw()
+    },
+    changes: [],
+    posAtDOM: (wrap) => [...wraps].find(([, entry]) => entry.wrap === wrap)?.[0],
+    focus: () => contentDOM.focus()
+  }
+  function draw() {
+    const ranges = editorDecorations({
+      ...view,
+      plugin(plugin) {
+        return plugin.create(view)
+      }
+    }).filter(({ deco }) => deco.spec.widget?.table)
+    const old = new Map(wraps)
+    wraps.clear()
+    for (const { from, deco } of ranges) {
+      const widget = deco.spec.widget
+      const entry = old.get(from)
+      old.delete(from)
+      if (entry && (widget.eq(entry.widget) || widget.updateDOM(entry.wrap))) {
+        wraps.set(from, { wrap: entry.wrap, widget })
+      } else {
+        entry?.widget.destroy(entry.wrap)
+        entry?.wrap.remove()
+        const wrap = contentDOM.appendChild(widget.toDOM(view))
+        wraps.set(from, { wrap, widget })
+        layoutTableOverlay(wrap)
+      }
+    }
+    for (const { wrap, widget } of old.values()) {
+      widget.destroy(wrap)
+      wrap.remove()
+    }
+  }
+  function close() {
+    for (const { wrap, widget } of wraps.values()) widget.destroy(wrap)
+    sync?.destroy()
+    fakeDocument.activeElement = null
+    fakeDocument.selection = null
+    globalThis.window = savedWindow
+    globalThis.requestAnimationFrame = savedFrame
+    globalThis.Element = savedElement
+    uninstall()
+  }
+  draw()
+  return {
+    view,
+    close,
+    connectSync() {
+      sync = ySync.create(view)
+    },
+    get wrap() {
+      return wraps.values().next().value?.wrap
+    }
+  }
+}
+
+function fire(node, type, target, props = {}) {
+  const event = {
+    type,
+    target,
+    button: 0,
+    detail: 0,
+    pointerId: 1,
+    clientX: 0,
+    clientY: 0,
+    preventDefault() {
+      this.defaultPrevented = true
+    },
+    stopPropagation() {},
+    ...props
+  }
+  for (const fn of [...(node.listeners[type] ?? [])]) fn(event)
+  return event
+}
+
+const tableText = '| A | B | C |\n| --- | --- | --- |\n| x | long wrapped words | z |\n| p | q | r |\n| s | t | u |'
+const aroundTable = 'Before\n\n' + tableText + '\n\nAfter'
+const tableStart = aroundTable.indexOf('| A')
+const tableEnd = tableStart + tableText.length
+
+test('desktop and Android table controls follow cell focus and inactive tables take no extra space', () => {
+  for (const mobile of [false, true]) {
+    const fixture = tableFixture(aroundTable + '\n\n' + tableText, { mobile })
+    try {
+      const { view, wrap } = fixture
+      const other = view.contentDOM.querySelectorAll('.peernotes-table-wrap')[1]
+      const cell = wrap.querySelector('table').rows[2].cells[1]
+      const handle = wrap.querySelector('.peernotes-cell-handle')
+      assert.ok(handle.hidden)
+      fire(wrap, 'focusin', cell)
+      assert.equal(handle.hidden, false)
+      assert.match(handle.getAttribute('aria-label'), /row 3, column 2/i)
+      assert.ok(other.querySelector('.peernotes-cell-handle').hidden)
+      fire(wrap, 'focusout', cell, { relatedTarget: view.contentDOM })
+      assert.ok(handle.hidden)
+      const css = view.state
+        .facet(EditorView.styleModule)
+        .flatMap((module) => module.rules)
+        .join('\n')
+      assert.match(css, /\.peernotes-table-wrap\s*\{[^}]*margin:\s*0;[^}]*padding:\s*0;/)
+      assert.match(css, /\.peernotes-table-actions\s*\{[^}]*display:\s*none;/)
+      assert.doesNotMatch(css, /@media \(hover: none\)/)
+      assert.match(css, /\.peernotes-table-wrap:is\(:focus-within,.*\[data-table-chrome\] \.peernotes-table-actions/)
+      assert.equal(css.includes('.peernotes-table-wrap[data-table-chrome]:hover'), !mobile)
+    } finally {
+      fixture.close()
+    }
+  }
+})
+
+test('cell menu opens by context click and keyboard and returns focus on Escape', () => {
+  const fixture = tableFixture(tableText)
+  try {
+    const { view, wrap } = fixture
+    const cell = wrap.querySelector('table').rows[2].cells[1]
+    assert.equal(fire(wrap, 'contextmenu', cell).defaultPrevented, true)
+    const menu = view.dom.querySelector('.peernotes-table-menu')
+    assert.deepEqual(
+      menu
+        .querySelectorAll('button')
+        .map((item) => item.textContent)
+        .filter((label) => label !== 'Full width'),
+      [
+        'Insert row above',
+        'Insert row below',
+        'Move row up',
+        'Move row down',
+        'Insert column left',
+        'Insert column right',
+        'Move column left',
+        'Move column right',
+        'Align left',
+        'Align center',
+        'Align right',
+        'Format table',
+        'Delete row',
+        'Delete column'
+      ]
+    )
+    const items = menu.querySelectorAll('button')
+    assert.equal(fakeDocument.activeElement, items[0])
+    fire(menu, 'keydown', items[0], { key: 'ArrowUp' })
+    assert.equal(fakeDocument.activeElement, items.at(-1))
+    fire(menu, 'keydown', items.at(-1), { key: 'ArrowDown' })
+    assert.equal(fakeDocument.activeElement, items[0])
+    fire(menu, 'keydown', items[0], { key: 'Escape' })
+    assert.equal(fakeDocument.activeElement, cell)
+
+    const handle = wrap.querySelector('.peernotes-cell-handle')
+    fire(wrap, 'focusin', cell)
+    fire(wrap, 'click', handle)
+    assert.equal(handle.getAttribute('aria-expanded'), 'true')
+    const keyboardMenu = view.dom.querySelector('.peernotes-table-menu')
+    fire(keyboardMenu, 'keydown', keyboardMenu.querySelector('button'), { key: 'Escape' })
+    assert.equal(fakeDocument.activeElement, handle)
+    assert.equal(handle.getAttribute('aria-expanded'), 'false')
+    assert.equal(fire(wrap, 'keydown', cell, { key: 'F10', shiftKey: true }).defaultPrevented, true)
+    assert.ok(view.dom.querySelector('.peernotes-table-menu'))
+  } finally {
+    fixture.close()
+  }
+})
+
+test('Android long-press opens the focused cell menu without committing an edit', (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] })
+  const fixture = tableFixture(tableText, { mobile: true })
+  try {
+    const { view, wrap } = fixture
+    const cell = wrap.querySelector('table').rows[2].cells[1]
+    fire(wrap, 'focusin', cell)
+    const handles = [
+      wrap.querySelector('.peernotes-cell-handle'),
+      wrap.querySelectorAll('.peernotes-row-handle')[1],
+      wrap.querySelectorAll('.peernotes-col-handle')[1]
+    ]
+    for (const handle of handles) {
+      fire(wrap, 'pointerdown', handle, { pointerType: 'touch' })
+      context.mock.timers.tick(600)
+      const menu = view.dom.querySelector('.peernotes-table-menu')
+      assert.ok(menu.querySelectorAll('button').some((item) => item.textContent === 'Format table'))
+      fire(handle, 'pointerup', handle)
+      fire(wrap, 'click', handle, { detail: 1 })
+      assert.equal(view.dom.querySelector('.peernotes-table-menu'), menu)
+      assert.equal(view.changes.length, 0)
+      fire(menu, 'keydown', menu.querySelector('button'), { key: 'Escape' })
+      assert.equal(fakeDocument.activeElement, handle)
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('table action buttons use native click instead of mutating on mouse press', () => {
+  for (const [op, expected] of [
+    ['addRowEnd', (table) => table.rows.length === 4],
+    ['addColumnEnd', (table) => table.align.length === 4],
+    ['toggleFull', (table) => table.meta.full]
+  ]) {
+    const fixture = tableFixture(tableText)
+    try {
+      const { view, wrap } = fixture
+      const button = wrap.querySelectorAll('.peernotes-table-action').find((el) => el.dataset.op === op)
+      fire(wrap, 'mousedown', button)
+      assert.equal(view.changes.length, 0)
+      fire(wrap, 'click', button)
+      assert.equal(view.changes.length, 1)
+      assert.ok(expected(currentTable(fixture.wrap, view)))
+    } finally {
+      fixture.close()
+    }
+  }
+})
+
+test('Up and Down stay within wrapped cell lines until the outer visual line', () => {
+  const fixture = tableFixture(tableText)
+  try {
+    const { wrap } = fixture
+    const table = wrap.querySelector('table')
+    const cell = table.rows[1].cells[1]
+    for (const [key, tops, row] of [
+      ['ArrowUp', [20, 0], 0],
+      ['ArrowDown', [0, 20], 2]
+    ]) {
+      cell.focus()
+      for (const [i, top] of tops.entries()) {
+        fakeDocument.selection = {
+          rangeCount: 1,
+          isCollapsed: true,
+          removeAllRanges() {},
+          addRange() {},
+          getRangeAt: () => ({
+            startContainer: cell,
+            getClientRects: () => [{ top, bottom: top + 16 }]
+          })
+        }
+        cell.rects = [
+          { top: 0, bottom: 16 },
+          { top: 20, bottom: 36 }
+        ]
+        const event = fire(wrap, 'keydown', cell, { key })
+        assert.equal(Boolean(event.defaultPrevented), i === 1)
+        assert.equal(fakeDocument.activeElement, i === 0 ? cell : table.rows[row].cells[1])
+      }
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('resize clicks do not save, cancelled previews restore widths, and release saves once', () => {
+  const auto = tableFixture(tableText)
+  try {
+    const grip = auto.wrap.querySelector('.peernotes-col-resize')
+    fire(auto.wrap, 'pointerdown', grip)
+    fire(grip, 'pointerup', grip)
+    assert.equal(auto.view.state.doc.toString(), tableText)
+    assert.equal(auto.view.changes.length, 0)
+  } finally {
+    auto.close()
+  }
+
+  const fixture = tableFixture('<!-- table cols=80,90,100 -->\n' + tableText)
+  try {
+    const { view, wrap } = fixture
+    const grip = wrap.querySelector('.peernotes-col-resize')
+    const table = wrap.querySelector('table')
+    const width = () => table.querySelector('colgroup').children[0].style.width
+    for (const outcome of ['click', 'cancel', 'release']) {
+      fire(wrap, 'pointerdown', grip)
+      if (outcome !== 'click') {
+        fire(grip, 'pointermove', grip, { clientX: 20 })
+        assert.equal(width(), '100px')
+        assert.equal(view.changes.length, 0)
+      }
+      fire(grip, outcome === 'cancel' ? 'pointercancel' : 'pointerup', grip, { clientX: 20 })
+      fire(grip, 'pointerup', grip, { clientX: 20 })
+      assert.equal(view.changes.length, outcome === 'release' ? 1 : 0)
+      assert.equal(width(), outcome === 'release' ? '100px' : '80px')
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('read-only transition cancels a resize and blocks resizing and cell row creation', () => {
+  const readOnly = new Compartment()
+  const fixture = tableFixture('<!-- table cols=80,90,100 -->\n' + tableText, {
+    extensions: [readOnly.of(EditorState.readOnly.of(false))]
+  })
+  try {
+    const { view, wrap } = fixture
+    const grip = wrap.querySelector('.peernotes-col-resize')
+    const table = wrap.querySelector('table')
+    const width = () => table.querySelector('colgroup').children[0].style.width
+    fire(wrap, 'pointerdown', grip)
+    fire(grip, 'pointermove', grip, { clientX: 20 })
+    assert.equal(width(), '100px')
+    view.dispatch({ effects: readOnly.reconfigure(EditorState.readOnly.of(true)) })
+    assert.equal(width(), '80px')
+    assert.equal(wrap.classList.contains('peernotes-table-resizing'), false)
+    fire(grip, 'pointerup', grip, { clientX: 20 })
+    fire(wrap, 'pointerdown', grip)
+    assert.equal(grip.listeners.pointermove.length, 0)
+    const last = table.rows.at(-1).cells.at(-1)
+    assert.equal(last.hasAttribute('contenteditable'), false)
+    for (const key of ['Enter', 'Tab']) fire(wrap, 'keydown', last, { key })
+    assert.equal(view.changes.length, 0)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('nearby typing, a table button and a menu command undo separately', () => {
+  const doc = new Y.Doc()
+  const text = doc.getText('md')
+  text.insert(0, tableText)
+  const undo = new Y.UndoManager(text)
+  const fixture = tableFixture(tableText, {
+    undoManager: undo,
+    extensions: [yCollab(text, null, { undoManager: undo })]
+  })
+  try {
+    const { view } = fixture
+    undo.addTrackedOrigin(view.state.facet(ySyncFacet))
+    fixture.connectSync()
+    view.dispatch({ changes: { from: 2, insert: 'First ' }, userEvent: 'input.type' })
+    const typed = text.toString()
+    const fullButton = fixture.wrap.querySelectorAll('.peernotes-table-action').at(-1)
+    fire(fixture.wrap, 'mousedown', fullButton)
+    fire(fixture.wrap, 'click', fullButton)
+    const full = text.toString()
+    assert.notEqual(full, typed)
+    const current = fixture.wrap
+    fire(current, 'contextmenu', current.querySelector('table').rows[1].cells[1])
+    const item = view.dom.querySelectorAll('.peernotes-table-menu-item').find((el) => el.textContent === 'Align center')
+    fire(item, 'click', item)
+    const aligned = text.toString()
+    assert.notEqual(aligned, full)
+    view.dispatch({ changes: { from: aligned.indexOf('| First ') + 2, insert: 'New ' }, userEvent: 'input.type' })
+    for (const expected of [aligned, full, typed, tableText]) {
+      undo.undo()
+      assert.equal(text.toString(), expected)
+    }
+  } finally {
+    fixture.close()
+    undo.destroy()
+    doc.destroy()
+  }
+})
+
+test('Delete and Backspace select a visible whole table before deleting it', () => {
+  for (const [key, anchor] of [
+    ['Delete', tableStart - 1],
+    ['Delete', tableStart],
+    ['Backspace', tableEnd]
+  ]) {
+    const fixture = tableFixture(aroundTable)
+    try {
+      const { view } = fixture
+      view.dispatch({ selection: { anchor } })
+      assert.equal(runScopeHandlers(view, { key }, 'editor'), true)
+      assert.equal(view.state.doc.toString(), aroundTable)
+      assert.deepEqual([view.state.selection.main.from, view.state.selection.main.to], [tableStart, tableEnd])
+      assert.ok(fixture.wrap.classList.contains('peernotes-table-selected'))
+      assert.equal(runScopeHandlers(view, { key }, 'editor'), true)
+      assert.equal(view.state.doc.toString(), 'Before\n\n\n\nAfter')
+    } finally {
+      fixture.close()
+    }
+  }
+})
+
+test('first-cell Backspace selects the table with desktop keys and Android beforeinput', () => {
+  for (const mobile of [false, true]) {
+    const fixture = tableFixture(tableText, { mobile })
+    try {
+      const { view, wrap } = fixture
+      const first = wrap.querySelector('table').rows[0].cells[0]
+      first.focus()
+      first.textContent = 'A'
+      fakeDocument.selection = {
+        rangeCount: 1,
+        isCollapsed: true,
+        getRangeAt: () => ({ startContainer: first, startOffset: 0 })
+      }
+      const event = mobile
+        ? fire(wrap, 'beforeinput', first, { inputType: 'deleteContentBackward' })
+        : fire(wrap, 'keydown', first, { key: 'Backspace' })
+      assert.equal(event.defaultPrevented, true)
+      assert.equal(view.state.doc.toString(), tableText)
+      assert.equal(fakeDocument.activeElement, view.contentDOM)
+      assert.ok(fixture.wrap.classList.contains('peernotes-table-selected'))
+    } finally {
+      fixture.close()
+    }
+  }
+})
+
+test('Backspace at the start of the following line enters the last cell without joining lines', () => {
+  const text = tableText + '\n# After'
+  const fixture = tableFixture(text)
+  try {
+    const { view, wrap } = fixture
+    const last = wrap.querySelector('table').rows.at(-1).cells.at(-1)
+    view.dispatch({ selection: { anchor: tableText.length + 1 } })
+    assert.equal(runScopeHandlers(view, { key: 'Backspace' }, 'editor'), true)
+    assert.equal(fakeDocument.activeElement, last)
+    assert.equal(view.state.doc.toString(), text)
+  } finally {
+    fixture.close()
+  }
+})

@@ -1121,6 +1121,7 @@ export class Editor implements EditorHandle {
       ...this.embedResolvers,
       mobile: this.mobile,
       webImages: this.webImages,
+      undoManager: this.undoManager,
       resolveAttachment: this.resolveAttachment
     }
   }
