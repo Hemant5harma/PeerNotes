@@ -308,7 +308,16 @@ const liveRules = (
     cursor: 'text'
   },
   '.peernotes-mermaid:hover': { outline: `1px solid ${border}`, backgroundColor: surface },
-  '.peernotes-mermaid svg': { maxWidth: 'none', height: 'auto' },
+  '.peernotes-mermaid-graphic': { marginInline: 'auto' },
+  '.peernotes-mermaid-stale .peernotes-mermaid-graphic': { opacity: '0.6' },
+  '.peernotes-mermaid-edit': {
+    border: '0',
+    backgroundColor: surface,
+    color: 'inherit',
+    font: 'inherit',
+    padding: '4px 8px',
+    cursor: 'pointer'
+  },
   '.peernotes-mermaid-failed, .peernotes-mermaid-pending': { textAlign: 'left' },
   '.peernotes-mermaid-pending': { opacity: '0.6' },
   '.peernotes-mermaid pre': {

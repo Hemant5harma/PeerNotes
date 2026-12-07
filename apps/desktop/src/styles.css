@@ -848,6 +848,11 @@ button:disabled {
   font-family: var(--pn-font, var(--font));
 }
 
+.note-editor-cm .peernotes-reading .peernotes-mermaid {
+  max-width: min(100%, var(--editor-line-width, calc(70ch + 64px)));
+  margin-inline: auto;
+}
+
 .note-editor-cm .peernotes-reading .cm-content {
   margin: 0 auto !important;
   max-width: var(--editor-line-width, calc(70ch + 64px));

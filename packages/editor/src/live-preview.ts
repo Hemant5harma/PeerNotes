@@ -6,6 +6,7 @@
 import { syntaxTree } from '@codemirror/language'
 import {
   Facet,
+  MapMode,
   StateEffect,
   StateField,
   type EditorState,
@@ -49,9 +50,12 @@ import {
   diagramHeight,
   fillDiagram,
   fillPending,
+  observeDiagramTheme,
   pickTheme,
   rememberHeight,
-  renderDiagram
+  renderDiagram,
+  type DiagramResult,
+  type DiagramTheme
 } from './mermaid-render.ts'
 import {
   nodeSource,
@@ -361,9 +365,14 @@ function buildBlocks(
     covered.push({ from: table.blockFrom, to: table.to })
   }
   for (const diagram of scan.diagrams) {
-    if (selectionTouches(selection, diagram.from, diagram.to)) continue
-    ranges.push(Decoration.replace({ widget: new MermaidWidget(diagram), block: true }).range(diagram.from, diagram.to))
-    covered.push(diagram)
+    const editing = selectionTouches(selection, diagram.from, diagram.to)
+    const widget = new MermaidWidget(diagram, editing)
+    if (editing) {
+      ranges.push(Decoration.widget({ widget, block: true, side: 1 }).range(diagram.to))
+    } else {
+      ranges.push(Decoration.replace({ widget, block: true }).range(diagram.from, diagram.to))
+      covered.push(diagram)
+    }
   }
   return { decorations: Decoration.set(ranges, true), covered }
 }
@@ -1860,47 +1869,123 @@ function bindTableCells(wrap: HTMLElement, view: EditorView): void {
   })
 }
 
-/**
- * A ```` ```mermaid ```` fence drawn as its diagram. A mousedown puts the caret on the first
- * source line, which reveals the fence for editing.
- */
+/** A Mermaid fence drawn as a diagram. Activating it reveals the source. */
 export class MermaidWidget extends WidgetType {
+  // The widget is removed while the caret is in the fence. Keep its last SVG
+  // with the opening fence position, which must follow edits elsewhere in the note.
+  static readonly history = ViewPlugin.define(() => ({
+    drawn: new Map<number, { source: string; theme: DiagramTheme; svg: string }>(),
+    update(update: ViewUpdate) {
+      if (!update.docChanged) return
+      const mapped: typeof this.drawn = new Map()
+      for (const [pos, diagram] of this.drawn) {
+        const next = update.changes.mapPos(pos, 1, MapMode.TrackAfter)
+        if (next !== null) mapped.set(next, diagram)
+      }
+      this.drawn = mapped
+    }
+  }))
+
+  private static readonly cleanup = new WeakMap<HTMLElement, () => void>()
+
   readonly block: MermaidBlock
-  constructor(block: MermaidBlock) {
+  private readonly editing: boolean
+
+  constructor(block: MermaidBlock, editing = false) {
     super()
     this.block = block
+    this.editing = editing
   }
+
   eq(other: MermaidWidget): boolean {
-    return other.block.source === this.block.source
+    return (
+      other.block.source === this.block.source &&
+      other.editing === this.editing &&
+      other.block.to - other.block.from === this.block.to - this.block.from &&
+      other.block.sourceFrom - other.block.from === this.block.sourceFrom - this.block.from
+    )
   }
+
   get estimatedHeight(): number {
     return diagramHeight(this.block.source, 'default') ?? diagramHeight(this.block.source, 'dark') ?? 200
   }
+
   toDOM(view: EditorView): HTMLElement {
-    const source = this.block.source
+    const { source, from, to, sourceFrom } = this.block
     const wrap = document.createElement('div')
-    const theme = pickTheme(view.dom)
-    const hit = cachedDiagram(source, theme)
-    if (hit) {
-      fillDiagram(wrap, source, hit)
-    } else {
-      fillPending(wrap, source)
-      void renderDiagram(source, theme).then((result) => {
-        fillDiagram(wrap, source, result)
+    wrap.className = 'peernotes-mermaid-widget'
+    const diagram = document.createElement('div')
+    wrap.appendChild(diagram)
+    const history = view.plugin(MermaidWidget.history)
+    let latest = history?.drawn.get(from)
+    if (latest) fillDiagram(diagram, source, latest)
+    else fillPending(diagram, source)
+
+    let mounted = true
+    let generation = 0
+    let stopTheme: (() => void) | undefined
+    const redraw = () => {
+      const theme = pickTheme(view.dom)
+      const width = diagram.clientWidth || 0
+      const request = ++generation
+      const isCurrent = () => mounted && wrap.isConnected && generation === request
+      const remember = (validSource: string, svg: string) => {
+        latest = { source: validSource, theme, svg }
+        history?.drawn.set(view.posAtDOM(wrap) - (this.editing ? to - from : 0), latest)
+      }
+      const show = (result: DiagramResult) => {
+        fillDiagram(diagram, source, result, latest?.svg)
         rememberHeight(wrap, source, theme)
-        // Only a widget still on screen needs its new height measured.
-        if (wrap.isConnected) view.requestMeasure()
+        view.requestMeasure()
+      }
+      const apply = (result: DiagramResult | undefined) => {
+        if (!result || !isCurrent()) return
+        if ('svg' in result) remember(source, result.svg)
+        show(result)
+        if ('error' in result && latest && latest.theme !== theme && latest.source !== source) {
+          const validSource = latest.source
+          void renderDiagram(validSource, theme, width, isCurrent).then((fallback) => {
+            if (!fallback || !('svg' in fallback) || !isCurrent()) return
+            remember(validSource, fallback.svg)
+            show(result)
+          })
+        }
+      }
+      const hit = cachedDiagram(source, theme, width)
+      if (hit) apply(hit)
+      else void renderDiagram(source, theme, width, isCurrent).then(apply)
+    }
+    // CodeMirror attaches the widget after toDOM returns.
+    queueMicrotask(() => {
+      if (!mounted || !wrap.isConnected) return
+      redraw()
+      stopTheme = observeDiagramTheme(view.dom, redraw)
+    })
+    MermaidWidget.cleanup.set(wrap, () => {
+      mounted = false
+      stopTheme?.()
+    })
+
+    if (!this.editing) {
+      const edit = document.createElement('button')
+      edit.type = 'button'
+      edit.className = 'peernotes-mermaid-edit'
+      edit.textContent = view.state.readOnly ? 'Show diagram source' : 'Edit diagram'
+      wrap.appendChild(edit)
+      wrap.addEventListener('click', () => {
+        const start = view.posAtDOM(wrap)
+        view.dispatch({ selection: { anchor: Math.min(start + sourceFrom - from, view.state.doc.length) } })
+        view.focus()
       })
     }
-    const rel = this.block.sourceFrom - this.block.from
-    wrap.addEventListener('mousedown', (e) => {
-      e.preventDefault()
-      const start = view.posAtDOM(wrap)
-      view.dispatch({ selection: { anchor: Math.min(start + rel, view.state.doc.length) } })
-      view.focus()
-    })
     return wrap
   }
+
+  destroy(dom: HTMLElement): void {
+    MermaidWidget.cleanup.get(dom)?.()
+    MermaidWidget.cleanup.delete(dom)
+  }
+
   ignoreEvent(): boolean {
     return true
   }
@@ -2404,6 +2489,7 @@ export function livePreview(options: LivePreviewOptions = {}): Extension {
     attachmentCacheField,
     attachmentResolver,
     blockField,
+    MermaidWidget.history,
     livePreviewPlugin,
     // Hidden markers and widgets are atomic: the caret skips over them.
     EditorView.atomicRanges.of((view) => view.plugin(livePreviewPlugin)?.atomic ?? Decoration.none),

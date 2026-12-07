@@ -33,6 +33,12 @@ All notable changes to PeerNotes are recorded here. The format follows
 - Desktop and Android: Reading styles tables, callouts, quotes, links, tags, and highlighted code for light and dark themes.
 - Desktop and Android: wide tables and code scroll inside the note, and text wraps in fixed-width table columns.
 - Desktop and Android: fenced code blocks in Reading have a Copy button.
+- Mermaid syntax errors show a short message, and Live mode keeps the last valid diagram visible.
+- Mermaid diagrams update when the app switches between light and dark.
+- Switching notes skips queued Mermaid renders for the previous note.
+- Reading updates keep unchanged Mermaid diagrams on screen, even in notes with many diagrams.
+- Wide Mermaid diagrams scroll within the note, and Gantt charts use the note column width.
+- On Android, tap a Mermaid diagram in Reading to pan and zoom full screen.
 - Desktop and Android show local saves separately from the open note’s sync status.
 - Desktop: undo and redo survive open-note reloads when the refreshed note includes the current edits.
 - On desktop, Ctrl+D (Cmd+D on macOS) selects the next occurrence in the editor.

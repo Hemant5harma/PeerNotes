@@ -51,6 +51,69 @@ export class FakeElement {
     return this.childNodes[0] ?? null
   }
 
+  get parentElement() {
+    return this.parentOverride ?? this.parentNode
+  }
+  set parentElement(value) {
+    this.parentOverride = value
+  }
+  get isConnected() {
+    return this.connectedOverride ?? (this === fakeDocument.documentElement || Boolean(this.parentNode?.isConnected))
+  }
+  set isConnected(value) {
+    this.connectedOverride = value
+  }
+  get ownerDocument() {
+    return this.documentOverride ?? fakeDocument
+  }
+  set ownerDocument(value) {
+    this.documentOverride = value
+  }
+
+  contains(child) {
+    return child === this || this.childNodes.some((node) => node.contains(child))
+  }
+
+  remove() {
+    this.parentNode?.removeChild(this)
+  }
+
+  replaceWith(replacement) {
+    const parent = this.parentNode
+    replacement.remove()
+    parent.childNodes[parent.childNodes.indexOf(this)] = replacement
+    replacement.parentNode = parent
+    this.parentNode = null
+  }
+
+  replaceChildren(content) {
+    this.textContent = ''
+    for (const child of [...content.children]) this.appendChild(child)
+  }
+
+  get innerHTML() {
+    return this._html
+  }
+  set innerHTML(html) {
+    this._html = html
+    const svg = this.parseSvg?.()
+    if (svg) this.appendChild(svg)
+  }
+
+  append(...children) {
+    for (const child of children) this.appendChild(child)
+  }
+  showModal() {
+    this.open = true
+  }
+  close() {
+    this.open = false
+    for (const close of this.listeners.close ?? []) close()
+  }
+  focus() {
+    fakeDocument.activeElement = this
+  }
+
   appendChild(child) {
     if (child.parentNode) child.parentNode.removeChild(child)
     child.parentNode = this
@@ -86,16 +149,16 @@ export class FakeElement {
     return this._text + this.childNodes.map((c) => c.textContent).join('')
   }
   set textContent(value) {
+    this._html = undefined
     for (const c of this.childNodes) c.parentNode = null
     this.childNodes = []
     this._text = String(value)
   }
 
-  // Supports `tag` and `.class` only, depth-first like the real thing.
+  // Simple tag and class selectors, depth-first like the real thing.
   querySelectorAll(selector) {
-    const match = selector.startsWith('.')
-      ? (el) => el.classList.contains(selector.slice(1))
-      : (el) => el.tagName === selector.toUpperCase()
+    const [tag, className] = selector.split('.')
+    const match = (el) => (!tag || el.tagName === tag.toUpperCase()) && (!className || el.classList.contains(className))
     const out = []
     const walk = (el) => {
       for (const c of el.childNodes) {
@@ -116,10 +179,14 @@ export class FakeElement {
 }
 
 export const fakeDocument = {
+  documentElement: new FakeElement('html'),
+  body: new FakeElement('body'),
   createElement: (tag) => new FakeElement(tag),
   addEventListener() {},
   removeEventListener() {}
 }
+
+fakeDocument.documentElement.appendChild(fakeDocument.body)
 
 let saved
 export function install() {

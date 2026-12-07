@@ -7,10 +7,8 @@
 //   `secure` stops a diagram's own `%%{init}%%` / front-matter config from
 //   loosening that.
 // - Renders run one at a time (mermaid.render uses shared global state) and
-//   results are cached by theme + source, so re-rendering a note after an
-//   unrelated edit reuses drawn diagrams instead of redrawing them.
-// - A diagram that cannot be drawn shows its source as a code block plus one
-//   error line; every piece of note text goes in through textContent.
+//   results are cached by theme, width and source. Mounted Reading diagrams
+//   also keep their DOM across note refreshes.
 
 /** Mermaid theme used for a diagram. */
 export type DiagramTheme = 'default' | 'dark'
@@ -20,7 +18,7 @@ export type DiagramResult = { svg: string } | { error: string }
 
 /** Draws a diagram; throws when it cannot. Swappable for tests. */
 export interface DiagramEngine {
-  render(id: string, source: string, theme: DiagramTheme): Promise<string>
+  render(id: string, source: string, theme: DiagramTheme, width: number): Promise<string>
 }
 
 /** Longest error message shown under a failed diagram. */
@@ -72,18 +70,21 @@ function loadMermaidEngine(): Promise<DiagramEngine> {
   defaultEngine ??= import('mermaid').then((mod) => {
     const mermaid = mod.default
     return {
-      async render(id: string, source: string, theme: DiagramTheme): Promise<string> {
+      async render(id: string, source: string, theme: DiagramTheme, width: number): Promise<string> {
         mermaid.initialize(mermaidConfig(theme))
+        // Gantt measures the temporary SVG's parent to lay out the chart.
+        const host = document.createElement('div')
+        host.style.position = 'absolute'
+        host.style.visibility = 'hidden'
+        host.style.height = '0'
+        host.style.overflow = 'hidden'
+        host.style.width = width ? `${width}px` : '100%'
+        document.body.appendChild(host)
         try {
-          const { svg } = await mermaid.render(id, source)
+          const { svg } = await mermaid.render(id, source, host)
           return svg
         } finally {
-          // Mermaid draws into temporary elements under <body>; on a failure
-          // they can be left behind.
-          if (typeof document !== 'undefined') {
-            document.getElementById(id)?.remove()
-            document.getElementById(`d${id}`)?.remove()
-          }
+          host.remove()
         }
       }
     }
@@ -99,36 +100,38 @@ function getEngine(): Promise<DiagramEngine> {
 // Cache and serial queue
 // ---------------------------------------------------------------------------
 
+type IsCurrent = () => boolean
+type PendingRender = { clients: IsCurrent[]; result: Promise<DiagramResult | undefined> }
 const cache = new Map<string, DiagramResult>()
 const heights = new Map<string, number>()
-const inflight = new Map<string, Promise<DiagramResult>>()
+const inflight = new Map<string, PendingRender>()
 let queue: Promise<unknown> = Promise.resolve()
 let nextId = 0
 
-function key(source: string, theme: DiagramTheme): string {
-  return `${theme}\n${source}`
+function key(source: string, theme: DiagramTheme, width = 0): string {
+  return `${theme}:${width}\n${source}`
 }
 
 function remember(k: string, result: DiagramResult): void {
   cache.delete(k)
   cache.set(k, result)
-  while (cache.size > CACHE_SIZE) {
-    const oldest = cache.keys().next().value as string
-    cache.delete(oldest)
-    heights.delete(oldest)
-  }
+  if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!)
 }
 
 /** Shorten an engine error to one line of plain text. */
 export function errorMessage(err: unknown): string {
-  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : 'Unknown error'
-  const flat = raw.replace(/\s+/g, ' ').trim() || 'Unknown error'
-  return flat.length > MAX_ERROR_LENGTH ? `${flat.slice(0, MAX_ERROR_LENGTH - 1)}…` : flat
+  const raw = typeof err === 'object' && err !== null && 'message' in err ? err.message : err
+  const first = (typeof raw === 'string' ? raw.trim().split(/\r?\n/, 1)[0].trim() : '') || 'Unknown error'
+  const location = /^(.*?)\s+on line (\d+)\s*[:.]?\s*(.*)$/i.exec(first)
+  const message = location
+    ? `Diagram has an error on line ${location[2]}: ${location[3] || location[1]}`
+    : `Diagram could not be drawn: ${first}`
+  return message.length > MAX_ERROR_LENGTH ? `${message.slice(0, MAX_ERROR_LENGTH - 1)}…` : message
 }
 
 /** The cached result for a diagram, if it has been drawn before. */
-export function cachedDiagram(source: string, theme: DiagramTheme): DiagramResult | undefined {
-  const k = key(source, theme)
+export function cachedDiagram(source: string, theme: DiagramTheme, width = 0): DiagramResult | undefined {
+  const k = key(source, theme, width)
   const hit = cache.get(k)
   if (hit) remember(k, hit)
   return hit
@@ -139,27 +142,43 @@ export function diagramHeight(source: string, theme: DiagramTheme): number | und
   return heights.get(key(source, theme))
 }
 
-/** Draw a diagram (cached, one at a time). Never rejects. */
-export function renderDiagram(source: string, theme: DiagramTheme): Promise<DiagramResult> {
-  const k = key(source, theme)
-  const hit = cachedDiagram(source, theme)
+/** Draw a diagram (cached, one at a time), while at least one caller still needs it. */
+export function renderDiagram(
+  source: string,
+  theme: DiagramTheme,
+  width = 0,
+  isCurrent: IsCurrent = () => true
+): Promise<DiagramResult | undefined> {
+  const k = key(source, theme, width)
+  const hit = cachedDiagram(source, theme, width)
   if (hit) return Promise.resolve(hit)
   const pending = inflight.get(k)
-  if (pending) return pending
-  const run = queue.then(async (): Promise<DiagramResult> => {
-    let result: DiagramResult
+  if (pending?.clients.some((current) => current())) {
+    pending.clients.push(isCurrent)
+    return pending.result
+  }
+  // Leave abandoned work in its old slot so a new pane gets its own render order.
+  const clients = [isCurrent]
+  const run = queue.then(async (): Promise<DiagramResult | undefined> => {
     try {
+      if (!clients.some((current) => current())) return
+      const cached = cachedDiagram(source, theme, width)
+      if (cached) return cached
       const engine = await getEngine()
-      result = { svg: await engine.render(`peernotes-mmd-${++nextId}`, source, theme) }
+      if (!clients.some((current) => current())) return
+      const result = { svg: await engine.render(`peernotes-mmd-${++nextId}`, source, theme, width) }
+      remember(k, result)
+      return result
     } catch (err) {
-      result = { error: errorMessage(err) }
+      const result = { error: errorMessage(err) }
+      remember(k, result)
+      return result
+    } finally {
+      if (inflight.get(k)?.result === run) inflight.delete(k)
     }
-    remember(k, result)
-    inflight.delete(k)
-    return result
   })
   queue = run
-  inflight.set(k, run)
+  inflight.set(k, { clients, result: run })
   return run
 }
 
@@ -182,36 +201,129 @@ export function fillPending(container: HTMLElement, source: string): void {
   container.appendChild(codeBlock(source))
 }
 
-/** Put a drawn diagram, or the source plus an error line, into `container`. */
-export function fillDiagram(container: HTMLElement, source: string, result: DiagramResult): void {
+/** Put a drawn diagram, or its fallback and error, into the container. */
+export function fillDiagram(
+  container: HTMLElement,
+  source: string,
+  result: DiagramResult,
+  previousSvg?: string,
+  mobileReading = false
+): void {
   container.textContent = ''
-  if ('svg' in result) {
-    container.className = 'peernotes-mermaid'
+  container.className = 'peernotes-mermaid'
+  const drawn = 'svg' in result
+  const markup = drawn ? result.svg : previousSvg
+  if (markup) {
     // Strict-mode Mermaid output, never note HTML.
-    container.innerHTML = result.svg
-    // Mermaid sizes the SVG to shrink with its container; keep the natural
-    // width instead so a wide diagram scrolls rather than becoming unreadable.
-    const svg = container.querySelector('svg') as SVGElement | null
-    const natural = svg?.style?.maxWidth
-    if (svg && natural) {
-      svg.style.width = natural
-      svg.style.maxWidth = 'none'
+    container.innerHTML = markup
+    const svg = container.querySelector('svg')
+    if (svg) {
+      const graphic = document.createElement('div')
+      graphic.className = 'peernotes-mermaid-graphic'
+      // Limit the SVG to its own track. A wide track scrolls inside the note column.
+      const natural = svg.style.maxWidth || svg.getAttribute('width')
+      const width = natural && /^[\d.]+(?:px)?$/.test(natural) ? parseFloat(natural) : svg.viewBox?.baseVal.width
+      if (width) graphic.style.width = `${width}px`
+      svg.style.width = '100%'
+      svg.style.maxWidth = '100%'
+      svg.style.height = 'auto'
       svg.removeAttribute('width')
+      graphic.appendChild(svg)
+      container.appendChild(graphic)
+      if (mobileReading && drawn) {
+        const open = diagramButton('Open diagram full screen')
+        open.className = 'peernotes-mermaid-open'
+        open.addEventListener('click', () => openDiagramViewer(container, open, markup, width))
+        graphic.appendChild(open)
+      }
     }
-    return
+  } else {
+    container.appendChild(codeBlock(source))
   }
-  container.className = 'peernotes-mermaid peernotes-mermaid-failed'
-  container.appendChild(codeBlock(source))
+  if (drawn) return
+  container.classList.add('peernotes-mermaid-failed')
+  if (previousSvg) container.classList.add('peernotes-mermaid-stale')
   const line = document.createElement('div')
   line.className = 'peernotes-mermaid-error'
-  line.textContent = `Diagram could not be drawn: ${result.error}`
+  line.setAttribute('role', 'status')
+  line.textContent = result.error
   container.appendChild(line)
+}
+
+function diagramButton(label: string, text = ''): HTMLButtonElement {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.setAttribute('aria-label', label)
+  button.textContent = text
+  return button
+}
+
+function openDiagramViewer(container: HTMLElement, opener: HTMLButtonElement, svg: string, width?: number): void {
+  const dialog = document.createElement('dialog')
+  dialog.className = 'peernotes-mermaid-viewer'
+  dialog.setAttribute('aria-label', 'Diagram viewer')
+  const controls = document.createElement('div')
+  controls.className = 'peernotes-mermaid-viewer-controls'
+  const close = diagramButton('Close diagram viewer', 'Close')
+  const zoomOut = diagramButton('Zoom out', '−')
+  const zoomIn = diagramButton('Zoom in', '+')
+  const viewport = document.createElement('div')
+  viewport.className = 'peernotes-mermaid-viewer-scroll'
+  viewport.tabIndex = 0
+  viewport.setAttribute('role', 'region')
+  viewport.setAttribute('aria-label', 'Scrollable diagram')
+  const image = document.createElement('img')
+  image.alt = container.querySelector('svg title')?.textContent || 'Mermaid diagram'
+  image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+  viewport.appendChild(image)
+  controls.append(close, zoomOut, zoomIn)
+  dialog.append(controls, viewport)
+  container.appendChild(dialog)
+
+  let scale = 1
+  function zoom(next: number): void {
+    scale = Math.max(1, Math.min(4, next))
+    image.style.width = `${scale * 100}%`
+    if (width) image.style.maxWidth = `${width * scale}px`
+    zoomOut.disabled = scale === 1
+    zoomIn.disabled = scale === 4
+  }
+  zoomOut.addEventListener('click', () => zoom(scale / 1.5))
+  zoomIn.addEventListener('click', () => zoom(scale * 1.5))
+  close.addEventListener('click', () => dialog.close())
+  dialog.addEventListener('close', () => {
+    dialog.remove()
+    if (opener.isConnected) opener.focus({ preventScroll: true })
+  })
+
+  let distance = 0
+  // The editor viewport disables page zoom. Pinch the image independently
+  // and let the scroll container handle panning with one finger.
+  const pinch = (event: TouchEvent): void => {
+    if (event.touches.length !== 2) {
+      distance = 0
+      return
+    }
+    if (event.cancelable) event.preventDefault()
+    const [first, second] = Array.from(event.touches)
+    const next = Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY)
+    if (distance && next) zoom((scale * next) / distance)
+    distance = next
+  }
+  viewport.addEventListener('touchstart', pinch, { passive: false })
+  viewport.addEventListener('touchmove', pinch, { passive: false })
+  dialog.showModal()
+  close.focus()
+  zoom(1)
 }
 
 /** Record the rendered height of a diagram container (ignored when unmeasurable). */
 export function rememberHeight(container: HTMLElement, source: string, theme: DiagramTheme): void {
-  const h = (container as { offsetHeight?: number }).offsetHeight
-  if (typeof h === 'number' && h > 0) heights.set(key(source, theme), h)
+  const h = container.offsetHeight
+  if (h > 0) {
+    heights.set(key(source, theme), h)
+    if (heights.size > CACHE_SIZE) heights.delete(heights.keys().next().value!)
+  }
 }
 
 /** Relative luminance (0–1) of a CSS `rgb()`/`rgba()` colour, or null when transparent or unparseable. */
@@ -247,29 +359,99 @@ export function pickTheme(el: Element | null, styleOf?: StyleOf): DiagramTheme {
   return 'default'
 }
 
-/**
- * Draw every `div.mermaid` placeholder under `root` (Reading mode). Cached
- * diagrams are filled at once; others show their source until drawn.
- * `isCurrent` returning false drops late results (a newer render or another
- * mode replaced the pane). Does nothing, and loads nothing, without placeholders.
- */
-export async function renderDiagrams(root: HTMLElement, isCurrent: () => boolean = () => true): Promise<void> {
-  const placeholders = Array.from(root.querySelectorAll<HTMLElement>('.mermaid'))
+const themeWatchers = new WeakMap<Document, { listeners: Set<() => void>; disconnect(): void }>()
+
+/** Watch desktop theme attributes, mobile theme tokens, and the system color scheme. */
+export function observeDiagramTheme(el: HTMLElement, redraw: () => void): () => void {
+  if (typeof MutationObserver === 'undefined') return () => {}
+  const doc = el.ownerDocument
+  let watcher = themeWatchers.get(doc)
+  if (!watcher) {
+    const listeners = new Set<() => void>()
+    const refresh = () => listeners.forEach((listener) => listener())
+    const observer = new MutationObserver(refresh)
+    observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-mode', 'style'] })
+    const system = doc.defaultView?.matchMedia('(prefers-color-scheme: dark)')
+    system?.addEventListener('change', refresh)
+    watcher = {
+      listeners,
+      disconnect() {
+        observer.disconnect()
+        system?.removeEventListener('change', refresh)
+        themeWatchers.delete(doc)
+      }
+    }
+    themeWatchers.set(doc, watcher)
+  }
+  const { listeners, disconnect } = watcher
+  let theme = pickTheme(el)
+  const listener = () => {
+    const next = pickTheme(el)
+    if (next === theme) return
+    theme = next
+    redraw()
+  }
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+    if (listeners.size === 0) disconnect()
+  }
+}
+
+type ReadingDiagram = { source: string; theme: DiagramTheme }
+const readingDiagrams = new WeakMap<HTMLElement, ReadingDiagram>()
+
+/** Carry matching diagram elements into refreshed Reading content, including pending work. */
+export function mountReadingDiagrams(root: HTMLElement, content: DocumentFragment): void {
+  const mounted = new Map<string, { el: HTMLElement; scrollLeft: number }[]>()
+  for (const el of Array.from(root.querySelectorAll<HTMLElement>('div.peernotes-mermaid'))) {
+    const state = readingDiagrams.get(el)
+    if (!state) continue
+    const matches = mounted.get(state.source)
+    const diagram = { el, scrollLeft: el.scrollLeft }
+    if (matches) matches.push(diagram)
+    else mounted.set(state.source, [diagram])
+  }
+  root.replaceChildren(content)
+  for (const placeholder of Array.from(root.querySelectorAll<HTMLElement>('div.mermaid'))) {
+    const diagram = mounted.get(placeholder.textContent ?? '')?.shift()
+    if (!diagram) continue
+    const { el, scrollLeft } = diagram
+    const anchor = placeholder.getAttribute('data-pn-line')
+    if (anchor === null) el.removeAttribute('data-pn-line')
+    else el.setAttribute('data-pn-line', anchor)
+    placeholder.replaceWith(el)
+    if (scrollLeft) el.scrollLeft = scrollLeft
+  }
+}
+
+/** Draw new placeholders and refresh mounted diagrams whose theme changed. */
+export async function renderDiagrams(root: HTMLElement, mobile = false): Promise<void> {
+  const placeholders = [
+    ...Array.from(root.querySelectorAll<HTMLElement>('div.mermaid')),
+    ...Array.from(root.querySelectorAll<HTMLElement>('div.peernotes-mermaid'))
+  ]
   if (placeholders.length === 0) return
   const theme = pickTheme(root)
   const jobs: Promise<void>[] = []
   for (const el of placeholders) {
-    const source = el.textContent ?? ''
-    const hit = cachedDiagram(source, theme)
+    const old = readingDiagrams.get(el)
+    if (old?.theme === theme) continue
+    const source = old?.source ?? el.textContent ?? ''
+    const state = { source, theme }
+    readingDiagrams.set(el, state)
+    if (!old) fillPending(el, source)
+    const width = el.clientWidth || 0
+    const hit = cachedDiagram(source, theme, width)
     if (hit) {
-      fillDiagram(el, source, hit)
+      fillDiagram(el, source, hit, undefined, mobile)
       continue
     }
-    fillPending(el, source)
+    const isCurrent = () => el.isConnected && root.contains(el) && readingDiagrams.get(el) === state
     jobs.push(
-      renderDiagram(source, theme).then((result) => {
-        if (!isCurrent()) return
-        fillDiagram(el, source, result)
+      renderDiagram(source, theme, width, isCurrent).then((result) => {
+        if (!result || !isCurrent()) return
+        fillDiagram(el, source, result, undefined, mobile)
         rememberHeight(el, source, theme)
       })
     )

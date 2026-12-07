@@ -43,7 +43,7 @@ import { toggledTaskBox } from './live-preview-plan.ts'
 import { spellCheckExtension } from './spellcheck.ts'
 import { sourceModeExtensions } from './live-preview-theme.ts'
 import { renderMarkdown } from './markdown.ts'
-import { renderDiagrams } from './mermaid-render.ts'
+import { mountReadingDiagrams, observeDiagramTheme, renderDiagrams } from './mermaid-render.ts'
 import { slashCompletion } from './slash.ts'
 import { wikilinkCompletion, type TitleProvider } from './wikilink-complete.ts'
 import {
@@ -361,10 +361,10 @@ function ensureReadingBaseStyles(): void {
     // A full-width table stretches across the page instead of scrolling.
     ':where(.peernotes-reading) :where(table.table-full){display:table;width:100%}',
     ':where(.peernotes-reading) :where(img,video,svg){max-width:100%;height:auto}',
-    ':where(.peernotes-reading) :where(.peernotes-mermaid){display:block;margin:12px 0;overflow-x:auto;text-align:center}',
-    ':where(.peernotes-reading) :where(.peernotes-mermaid) :where(svg){max-width:none;height:auto}',
+    ':where(.peernotes-reading) :where(.peernotes-mermaid){display:block;max-width:100%;margin:12px 0;overflow-x:auto;text-align:center}',
+    ':where(.peernotes-reading) :where(.peernotes-mermaid-graphic){margin-inline:auto}',
     ':where(.peernotes-reading) :where(.peernotes-mermaid-failed,.peernotes-mermaid-pending){text-align:left}',
-    ':where(.peernotes-reading) :where(.peernotes-mermaid-pending){opacity:.6}',
+    ':where(.peernotes-reading) :where(.peernotes-mermaid-pending,.peernotes-mermaid-stale .peernotes-mermaid-graphic){opacity:.6}',
     ':where(.peernotes-reading) :where(.peernotes-mermaid-error){font-size:.85em;color:var(--pn-danger,var(--danger,#cf222e));margin-top:4px}',
     ':where(.peernotes-reading) :where(.image-blocked){display:inline-block;max-width:100%;padding:1px 10px;border:1px dashed currentColor;border-radius:10px;opacity:.7;font-size:.85em}'
   ].join('\n')
@@ -506,7 +506,7 @@ export class Editor implements EditorHandle {
   private mode: EditorMode
   private readingTimer: ReturnType<typeof setTimeout> | null = null
   private readingTaskDoc?: Text
-  private readingGeneration = 0
+  private stopReadingDiagramTheme?: () => void
   private notifyQueued = false
   private destroyed = false
   private readonly resolveAttachment?: (hash: string) => Promise<string | null>
@@ -879,6 +879,7 @@ export class Editor implements EditorHandle {
     this.remoteQueue.length = 0
     this.view.contentDOM.removeEventListener('compositionend', this.onCompositionEnd)
     this.ytext.unobserve(this.observer)
+    this.stopReadingDiagramTheme?.()
     this.readingEl.removeEventListener('click', this.onReadingClick)
     this.readingScroll?.destroy()
     this.readingEl.remove()
@@ -894,6 +895,9 @@ export class Editor implements EditorHandle {
     // Attach first: diagrams pick their theme from the pane's background.
     if (!this.readingEl.isConnected) this.parent.appendChild(this.readingEl)
     this.renderReading()
+    this.stopReadingDiagramTheme = observeDiagramTheme(this.readingEl, () => {
+      void renderDiagrams(this.readingEl, this.mobile)
+    })
     this.readingScroll?.reset()
     // CodeMirror's base theme sets `display: flex !important`, so a plain inline
     // `display: none` loses; the editor would stay visible above the reading pane.
@@ -901,9 +905,12 @@ export class Editor implements EditorHandle {
   }
 
   private exitReading(): void {
+    this.stopReadingDiagramTheme?.()
+    this.stopReadingDiagramTheme = undefined
     this.readingScroll?.reset()
     this.readingPlaceholders.clear()
     this.readingEl.remove()
+    this.readingEl.replaceChildren()
     this.view.dom.style.removeProperty('display')
     this.view.requestMeasure()
   }
@@ -915,7 +922,8 @@ export class Editor implements EditorHandle {
       doc === this.readingTaskDoc && active instanceof HTMLInputElement && this.readingEl.contains(active)
         ? active.dataset.pnTask
         : undefined
-    this.readingEl.innerHTML = renderMarkdown(doc.toString(), {
+    const content = this.readingEl.ownerDocument.createElement('template')
+    content.innerHTML = renderMarkdown(doc.toString(), {
       webImages: this.webImages,
       mobileReading: this.mobile,
       // Line anchors let scrollToLine / topVisibleLine work in Reading mode.
@@ -924,6 +932,7 @@ export class Editor implements EditorHandle {
       editablePendingImages: !this.view.state.readOnly,
       pendingImageStatuses: pendingStatuses(this.view.state)
     }).html
+    mountReadingDiagrams(this.readingEl, content.content)
     this.readingTaskDoc = doc
     if (activeTask) {
       this.readingEl.querySelector<HTMLInputElement>(`[data-pn-task="${activeTask}"]`)?.focus({ preventScroll: true })
@@ -931,13 +940,7 @@ export class Editor implements EditorHandle {
     this.noteFind?.refresh()
     this.indexReadingPlaceholders()
     this.fillAttachmentPlaceholders()
-    // Late diagram results from an older render, or after leaving Reading
-    // mode, are dropped.
-    const generation = ++this.readingGeneration
-    void renderDiagrams(
-      this.readingEl,
-      () => !this.destroyed && this.mode === 'reading' && generation === this.readingGeneration
-    )
+    void renderDiagrams(this.readingEl, this.mobile)
   }
 
   private indexReadingPlaceholders(): void {
