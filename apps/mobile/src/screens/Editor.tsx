@@ -31,10 +31,8 @@ import {
   BookOpen,
   CalendarDays,
   Camera,
-  Check,
   ChevronDown,
   ChevronUp,
-  CircleAlert,
   ClipboardPaste,
   Copy,
   Download,
@@ -90,12 +88,21 @@ import {
 import { NoteSheet } from '../components/NoteSheet'
 import { TypographySheet, type NoteView } from '../components/TypographySheet'
 import { barFor, type BarItemId, type EditorContext } from '@peernotes/shared/format-toolbar'
+import {
+  noteSaveReceipt,
+  SAVE_RECEIPT_DELAY_MS,
+  spaceSyncReceipt,
+  SYNC_RECEIPT_REFRESH_MS,
+  type NoteSyncStatus,
+  type SaveStatus,
+  type SpaceSyncStatus
+} from '@peernotes/shared/note-save-receipt'
 import editorHtml from '../generated/editorHtml'
 import { deleteEmptyDraftAndClearPlace } from '../confirm'
 import { useBackendEvent } from '../hooks/useBackendEvent'
 import { clearKeptPlace, getKeptPlace, keepPlace, loadKeptPlace, subscribeKeptPlace } from '../keptPlace'
 import { registerFlush } from '../lifecycle'
-import { saveLabels, userMessage } from '../labels'
+import { userMessage } from '../labels'
 import { useBackHandler, useBeforePop, useNav } from '../nav'
 import { createNewNote } from '../newNote'
 import { performImageAction, resolveNoteLink, type ImageAction, type ImageAttachment } from '../noteActions'
@@ -110,7 +117,7 @@ import {
 import { useSetting } from '../settings'
 import { useAccountStatus } from '../account'
 import { useTheme } from '../theme'
-import type { Folder, Note, NoteSummary, Space, SyncStateName } from '../types'
+import type { Folder, Note, NoteSummary, Space } from '../types'
 
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
 type EditorParams = {
@@ -122,8 +129,6 @@ type EditorParams = {
   draft?: boolean
   resume?: number
 }
-
-type SaveStatus = 'clean' | 'dirty' | 'saving' | 'error'
 
 // The WebView batches local Yjs updates (50 ms / 50 ops, merged with
 // Y.mergeUpdates) and RN sends each batch via notes.update. Yjs is not imported
@@ -286,7 +291,7 @@ export default function Editor() {
   const [spaceError, setSpaceError] = useState<string | null>(null)
   const space = spaces?.find((item) => item.spaceId === spaceId)
   const [folders, setFolders] = useState<Folder[]>([])
-  const [onlyOnThisDevice, setOnlyOnThisDevice] = useState(false)
+  const [sync, setSync] = useState<{ spaceId: string; status: NoteSyncStatus } | null>(null)
   const writable = canWrite(space)
   const [{ title, revision }, setTitle] = useState({ title: '', revision: 0 })
   // The screen unmounts under pushed screens (App.tsx renders only the top
@@ -317,6 +322,7 @@ export default function Editor() {
   const windowSize = useWindowDimensions()
   const insets = useSafeAreaInsets()
   const [status, setStatus] = useState<SaveStatus>('clean')
+  const [showSaving, setShowSaving] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [plusOpen, setPlusOpen] = useState(false)
   const [sheetOpen, setSheetOpen] = useState(false)
@@ -464,21 +470,43 @@ export default function Editor() {
     }
   }, [spaceId])
 
-  const refreshSync = useCallback(async () => {
-    try {
-      const list = await call<{ spaceId: string; state: SyncStateName; activeOthers?: number }[]>('sync.status', {})
-      const current = list.find((item) => item.spaceId === spaceId)
-      if (mountedRef.current) setOnlyOnThisDevice(current?.state === 'solo' || current?.activeOthers === 0)
-    } catch {
-      if (mountedRef.current) setOnlyOnThisDevice(false)
+  const pendingSave = status === 'dirty' || status === 'saving'
+  useEffect(() => {
+    if (!pendingSave) return
+    const timer = setTimeout(() => setShowSaving(true), SAVE_RECEIPT_DELAY_MS)
+    return () => {
+      clearTimeout(timer)
+      setShowSaving(false)
     }
-  }, [spaceId])
+  }, [pendingSave])
 
   useEffect(() => {
-    if (!spaceId) return
-    void refreshFolders()
+    if (!spaceId || !noteId) return
+    let active = true
+    let busy = false
+    const refreshSync = async () => {
+      if (busy) return
+      busy = true
+      try {
+        const spaces = await call<SpaceSyncStatus[]>('sync.status')
+        if (active) setSync({ spaceId, status: spaceSyncReceipt(spaces.find((space) => space.spaceId === spaceId)) })
+      } catch {
+        if (active) setSync(null)
+      } finally {
+        busy = false
+      }
+    }
     void refreshSync()
-  }, [spaceId, refreshFolders, refreshSync])
+    const timer = setInterval(() => void refreshSync(), SYNC_RECEIPT_REFRESH_MS)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [spaceId, noteId])
+
+  useEffect(() => {
+    if (spaceId) void refreshFolders()
+  }, [spaceId, refreshFolders])
 
   const flushTitle = useCallback(async () => {
     while (renamingRef.current) {
@@ -1391,11 +1419,10 @@ export default function Editor() {
       titlesTimer.current = setTimeout(() => {
         void sendTitles()
         void refreshFolders()
-        void refreshSync()
       }, TITLES_DEBOUNCE_MS)
       postToWebRef.current('attachmentsChanged', {})
     },
-    [spaceId, destinationOpen, sendTitles, refreshFolders, refreshSync, refreshSpace]
+    [spaceId, destinationOpen, sendTitles, refreshFolders, refreshSpace]
   )
   useBackendEvent('space.changed', onSpaceChanged)
   useEffect(
@@ -1607,19 +1634,8 @@ export default function Editor() {
   const breadcrumb = [space?.name, folderPath(folderNames, note?.folderId)].filter(Boolean).join(' › ')
   const reading = mode === 'reading'
   const showDestination = draft && !draftHasText && title === 'Untitled' && writable && !reading
-  const failed = status === 'error'
-  const receiptLabel =
-    status === 'clean'
-      ? onlyOnThisDevice
-        ? 'Only on this device'
-        : 'Saved here'
-      : status === 'dirty'
-        ? saveLabels.editing
-        : status === 'saving'
-          ? saveLabels.saving
-          : 'Save failed · Retry'
-  const receiptColor = failed ? theme.colors.danger : theme.colors.textMuted
-  const ReceiptIcon = failed ? CircleAlert : status === 'clean' ? Check : null
+  const receipt = noteSaveReceipt(status, showSaving, sync?.spaceId === spaceId ? sync.status : null)
+  const receiptColor = receipt.state === 'error' ? theme.colors.danger : theme.colors.textMuted
   const openFind = () => setFindQuery('')
   const findMatch = (direction: 'next' | 'prev') => {
     if (findQuery !== null) postToWeb('find', { query: findQuery, direction })
@@ -1706,25 +1722,31 @@ export default function Editor() {
                 {breadcrumb}
               </Text>
               {note !== null &&
-                (failed ? (
+                (receipt.state === 'error' ? (
                   <Pressable
-                    style={[styles.receipt, styles.retryReceipt]}
+                    style={styles.receipt}
                     onPress={retrySave}
                     accessibilityRole="button"
-                    accessibilityLabel="Save failed. Retry saving"
+                    accessibilityLabel="Couldn't save. Retry saving"
+                    accessibilityLiveRegion="polite"
                   >
-                    <CircleAlert size={16} strokeWidth={ICON_STROKE} color={receiptColor} />
-                    <Text style={[styles.receiptText, { color: receiptColor }]}>{receiptLabel}</Text>
+                    <Text style={[styles.receiptText, { color: receiptColor }]} numberOfLines={2}>
+                      {receipt.saveLabel}
+                    </Text>
                   </Pressable>
                 ) : (
                   <View style={styles.receipt}>
-                    {ReceiptIcon && <ReceiptIcon size={16} strokeWidth={ICON_STROKE} color={theme.colors.success} />}
                     <Text
+                      accessible
+                      accessibilityLabel={
+                        receipt.syncLabel ? `${receipt.saveLabel}. ${receipt.syncLabel}` : receipt.saveLabel
+                      }
                       accessibilityLiveRegion="polite"
                       style={[styles.receiptText, { color: receiptColor }]}
-                      numberOfLines={1}
+                      numberOfLines={2}
                     >
-                      {receiptLabel}
+                      {receipt.saveLabel}
+                      {receipt.syncLabel ? '\n' + receipt.syncLabel : null}
                     </Text>
                   </View>
                 ))}
@@ -2175,9 +2197,8 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth
   },
   destinationLabel: { fontSize: textSize.ui, flexShrink: 1 },
-  receipt: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
-  receiptText: { fontSize: textSize.small, lineHeight: 16, flexShrink: 1 },
-  retryReceipt: { minHeight: spacing.xxxl },
+  receipt: { minHeight: spacing.xxxl, justifyContent: 'center' },
+  receiptText: { fontSize: textSize.small, lineHeight: 16 },
   findInput: {
     flex: 1,
     minWidth: 0,

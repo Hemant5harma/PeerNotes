@@ -1,6 +1,16 @@
 // Desktop status bar: save/sync state on the left, recovery-phrase
 // reminder and device count in the middle, and a quiet command hint on the right.
 
+import { useEffect, useState } from 'react'
+import {
+  noteSaveReceipt,
+  SAVE_RECEIPT_DELAY_MS,
+  spaceSyncReceipt,
+  SYNC_RECEIPT_REFRESH_MS,
+  type NoteSyncStatus,
+  type SpaceSyncStatus
+} from '@peernotes/shared/note-save-receipt'
+import { call } from '../api'
 import { formatTime } from '../format'
 import type { SaveStatus, EditorMode } from './types'
 import type { Note } from '../types'
@@ -18,6 +28,7 @@ export interface StatusBarProps {
   saveStatus: SaveStatus
   devices: StatusDevice[] | null
   note: Note | null
+  spaceId: string | null
   /** Current editor mode (live/source/reading), shown as a label. */
   mode?: EditorMode
   onRetry: () => void
@@ -28,54 +39,89 @@ export interface StatusBarProps {
   commandHint?: string
 }
 
-/** moved from App.tsx */
-function saveLabel(status: SaveStatus): string {
-  switch (status) {
-    case 'dirty':
-      return 'Editing…'
-    case 'saving':
-      return 'Saving…'
-    case 'error':
-      return 'Not saved — Retry'
-    case 'clean':
-    default:
-      return 'Saved on this device'
-  }
+function NoteSaveIndicator({
+  spaceId,
+  saveStatus,
+  onRetry
+}: {
+  spaceId: string
+  saveStatus: SaveStatus
+  onRetry: () => void
+}) {
+  const [sync, setSync] = useState<NoteSyncStatus | null>(null)
+  const [showSaving, setShowSaving] = useState(false)
+  const pending = saveStatus === 'dirty' || saveStatus === 'saving'
+
+  useEffect(() => {
+    if (!pending) return
+    const timer = setTimeout(() => setShowSaving(true), SAVE_RECEIPT_DELAY_MS)
+    return () => {
+      clearTimeout(timer)
+      setShowSaving(false)
+    }
+  }, [pending])
+
+  useEffect(() => {
+    let active = true
+    let busy = false
+    const refresh = async () => {
+      if (busy) return
+      busy = true
+      try {
+        const spaces = await call<SpaceSyncStatus[]>('sync.status')
+        if (active) setSync(spaceSyncReceipt(spaces.find((space) => space.spaceId === spaceId)))
+      } catch {
+        if (active) setSync(null)
+      } finally {
+        busy = false
+      }
+    }
+    void refresh()
+    const timer = setInterval(() => void refresh(), SYNC_RECEIPT_REFRESH_MS)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [spaceId])
+
+  const receipt = noteSaveReceipt(saveStatus, showSaving, sync)
+  const label = receipt.syncLabel ? `${receipt.saveLabel} · ${receipt.syncLabel}` : receipt.saveLabel
+
+  return (
+    <div className="status-note-receipt" aria-live="polite" aria-atomic="true" title={label}>
+      <span className={`status-dot ${receipt.state}`} aria-hidden="true" />
+      {receipt.state === 'error' ? (
+        <button className="status-retry" type="button" onClick={onRetry}>
+          {label}
+        </button>
+      ) : (
+        <span>{label}</span>
+      )}
+    </div>
+  )
 }
 
 export function StatusBar({
   saveStatus,
   devices,
   note,
+  spaceId,
   mode,
   onRetry,
   phraseSaved,
   onSavePhrase,
   commandHint
 }: StatusBarProps) {
-  let state: 'synced' | 'saving' | 'offline' | 'error'
-  let leftText: string
-  if (saveStatus === 'error') {
-    state = 'error'
-    leftText = saveLabel('error')
-  } else if (saveStatus === 'saving' || saveStatus === 'dirty') {
-    state = 'saving'
-    leftText = 'Saving…'
-  } else {
-    state = 'synced'
-    leftText = 'Up to date'
-  }
-
   return (
     <footer className="status-bar">
-      <div className="status-left" aria-live="polite">
-        <span className={`status-dot ${state}`} aria-hidden="true" />
-        {saveStatus === 'error' ? (
-          <button className="status-retry" onClick={onRetry}>
-            {leftText}
-          </button>
-        ) : (
-          <span>{leftText}</span>
+      <div className="status-left">
+        {spaceId !== null && note !== null && (
+          <NoteSaveIndicator
+            key={`${spaceId}:${note.noteId}`}
+            spaceId={spaceId}
+            saveStatus={saveStatus}
+            onRetry={onRetry}
+          />
         )}
         {phraseSaved === false && onSavePhrase ? (
           <button

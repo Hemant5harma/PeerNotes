@@ -2578,6 +2578,7 @@ function AppInner() {
 
                 <StatusBar
                   saveStatus={saveStatus}
+                  spaceId={selectedSpaceId}
                   devices={devices}
                   note={selectedNote}
                   mode={editorMode}
