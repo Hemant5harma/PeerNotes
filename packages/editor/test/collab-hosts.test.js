@@ -258,9 +258,7 @@ test('desktop rebuild replaces the doc, preserves pending edits and keeps the 50
   const context = {
     Y,
     b4a,
-    REMOTE_ORIGIN: Symbol('remote'),
     documentVersion: 1,
-    SAVE_DEBOUNCE_MS: Number(noteEditor.match(/const SAVE_DEBOUNCE_MS = (\d+)/)[1]),
     useEffect: (fn) => {
       context.cleanup = fn()
     },
@@ -301,6 +299,7 @@ test('desktop rebuild replaces the doc, preserves pending edits and keeps the 50
       view: { state: { selection: { main: { anchor: 0, head: 0 } } }, scrollDOM: { scrollTop: 0 }, hasFocus: false }
     })
   }
+  runFragment(noteEditor, 'const SAVE_DEBOUNCE_MS', 'export const NoteEditor', context)
   runFragment(
     noteEditor,
     '  useEffect(() => {\n    if (!parentRef.current)',
@@ -318,6 +317,101 @@ test('desktop rebuild replaces the doc, preserves pending edits and keeps the 50
   t.is(context.reloadSeedRef.current.pending.length, 1, 'typing before rebuild is retained')
   saved.destroy()
   local.destroy()
+})
+
+async function desktopReloadHarness(t) {
+  const [, Y] = await bridgeModules
+  const { Editor } = await import('../src/editor.ts')
+  const b4a = require('b4a')
+  const saved = new Y.Doc()
+  saved.getText('md').insert(0, 'saved')
+  const doc = new Y.Doc()
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(saved))
+  const text = doc.getText('md')
+  const undo = new Y.UndoManager(text)
+  const editor = Object.assign(Object.create(Editor.prototype), {
+    ydoc: doc,
+    remoteQueue: [],
+    remoteTimer: null,
+    view: { compositionStarted: false }
+  })
+  const context = {
+    Y,
+    b4a,
+    ref: {},
+    boundRef: { current: { noteId: 'note', spaceId: 'space' } },
+    editorRef: { current: editor },
+    reloadSeedRef: { current: null },
+    reloadTimerRef: { current: null },
+    pendingRef: { current: [] },
+    timerRef: { current: null },
+    emitPending() {},
+    setTimeout: (fn) => (context.resumeReload = fn),
+    clearTimeout() {},
+    rebuilds: 0,
+    setDocumentVersion: () => context.rebuilds++,
+    useImperativeHandle: (ref, create) => (ref.current = create())
+  }
+  const origin = runFragment(noteEditor, 'const SAVE_DEBOUNCE_MS', 'export const NoteEditor', context, 'REMOTE_ORIGIN')
+  runFragment(noteEditor, '  useImperativeHandle(', '  /** Merge pending local updates', context)
+  t.teardown(() => {
+    undo.destroy()
+    doc.destroy()
+    saved.destroy()
+  })
+  const encode = (update) => b4a.toString(update, 'base64')
+  return {
+    Y,
+    doc,
+    text,
+    undo,
+    saved,
+    editor,
+    context,
+    origin,
+    reload: (pending = []) => context.ref.current.reload(encode(Y.encodeStateAsUpdate(saved)), pending.map(encode))
+  }
+}
+
+test('desktop reload keeps undo and redo for local edits when the refreshed state can merge', async (t) => {
+  const { Y, doc, text, undo, saved, editor, context, origin, reload } = await desktopReloadHarness(t)
+  const savedVector = Y.encodeStateVector(doc)
+  text.insert(0, 'local ')
+  const pending = Y.encodeStateAsUpdate(doc, savedVector)
+  saved.getText('md').insert(5, ' remote')
+  const rejected = new Y.Doc()
+  t.teardown(() => rejected.destroy())
+  Y.applyUpdate(rejected, Y.encodeStateAsUpdate(saved))
+  rejected.getText('md').insert(0, 'rejected ')
+
+  editor.view.compositionStarted = true
+  editor.applyRemoteUpdate(Y.encodeStateAsUpdate(rejected), origin)
+  reload([pending])
+  t.is(text.toString(), 'local saved', 'reload waits for composition')
+  editor.view.compositionStarted = false
+  context.resumeReload()
+
+  t.is(context.rebuilds, 0, 'the reload keeps the current editor')
+  t.is(text.toString(), 'local saved remote')
+  t.is(editor.remoteQueue.length, 0, 'old queued live updates cannot reintroduce rejected state')
+  undo.undo()
+  t.is(text.toString(), 'saved remote', 'undo removes only the local edit')
+  undo.redo()
+  t.is(text.toString(), 'local saved remote')
+})
+
+test('desktop reload still rebuilds when the refreshed state drops a live deletion', async (t) => {
+  const { Y, text, saved, editor, context, origin, reload } = await desktopReloadHarness(t)
+  const rejected = new Y.Doc()
+  t.teardown(() => rejected.destroy())
+  Y.applyUpdate(rejected, Y.encodeStateAsUpdate(saved))
+  rejected.getText('md').delete(0, 1)
+  editor.applyRemoteUpdate(Y.encodeStateAsUpdate(rejected), origin)
+  t.is(text.toString(), 'aved')
+
+  reload()
+
+  t.is(context.rebuilds, 1, 'an absent deletion requires replacement even when state vectors match')
 })
 
 test('Android reload targets only the requested space and notes', async (t) => {

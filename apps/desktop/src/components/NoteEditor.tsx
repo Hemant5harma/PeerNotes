@@ -103,6 +103,13 @@ const SAVE_DEBOUNCE_MS = 50
 /** Transaction origin for updates that came from the backend (never echoed). */
 const REMOTE_ORIGIN = Symbol('peernotes-remote')
 
+function loadDoc(state: string, pending: Uint8Array[] = []): Y.Doc {
+  const doc = new Y.Doc()
+  Y.applyUpdate(doc, b4a.from(state, 'base64'), REMOTE_ORIGIN)
+  for (const update of pending) Y.applyUpdate(doc, update, REMOTE_ORIGIN)
+  return doc
+}
+
 export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function NoteEditor(
   {
     noteId,
@@ -179,7 +186,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   // Captured at creation; the parent keys this component by note id.
   const boundRef = useRef({ noteId, spaceId })
   const savesRef = useRef(new Set<Promise<unknown>>())
-  const reloadSeedRef = useRef<{ state: string; pending: Uint8Array[] } | null>(null)
+  const reloadSeedRef = useRef<{ state: string; pending: Uint8Array[]; rebuilding: boolean } | null>(null)
   const reloadPositionRef = useRef<{ anchor: number; head: number; scrollTop: number; focused: boolean } | null>(null)
   const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [documentVersion, setDocumentVersion] = useState(0)
@@ -218,14 +225,9 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     const pending = pendingRef
 
     // Build the Y.Doc from the backend's Yjs state when available.
-    let hostDoc: Y.Doc | null = null
     const seed = reloadSeedRef.current
     const state = seed?.state ?? initialState
-    if (state) {
-      hostDoc = new Y.Doc()
-      Y.applyUpdate(hostDoc, b4a.from(state, 'base64'), REMOTE_ORIGIN)
-      for (const update of seed?.pending ?? []) Y.applyUpdate(hostDoc, update, REMOTE_ORIGIN)
-    }
+    const hostDoc = state ? loadDoc(state, seed?.pending) : null
     reloadSeedRef.current = null
 
     const editor = createEditor({
@@ -295,10 +297,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       pending.current.push(update)
       reloadSeedRef.current?.pending.push(update)
       if (timer.current) return
-      timer.current = setTimeout(() => {
-        timer.current = null
-        emitPending()
-      }, SAVE_DEBOUNCE_MS)
+      timer.current = setTimeout(emitPending, SAVE_DEBOUNCE_MS)
     }
     doc.on('update', onDocUpdate)
 
@@ -362,10 +361,6 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       parentRef.current?.removeEventListener('peernotes:open-link', onLink)
       parentRef.current?.removeEventListener('peernotes:open-image', onImageEvent)
       parentRef.current?.removeEventListener('peernotes:image-menu', onImageEvent)
-      if (timer.current) {
-        clearTimeout(timer.current)
-        timer.current = null
-      }
       // Flush, never discard: the last keystrokes must reach the backend.
       // Capture edits typed between the reload request and this effect cleanup.
       reloadSeedRef.current?.pending.push(...pending.current)
@@ -616,21 +611,36 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       },
 
       reload(stateB64, pendingUpdates) {
-        const retained = reloadSeedRef.current?.pending ?? []
-        reloadSeedRef.current = {
+        const previous = reloadSeedRef.current
+        const seed = {
           state: stateB64,
-          pending: [...retained, ...pendingUpdates.map((u) => b4a.from(u, 'base64'))]
+          pending: [...(previous?.pending ?? []), ...pendingUpdates.map((u) => b4a.from(u, 'base64'))],
+          rebuilding: previous?.rebuilding ?? false
         }
+        reloadSeedRef.current = seed
+        if (seed.rebuilding) return
         if (reloadTimerRef.current !== null) clearTimeout(reloadTimerRef.current)
-        const rebuild = () => {
+        const reconcile = () => {
           reloadTimerRef.current = null
-          if (editorRef.current?.view.compositionStarted) {
-            reloadTimerRef.current = setTimeout(rebuild, 20)
+          const editor = editorRef.current
+          if (editor?.view.compositionStarted) {
+            reloadTimerRef.current = setTimeout(reconcile, 20)
             return
           }
+          if (editor) {
+            const refreshed = loadDoc(seed.state, [...seed.pending, ...pendingRef.current])
+            const keptEditor = editor.mergeReloadState(refreshed, REMOTE_ORIGIN)
+            refreshed.destroy()
+            if (keptEditor) {
+              reloadSeedRef.current = null
+              emitPending()
+              return
+            }
+          }
+          seed.rebuilding = true
           setDocumentVersion((version) => version + 1)
         }
-        rebuild()
+        reconcile()
       },
 
       applyRemoteUpdate(updateB64) {
@@ -657,13 +667,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
         return editorRef.current?.getText() ?? ''
       },
 
-      flush() {
-        if (timerRef.current !== null) {
-          clearTimeout(timerRef.current)
-          timerRef.current = null
-        }
-        emitPending()
-      },
+      flush: emitPending,
 
       focus() {
         editorRef.current?.focus()
@@ -703,6 +707,10 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
 
   /** Merge pending local updates into one delta and send it. */
   function emitPending() {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
     const list = pendingRef.current
     if (list.length === 0) return
     pendingRef.current = []
