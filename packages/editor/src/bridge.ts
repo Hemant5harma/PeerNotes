@@ -23,6 +23,8 @@ export type BridgeMessageType =
   | 'typography'
   | 'find'
   | 'findClose'
+  | 'findReplace'
+  | 'findShortcut'
   | 'findResult'
   | 'scrollDir'
   | 'keptPosition'
@@ -78,6 +80,8 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'typography',
   'find',
   'findClose',
+  'findReplace',
+  'findShortcut',
   'findResult',
   'scrollDir',
   'keptPosition',
@@ -164,10 +168,11 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
   typography { font: 'serif'|'sans'|'mono', sizeSp: number, lineHeight: number,
                marginsDp: number, typewriter: boolean, focus: boolean }
                                              Apply WebView typography. Reading adds 1 sp and 0.1 leading.
-  find      { query: string, direction: 'next'|'prev'|'none' }
-                                             Highlight literal case-insensitive matches and reveal the current one.
-                                             A changed query starts at the first match (last for 'prev').
-  findClose {}                               Clear the query, matches and current match.
+  find      { query: string, direction: 'next'|'prev'|'none', title?: string,
+              caseSensitive?: boolean, wholeWord?: boolean, regex?: boolean }
+                                             Highlight matches and reveal the current one.
+  findReplace { replacement: string, all: boolean } Replace the current or all body matches.
+  findClose { restoreFocus?: boolean }        Clear the query and optionally focus the current match.
   toolbar   { visible: boolean }             Toggle toolbar sibling class.
   webImages { on: boolean }                  Show remote http(s) images (default off:
                                              a "hidden" placeholder chip is drawn).
@@ -192,7 +197,9 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
                                                    target may carry a "#heading" suffix.
   openLink    { href: string }                     User opened an external http(s) link; the host
                                                    should open it outside the editor.
-  findResult  { count: number, index: number }     Current match is 1-based; index is 0 when there are no matches.
+  findResult  { count: number, index: number, invalid?: boolean, inTitle?: boolean, bodyCount?: number }
+                                             Current match is 1-based; index is 0 when there are no matches.
+  findShortcut { action: 'open'|'close'|'next'|'prev' } Hardware keyboard action from the WebView.
   scrollDir   { dir: 'up'|'down' }                  Reading scroll changed direction, at most once every 150 ms.
   keptPosition { line: number, excerpt: string }    Top visible Markdown line and its first sentence.
   draftState  { hasText: boolean, firstLine: string } Body metadata for an open draft.
@@ -646,11 +653,23 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       }
       case 'find': {
         const direction = readString(msg.payload, 'direction')
-        editor.find(readString(msg.payload, 'query'), direction === 'next' || direction === 'prev' ? direction : 'none')
+        editor.find(
+          readString(msg.payload, 'query'),
+          direction === 'next' || direction === 'prev' ? direction : 'none',
+          {
+            caseSensitive: readBoolean(msg.payload, 'caseSensitive'),
+            wholeWord: readBoolean(msg.payload, 'wholeWord'),
+            regex: readBoolean(msg.payload, 'regex')
+          },
+          readString(msg.payload, 'title')
+        )
         break
       }
+      case 'findReplace':
+        editor.replaceFind(readString(msg.payload, 'replacement'), readBoolean(msg.payload, 'all'))
+        break
       case 'findClose':
-        editor.closeFind()
+        editor.closeFind(readBoolean(msg.payload, 'restoreFocus'))
         break
       case 'toolbar':
         opts.setToolbar(readBoolean(msg.payload, 'visible'))
@@ -746,6 +765,7 @@ export function mountEditorBridge(opts: {
     options: {
       mobile: true,
       onFindResult: (result) => bridgePost({ type: 'findResult', payload: result }),
+      findTitleElement: () => opts.root.querySelector('.pn-document-title > :is(input, h1)'),
       onReadingScroll: (dir) => bridgePost({ type: 'scrollDir', payload: { dir } }),
       onCopyText: nativeWebView()?.postMessage ? opts.onCopyText : undefined,
       getNoteTitles: () => [],

@@ -46,6 +46,16 @@ assert.match(editor, /'peernotes:open-attachment', onAttachmentEvent/, 'wiki fil
 assert.match(editor, /onKeyDown=\{onImageMenuKeyDown\}/, 'the image menu handles keys')
 assert.match(editor, /e\.key !== 'Escape'/, 'the image viewer closes on Esc')
 
+assert.match(editor, /<section className="note-find"/, 'desktop shows the in-note find panel')
+assert.match(editor, /editorRef\.current\?\.closeFind\(true\)/, 'closing find restores editor or title focus')
+assert.match(editor, /findTitleElement: \(\) => titleInputRef\.current/, 'desktop find can focus the title field')
+assert.match(editor, /!disabled && showReplace/, 'read-only notes do not show replacement')
+assert.match(
+  read('shell/EditorPane.tsx'),
+  /onSelect=\{\(\) => requestAnimationFrame\(\(\) => editorRef\.current\?\.openFind\(\)\)\}/,
+  'the note menu opens find'
+)
+
 assert.match(read('main.tsx'), /^import 'katex\/dist\/katex\.min\.css'$/m, 'Reading loads the KaTeX stylesheet')
 
 console.log('PASS editor-papercuts.test.mjs')

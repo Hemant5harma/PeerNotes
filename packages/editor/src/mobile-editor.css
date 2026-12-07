@@ -386,6 +386,14 @@
   text-decoration-color: var(--pn-accent);
 }
 
+.pn-mobile-editor .pn-find-point {
+  border-inline-start: 1px solid var(--pn-accent);
+}
+
+.pn-mobile-editor .pn-find-point.pn-find-current {
+  border-inline-start-width: 3px;
+}
+
 .pn-mobile-editor .pn-find-match.pn-find-current {
   color: var(--pn-on-accent);
   background: var(--pn-accent);

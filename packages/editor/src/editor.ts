@@ -77,7 +77,7 @@ import {
   typewriterScrolling,
   type Typography
 } from './mobile-typography.ts'
-import { findMarks, NoteFind, type FindDirection, type FindResult } from './note-find.ts'
+import { findMarks, NoteFind, type FindDirection, type FindOptions, type FindResult } from './note-find.ts'
 import { bindReadingFootnotes } from './reading-footnotes.ts'
 import { readingLineAtTop, watchReadingScroll, type ScrollDirection } from './reading-scroll.ts'
 
@@ -146,6 +146,7 @@ export interface EditorOptions {
   /** Installs the mobile WebView presentation and its host-driven controls. */
   mobile?: boolean
   onFindResult?: (result: FindResult) => void
+  findTitleElement?: () => HTMLElement | null
   onReadingScroll?: (direction: ScrollDirection) => void
   onCopyText?: (text: string) => Promise<boolean>
   /** Initial mode. Defaults to 'live'. */
@@ -230,8 +231,9 @@ export interface EditorHandle {
   /** Switch between 'live', 'source' and 'reading'. */
   setMode(mode: EditorMode): void
   setTypography(typography: Typography): void
-  find(query: string, direction: FindDirection): void
-  closeFind(): void
+  find(query: string, direction: FindDirection, options?: FindOptions, title?: string): void
+  replaceFind(replacement: string, all: boolean): void
+  closeFind(restoreFocus?: boolean): void
   /** Focus the editor (or the reading pane in reading mode). */
   focus(): void
   /** Tear the editor down. Destroys the internal Y.Doc if it owns one. */
@@ -346,7 +348,12 @@ function baseExtensions(hooks: {
     rectangularSelection(),
     crosshairCursor(),
     highlightSelectionMatches(),
-    keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, indentWithTab]),
+    keymap.of([
+      ...closeBracketsKeymap,
+      ...defaultKeymap,
+      ...searchKeymap.filter(({ scope }) => scope !== 'editor search-panel'),
+      indentWithTab
+    ]),
     EditorView.lineWrapping
   ]
 }
@@ -620,15 +627,16 @@ export class Editor implements EditorHandle {
           this.modeCompartment.of(modeExtensions(this.mode, this.liveOptions())),
           this.spellCheckCompartment.of(spellCheckExtension(spellCheckOn)),
           this.readOnlyCompartment.of(EditorState.readOnly.of(false)),
-          ...(this.mobile
+          ...(options.onFindResult
             ? [
                 findMarks,
-                this.typographyCompartment.of([]),
-                EditorView.contentAttributes.of({ 'aria-label': 'Note body' }),
                 EditorView.updateListener.of((update) => {
                   if (update.docChanged && this.mode !== 'reading') this.scheduleFindRefresh()
                 })
               ]
+            : []),
+          ...(this.mobile
+            ? [this.typographyCompartment.of([]), EditorView.contentAttributes.of({ 'aria-label': 'Note body' })]
             : []),
           contextReporting(this.undoManager, this.onContext)
         ]
@@ -647,16 +655,18 @@ export class Editor implements EditorHandle {
     this.readingEl.style.overflow = 'auto'
     // Focusable via focus() only, not in the tab order.
     this.readingEl.tabIndex = -1
-    if (this.mobile) {
+    if (options.onFindResult) {
       this.noteFind = new NoteFind(
         this.view,
         this.readingEl,
         () => this.mode === 'reading',
-        options.onFindResult ?? (() => {})
+        options.onFindResult,
+        options.findTitleElement,
+        this.undoManager
       )
-      if (options.onReadingScroll) {
-        this.readingScroll = watchReadingScroll(this.readingEl, options.onReadingScroll)
-      }
+    }
+    if (this.mobile && options.onReadingScroll) {
+      this.readingScroll = watchReadingScroll(this.readingEl, options.onReadingScroll)
     }
 
     this.readingFootnotes = bindReadingFootnotes(this.readingEl, this.mobile)
@@ -782,10 +792,8 @@ export class Editor implements EditorHandle {
         effects: this.modeCompartment.reconfigure(modeExtensions(mode, this.liveOptions()))
       })
     }
-    if (this.mobile) {
-      this.updateTypographyExtensions()
-      if (prev === 'reading') this.noteFind?.refresh()
-    }
+    if (this.mobile) this.updateTypographyExtensions()
+    if (prev === 'reading') this.noteFind?.refresh(true)
   }
 
   setTypography(typography: Typography): void {
@@ -797,12 +805,16 @@ export class Editor implements EditorHandle {
     this.view.requestMeasure()
   }
 
-  find(query: string, direction: FindDirection): void {
-    if (!this.destroyed) this.noteFind?.search(query, direction)
+  find(query: string, direction: FindDirection, options?: FindOptions, title?: string): void {
+    if (!this.destroyed) this.noteFind?.search(query, direction, options, title)
   }
 
-  closeFind(): void {
-    if (!this.destroyed) this.noteFind?.close()
+  replaceFind(replacement: string, all: boolean): void {
+    if (!this.destroyed) this.noteFind?.replace(replacement, all)
+  }
+
+  closeFind(restoreFocus?: boolean): void {
+    if (!this.destroyed) this.noteFind?.close(restoreFocus)
   }
 
   private updateTypographyExtensions(): void {
@@ -954,6 +966,7 @@ export class Editor implements EditorHandle {
     this.ytext.unobserve(this.observer)
     this.stopReadingDiagramTheme?.()
     this.readingEl.removeEventListener('click', this.onReadingClick)
+    this.noteFind?.destroy()
     this.readingScroll?.destroy()
     this.readingEl.remove()
     this.view.destroy()
@@ -967,7 +980,7 @@ export class Editor implements EditorHandle {
   private enterReading(): void {
     // Attach first: diagrams pick their theme from the pane's background.
     if (!this.readingEl.isConnected) this.parent.appendChild(this.readingEl)
-    this.renderReading()
+    this.renderReading(true)
     this.stopReadingDiagramTheme = observeDiagramTheme(this.readingEl, () => {
       void renderDiagrams(this.readingEl, this.mobile)
     })
@@ -989,7 +1002,7 @@ export class Editor implements EditorHandle {
     this.view.requestMeasure()
   }
 
-  private renderReading(): void {
+  private renderReading(revealFind = false): void {
     this.readingFootnotes.clear()
     const doc = this.view.state.doc
     const active = this.readingEl.ownerDocument.activeElement
@@ -1013,7 +1026,7 @@ export class Editor implements EditorHandle {
     if (activeTask) {
       this.readingEl.querySelector<HTMLInputElement>(`[data-pn-task="${activeTask}"]`)?.focus({ preventScroll: true })
     }
-    this.noteFind?.refresh()
+    this.noteFind?.refresh(revealFind)
     this.indexReadingPlaceholders()
     this.fillAttachmentPlaceholders()
     void renderDiagrams(this.readingEl, this.mobile)
