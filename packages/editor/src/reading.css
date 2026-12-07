@@ -1,0 +1,257 @@
+.peernotes-reading {
+  --pn-reading-accent: var(--pn-accent, var(--accent));
+  --pn-reading-surface: var(--pn-surface, var(--paper-2));
+  --pn-reading-rule: var(--pn-border, var(--rule));
+  --pn-reading-muted: var(--pn-muted, var(--ink-2));
+  --pn-reading-success: var(--pn-success, var(--success));
+  --pn-reading-warning: var(--pn-warning, var(--warning));
+  --pn-reading-danger: var(--pn-danger, var(--danger));
+  --pn-reading-keyword: var(--pn-accent, color-mix(in srgb, var(--device-plum) 70%, var(--ink)));
+}
+
+.peernotes-reading blockquote {
+  margin-inline: 0;
+  border-inline-start: 3px solid var(--pn-reading-rule);
+  padding-inline-start: 12px;
+  color: var(--pn-reading-muted);
+}
+
+.peernotes-reading .callout {
+  --co: var(--pn-reading-accent);
+  --co-icon: '✎';
+  margin-block: 0 1em;
+  padding: 8px 12px;
+  border-inline-start: 3px solid var(--co);
+  background: color-mix(in srgb, var(--co) 11%, transparent);
+}
+
+.peernotes-reading :is(.callout-info, .callout-todo) {
+  --co-icon: 'ℹ';
+}
+
+.peernotes-reading :is(.callout-tip, .callout-hint, .callout-important) {
+  --co: var(--pn-reading-success);
+  --co-icon: '✨';
+}
+
+.peernotes-reading :is(.callout-success, .callout-check, .callout-done) {
+  --co: var(--pn-reading-success);
+  --co-icon: '✔';
+}
+
+.peernotes-reading :is(.callout-warning, .callout-caution, .callout-attention) {
+  --co: var(--pn-reading-warning);
+  --co-icon: '⚠';
+}
+
+.peernotes-reading
+  :is(.callout-danger, .callout-error, .callout-bug, .callout-failure, .callout-fail, .callout-missing) {
+  --co: var(--pn-reading-danger);
+  --co-icon: '⛔';
+}
+
+.peernotes-reading :is(.callout-question, .callout-faq, .callout-help) {
+  --co: var(--pn-accent, var(--device-plum, var(--accent)));
+  --co-icon: '?';
+}
+
+.peernotes-reading :is(.callout-quote, .callout-cite) {
+  --co: var(--pn-reading-muted);
+  --co-icon: '❝';
+}
+
+.peernotes-reading .callout > .callout-title {
+  margin: 0 0 0.25em;
+  color: var(--co);
+  font-weight: 600;
+}
+
+.peernotes-reading .callout-title::before {
+  display: inline-block;
+  min-width: 1.2em;
+  margin-inline-end: 0.45em;
+  content: var(--co-icon) / '';
+  text-align: center;
+}
+
+.peernotes-reading :is(blockquote, .callout) > :last-child {
+  margin-bottom: 0;
+}
+
+.peernotes-reading hr {
+  margin-block: 1.5em;
+  border: 0;
+  border-block-start: 1px solid var(--pn-reading-rule);
+}
+
+.peernotes-reading .task-list-item-checkbox {
+  box-sizing: border-box;
+  appearance: none;
+  display: inline-grid;
+  place-items: center;
+  width: 1em;
+  height: 1em;
+  border: 1px solid var(--pn-border-strong, var(--rule-strong, var(--pn-reading-rule)));
+  border-radius: 4px;
+  background: var(--pn-background, var(--paper));
+}
+
+.peernotes-reading .task-list-item-checkbox:checked {
+  border-color: var(--pn-reading-accent);
+  background: var(--pn-reading-accent);
+}
+
+.peernotes-reading .task-list-item-checkbox:checked::after {
+  content: '';
+  width: 0.5em;
+  height: 0.25em;
+  border: solid var(--pn-on-accent, var(--on-accent));
+  border-width: 0 0 2px 2px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+
+.peernotes-reading .wikilink {
+  color: var(--pn-reading-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.peernotes-reading a.tag {
+  padding-inline: 6px;
+  border-radius: 10px;
+  background: var(--pn-reading-surface);
+  color: var(--pn-reading-accent);
+  text-decoration: none;
+}
+
+.peernotes-reading img {
+  max-width: 100%;
+  height: auto;
+}
+
+.peernotes-reading .pn-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  margin-block: 0 1em;
+}
+
+.peernotes-reading .pn-table-scroll table {
+  display: table;
+  max-width: none;
+  border-collapse: collapse;
+}
+
+.peernotes-reading .pn-table-scroll :is(th, td) {
+  padding: 6px 8px;
+  border: 1px solid var(--pn-reading-rule);
+  text-align: start;
+  vertical-align: top;
+}
+
+.peernotes-reading .pn-table-scroll th {
+  background: var(--pn-reading-surface);
+  font-weight: 600;
+}
+
+.peernotes-reading table:has(> colgroup) :is(th, td) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.peernotes-reading :is(pre, code) {
+  font-family: var(--pn-editor-mono, var(--mono, monospace));
+  font-size: 0.875em;
+}
+
+.peernotes-reading :not(pre) > code {
+  padding: 0.1em 0.25em;
+  border-radius: 3px;
+  background: var(--pn-reading-surface);
+}
+
+.peernotes-reading pre {
+  box-sizing: border-box;
+  padding: 12px;
+  border-radius: 6px;
+  background: var(--pn-reading-surface);
+}
+
+.peernotes-reading pre code {
+  font-size: inherit;
+}
+
+.peernotes-reading .pn-code-block {
+  position: relative;
+  margin-block: 0 1em;
+  border: 1px solid var(--pn-reading-rule);
+  border-radius: 6px;
+  background: var(--pn-reading-surface);
+}
+
+.peernotes-reading .pn-code-block pre {
+  overflow-x: auto;
+  margin: 0;
+  padding-block-start: 36px;
+  white-space: pre;
+}
+
+.peernotes-reading .pn-code-copy {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  padding: 0 10px;
+  min-height: 32px;
+  border: 1px solid var(--pn-reading-rule);
+  border-radius: 6px;
+  background: var(--pn-background, var(--paper));
+  color: inherit;
+  font: 600 0.75rem var(--pn-editor-sans, var(--font));
+  cursor: pointer;
+}
+
+.peernotes-reading :is(.pn-code-copy, .pn-code-block pre, .pn-table-scroll):focus-visible {
+  outline: 2px solid var(--pn-reading-accent);
+  outline-offset: -2px;
+}
+
+.peernotes-reading .pn-code-copy-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.peernotes-reading .hljs :is(.hljs-keyword, .hljs-selector-tag) {
+  color: var(--pn-reading-keyword);
+}
+
+.peernotes-reading .hljs :is(.hljs-string, .hljs-deletion) {
+  color: var(--pn-reading-danger);
+}
+
+.peernotes-reading .hljs :is(.hljs-number, .hljs-literal, .hljs-addition) {
+  color: var(--pn-reading-success);
+}
+
+.peernotes-reading .hljs :is(.hljs-regexp, .hljs-symbol) {
+  color: var(--pn-reading-warning);
+}
+
+.peernotes-reading .hljs :is(.hljs-title, .hljs-type, .hljs-built_in, .hljs-name, .hljs-variable, .hljs-attr) {
+  color: var(--pn-reading-accent);
+}
+
+.peernotes-reading .hljs :is(.hljs-comment, .hljs-quote) {
+  color: var(--pn-reading-muted);
+  font-style: italic;
+}
+
+.peernotes-reading .hljs .hljs-emphasis {
+  font-style: italic;
+}
+
+.peernotes-reading .hljs .hljs-strong {
+  font-weight: 700;
+}

@@ -212,9 +212,25 @@ assert.ok(!inlineAlt.includes('alt="**bold** text|120"'), 'raw inline-markup alt
 // Fenced code supplies a line anchor after front matter, only on mobile.
 {
   const fenced = '---\nfoo: bar\n---\n\nIntro\n\n```js\nconst next = 1\n```\n\nNext'
-  assert.match(renderMarkdown(fenced, { mobileReading: true }).html, /<pre data-pn-line="7"><code/)
-  assert.match(renderMarkdown(fenced).html, /<pre><code/)
+  assert.match(renderMarkdown(fenced, { mobileReading: true }).html, /<pre data-pn-line="7" tabindex="0"><code/)
+  assert.match(renderMarkdown(fenced).html, /<pre tabindex="0"><code/)
 }
+
+test('Reading attaches the exact fence source to a Copy button and skips diagrams', () => {
+  const source = '  const text = "<&>";\n\tconsole.log(text)  \n\n'
+  for (const lang of ['js', 'unknown', '']) {
+    const html = renderMarkdown('```' + lang + '\n' + source + '```').html
+    const data = /<button type="button" class="pn-code-copy" aria-label="Copy code" data-pn-copy-code="([^"]*)"/.exec(
+      html
+    )?.[1]
+    assert.ok(data, lang)
+    const entities = { '&quot;': '"', '&amp;': '&', '&lt;': '<', '&gt;': '>', '&#39;': "'" }
+    assert.equal(JSON.parse(data.replace(/&(?:quot|amp|lt|gt|#39);/g, (entity) => entities[entity])), source)
+    if (lang === 'js') assert.match(html, /hljs-keyword/)
+  }
+  assert.match(renderMarkdown('```\n```').html, /data-pn-copy-code="&quot;&quot;"/)
+  assert.doesNotMatch(renderMarkdown('```mermaid\ngraph TD\n```').html, /pn-code-copy/)
+})
 
 // --- Image size in reading mode --------------------------------------------
 const h64 = 'a'.repeat(64)
@@ -338,14 +354,16 @@ for (const s of [
 assert.equal(renderMarkdown('[==hi== y](https://x.y)').html, '<p><a href="https://x.y"><mark>hi</mark> y</a></p>\n')
 console.log('PASS custom inline syntax inside link labels')
 
-// Regression: desktop Reading mode needs line anchors (Outline / [[Note#Heading]]
-// jumps) without the mobile-only figure and table-scroll layout.
-{
-  const body = '---\na: 1\n---\n# Title\n\n![pic](x.png)\n\n| a |\n| - |\n| 1 |'
+test('Desktop Reading keeps source anchors and wraps tables in a focusable scroll region', () => {
+  const body = '---\na: 1\n---\n# Title\n\n![pic](x.png)\n\n| a |\n| ---: |\n| 1 |'
   const html = renderMarkdown(body, { lineAnchors: true }).html
   assert.match(html, /<h1 data-pn-line="4">Title<\/h1>/)
   assert.match(html, /<p data-pn-line="6">/)
-  assert.doesNotMatch(html, /<figure|pn-table-scroll/)
-  assert.doesNotMatch(renderMarkdown(body).html, /data-pn-line/)
-  console.log('PASS reading line anchors without mobile layout')
-}
+  assert.doesNotMatch(html, /<figure/)
+  assert.match(
+    html,
+    /<div class="pn-table-scroll" tabindex="0" role="region" aria-label="Horizontally scrollable table">\s*<table data-pn-line="8">/
+  )
+  assert.match(html, /<td style="text-align:right">1<\/td>/)
+  assert.doesNotMatch(renderMarkdown(body).html, /data-pn-line|pn-table-scroll/)
+})

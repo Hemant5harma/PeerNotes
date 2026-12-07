@@ -60,9 +60,9 @@ export interface RenderOptions {
    * always render.
    */
   webImages?: boolean
-  /** Mobile-only block captions, horizontal table regions and source line anchors. */
+  /** Render mobile image captions and source line anchors. */
   mobileReading?: boolean
-  /** Add `data-pn-line` source-line anchors to blocks (implied by `mobileReading`). */
+  /** Add source-line anchors and scrollable table regions (implied by `mobileReading`). */
   lineAnchors?: boolean
   /** Enable task toggling in the mobile editor's Reading pane. */
   editableTasks?: boolean
@@ -720,8 +720,8 @@ md.renderer.rules.paragraph_close = (tokens, idx, options, _env, self) => {
 
 md.renderer.rules.table_meta = () => ''
 md.renderer.rules.table_open = (tokens, idx, options, env, self) => {
-  const mobile = (env as RenderEnv).mobileLineOffset !== undefined
-  const wrapper = mobile
+  const readingPane = (env as RenderEnv).lineAnchorOffset !== undefined
+  const wrapper = readingPane
     ? '<div class="pn-table-scroll" tabindex="0" role="region" aria-label="Horizontally scrollable table">'
     : ''
   const meta = tokens[idx].meta as TableMeta | null | undefined
@@ -740,11 +740,11 @@ md.renderer.rules.table_open = (tokens, idx, options, env, self) => {
     ? '<colgroup>' + widths.map((w) => (w === null ? '<col>' : `<col style="width:${w}px">`)).join('') + '</colgroup>\n'
     : ''
   const cls = meta.full ? ' class="table-full"' : ''
-  const attrs = mobile ? self.renderAttrs(tokens[idx]) : ''
+  const attrs = self.renderAttrs(tokens[idx])
   return `${wrapper}<table${attrs}${cls}${style.length ? ` style="${style.join(';')}"` : ''}>\n${colgroup}`
 }
 md.renderer.rules.table_close = (tokens, idx, options, env, self) => {
-  return self.renderToken(tokens, idx, options) + ((env as RenderEnv).mobileLineOffset !== undefined ? '</div>\n' : '')
+  return self.renderToken(tokens, idx, options) + ((env as RenderEnv).lineAnchorOffset !== undefined ? '</div>\n' : '')
 }
 
 // Fenced code: mermaid → inert placeholder div (drawn by mermaid-render.ts),
@@ -775,7 +775,13 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   const langClass = lang ? ` language-${escapeHtml(lang)}` : ''
   const cls = highlighted ? `hljs${langClass}` : lang ? `language-${escapeHtml(lang)}` : ''
   const attr = cls ? ` class="${cls}"` : ''
-  return `<pre${anchor}><code${attr}>${highlighted || escapeHtml(source)}</code></pre>\n`
+  const copyData = escapeHtml(JSON.stringify(source))
+  return (
+    `<div class="pn-code-block">` +
+    `<pre${anchor} tabindex="0"><code${attr}>${highlighted || escapeHtml(source)}</code></pre>` +
+    `<button type="button" class="pn-code-copy" aria-label="Copy code" data-pn-copy-code="${copyData}">Copy</button>` +
+    '<span class="pn-code-copy-status" role="status"></span></div>\n'
+  )
 }
 
 md.renderer.rules.math_inline = (tokens, idx, _options, env) => {

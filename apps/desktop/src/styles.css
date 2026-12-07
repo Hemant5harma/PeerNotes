@@ -1,3 +1,5 @@
+@import '../../../packages/editor/src/reading.css';
+
 /* Colours, fonts, sizes and motion are tokens from themes.css (generated from
    packages/shared/src/palette.ts): --paper, --paper-2, --paper-hover, --rule,
    --ink, --ink-2, --ink-3, --accent, --selected ... This file uses tokens only
@@ -849,6 +851,25 @@ button:disabled {
 .note-editor-cm .peernotes-reading .cm-content {
   margin: 0 auto !important;
   max-width: var(--editor-line-width, calc(70ch + 64px));
+}
+
+.note-editor-cm .peernotes-reading .task-list-item {
+  list-style: none;
+}
+
+.note-editor-cm .peernotes-reading .task-list-item-checkbox {
+  margin-inline: -1.35em 0.35em;
+  vertical-align: -0.12em;
+}
+
+.note-editor-cm .peernotes-reading .pn-code-copy {
+  margin: 3px;
+  opacity: 0;
+}
+
+.note-editor-cm .peernotes-reading .pn-code-block:hover .pn-code-copy,
+.note-editor-cm .peernotes-reading .pn-code-block:focus-within .pn-code-copy {
+  opacity: 1;
 }
 
 /* Segmented control: segments size to their label inside one bordered track. */

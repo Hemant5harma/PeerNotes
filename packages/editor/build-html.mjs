@@ -32,6 +32,7 @@ async function main() {
   })
 
   const js = result.outputFiles[0].text
+  const readingStyles = fs.readFileSync(path.join(__dirname, 'src', 'reading.css'), 'utf8')
 
   const FONT_PATH = path.join(__dirname, 'assets', 'SourceSerif4-latin.woff2')
   const FONT_SIZE_LIMIT = 600 * 1024
@@ -71,6 +72,7 @@ async function main() {
   .cm-cursor { border-left-color: var(--pn-foreground, #1a1a1a) !important; }
   .cm-selectionBackground { background: var(--pn-selection, rgba(10,132,255,.25)) !important; }
   ${fontFace}
+  ${readingStyles}
 </style>
 </head>
 <body>

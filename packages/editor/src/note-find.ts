@@ -41,7 +41,8 @@ function markReadingMatches(root: HTMLElement, query: string): HTMLElement[][] {
     if (
       !parent ||
       parent.closest(
-        'svg, .katex-mathml, .peernotes-attachment-placeholder, .mermaid, .peernotes-mermaid, .pn-document-title'
+        'svg, .katex-mathml, .peernotes-attachment-placeholder, .mermaid, .peernotes-mermaid, .pn-document-title, ' +
+          '.pn-code-copy, .pn-code-copy-status'
       )
     )
       continue

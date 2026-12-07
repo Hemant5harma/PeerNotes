@@ -90,15 +90,6 @@
   margin-bottom: 0;
 }
 
-.pn-mobile-editor .peernotes-reading blockquote {
-  border-inline-start: 2px solid var(--pn-accent);
-  padding-inline-start: 12px;
-}
-
-.pn-mobile-editor .peernotes-reading blockquote > :last-child {
-  margin-bottom: 0;
-}
-
 .pn-mobile-editor
   :is(.peernotes-reading code, .peernotes-reading pre, .cm-content .peernotes-code, .cm-content .peernotes-codeblock) {
   font-family: var(--pn-editor-mono);
@@ -108,13 +99,17 @@
   font-size: 0.875rem;
 }
 
-.pn-mobile-editor .peernotes-reading pre {
-  padding: 12px;
-  background: var(--pn-surface);
-  border-radius: 10px;
+.pn-mobile-editor .peernotes-reading .pn-code-block pre {
+  margin: 0;
+  padding-block-start: 52px;
 }
 
-.pn-mobile-editor .peernotes-reading a {
+.pn-mobile-editor .peernotes-reading .pn-code-copy {
+  min-width: 48px;
+  min-height: 48px;
+}
+
+.pn-mobile-editor .peernotes-reading a:not(.tag) {
   color: var(--pn-accent);
   text-decoration: underline;
 }
@@ -193,30 +188,15 @@
 }
 
 .pn-mobile-editor .peernotes-reading .task-list-item-checkbox {
-  box-sizing: border-box;
-  appearance: none;
-  display: grid;
-  place-items: center;
   width: 20px;
   height: 20px;
   margin: 0;
-  background: var(--pn-background);
-  border: 1px solid var(--pn-border-strong, var(--pn-border));
   border-radius: 6px;
 }
 
-.pn-mobile-editor .peernotes-reading .task-list-item-checkbox:checked {
-  background: var(--pn-accent);
-  border-color: var(--pn-accent);
-}
-
 .pn-mobile-editor .peernotes-reading .task-list-item-checkbox:checked::after {
-  content: '';
   width: 10px;
   height: 5px;
-  border: solid var(--pn-on-accent);
-  border-width: 0 0 2px 2px;
-  transform: translateY(-1px) rotate(-45deg);
 }
 
 .pn-mobile-editor .cm-editor .cm-content .cm-line:has(> .peernotes-checkbox-target) {
@@ -315,31 +295,10 @@
 
 .pn-mobile-editor .peernotes-reading .pn-table-scroll {
   min-height: 48px;
-  overflow-x: auto;
-  margin-block: 0 16px;
-  border: 1px solid var(--pn-border);
-  border-radius: 10px;
 }
 
-.pn-mobile-editor .peernotes-reading .pn-table-scroll table {
-  display: table;
-  max-width: none;
-  border-collapse: collapse;
-}
-
-.pn-mobile-editor .peernotes-reading :is(th, td) {
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--pn-border);
+.pn-mobile-editor .peernotes-reading table:not(:has(> colgroup)) :is(th, td) {
   white-space: nowrap;
-}
-
-.pn-mobile-editor .peernotes-reading th {
-  background: var(--pn-surface);
-  font-weight: 600;
-}
-
-.pn-mobile-editor .peernotes-reading tbody tr:last-child td {
-  border-bottom: 0;
 }
 
 .pn-mobile-editor .cm-focused .pn-focus-dimmed,
