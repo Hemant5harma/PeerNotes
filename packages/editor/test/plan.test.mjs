@@ -91,7 +91,7 @@ assert.deepEqual(highlightMarkers({ from: 0, to: 4 }), [])
 const line = 'see [[Other Note|alias]] and [site](https://example.com/a) or https://bare.dev/x.'
 assert.deepEqual(linkAtOffset(line, 10), { kind: 'wikilink', target: 'Other Note' })
 assert.deepEqual(linkAtOffset(line, line.indexOf('site')), { kind: 'external', href: 'https://example.com/a' })
-assert.deepEqual(linkAtOffset(line, line.indexOf('bare') + 2), { kind: 'external', href: 'https://bare.dev/x.' })
+assert.deepEqual(linkAtOffset(line, line.indexOf('bare') + 2), { kind: 'external', href: 'https://bare.dev/x' })
 assert.equal(linkAtOffset(line, 1), null)
 assert.deepEqual(linkAtOffset('![[pic.png]]', 5), { kind: 'wikilink', target: 'pic.png' })
 

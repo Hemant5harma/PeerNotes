@@ -177,9 +177,9 @@ function renderKatex(tex: string, displayMode: boolean): string {
 // A character-safe target: no brackets or pipes inside `[[…]]`.
 const WIKILINK_RE = /\[\[([^[\]|]+)(?:\|([^[\]|]*))?\]\]/y
 const TAG_RE = /^#([\p{L}\p{N}_/-]+)/u
-// GFM: `[x]`/`[ ]` must be followed by whitespace or end of text. The
+// GFM: `[x]`/`[ ]` must be followed by whitespace in the first paragraph. The
 // lookahead is zero-width so the space stays in the output after the checkbox.
-const TASK_ITEM_RE = /^\[([ xX])\](?=$|[ \t])/
+const TASK_ITEM_RE = /^\[([ xX])\](?=[ \t\n])/
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'avif', 'ico'])
 
@@ -527,26 +527,16 @@ function taskListRule(state: StateCore): void {
   const lines = editableTasks ? state.src.split('\n') : []
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i].type !== 'list_item_open') continue
-    let inline: Token | null = null
-    for (let j = i + 1; j < tokens.length; j++) {
-      const t = tokens[j] as Token
-      if (t.type === 'list_item_close') break
-      if (t.type === 'inline') {
-        inline = t
-        break
-      }
-    }
-    const first = inline?.children?.[0]
-    if (!first || first.type !== 'text') continue
-    const m = TASK_ITEM_RE.exec(first.content)
+    if (tokens[i + 1]?.type !== 'paragraph_open') continue
+    const inline = tokens[i + 2]
+    if (inline?.type !== 'inline') continue
+    const m = TASK_ITEM_RE.exec(inline.content)
     if (!m) continue
     tokens[i].attrJoin('class', 'task-list-item')
     const box = new state.Token('task_checkbox', 'input', 0)
     box.meta = { checked: m[1] !== ' ' }
     // Everything after `[x]` (including its leading space) stays as text.
-    const rest = first.content.slice(3)
-    if (rest) first.content = rest
-    else inline?.children?.splice(0, 1)
+    inline.children = state.md.parseInline(inline.content.slice(3), state.env)[0].children
     if (mobileLineOffset !== undefined) {
       box.meta.label = renderInlineAsText(inline?.children ?? []).trim() || 'Task'
       const line = inline?.map?.[0]
@@ -555,7 +545,7 @@ function taskListRule(state: StateCore): void {
         // continuation line. Require a literal marker in the corresponding source.
         const source = lines[line] ?? ''
         const prefix = /^[ \t]*(?:(?:>|(?:[-+*]|\d{1,9}[.)])[ \t]+)[ \t]*)*/.exec(source)![0]
-        const marker = TASK_ITEM_RE.exec(source.slice(prefix.length))
+        const marker = TASK_ITEM_RE.exec(source.slice(prefix.length) + '\n')
         if (marker?.[1] === m[1]) {
           const sourceLine = line + mobileLineOffset + 1
           const column = prefix.length + (sourceLine === 1 && strippedBom ? 1 : 0)
@@ -615,8 +605,7 @@ function calloutRule(state: StateCore): void {
     titleOpen.attrSet('class', 'callout-title')
     const titleInline = new state.Token('inline', '', 0)
     titleInline.content = title
-    titleInline.children = []
-    state.md.inline.parse(title, state.md, state.env, titleInline.children)
+    titleInline.children = state.md.parseInline(title, state.env)[0].children
     const titleClose = new state.Token('paragraph_close', 'p', -1)
     tokens.splice(i + 1, 0, titleOpen, titleInline, titleClose)
 
@@ -628,8 +617,7 @@ function calloutRule(state: StateCore): void {
     } else {
       const bodyInline = new state.Token('inline', '', 0)
       bodyInline.content = rest
-      bodyInline.children = []
-      state.md.inline.parse(rest, state.md, state.env, bodyInline.children)
+      bodyInline.children = state.md.parseInline(rest, state.env)[0].children
       tokens[i + 5] = bodyInline
     }
   }
@@ -647,6 +635,7 @@ interface RenderEnv extends Env {
   editablePendingImages?: RenderOptions['editablePendingImages']
   pendingImageStatuses?: RenderOptions['pendingImageStatuses']
   strippedBom?: boolean
+  liveCell?: boolean
   peernotes?: { math: boolean; mermaid: boolean; webImages: boolean }
 }
 
@@ -780,6 +769,7 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
 
 md.renderer.rules.math_inline = (tokens, idx, _options, env) => {
   const token = tokens[idx] as Token
+  if ((env as RenderEnv).liveCell) return escapeHtml(token.markup + token.content + token.markup)
   const flags = renderFlags(env)
   if (!flags.math) return `<code class="math-source">${escapeHtml(token.content)}</code>`
   const display = token.meta?.display === true
@@ -806,7 +796,6 @@ function renderInlineAsText(tokens: Token[]): string {
     .join('')
 }
 
-const defaultImageRule = md.renderer.rules.image!
 md.renderer.rules.image = (tokens, idx, options, env, self) => {
   const token = tokens[idx] as Token
   const src = String(token.attrGet('src') ?? '')
@@ -904,4 +893,67 @@ export function renderMarkdown(body: string, options: RenderOptions = {}): Rende
   }
   const html = md.render(markdown, env)
   return { html, frontMatter }
+}
+
+export function previewTaskMarker(source: string): RegExpExecArray | null {
+  return TASK_ITEM_RE.exec(source)
+}
+
+export type PreviewReferences = Record<string, { href: string; title: string }>
+
+export function addPreviewReference(source: string, references: PreviewReferences): void {
+  md.block.parse(source, md, { references }, [])
+}
+
+type PreviewInlineKind = 'WikiLink' | 'Embed' | 'Tag' | 'Highlight'
+
+export function previewInlineEnd(kind: PreviewInlineKind, src: string, pos: number): number {
+  // In silent mode these rules only inspect the source and advance pos.
+  const state = { src, pos, posMax: src.length } as StateInline
+  const rule = { WikiLink: wikilinkRule, Embed: embedRule, Tag: tagRule, Highlight: highlightRule }[kind]
+  return rule(state, true) ? state.pos : -1
+}
+
+export function decodeMarkdownText(source: string): string {
+  return md.utils.unescapeAll(source)
+}
+
+const WEB_URL_START = /https?:\/\//iy
+
+export function previewBareLinkEnd(source: string, from: number): number {
+  WEB_URL_START.lastIndex = from
+  if (!WEB_URL_START.test(source) || (from > 0 && /[\w@]/.test(source[from - 1]))) return -1
+  const match = md.linkify.matchAtStart(source.slice(from))
+  return match ? from + match.lastIndex : -1
+}
+
+export function previewLink(source: string, references?: PreviewReferences): string | null {
+  const tokens = md.parseInline(source, { references })[0].children
+  if (tokens?.[0]?.type !== 'link_open' || tokens.at(-1)?.type !== 'link_close') return null
+  const href = tokens[0].attrGet('href')
+  return typeof href === 'string' ? href : null
+}
+
+export function previewImage(source: string, references?: PreviewReferences): { url: string; alt: string } | null {
+  const tokens = md.parseInline(source, { references })[0].children
+  const image = tokens?.[0]
+  if (tokens?.length !== 1 || image?.type !== 'image') return null
+  const url = image.attrGet('src')
+  return typeof url === 'string'
+    ? { url, alt: image.children?.length ? renderInlineAsText(image.children) : image.content }
+    : null
+}
+
+md.renderer.rules.wikilink_open = (tokens, idx, options, env, self) =>
+  (env as RenderEnv).liveCell ? '<span class="peernotes-wikilink">' : self.renderToken(tokens, idx, options)
+md.renderer.rules.wikilink_close = (tokens, idx, options, env, self) =>
+  (env as RenderEnv).liveCell ? '</span>' : self.renderToken(tokens, idx, options)
+md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+  if ((env as RenderEnv).liveCell) tokens[idx].attrSet('rel', 'noopener noreferrer')
+  return self.renderToken(tokens, idx, options)
+}
+
+export function renderPreviewCell(source: string, webImages: boolean, references?: PreviewReferences): string {
+  const env: RenderEnv = { liveCell: true, references, peernotes: { math: false, mermaid: false, webImages } }
+  return md.renderInline(source, env)
 }

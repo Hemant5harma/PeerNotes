@@ -12,6 +12,20 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Live mode opens complete link destinations and supports reference links.
+- Live mode shows checkboxes for ordered tasks, and Reading keeps non-task markers as text.
+- Live mode recognises nested callouts, and Reading preserves their escaped text and entities.
+- Live mode keeps code literal and continues previewing after malformed backtick fences.
+- Live mode renders quoted tables and uses the same inline formatting as Reading in cells.
+- Live image previews recognise escaped URLs and sizes written with inline formatting.
+- Live wikilinks show the page name when the alias is blank or the target includes a heading.
+- Live mode preserves links and highlights inside emphasis and renders multiline highlights.
+- Live mode formats headings in quotes and lists and hides Markdown hard-break markers.
+- Live mode recognises tags after quote markers and non-breaking spaces.
+- Live mode displays literal HTML and decodes entities when the cursor is elsewhere.
+- Live mode previews closed Mermaid diagrams in quotes and lists and keeps headings visible after an unfinished diagram.
+- Live mode updates visible formatting faster when typing in long notes.
+
 - Desktop and Android show local saves separately from the open note’s sync status.
 - Desktop: undo and redo survive open-note reloads when the refreshed note includes the current edits.
 - On desktop, Ctrl+D (Cmd+D on macOS) selects the next occurrence in the editor.

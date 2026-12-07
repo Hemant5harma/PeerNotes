@@ -1,35 +1,7 @@
 // CodeMirror live-preview extension (Obsidian-style "Live Preview").
 //
-// Three layers, all driven by data that is computed outside CodeMirror where
-// possible:
-//
-//   1. scanField (StateField, rebuilt on doc change): the pure
-//      {@link scanDecorations} spans (live-preview-scan.ts) mapped to
-//      class-only mark/line decorations. Also keeps the raw spans, which the
-//      plugin reuses for the constructs Lezer's GFM grammar lacks
-//      (wikilinks, embeds, ==highlight==).
-//   2. livePreviewPlugin (ViewPlugin, rebuilt on doc / selection / viewport /
-//      syntax-tree change): walks the Lezer Markdown tree over the visible
-//      ranges only and emits (a) Decoration.replace to hide syntax markers of
-//      constructs the selection does NOT touch (see live-preview-plan.ts for
-//      the rule), (b) widgets (checkbox, bullet, rule, image) and (c) line /
-//      mark decorations (blockquote bar, code blocks, links, strikethrough).
-//      Every replace is confined to a single line.
-//   3. Ctrl/Cmd+click on a link dispatches a bubbling DOM CustomEvent on the
-//      editor DOM (`peernotes:open-link` {href} / `peernotes:open-wikilink`
-//      {target}); hosts decide what to do with it. A plain click just places
-//      the caret, which reveals the raw syntax.
-//
-// Block-level constructs (GFM tables, the front-matter "Properties" chip) are
-// block widgets, which CodeMirror only accepts from a StateField, so they live
-// in blockField (layer 4) rather than the plugin. Hidden ranges and widgets are
-// also exposed through EditorView.atomicRanges so the caret never rests inside
-// invisible syntax. While an IME composition is running the plugin only maps
-// its decorations and rebuilds after compositionend.
-//
-// Styling lives in live-preview-theme.ts (EditorView.theme), so both hosts get
-// it automatically. Task toggling dispatches an ordinary document change, which
-// yCollab turns into a Yjs edit just like typing.
+// The live syntax tree drives visible inline decorations and block widgets.
+// Marker replacements are atomic, and reveal their source near the selection.
 
 import { syntaxTree } from '@codemirror/language'
 import {
@@ -43,18 +15,17 @@ import {
   type TransactionSpec
 } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
-import type { SyntaxNode } from '@lezer/common'
+import { TreeFragment, type ChangedRange, type SyntaxNode } from '@lezer/common'
 import {
-  calloutHeader,
   CALLOUT_ICONS,
   frontMatterTouched,
-  imageHost,
   imagePlaceholderText,
   isRemoteImageUrl,
   renderCellHtml,
   scanFrontMatter,
-  scanMermaidBlocks,
   scanTables,
+  mermaidFromSyntax,
+  tableFromSyntax,
   type CalloutKind,
   type FrontMatterBlock,
   type MermaidBlock,
@@ -83,17 +54,21 @@ import {
   renderDiagram
 } from './mermaid-render.ts'
 import {
-  frontMatterEnd,
-  FRONT_MATTER_RE,
-  livePreviewClasses,
-  scanDecorations,
-  type DecorationSpec
+  nodeSource,
+  parsedCallout,
+  parseLiveMarkdown,
+  syntaxDecorations,
+  taskBox,
+  type DecorationSpec,
+  type LiveSyntax
 } from './live-preview-scan.ts'
+import { decodeMarkdownText, previewImage, type PreviewReferences } from './markdown.ts'
 import {
   highlightMarkers,
   isAttachmentUrl,
   isPreviewableImageUrl,
-  linkAtOffset,
+  linkAtPosition,
+  parsedLink,
   selectionTouches,
   toggledTaskBox,
   wikilinkMarkers,
@@ -129,35 +104,6 @@ function decorationFor(spec: Pick<DecorationSpec, 'type' | 'class'>): Decoration
   }
   return deco
 }
-
-interface ScanState {
-  specs: DecorationSpec[]
-  decorations: DecorationSet
-}
-
-const EMPTY_SCAN: ScanState = { specs: [], decorations: Decoration.none }
-
-function buildScan(doc: Text): ScanState {
-  if (doc.length === 0) return EMPTY_SCAN
-  const specs = scanDecorations(doc.toString())
-  if (specs.length === 0) return EMPTY_SCAN
-  const ranges: Range<Decoration>[] = []
-  for (const spec of specs) {
-    const deco = decorationFor(spec)
-    // Line decorations are zero-length and sit at the line start (the
-    // scanner guarantees `from` is a line start for every line spec); mark
-    // decorations cover the scanned span.
-    ranges.push(spec.type === 'line' ? deco.range(spec.from) : deco.range(spec.from, spec.to))
-  }
-  return { specs, decorations: Decoration.set(ranges, true) }
-}
-
-const scanField = StateField.define<ScanState>({
-  create: (state) => buildScan(state.doc),
-  // Recompute on doc changes; selection-only transactions keep the set.
-  update: (value, tr) => (tr.docChanged ? buildScan(tr.state.doc) : value),
-  provide: (field) => EditorView.decorations.from(field, (value) => value.decorations)
-})
 
 // ---------------------------------------------------------------------------
 // Options state: web images
@@ -262,18 +208,17 @@ export class AttachmentResolverPlugin {
     const cache = update.state.field(attachmentCacheField)
     const view = update.view
     if ((view as unknown as { destroyed?: boolean }).destroyed) return
-    const doc = view.state.doc
-    const tree = syntaxTree(view.state)
+    const { tree, references } = view.state.field(blockField).scan.syntax
+    const read = (from: number, to: number) => view.state.sliceDoc(from, to)
     for (const { from, to } of view.visibleRanges) {
       tree.iterate({
         from,
         to,
         enter: (ref) => {
           if (ref.name !== 'Image') return
-          const urlNode = ref.node.getChild('URL')
-          if (!urlNode) return
-          const url = doc.sliceString(urlNode.from, urlNode.to).replace(/^<|>$/g, '')
-          if (!isAttachmentUrl(url)) return
+          const image = previewImage(nodeSource(ref.node, read), references)
+          if (!image || !isAttachmentUrl(image.url)) return
+          const url = image.url
           const hash = url.slice('attachment:'.length)
           if (cache.has(hash) || this.pending.has(hash)) return
           this.pending.add(hash)
@@ -354,6 +299,7 @@ const attachmentResolver = ViewPlugin.fromClass(AttachmentResolverPlugin)
 export const setFocusEffect = StateEffect.define<boolean>()
 
 interface BlockScan {
+  syntax: LiveSyntax
   frontMatter: FrontMatterBlock | null
   tables: TableBlock[]
   diagrams: MermaidBlock[]
@@ -368,9 +314,29 @@ interface BlockState {
   covered: readonly Span[]
 }
 
-function scanBlocks(doc: Text): BlockScan {
+function scanBlocks(doc: Text, fragments: readonly TreeFragment[] = []): BlockScan {
   const text = doc.toString()
-  return { frontMatter: scanFrontMatter(text), tables: scanTables(text), diagrams: scanMermaidBlocks(text) }
+  const syntax = parseLiveMarkdown(text, fragments)
+  const read = (from: number, to: number) => text.slice(from, to)
+  const lineAt = (pos: number) => doc.lineAt(pos)
+  let frontMatter: FrontMatterBlock | null = null
+  const tables: TableBlock[] = []
+  const diagrams: MermaidBlock[] = []
+  let hasEditableTable = false
+  for (const node of syntax.blocks) {
+    if (node.name === 'FrontMatter') frontMatter = scanFrontMatter(text)
+    else if (node.name === 'Table' || node.name === 'SetextHeading2') {
+      const table = tableFromSyntax(node, read, lineAt)
+      if (table?.editable === false) tables.push(table)
+      else if (table || node.name === 'Table') hasEditableTable = true
+    } else if (node.name === 'FencedCode') {
+      const diagram = mermaidFromSyntax(node, read, lineAt)
+      if (diagram) diagrams.push(diagram)
+    }
+  }
+  // Share the row boundaries used by structural edits of editable tables.
+  if (hasEditableTable) tables.push(...scanTables(text))
+  return { frontMatter, tables, diagrams, syntax }
 }
 
 function buildBlocks(
@@ -390,7 +356,8 @@ function buildBlocks(
   for (const table of scan.tables) {
     // Tables stay drawn while the caret is in them: their cells are edited in
     // place (see TableWidget), so the markdown source never shows here.
-    ranges.push(Decoration.replace({ widget: new TableWidget(table), block: true }).range(table.blockFrom, table.to))
+    const widget = new TableWidget(table, state.field(webImagesField), scan.syntax.references)
+    ranges.push(Decoration.replace({ widget, block: true }).range(table.blockFrom, table.to))
     covered.push({ from: table.blockFrom, to: table.to })
   }
   for (const diagram of scan.diagrams) {
@@ -409,8 +376,14 @@ const blockField = StateField.define<BlockState>({
   update(value, tr) {
     let focused = value.focused
     for (const e of tr.effects) if (e.is(setFocusEffect)) focused = e.value
-    if (!tr.docChanged && !tr.selection && focused === value.focused) return value
-    const scan = tr.docChanged ? scanBlocks(tr.state.doc) : value.scan
+    const webImagesChanged = tr.startState.field(webImagesField) !== tr.state.field(webImagesField)
+    if (!tr.docChanged && !tr.selection && focused === value.focused && !webImagesChanged) return value
+    let scan = value.scan
+    if (tr.docChanged) {
+      const changes: ChangedRange[] = []
+      tr.changes.iterChangedRanges((fromA, toA, fromB, toB) => changes.push({ fromA, toA, fromB, toB }))
+      scan = scanBlocks(tr.state.doc, TreeFragment.applyChanges(scan.syntax.fragments, changes))
+    }
     return { focused, scan, ...buildBlocks(tr.state, scan, focused) }
   },
   provide: (field) => [
@@ -437,27 +410,34 @@ export class CheckboxWidget extends WidgetType {
     return other.checked === this.checked && other.boxOffset === this.boxOffset
   }
   toDOM(view: EditorView): HTMLElement {
-    const el = document.createElement('span')
-    el.className = 'peernotes-checkbox' + (this.checked ? ' peernotes-checkbox-checked' : '')
+    const target = document.createElement('button')
+    target.type = 'button'
     const mobile = view.dom.parentElement?.classList.contains('pn-mobile-editor')
-    const target = mobile ? document.createElement('span') : el
-    target.setAttribute('role', 'checkbox')
-    target.setAttribute('aria-checked', String(this.checked))
+    const visual = mobile ? document.createElement('span') : target
+    visual.className = 'peernotes-checkbox' + (this.checked ? ' peernotes-checkbox-checked' : '')
+    if (this.checked) visual.textContent = '✓'
     if (mobile) {
       target.className = 'peernotes-checkbox-target'
-      target.tabIndex = 0
-      target.setAttribute('aria-label', this.checked ? 'Mark task incomplete' : 'Mark task complete')
-      el.setAttribute('aria-hidden', 'true')
-      target.appendChild(el)
-      target.addEventListener('keydown', (event) => {
-        if (event.key === ' ' || event.key === 'Enter') {
-          event.preventDefault()
-          event.stopPropagation()
-          if (!event.repeat) target.click()
-        }
-      })
+      target.style.cssText = 'border:0;background:none;color:inherit'
+      visual.setAttribute('aria-hidden', 'true')
+      target.appendChild(visual)
+    } else {
+      target.style.padding = '0'
+      target.style.fontFamily = 'inherit'
+      if (!this.checked) target.style.background = 'none'
     }
-    if (this.checked) el.textContent = '✓'
+    target.setAttribute('role', 'checkbox')
+    target.setAttribute('aria-checked', String(this.checked))
+    target.setAttribute('aria-label', this.checked ? 'Mark task incomplete' : 'Mark task complete')
+    target.setAttribute('aria-disabled', String(view.state.readOnly))
+    target.tabIndex = 0
+    target.addEventListener('keydown', (event) => {
+      if (event.key === ' ' || event.key === 'Enter') {
+        event.preventDefault()
+        event.stopPropagation()
+        if (!event.repeat) target.click()
+      }
+    })
     // Keep the caret where it is (no jump into the raw syntax).
     target.addEventListener('mousedown', (e) => e.preventDefault())
     target.addEventListener('click', (e) => {
@@ -551,7 +531,7 @@ type ImageAnchor = 'start' | 'end'
 // When `anchor` is given, prefer the side that matches it (start → node.from,
 // end → node.to), then fall back to the default order.
 function findImageNode(state: EditorState, pos: number, anchor?: ImageAnchor): SyntaxNode | null {
-  const tree = syntaxTree(state)
+  const tree = state.field(blockField, false)?.scan.syntax.tree ?? syntaxTree(state)
   if (anchor) {
     const order = anchor === 'end' ? ([-1, 1] as const) : ([1, -1] as const)
     for (const side of order) {
@@ -576,10 +556,12 @@ export function attachmentImageRange(state: EditorState, pos: number, hash: stri
   if (!hash || !Number.isInteger(pos) || pos < 0 || pos >= state.doc.length) return null
   const node = findImageNode(state, pos, 'start')
   if (!node || node.from !== pos) return null
-  const urlNode = node.getChild('URL')
-  if (!urlNode) return null
-  const url = state.doc.sliceString(urlNode.from, urlNode.to).replace(/^<|>$/g, '')
-  if (!isAttachmentUrl(url) || url.slice('attachment:'.length) !== hash) return null
+  const references = state.field(blockField, false)?.scan.syntax.references
+  const image = previewImage(
+    nodeSource(node, (from, to) => state.sliceDoc(from, to)),
+    references
+  )
+  if (!image || !isAttachmentUrl(image.url) || image.url.slice('attachment:'.length) !== hash) return null
   return { from: node.from, to: node.to }
 }
 
@@ -1020,12 +1002,23 @@ class CalloutHeadWidget extends WidgetType {
  */
 class TableWidget extends WidgetType {
   readonly table: TableBlock
-  constructor(table: TableBlock) {
+  private readonly webImages: boolean
+  private readonly references: PreviewReferences
+  private readonly referenceKey: string
+  constructor(table: TableBlock, webImages: boolean, references: PreviewReferences) {
     super()
     this.table = table
+    this.webImages = webImages
+    this.references = references
+    this.referenceKey = JSON.stringify(references)
   }
   eq(other: TableWidget): boolean {
-    return other.table.source === this.table.source
+    return (
+      other.table.source === this.table.source &&
+      other.table.editable === this.table.editable &&
+      other.webImages === this.webImages &&
+      other.referenceKey === this.referenceKey
+    )
   }
   get estimatedHeight(): number {
     return (this.table.rows.length + 1) * 32 + 54
@@ -1034,6 +1027,7 @@ class TableWidget extends WidgetType {
     const t = this.table
     const wrap = document.createElement('div')
     wrap.className = 'peernotes-table-wrap'
+    wrap.dataset.editable = String(t.editable !== false)
     wrap.classList.toggle('pn-mobile-table', view.dom.parentElement?.classList.contains('pn-mobile-editor') === true)
     const table = document.createElement('table')
     table.className = 'peernotes-table'
@@ -1042,9 +1036,8 @@ class TableWidget extends WidgetType {
       for (let c = 0; c < cols; c++) {
         const cell = document.createElement(tag)
         // Each cell is edited in place; the source is never shown.
-        cell.setAttribute('contenteditable', 'plaintext-only')
-        // renderCellHtml escapes the text before adding any markup.
-        cell.innerHTML = renderCellHtml(cells[c]?.text ?? '')
+        if (t.editable !== false) cell.setAttribute('contenteditable', 'plaintext-only')
+        cell.innerHTML = renderCellHtml(cells[c]?.text ?? '', this.webImages, this.references)
         const align = t.align[c]
         if (align) cell.style.textAlign = align
         tr.appendChild(cell)
@@ -1056,6 +1049,7 @@ class TableWidget extends WidgetType {
     for (const row of t.rows) fill(tbody.insertRow(), row, 'td')
     wrap.appendChild(table)
     applyTableSizing(table, t.meta, cols)
+    if (t.editable === false) return wrap
     const overlay = document.createElement('div')
     overlay.className = 'peernotes-table-overlay'
     wrap.appendChild(overlay)
@@ -1085,7 +1079,8 @@ class TableWidget extends WidgetType {
     const t = this.table
     const table = dom.querySelector('table')
     const cols = t.align.length
-    if (!table || table.rows.length !== t.rows.length + 1) return false
+    if (!table || table.rows.length !== t.rows.length + 1 || dom.dataset.editable !== String(t.editable !== false))
+      return false
     for (let r = 0; r < table.rows.length; r++) {
       const tr = table.rows[r]
       if (tr.cells.length !== cols) return false
@@ -1102,7 +1097,7 @@ class TableWidget extends WidgetType {
             placeCaret(el, false)
           }
         } else {
-          el.innerHTML = renderCellHtml(text)
+          el.innerHTML = renderCellHtml(text, this.webImages, this.references)
         }
         el.style.textAlign = t.align[c] ?? ''
       }
@@ -1781,7 +1776,11 @@ function bindTableCells(wrap: HTMLElement, view: EditorView): void {
     const t = currentTable(wrap, view)
     if (!t) return // the widget is being redrawn; its new cells render themselves
     const { row, col } = cellPosition(el)
-    el.innerHTML = renderCellHtml(cellText(t, row, col))
+    el.innerHTML = renderCellHtml(
+      cellText(t, row, col),
+      view.state.field(webImagesField),
+      view.state.field(blockField).scan.syntax.references
+    )
   })
   wrap.addEventListener('input', (e) => {
     const el = cellOf(e)
@@ -1946,6 +1945,22 @@ class FrontMatterWidget extends WidgetType {
   }
 }
 
+class InlineTextWidget extends WidgetType {
+  readonly text: string
+  constructor(text: string) {
+    super()
+    this.text = text
+  }
+  eq(other: InlineTextWidget): boolean {
+    return other.text === this.text
+  }
+  toDOM(): HTMLElement {
+    const span = document.createElement('span')
+    span.textContent = this.text
+    return span
+  }
+}
+
 const hideDeco = Decoration.replace({})
 const bulletDeco = Decoration.replace({ widget: new BulletWidget() })
 const ruleDeco = Decoration.replace({ widget: new RuleWidget() })
@@ -1958,29 +1973,22 @@ const linkDeco = Decoration.mark({ class: 'peernotes-link' })
 
 const HEADING_RE = /^ATXHeading[1-6]$/
 
-/** Front-matter end offset (0 when the note has none). */
-function frontMatterOffset(doc: Text): number {
-  const first = doc.line(1)
-  if (!FRONT_MATTER_RE.test(first.text) || doc.lines < 3) return 0
-  const end = frontMatterEnd(doc.toString(), first.to + 1)
-  return end === -1 ? 0 : end
-}
-
 interface PreviewBuild {
   decorations: DecorationSet
   /** The hide / replace subset: ranges the caret must skip over. */
   atomic: DecorationSet
 }
 
-function buildPreview(view: EditorView): PreviewBuild {
+export function buildPreview(view: Pick<EditorView, 'state' | 'visibleRanges' | 'hasFocus'>): PreviewBuild {
   const state = view.state
   const webImages = state.field(webImagesField)
-  const covered = state.field(blockField).covered
+  const { covered, scan } = state.field(blockField)
+  const { tree, references } = scan.syntax
   const doc = state.doc
   // Like Obsidian, an unfocused editor reveals nothing: a freshly opened note
   // has its caret at 0, which would otherwise show the first heading's `#`.
   const selection: readonly Span[] = view.hasFocus ? state.selection.ranges : []
-  const fmEnd = frontMatterOffset(doc)
+  const read = (from: number, to: number) => doc.sliceString(from, to)
   const out: Range<Decoration>[] = []
   const atomic: Range<Decoration>[] = []
   const seen = new Set<string>()
@@ -1999,25 +2007,33 @@ function buildPreview(view: EditorView): PreviewBuild {
     return touches(line.from, line.to)
   }
   const hide = (from: number, to: number) => {
-    if (to > from && from >= fmEnd) add(`h${from}:${to}`, hideDeco.range(from, to))
+    while (from < to) {
+      const end = Math.min(to, doc.lineAt(from).to)
+      if (end > from) add(`h${from}:${end}`, hideDeco.range(from, end))
+      from = end + 1
+    }
   }
   const replaceWith = (from: number, to: number, deco: Decoration, tag: string) => {
-    if (to > from && from >= fmEnd) add(`r${from}:${to}:${tag}`, deco.range(from, to))
+    if (to > from && doc.lineAt(from).to >= to) add(`r${from}:${to}:${tag}`, deco.range(from, to))
   }
   const lineClass = (pos: number, cls: string) =>
     add(`l${pos}:${cls}`, decorationFor({ type: 'line', class: cls }).range(pos))
 
-  const tree = syntaxTree(state)
   for (const visible of view.visibleRanges) {
     tree.iterate({
       from: visible.from,
       to: visible.to,
       enter: (ref) => {
-        if (ref.to <= fmEnd) return false
         const name = ref.name
         const node = ref.node
 
-        if (name === 'FrontMatter') return false
+        if (name === 'FrontMatter' || name === 'Table' || name === 'LinkReference') return false
+        if (name !== 'SetextHeading1' && name !== 'SetextHeading2') {
+          for (const spec of syntaxDecorations(node, read, (pos) => doc.lineAt(pos))) {
+            if (spec.type === 'line') lineClass(spec.from, spec.class)
+            else add(`m${spec.from}:${spec.to}:${spec.class}`, decorationFor(spec).range(spec.from, spec.to))
+          }
+        }
 
         if (name === 'SetextHeading1' || name === 'SetextHeading2') {
           // Text line(s) are styled like ATX headings; the `===` / `---`
@@ -2076,7 +2092,7 @@ function buildPreview(view: EditorView): PreviewBuild {
 
           case 'Link': {
             const marks = node.getChildren('LinkMark')
-            if (!node.getChild('URL') || marks.length < 2) return // `[[wiki]]` etc.: not a real link
+            if (marks.length < 2 || !parsedLink(node, read, references)) return
             if (marks[1].from > marks[0].to) add(`k${ref.from}`, linkDeco.range(marks[0].to, marks[1].from))
             if (!touches(ref.from, ref.to)) {
               hide(marks[0].from, marks[0].to)
@@ -2085,13 +2101,53 @@ function buildPreview(view: EditorView): PreviewBuild {
             return
           }
 
+          case 'Autolink':
+          case 'URL': {
+            if (!parsedLink(node, read, references)) return
+            const url = name === 'Autolink' ? node.getChild('URL') : node
+            if (!url) return
+            add(`k${ref.from}`, linkDeco.range(url.from, url.to))
+            if (!touches(ref.from, ref.to)) {
+              hide(ref.from, url.from)
+              hide(url.to, ref.to)
+            }
+            return false
+          }
+
+          case 'CRLFHardBreak':
+            if (read(ref.from + 1, ref.from + 2) !== '\r') return false
+          // fall through
+          case 'Escape':
+          case 'HardBreak':
+            if (!touchesLine(ref.from) && read(ref.from, ref.from + 1) === '\\') hide(ref.from, ref.from + 1)
+            return false
+
+          case 'Entity': {
+            if (!touchesLine(ref.from)) {
+              const source = read(ref.from, ref.to)
+              const decoded = decodeMarkdownText(source)
+              if (decoded !== source) {
+                replaceWith(ref.from, ref.to, Decoration.replace({ widget: new InlineTextWidget(decoded) }), 'entity')
+              }
+            }
+            return false
+          }
+
+          case 'WikiLink':
+          case 'Embed':
+          case 'Highlight': {
+            if (touches(ref.from, ref.to)) return false
+            const markers =
+              name === 'Highlight' ? highlightMarkers(ref) : wikilinkMarkers(read(ref.from, ref.to), ref.from)
+            for (const marker of markers) hide(marker.from, marker.to)
+            return false
+          }
+
           case 'Image': {
-            const urlNode = node.getChild('URL')
-            if (!urlNode) return false
-            const url = doc.sliceString(urlNode.from, urlNode.to).replace(/^<|>$/g, '')
-            if (!isPreviewableImageUrl(url)) return false
-            const marks = node.getChildren('LinkMark')
-            const alt = marks.length >= 2 ? doc.sliceString(marks[0].to, marks[1].from) : ''
+            const parsed = previewImage(nodeSource(node, read), references)
+            if (!parsed) return false
+            const { url, alt } = parsed
+            if (!isPreviewableImageUrl(url) && !isRemoteImageUrl(url) && /^[\w+.-]+:/.test(url)) return false
             const blocked = isRemoteImageUrl(url) && !webImages
             let widget: WidgetType
             if (!touches(ref.from, ref.to)) {
@@ -2127,20 +2183,20 @@ function buildPreview(view: EditorView): PreviewBuild {
 
           case 'ListMark': {
             const item = node.parent
-            if (!item || item.parent?.name !== 'BulletList') return false
-            const task = item.getChild('Task')
-            const box = task?.getChild('TaskMarker')
+            if (!item) return false
+            const box = taskBox(item, read)
             if (box) {
-              if (!touches(ref.from, box.to)) {
+              const from = doc.lineAt(ref.from).from === doc.lineAt(box.from).from ? ref.from : box.from
+              if (!touches(from, box.to)) {
                 const checked = /[xX]/.test(doc.sliceString(box.from, box.to))
                 replaceWith(
-                  ref.from,
+                  from,
                   box.to,
-                  Decoration.replace({ widget: new CheckboxWidget(checked, box.from - ref.from) }),
+                  Decoration.replace({ widget: new CheckboxWidget(checked, box.from - from) }),
                   `cb${checked}`
                 )
               }
-            } else if (!touches(ref.from, ref.to)) {
+            } else if (item.parent?.name === 'BulletList' && !touches(ref.from, ref.to)) {
               replaceWith(ref.from, ref.to, bulletDeco, 'bullet')
             }
             return false
@@ -2152,19 +2208,18 @@ function buildPreview(view: EditorView): PreviewBuild {
           }
 
           case 'Blockquote': {
-            const head = doc.lineAt(ref.from)
-            const callout = calloutHeader(head.text)
+            const callout = parsedCallout(node, read)
+            const head = doc.lineAt(callout?.markerFrom ?? ref.from)
             const first = doc.lineAt(Math.max(ref.from, visible.from)).number
             const last = doc.lineAt(Math.min(ref.to, visible.to)).number
             if (callout) {
-              // Every line of the block is tinted (the first line's classes come
-              // from the scanner); the header line gets an icon off-selection.
+              // Tint the body and show the header icon off the cursor line.
               const body = `peernotes-callout peernotes-callout-body peernotes-callout-${callout.type}`
               for (let n = first; n <= last; n++) if (n !== head.number) lineClass(doc.line(n).from, body)
               if (head.number >= first && head.number <= last && !touchesLine(head.from)) {
                 replaceWith(
-                  head.from + callout.markerFrom,
-                  head.from + callout.markerTo,
+                  callout.markerFrom,
+                  callout.markerTo,
                   Decoration.replace({
                     widget: new CalloutHeadWidget(callout.kind, callout.title ? '' : callout.defaultTitle)
                   }),
@@ -2225,31 +2280,7 @@ function buildPreview(view: EditorView): PreviewBuild {
     }
   }
 
-  // Constructs outside the Lezer GFM grammar come from the scanner.
-  for (const spec of scanState(state).specs) {
-    if (spec.type !== 'mark') continue
-    const cls = spec.class
-    if (
-      cls !== livePreviewClasses.wikilink &&
-      cls !== livePreviewClasses.embed &&
-      cls !== livePreviewClasses.highlight
-    ) {
-      continue
-    }
-    if (!view.visibleRanges.some((r) => spec.from <= r.to && spec.to >= r.from)) continue
-    if (touches(spec.from, spec.to)) continue
-    const markers =
-      cls === livePreviewClasses.highlight
-        ? highlightMarkers(spec)
-        : wikilinkMarkers(doc.sliceString(spec.from, spec.to), spec.from)
-    for (const m of markers) hide(m.from, m.to)
-  }
-
   return { decorations: Decoration.set(out, true), atomic: Decoration.set(atomic, true) }
-}
-
-function scanState(state: EditorState): ScanState {
-  return state.field(scanField)
 }
 
 class LivePreviewPlugin {
@@ -2329,8 +2360,8 @@ const linkClicks = EditorView.domEventHandlers({
     if (!(event.ctrlKey || event.metaKey) || event.button !== 0) return false
     const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
     if (pos === null) return false
-    const line = view.state.doc.lineAt(pos)
-    const link = linkAtOffset(line.text, pos - line.from)
+    const { tree, references } = view.state.field(blockField).scan.syntax
+    const link = linkAtPosition(tree, (from, to) => view.state.sliceDoc(from, to), references, pos)
     if (!link) return false
     event.preventDefault()
     const detail = link.kind === 'external' ? { href: link.href } : { target: link.target }
@@ -2372,7 +2403,6 @@ export function livePreview(options: LivePreviewOptions = {}): Extension {
     attachmentResolverFacet.of(options.resolveAttachment ?? null),
     attachmentCacheField,
     attachmentResolver,
-    scanField,
     blockField,
     livePreviewPlugin,
     // Hidden markers and widgets are atomic: the caret skips over them.
