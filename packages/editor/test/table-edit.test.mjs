@@ -3,11 +3,13 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { history, undoDepth } from '@codemirror/commands'
+import { EditorState } from '@codemirror/state'
 import * as Y from 'yjs'
 import { planMoveColumn, planMoveRow, planSetCell, planSetWidths, planTableOp, tableAt } from '../src/table-edit.ts'
 import { formatTableMeta, parseTableMeta, scanTables } from '../src/live-preview-blocks.ts'
 import { renderMarkdown } from '../src/markdown.ts'
-import { planCommand } from '../src/commands.ts'
+import { planCommand, tableKeymap } from '../src/commands.ts'
 
 function apply(doc, plan) {
   let text = doc
@@ -37,62 +39,59 @@ assert.equal(
 
 assert.equal(
   run(ragged, 'addColumn'),
-  '| Email | Column 3 | Profile |\n| ----- | -------- | ------- |\n| a@b.c |          | 010     |\n|       | ^         |         |',
+  '| Email | Column 3 | Profile |\n| --- | --- | --- |\n|  a@b.c|  |  010|\n|  | ^ |  |',
   'addColumn inserts after the caret column, with a header'
 )
 
 assert.equal(
   run(ragged, 'addColumnEnd'),
-  '| Email | Profile | Column 3 |\n| ----- | ------- | -------- |\n| a@b.c | 010     |          |\n|       |         | ^         |',
+  '| Email | Profile | Column 3 |\n| --- | --- | --- |\n|  a@b.c|  010|  |\n|  |  | ^ |',
   'addColumnEnd appends a column'
 )
 
 assert.equal(
   run('| A | B |\n| --- | --- |\n| 1^ | 2 |', 'addRow'),
-  '| A | B |\n| --- | --- |\n| 1 | 2 |\n| ^    |     |',
+  '| A | B |\n| --- | --- |\n| 1 | 2 |\n| ^ |  |',
   'addRow inserts a row below, caret in the same column'
 )
 
 assert.equal(
   run('| A^ | B |\n| --- | --- |\n| 1 | 2 |', 'addRow'),
-  '| A | B |\n| --- | --- |\n| ^    |     |\n| 1 | 2 |',
+  '| A | B |\n| --- | --- |\n| ^ |  |\n| 1 | 2 |',
   'addRow from the header adds the first body row'
 )
 
 assert.equal(
   run('| A | B |\n| --- | --- |\n| 1^ | 2 |\n| 3 | 4 |', 'deleteRow'),
-  '| A   | B   |\n| --- | --- |\n| 3^   | 4   |',
+  '| A | B |\n| --- | --- |\n| 3^ | 4 |',
   'deleteRow removes the caret row'
 )
 assert.equal(run('| A^ | B |\n| --- | --- |\n| 1 | 2 |', 'deleteRow'), null, 'the header row cannot be deleted')
 
 assert.equal(
   run('| A | B^ | C |\n| :-- | :-: | --: |\n| 1 | 2 | 3 |', 'deleteColumn'),
-  '| A   | C^   |\n| :-- | --: |\n| 1   | 3   |',
+  '| A | C^ |\n| :-- | --: |\n| 1 | 3 |',
   'deleteColumn keeps the other columns and their alignment'
 )
 assert.equal(run('| A^ |\n| --- |\n| 1 |', 'deleteColumn'), null, 'the last column cannot be deleted')
 
 // Tab navigation.
-assert.equal(run('| A^ | B |\n| --- | --- |\n| 1 | 2 |', 'nextCell'), '| A   | B^   |\n| --- | --- |\n| 1   | 2   |')
-assert.equal(run('| A | B^ |\n| --- | --- |\n| 1 | 2 |', 'nextCell'), '| A   | B   |\n| --- | --- |\n| 1^   | 2   |')
+assert.equal(run('| A^ | B |\n| --- | --- |\n| 1 | 2 |', 'nextCell'), '| A | B^ |\n| --- | --- |\n| 1 | 2 |')
+assert.equal(run('| A | B^ |\n| --- | --- |\n| 1 | 2 |', 'nextCell'), '| A | B |\n| --- | --- |\n| 1^ | 2 |')
 assert.equal(
   run('| A | B |\n| --- | --- |\n| 1 | 2^ |', 'nextCell'),
-  '| A | B |\n| --- | --- |\n| 1 | 2 |\n| ^    |     |',
-  'Tab in the last cell adds a row'
+  '| A | B |\n| --- | --- |\n| 1 | 2 |^',
+  'Tab in the last cell moves past the table'
 )
-assert.equal(run('| A | B |\n| --- | --- |\n| 1^ | 2 |', 'prevCell'), '| A   | B^   |\n| --- | --- |\n| 1   | 2   |')
+assert.equal(run('| A | B |\n| --- | --- |\n| 1^ | 2 |', 'prevCell'), '| A | B^ |\n| --- | --- |\n| 1 | 2 |')
 assert.equal(run('| A^ | B |\n| --- | --- |', 'prevCell'), null, 'Shift-Tab in the first cell falls through')
 
 // Enter adds a row; Enter on an empty last row leaves the table.
 assert.equal(
   run('| A | B |\n| --- | --- |\n| 1 | 2^ |\nafter', 'enter'),
-  '| A | B |\n| --- | --- |\n| 1 | 2 |\n|       | ^    |\nafter'
+  '| A | B |\n| --- | --- |\n| 1 | 2 |\n|  | ^ |\nafter'
 )
-assert.equal(
-  run('| A | B |\n| --- | --- |\n| 1 | 2 |\n| ^ |  |', 'enter'),
-  '| A   | B   |\n| --- | --- |\n| 1   | 2   |\n^'
-)
+assert.equal(run('| A | B |\n| --- | --- |\n| 1 | 2 |\n| ^ |  |', 'enter'), '| A | B |\n| --- | --- |\n| 1 | 2 |\n^')
 
 // Rows with missing cells are padded; escaped pipes stay inside a cell.
 assert.equal(
@@ -109,7 +108,7 @@ assert.equal(run('plain ^text', 'enter'), null)
   const doc = '| A | B |\n| --- | --- |\n| 1 | 2 |'
   const plan = planCommand(doc, { from: 2, to: 2 }, 'tableAddColumn')
   assert.ok(plan)
-  assert.equal(apply(doc, plan).text.split('\n')[0], '| A   | Column 3 | B   |')
+  assert.equal(apply(doc, plan).text.split('\n')[0], '| A | Column 3 | B |')
   assert.equal(planCommand('no table', { from: 0, to: 0 }, 'tableAddRow'), null)
 }
 
@@ -152,7 +151,7 @@ assert.equal(run('plain ^text', 'enter'), null)
   )
   assert.equal(
     set('| A | B |\n| --- | --- |\n| 1 |', 1, 1, 'new'),
-    '| A   | B   |\n| --- | --- |\n| 1   | new |',
+    '| A | B |\n| --- | --- |\n| 1 | new |',
     'a missing cell is added'
   )
   assert.equal(set('| A | B |\n| --- | --- |\n| 1 | 2 |', 1, 0, '1'), null, 'no change, no plan')
@@ -171,7 +170,7 @@ assert.equal(
       '| A | B |\n| --- | --- |\n| 1 | 2 |',
       planTableOp('| A | B |\n| --- | --- |\n| 1 | 2 |', 0, 'addRow', { row: 1, col: 1 })
     ).text,
-  '| A | B |\n| --- | --- |\n| 1 | 2 |\n|     |     |'
+  '| A | B |\n| --- | --- |\n| 1 | 2 |\n|  |  |'
 )
 
 // ---------------------------------------------------------------------------
@@ -205,16 +204,16 @@ const op = (doc, name, cell) => {
 
 assert.equal(
   op(sized, 'toggleFull', at(0, 0)),
-  '<!-- table cols=100,200 full -->\n| A   | B   |\n| --- | --- |\n| 1   | 2   |\n| 3   | 4   |',
+  '<!-- table cols=100,200 full -->\n| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |',
   'full width is saved with the widths'
 )
 assert.equal(
   op(op(sized, 'toggleFull', at(0, 0)), 'toggleFull', at(0, 0)),
-  '<!-- table cols=100,200 -->\n| A   | B   |\n| --- | --- |\n| 1   | 2   |\n| 3   | 4   |'
+  '<!-- table cols=100,200 -->\n| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |'
 )
 assert.equal(
   op(sized, 'resetWidths', at(0, 0)),
-  '| A   | B   |\n| --- | --- |\n| 1   | 2   |\n| 3   | 4   |',
+  '| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |',
   'resetting the widths drops the comment line'
 )
 assert.equal(op('| A |\n| --- |', 'resetWidths', at(0, 0)), null, 'nothing to reset')
@@ -235,23 +234,23 @@ assert.equal(
 )
 assert.equal(
   op(sized, 'moveColumnRight', at(1, 0)),
-  '<!-- table cols=200,100 -->\n| B   | A   |\n| --- | --- |\n| 2   | 1   |\n| 4   | 3   |',
+  '<!-- table cols=200,100 -->\n| B | A |\n| --- | --- |\n| 2 | 1 |\n| 4 | 3 |',
   'a moved column keeps its width and alignment'
 )
 assert.equal(op(sized, 'moveColumnLeft', at(1, 0)), null, 'the first column cannot move left')
 
 // Rows.
-assert.equal(op(sized, 'moveRowDown', at(1, 0)).split('\n').slice(3).join('|'), '| 3   | 4   ||| 1   | 2   |')
-assert.equal(op(sized, 'moveRowUp', at(2, 0)).split('\n').slice(3).join('|'), '| 3   | 4   ||| 1   | 2   |')
+assert.equal(op(sized, 'moveRowDown', at(1, 0)).split('\n').slice(3).join('|'), '| 3 | 4 ||| 1 | 2 |')
+assert.equal(op(sized, 'moveRowUp', at(2, 0)).split('\n').slice(3).join('|'), '| 3 | 4 ||| 1 | 2 |')
 assert.equal(op(sized, 'moveRowUp', at(1, 0)), null, 'the first body row cannot go above the header')
 assert.equal(op(sized, 'moveRowDown', at(0, 0)), null, 'the header does not move')
-assert.equal(op(sized, 'insertRowAbove', at(2, 0)).split('\n').slice(3).join('|'), '| 1 | 2 |||     |     ||| 3 | 4 |')
-assert.equal(op(sized, 'insertRowAbove', at(0, 1)).split('\n')[3], '|     |     |', 'above the header = first body row')
+assert.equal(op(sized, 'insertRowAbove', at(2, 0)).split('\n').slice(3).join('|'), '| 1 | 2 |||  |  ||| 3 | 4 |')
+assert.equal(op(sized, 'insertRowAbove', at(0, 1)).split('\n')[3], '|  |  |', 'above the header = first body row')
 
 // Alignment.
 assert.equal(op(sized, 'alignCenter', at(2, 1)).split('\n')[2], '| --- | :-: |')
 assert.equal(op(sized, 'alignRight', at(0, 0)).split('\n')[2], '| --: | --- |')
-assert.equal(op('| A |\n| :-: |', 'alignNone', at(0, 0)), '| A   |\n| --- |')
+assert.equal(op('| A |\n| :-: |', 'alignNone', at(0, 0)), '| A |\n| --- |')
 assert.equal(op('| A |\n| :-: |', 'alignCenter', at(0, 0)), null, 'already centered')
 
 // Drag-and-drop moves and dragged widths.
@@ -260,16 +259,16 @@ assert.equal(
     .text.split('\n')
     .slice(3)
     .join('|'),
-  '| 3   | 4   ||| 1   | 2   |'
+  '| 3 | 4 ||| 1 | 2 |'
 )
 assert.equal(planMoveRow(sized, 0, 0, 2), null, 'the header cannot be dragged')
 assert.equal(planMoveRow(sized, 0, 1, 1), null)
 assert.equal(
   apply(sized, planMoveRow(sized, 0, 1, 99)).text.split('\n')[4],
-  '| 1   | 2   |',
+  '| 1 | 2 |',
   'a drop past the end lands last'
 )
-assert.equal(apply(sized, planMoveColumn(sized, 0, 1, 0)).text.split('\n')[1], '| B   | A   |')
+assert.equal(apply(sized, planMoveColumn(sized, 0, 1, 0)).text.split('\n')[1], '| B | A |')
 assert.equal(planMoveColumn(sized, 0, 0, 0), null)
 assert.equal(
   apply(sized, planSetWidths(sized, 0, [150.4, 10])).text.split('\n')[0],
@@ -407,7 +406,7 @@ test('cell diffs keep whole Unicode characters in Yjs', () => {
 test('row insertion preserves CRLF and the following block', () => {
   const doc = (simpleTable + '\n# Status | next').replaceAll('\n', '\r\n')
   const result = op(doc, 'addRowEnd', at(1, 0))
-  assert.equal(result, doc.replace('\r\n# Status', '\r\n|     |     |\r\n# Status'))
+  assert.equal(result, doc.replace('\r\n# Status', '\r\n|  |  |\r\n# Status'))
 })
 
 test('concurrent row insertion leaves a peer edit in its original cell', () => {
@@ -416,7 +415,6 @@ test('concurrent row insertion leaves a peer edit in its original cell', () => {
     ['addRowEnd', 1, 1],
     ['addRow', 1, 1],
     ['insertRowAbove', 1, 0],
-    ['nextCell', 1, 1],
     ['enter', 1, 1]
   ]) {
     const plan = planTableOp(doc, 0, name, at(row, 1))
@@ -442,7 +440,154 @@ test('a cell append stays above the inserted row when there is no trailing pipe'
   const doc = '| A | B |\n| --- | --- |\nx | abc\n# Status | next'
   const plan = planTableOp(doc, 0, 'addRowEnd', at(1, 0))
   const result = mergeTableEdits(doc, plan, planSetCell(doc, 0, 1, 1, 'abcX'))
-  assert.equal(result, '| A | B |\n| --- | --- |\nx | abcX\n|     |     |\n# Status | next')
+  assert.equal(result, '| A | B |\n| --- | --- |\nx | abcX\n|  |  |\n# Status | next')
+})
+
+test('deleting and moving rows preserve a collaborator edit in a different row', () => {
+  const doc = simpleTable + '\n| first | 1 |\n| middle | 2 |\n| last | 3 |'
+  const peer = planSetCell(doc, 0, 3, 0, 'middXle')
+  for (const [plan, expected] of [
+    [planTableOp(doc, 0, 'deleteRow', at(2, 0)), simpleTable + '\n| middXle | 2 |\n| last | 3 |'],
+    [planMoveRow(doc, 0, 2, 4), simpleTable + '\n| middXle | 2 |\n| last | 3 |\n| first | 1 |']
+  ]) {
+    assert.equal(mergeTableEdits(doc, plan, peer), expected)
+  }
+})
+
+test('column insertion, deletion, movement and alignment preserve peer edits in other cells', () => {
+  const doc = '| A | B | C | D |\n| --- | --- | --- | --- |\n| x | y | peer | z |'
+  const peer = planSetCell(doc, 0, 1, 2, 'peXer')
+  for (const [plan, expected] of [
+    [planTableOp(doc, 0, 'addColumn', at(1, 0)), '| x |  | y | peXer | z |'],
+    [planTableOp(doc, 0, 'deleteColumn', at(1, 0)), '| y | peXer | z |'],
+    [planMoveColumn(doc, 0, 0, 3), '| y | peXer | z | x |'],
+    [planTableOp(doc, 0, 'alignRight', at(1, 0)), '| x | y | peXer | z |']
+  ]) {
+    assert.equal(mergeTableEdits(doc, plan, peer).split('\n')[2], expected)
+  }
+})
+
+test('adding a row beside a long cell inserts only an unpadded row', () => {
+  const doc = simpleTable.replace('x', 'x'.repeat(10000)) + '\n| a | b |'.repeat(200)
+  const plan = planTableOp(doc, 0, 'addRowEnd', at(1, 0))
+  assert.deepEqual(plan.changes, [{ from: doc.length, to: doc.length, insert: '\n|  |  |' }])
+})
+
+test('width changes and column moves leave surplus cells hidden and untouched', () => {
+  const doc = simpleTable.replace('| x | y |', '| x | y |   hidden   |')
+  const resized = apply(doc, planSetWidths(doc, 0, [100, 200])).text
+  assert.equal(resized, '<!-- table cols=100,200 -->\n' + doc)
+  const moved = apply(resized, planMoveColumn(resized, 0, 0, 1)).text
+  assert.equal(moved.split('\n').at(-1), '| y | x |   hidden   |')
+  assert.equal(tableAt(moved, 0).header.length, 2)
+  assert.doesNotMatch(renderMarkdown(moved).html, /hidden/)
+})
+
+test('width changes, formatting and column moves preserve code spans with escaped pipes', () => {
+  for (const slash of ['\\', '\\\\']) {
+    const code = '\u0060a' + slash + '|b\u0060'
+    const doc = simpleTable.replace('x | y', code + ' | keep')
+    const resized = apply(doc, planSetWidths(doc, 0, [100, 200])).text
+    assert.equal(resized, '<!-- table cols=100,200 -->\n' + doc)
+    const moved = apply(resized, planMoveColumn(resized, 0, 0, 1)).text
+    const formatted = op(moved, 'format', at(1, 1))
+    assert.deepEqual(
+      tableAt(formatted, 0).rows[0].map((cell) => cell.text),
+      ['keep', code]
+    )
+    assert.ok(renderMarkdown(formatted).html.includes('<code>a' + slash.slice(1) + '|b</code>'))
+  }
+})
+
+test('list-item tables are recognised in Live and keep their indentation through edits', () => {
+  const list = '12. Item\n\n'
+  const doc =
+    list +
+    (simpleTable + '\n| more | cells |')
+      .split('\n')
+      .map((line) => '    ' + line)
+      .join('\n')
+  const pos = doc.indexOf('| A')
+  assert.match(renderMarkdown(doc).html.split('</li>')[0], /<li>[\s\S]*<table\b/)
+  assert.equal(tableAt(doc, pos)?.header.length, 2)
+  const plans = [
+    ...[
+      'addRow',
+      'deleteRow',
+      'moveRowDown',
+      'addColumn',
+      'deleteColumn',
+      'moveColumnRight',
+      'alignRight',
+      'format'
+    ].map((name) => planTableOp(doc, pos, name, at(1, 0))),
+    planSetWidths(doc, pos, [100, 200])
+  ]
+  for (const plan of plans) {
+    const result = apply(doc, plan).text
+    assert.ok(result.startsWith(list))
+    assert.ok(
+      result
+        .slice(list.length)
+        .split('\n')
+        .every((line) => line.startsWith('    ')),
+      result
+    )
+    assert.match(renderMarkdown(result).html.split('</li>')[0], /<li>[\s\S]*<table\b/)
+    assert.ok(tableAt(result, result.indexOf('|', list.length)))
+  }
+})
+
+test('Source Tab and Shift-Tab move the caret without editing or adding an undo step', () => {
+  const doc = simpleTable
+  for (const [key, from, to] of [
+    ['Tab', 'A', 'B'],
+    ['Shift-Tab', 'x', 'B'],
+    ['Tab', 'y', null]
+  ]) {
+    const view = {
+      state: EditorState.create({ doc, selection: { anchor: doc.indexOf(from) + 1 }, extensions: [history()] }),
+      dispatch(spec) {
+        this.state = this.state.update(spec).state
+      }
+    }
+    assert.equal(tableKeymap.find((binding) => binding.key === key).run(view), true)
+    assert.equal(view.state.doc.toString(), doc)
+    assert.equal(view.state.selection.main.head, to ? doc.indexOf(to) + 1 : doc.length)
+    assert.equal(undoDepth(view.state), 0)
+  }
+})
+test('Tab on a short row inserts only the missing cell', () => {
+  const doc = simpleTable.replace('| x | y |', '| x |')
+  const plan = planTableOp(doc, doc.length, 'nextCell')
+  assert.deepEqual(plan.changes, [{ from: doc.length, to: doc.length, insert: '  |' }])
+  assert.equal(apply(doc, plan).text, doc + '  |')
+  assert.equal(plan.selection.head, doc.length + 1)
+})
+
+test('Format Table aligns display widths for wide, joined emoji and combining characters', () => {
+  const doc = '| 界 | 👩‍💻 | e\u0301 |\n| --- | --- | --- |\n| abc | abc | abc |'
+  assert.equal(op(doc, 'format', at(0, 0)).split('\n')[0], '| 界  | 👩‍💻  | e\u0301   |')
+})
+
+test('Format Table bounds padding when a cell is very long', () => {
+  const long = 'x'.repeat(10000)
+  const doc = simpleTable.replace('x', long)
+  const lines = op(doc, 'format', at(1, 0)).split('\n')
+  assert.ok(lines[0].indexOf('|', 1) <= 44, lines[0])
+  assert.ok(lines[1].split('|')[1].trim().length <= 43)
+  assert.equal(lines[2].slice(0, long.length + 4), '| ' + long + ' |')
+})
+
+test('table settings cross blank lines like Reading but stop at another block', () => {
+  const meta = '<!-- table cols=80,100 -->'
+  const doc = meta + '\n\n \t\n' + simpleTable
+  assert.match(renderMarkdown(doc).html, /width:80px/)
+  assert.deepEqual(tableAt(doc, doc.indexOf('| A')).meta.widths, [80, 100])
+  assert.equal(apply(doc, planSetWidths(doc, 0, [90, 100])).text, doc.replace('80', '90'))
+  const separated = meta + '\n\n# Heading\n\n' + simpleTable
+  assert.deepEqual(tableAt(separated, separated.indexOf('| A')).meta.widths, [])
+  assert.doesNotMatch(renderMarkdown(separated).html, /width:80px/)
 })
 
 console.log('table-edit tests passed')

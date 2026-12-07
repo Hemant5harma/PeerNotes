@@ -34,6 +34,14 @@ All notable changes to PeerNotes are recorded here. The format follows
 - Live tables stop before headings and other blocks and keep rows with no pipes.
 - Concurrent cell edits and row insertions keep changes in the intended cells.
 - Clearing the first cell keeps the other cells in their columns.
+- Editing table rows or columns keeps collaborator edits elsewhere in the table.
+- Adding rows keeps the note compact, even when the table contains long cells.
+- Resizing or moving table columns leaves extra cells hidden and preserves their text.
+- Resizing, formatting and moving table columns preserve code spans with escaped pipes.
+- Live tables inside list items keep their indentation when edited.
+- Tab and Shift-Tab in Source mode move between table cells without reformatting. Tab adds only the next cell on short rows.
+- Format Table aligns wide characters, emoji and combining marks, and limits padding for long cells.
+- Live mode recognises table width comments across blank lines, as Reading mode does.
 - Notes that start with a horizontal rule keep their text in Live, Reading, previews, and Markdown imports.
 - Reading opens notes with deeply nested properties and shows those values as text.
 - Failed image uploads and pasted images that couldn't be read show a working retry button.

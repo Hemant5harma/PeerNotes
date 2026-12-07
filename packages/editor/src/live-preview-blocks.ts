@@ -3,7 +3,7 @@
 // live-preview-scan.ts this module is CodeMirror-free and DOM-free so Node
 // tests (test/blocks.test.mjs) can run it directly.
 
-import MarkdownIt from 'markdown-it'
+import MarkdownIt, { type StateBlock } from 'markdown-it'
 import { frontMatterEnd, FRONT_MATTER_RE } from './live-preview-scan.ts'
 import { findFrontMatter } from '../../core/lib/front-matter.mjs'
 import type { Span } from './live-preview-plan.ts'
@@ -79,7 +79,7 @@ export interface TableBlock extends Span {
 
 /**
  * Table settings markdown cannot express. They live in an HTML comment on the
- * line right above the table, which other markdown apps hide:
+ * block directly before the table, which other markdown apps hide:
  * `<!-- table cols=120,auto,240 full -->` (widths in px, `auto` = unset).
  */
 export interface TableMeta {
@@ -87,7 +87,7 @@ export interface TableMeta {
   full: boolean
 }
 
-export const TABLE_META_RE = /^ {0,3}<!--\s*table\b([^>]*?)\s*-->[ \t]*$/
+export const TABLE_META_RE = /^[ \t]*<!--\s*table\b([^>]*?)\s*-->[ \t]*$/
 
 export function parseTableMeta(line: string): TableMeta | null {
   const m = TABLE_META_RE.exec(line)
@@ -134,6 +134,7 @@ export function splitRow(line: string, base: number): TableCell[] {
     while (b > a && /[ \t\r]/.test(line[b - 1])) b--
     cells.push({ from: base + a, to: base + b, text: line.slice(a, b) })
   }
+  // Markdown-it's table splitter escapes a pipe after any backslash, even in code spans.
   for (; i < line.length; i++) {
     if (line[i] === '|' && line[i - 1] !== '\\') {
       push(i)
@@ -165,7 +166,22 @@ const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/
 // editable table range, even though Reading mode escapes raw HTML.
 const tableParser = new MarkdownIt({ html: true })
 
-/** Top-level GFM tables with offsets into the original source. */
+// Match Reading's block-token adjacency, which allows blank lines between tokens.
+function tableMetaRule(state: StateBlock, startLine: number, _endLine: number, silent: boolean): boolean {
+  if (state.sCount[startLine] - state.blkIndent >= 4) return false
+  if (!parseTableMeta(state.src.slice(state.bMarks[startLine], state.eMarks[startLine]))) return false
+  if (silent) return true
+  const token = state.push('table_meta', '', 0)
+  token.map = [startLine, startLine + 1]
+  state.line = startLine + 1
+  return true
+}
+
+tableParser.block.ruler.before('table', 'peernotes_table_meta', tableMetaRule, {
+  alt: ['paragraph', 'reference', 'blockquote']
+})
+
+/** GFM tables at the top level or indented beneath a list item. */
 export function scanTables(text: string): TableBlock[] {
   if (!text.includes('|')) return []
   const tables: TableBlock[] = []
@@ -195,8 +211,13 @@ export function scanTables(text: string): TableBlock[] {
     tokens
   )
   const cells = (line: (typeof lines)[number]) => splitRow(line.text, line.from)
-  for (const token of tokens) {
-    if (token.type !== 'table_open' || token.level !== 0 || !token.map) continue
+  const itemStarts = new Set(tokens.filter((token) => token.type === 'list_item_open').map((token) => token.map?.[0]))
+  let quotes = 0
+  for (let n = 0; n < tokens.length; n++) {
+    const token = tokens[n]
+    if (token.type === 'blockquote_open') quotes++
+    if (token.type === 'blockquote_close') quotes--
+    if (token.type !== 'table_open' || quotes > 0 || !token.map || itemStarts.has(token.map[0])) continue
     const i = first + token.map[0]
     const end = first + token.map[1]
     const header = cells(lines[i])
@@ -205,9 +226,10 @@ export function scanTables(text: string): TableBlock[] {
     const rows = lines.slice(i + 2, end).map(cells)
     const from = lines[i].from
     const to = lines[end - 1].to
-    const prev = lines[i - 1]
-    const meta = prev ? parseTableMeta(prev.text) : null
-    const blockFrom = meta ? prev.from : from
+    const prev = tokens[n - 1]
+    const settings = prev?.type === 'table_meta' && prev.map ? lines[first + prev.map[0]] : null
+    const meta = settings ? parseTableMeta(settings.text) : null
+    const blockFrom = meta && settings ? settings.from : from
     tables.push({
       from,
       to,
