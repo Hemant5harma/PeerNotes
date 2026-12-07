@@ -66,7 +66,7 @@ import {
   type DecorationSpec,
   type LiveSyntax
 } from './live-preview-scan.ts'
-import { decodeMarkdownText, previewImage, type PreviewReferences } from './markdown.ts'
+import { decodeMarkdownText, previewImage, type LiveFootnote, type PreviewReferences } from './markdown.ts'
 import {
   highlightMarkers,
   isAttachmentUrl,
@@ -302,11 +302,43 @@ const attachmentResolver = ViewPlugin.fromClass(AttachmentResolverPlugin)
 /** Focus changes reach the block field through this effect (exported for tests). */
 export const setFocusEffect = StateEffect.define<boolean>()
 
+const setCalloutFold = StateEffect.define<{ from: number; expanded: boolean }>()
+
+// The editor keeps this field across mode switches for the lifetime of the note.
+export const calloutFolds = StateField.define<ReadonlyMap<number, boolean>>({
+  create: () => new Map(),
+  update(value, tr) {
+    const effects = tr.effects.filter((effect) => effect.is(setCalloutFold))
+    if ((!tr.docChanged || !value.size) && !effects.length) return value
+    const next = new Map<number, boolean>()
+    for (const [from, expanded] of value) {
+      const pos = tr.changes.mapPos(from, 1, MapMode.TrackAfter)
+      if (pos !== null) next.set(pos, expanded)
+    }
+    for (const {
+      value: { from, expanded }
+    } of effects)
+      next.set(from, expanded)
+    return next
+  }
+})
+
+interface FoldableCallout {
+  marker: number
+  body: Span
+  expanded: boolean
+}
+
+function calloutExpanded(folds: ReadonlyMap<number, boolean>, callout: FoldableCallout): boolean {
+  return folds.get(callout.marker) ?? callout.expanded
+}
+
 interface BlockScan {
   syntax: LiveSyntax
   frontMatter: FrontMatterBlock | null
   tables: TableBlock[]
   diagrams: MermaidBlock[]
+  callouts: FoldableCallout[]
 }
 
 interface BlockState {
@@ -326,10 +358,16 @@ function scanBlocks(doc: Text, fragments: readonly TreeFragment[] = []): BlockSc
   let frontMatter: FrontMatterBlock | null = null
   const tables: TableBlock[] = []
   const diagrams: MermaidBlock[] = []
+  const callouts: FoldableCallout[] = []
   let hasEditableTable = false
   for (const node of syntax.blocks) {
     if (node.name === 'FrontMatter') frontMatter = scanFrontMatter(text)
-    else if (node.name === 'Table' || node.name === 'SetextHeading2') {
+    else if (node.name === 'Blockquote') {
+      const header = parsedCallout(node, read)
+      if (!header?.fold) continue
+      const from = lineAt(header.markerFrom).to
+      callouts.push({ marker: header.markerFrom, body: { from, to: node.to }, expanded: header.fold === '+' })
+    } else if (node.name === 'Table' || node.name === 'SetextHeading2') {
       const table = tableFromSyntax(node, read, lineAt)
       if (table?.editable === false) tables.push(table)
       else if (table || node.name === 'Table') hasEditableTable = true
@@ -340,7 +378,7 @@ function scanBlocks(doc: Text, fragments: readonly TreeFragment[] = []): BlockSc
   }
   // Share the row boundaries used by structural edits of editable tables.
   if (hasEditableTable) tables.push(...scanTables(text))
-  return { frontMatter, tables, diagrams, syntax }
+  return { frontMatter, tables, diagrams, callouts, syntax }
 }
 
 function buildBlocks(
@@ -351,6 +389,16 @@ function buildBlocks(
   const selection: readonly Span[] = focused ? state.selection.ranges : []
   const ranges: Range<Decoration>[] = []
   const covered: Span[] = []
+  const folds = state.field(calloutFolds)
+  const folded: Span[] = []
+  for (const callout of scan.callouts) {
+    const { from, to } = callout.body
+    if (to <= from || calloutExpanded(folds, callout) || from < (folded.at(-1)?.to ?? 0)) continue
+    ranges.push(Decoration.replace({}).range(from, to))
+    folded.push(callout.body)
+  }
+  const hidden = (pos: number) => folded.some(({ from, to }) => pos > from && pos <= to)
+  covered.push(...folded)
   const fm = scan.frontMatter
   if (fm && !frontMatterTouched(selection, fm)) {
     const widget = new FrontMatterWidget(fm, state.sliceDoc(fm.from, fm.to))
@@ -358,13 +406,15 @@ function buildBlocks(
     covered.push(fm)
   }
   for (const table of scan.tables) {
+    if (hidden(table.blockFrom)) continue
     // Tables stay drawn while the caret is in them: their cells are edited in
     // place (see TableWidget), so the markdown source never shows here.
-    const widget = new TableWidget(table, state.field(webImagesField), scan.syntax.references)
+    const widget = new TableWidget(table, state.field(webImagesField), scan.syntax.references, scan.syntax.footnotes)
     ranges.push(Decoration.replace({ widget, block: true }).range(table.blockFrom, table.to))
     covered.push({ from: table.blockFrom, to: table.to })
   }
   for (const diagram of scan.diagrams) {
+    if (hidden(diagram.from)) continue
     const editing = selectionTouches(selection, diagram.from, diagram.to)
     const widget = new MermaidWidget(diagram, editing)
     if (editing) {
@@ -385,8 +435,9 @@ const blockField = StateField.define<BlockState>({
   update(value, tr) {
     let focused = value.focused
     for (const e of tr.effects) if (e.is(setFocusEffect)) focused = e.value
-    const webImagesChanged = tr.startState.field(webImagesField) !== tr.state.field(webImagesField)
-    if (!tr.docChanged && !tr.selection && focused === value.focused && !webImagesChanged) return value
+    const webImagesChanged = tr.startState.field(webImagesField, false) !== tr.state.field(webImagesField)
+    const foldsChanged = tr.startState.field(calloutFolds, false) !== tr.state.field(calloutFolds)
+    if (!tr.docChanged && !tr.selection && focused === value.focused && !webImagesChanged && !foldsChanged) return value
     let scan = value.scan
     if (tr.docChanged) {
       const changes: ChangedRange[] = []
@@ -1003,6 +1054,93 @@ class CalloutHeadWidget extends WidgetType {
   }
 }
 
+class CalloutToggleWidget extends WidgetType {
+  readonly title: string
+  readonly expanded: boolean
+  constructor(title: string, expanded: boolean) {
+    super()
+    this.title = title
+    this.expanded = expanded
+  }
+  eq(other: CalloutToggleWidget): boolean {
+    return other.title === this.title && other.expanded === this.expanded
+  }
+  updateDOM(button: HTMLElement): boolean {
+    button.setAttribute('aria-expanded', String(this.expanded))
+    button.setAttribute('aria-label', this.title)
+    return true
+  }
+  toDOM(view: EditorView): HTMLElement {
+    const button = view.dom.ownerDocument.createElement('button')
+    button.type = 'button'
+    button.className = 'peernotes-callout-toggle'
+    this.updateDOM(button)
+    button.addEventListener('click', () => {
+      const { state } = view
+      const marker = view.posAtDOM(button)
+      const callout = state.field(blockField).scan.callouts.find((item) => item.marker === marker)
+      if (!callout) return
+      const expanded = !calloutExpanded(state.field(calloutFolds), callout)
+      const { from, to } = callout.body
+      const selection = !expanded && selectionTouches(state.selection.ranges, from, to) ? { anchor: from } : undefined
+      view.dispatch({ effects: setCalloutFold.of({ from: marker, expanded }), selection })
+    })
+    return button
+  }
+}
+
+function jumpsToFootnote(event: MouseEvent, view: EditorView): boolean {
+  return (
+    event.ctrlKey ||
+    event.metaKey ||
+    event.detail === 0 ||
+    view.dom.parentElement?.classList.contains('pn-mobile-editor') === true
+  )
+}
+
+function jumpToFootnote(view: EditorView, label: string): void {
+  const { scan } = view.state.field(blockField)
+  const note = scan.syntax.footnotes.get(label)
+  if (!note) return
+  const folds = view.state.field(calloutFolds)
+  const effects = scan.callouts
+    .filter(
+      (callout) => note.from > callout.body.from && note.from <= callout.body.to && !calloutExpanded(folds, callout)
+    )
+    .map((callout) => setCalloutFold.of({ from: callout.marker, expanded: true }))
+  view.dispatch({ effects, selection: { anchor: note.from }, scrollIntoView: true })
+  view.focus()
+}
+
+class FootnoteRefWidget extends WidgetType {
+  readonly label: string
+  readonly number: number
+  constructor(label: string, number: number) {
+    super()
+    this.label = label
+    this.number = number
+  }
+  eq(other: FootnoteRefWidget): boolean {
+    return other.label === this.label && other.number === this.number
+  }
+  toDOM(view: EditorView): HTMLElement {
+    const button = view.dom.ownerDocument.createElement('button')
+    button.type = 'button'
+    button.className = 'peernotes-footnote-ref'
+    button.textContent = String(this.number)
+    button.setAttribute('aria-label', `Go to footnote ${this.number}`)
+    button.addEventListener('mousedown', (event) => event.preventDefault())
+    button.addEventListener('click', (event) => {
+      if (jumpsToFootnote(event, view)) jumpToFootnote(view, this.label)
+      else {
+        view.dispatch({ selection: { anchor: view.posAtDOM(button) + 1 } })
+        view.focus()
+      }
+    })
+    return button
+  }
+}
+
 /**
  * A GFM table drawn as a real `<table>` whose cells are edited in place.
  * Around it: column resize grips, drag handles to move rows and columns (a
@@ -1014,12 +1152,19 @@ class TableWidget extends WidgetType {
   private readonly webImages: boolean
   private readonly references: PreviewReferences
   private readonly referenceKey: string
-  constructor(table: TableBlock, webImages: boolean, references: PreviewReferences) {
+  private readonly footnotes: ReadonlyMap<string, LiveFootnote>
+  constructor(
+    table: TableBlock,
+    webImages: boolean,
+    references: PreviewReferences,
+    footnotes: ReadonlyMap<string, LiveFootnote>
+  ) {
     super()
     this.table = table
     this.webImages = webImages
     this.references = references
-    this.referenceKey = JSON.stringify(references)
+    this.footnotes = footnotes
+    this.referenceKey = JSON.stringify([references, Array.from(footnotes, ([label, note]) => [label, note.number])])
   }
   eq(other: TableWidget): boolean {
     return (
@@ -1046,7 +1191,7 @@ class TableWidget extends WidgetType {
         const cell = document.createElement(tag)
         // Each cell is edited in place; the source is never shown.
         if (t.editable !== false) cell.setAttribute('contenteditable', 'plaintext-only')
-        cell.innerHTML = renderCellHtml(cells[c]?.text ?? '', this.webImages, this.references)
+        cell.innerHTML = renderCellHtml(cells[c]?.text ?? '', this.webImages, this.references, this.footnotes)
         const align = t.align[c]
         if (align) cell.style.textAlign = align
         tr.appendChild(cell)
@@ -1058,6 +1203,16 @@ class TableWidget extends WidgetType {
     for (const row of t.rows) fill(tbody.insertRow(), row, 'td')
     wrap.appendChild(table)
     applyTableSizing(table, t.meta, cols)
+    wrap.addEventListener('mousedown', (event) => {
+      if ((event.target as HTMLElement | null)?.dataset?.pnLiveFootnote && jumpsToFootnote(event, view))
+        event.preventDefault()
+    })
+    wrap.addEventListener('click', (event) => {
+      const label = (event.target as HTMLElement | null)?.dataset?.pnLiveFootnote
+      if (!label) return
+      if (jumpsToFootnote(event, view)) jumpToFootnote(view, label)
+      else if (t.editable !== false) (event.target as HTMLElement).closest<HTMLElement>('th,td')?.focus()
+    })
     if (t.editable === false) return wrap
     const overlay = document.createElement('div')
     overlay.className = 'peernotes-table-overlay'
@@ -1106,7 +1261,7 @@ class TableWidget extends WidgetType {
             placeCaret(el, false)
           }
         } else {
-          el.innerHTML = renderCellHtml(text, this.webImages, this.references)
+          el.innerHTML = renderCellHtml(text, this.webImages, this.references, this.footnotes)
         }
         el.style.textAlign = t.align[c] ?? ''
       }
@@ -1742,7 +1897,10 @@ function runCellOp(
 
 /** In-place cell editing: typing writes the cell's source; keys move between cells. */
 function bindTableCells(wrap: HTMLElement, view: EditorView): void {
-  const cellOf = (e: Event) => (e.target as HTMLElement | null)?.closest<HTMLElement>('th,td') ?? null
+  const cellOf = (e: Event) => {
+    const target = e.target as HTMLElement | null
+    return target?.dataset?.pnLiveFootnote ? null : (target?.closest<HTMLElement>('th,td') ?? null)
+  }
   // Typing in a cell belongs to the cell: keep these events from reaching the
   // editor's own handlers (its keymap, paste and input handling), which would
   // act on the note instead. Our handlers below run first, on the wrapper.
@@ -1788,7 +1946,8 @@ function bindTableCells(wrap: HTMLElement, view: EditorView): void {
     el.innerHTML = renderCellHtml(
       cellText(t, row, col),
       view.state.field(webImagesField),
-      view.state.field(blockField).scan.syntax.references
+      view.state.field(blockField).scan.syntax.references,
+      view.state.field(blockField).scan.syntax.footnotes
     )
   })
   wrap.addEventListener('input', (e) => {
@@ -2068,7 +2227,8 @@ export function buildPreview(view: Pick<EditorView, 'state' | 'visibleRanges' | 
   const state = view.state
   const webImages = state.field(webImagesField)
   const { covered, scan } = state.field(blockField)
-  const { tree, references } = scan.syntax
+  const { tree, references, footnotes } = scan.syntax
+  const folds = state.field(calloutFolds)
   const doc = state.doc
   // Like Obsidian, an unfocused editor reveals nothing: a freshly opened note
   // has its caret at 0, which would otherwise show the first heading's `#`.
@@ -2218,6 +2378,27 @@ export function buildPreview(view: Pick<EditorView, 'state' | 'visibleRanges' | 
             return false
           }
 
+          case 'FootnoteReference': {
+            const label = read(ref.from + 2, ref.to - 1)
+            const note = footnotes.get(label)
+            if (note?.number && !touches(ref.from, ref.to)) {
+              replaceWith(
+                ref.from,
+                ref.to,
+                Decoration.replace({ widget: new FootnoteRefWidget(label, note.number) }),
+                'fn'
+              )
+            }
+            return false
+          }
+
+          case 'FootnoteDefinition': {
+            const first = doc.lineAt(Math.max(ref.from, visible.from)).number
+            const last = doc.lineAt(Math.min(ref.to, visible.to)).number
+            for (let n = first; n <= last; n++) lineClass(doc.line(n).from, 'peernotes-footnote-definition')
+            return false
+          }
+
           case 'WikiLink':
           case 'Embed':
           case 'Highlight': {
@@ -2301,7 +2482,13 @@ export function buildPreview(view: Pick<EditorView, 'state' | 'visibleRanges' | 
               // Tint the body and show the header icon off the cursor line.
               const body = `peernotes-callout peernotes-callout-body peernotes-callout-${callout.type}`
               for (let n = first; n <= last; n++) if (n !== head.number) lineClass(doc.line(n).from, body)
-              if (head.number >= first && head.number <= last && !touchesLine(head.from)) {
+              const showHead = head.number >= first && head.number <= last
+              if (showHead && callout.fold) {
+                const expanded = folds.get(callout.markerFrom) ?? callout.fold === '+'
+                const button = new CalloutToggleWidget(callout.title || callout.defaultTitle, expanded)
+                add(`w${callout.markerFrom}`, Decoration.widget({ widget: button, side: -1 }).range(callout.markerFrom))
+              }
+              if (showHead && !touchesLine(head.from)) {
                 replaceWith(
                   callout.markerFrom,
                   callout.markerTo,
@@ -2383,7 +2570,7 @@ class LivePreviewPlugin {
 
   update(update: ViewUpdate): void {
     const relevantEffect = (e: StateEffect<any>) =>
-      e.is(setWebImagesEffect) || e.is(attachmentCacheEffect) || e.is(refreshAttachmentsEffect)
+      e.is(setWebImagesEffect) || e.is(attachmentCacheEffect) || e.is(refreshAttachmentsEffect) || e.is(setCalloutFold)
     const effectsChanged = update.transactions.some((tr) => tr.effects.some(relevantEffect))
     if (!(
       update.docChanged ||
@@ -2445,7 +2632,19 @@ const linkClicks = EditorView.domEventHandlers({
     if (!(event.ctrlKey || event.metaKey) || event.button !== 0) return false
     const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
     if (pos === null) return false
-    const { tree, references } = view.state.field(blockField).scan.syntax
+    const { tree, references, footnotes } = view.state.field(blockField).scan.syntax
+    if (footnotes.size) {
+      const before = tree.resolveInner(pos, -1)
+      const ref = before.name === 'FootnoteReference' ? before : tree.resolveInner(pos, 1)
+      if (ref.name === 'FootnoteReference') {
+        const label = view.state.sliceDoc(ref.from + 2, ref.to - 1)
+        if (footnotes.has(label)) {
+          event.preventDefault()
+          jumpToFootnote(view, label)
+          return true
+        }
+      }
+    }
     const link = linkAtPosition(tree, (from, to) => view.state.sliceDoc(from, to), references, pos)
     if (!link) return false
     event.preventDefault()
@@ -2488,6 +2687,7 @@ export function livePreview(options: LivePreviewOptions = {}): Extension {
     attachmentResolverFacet.of(options.resolveAttachment ?? null),
     attachmentCacheField,
     attachmentResolver,
+    calloutFolds,
     blockField,
     MermaidWidget.history,
     livePreviewPlugin,

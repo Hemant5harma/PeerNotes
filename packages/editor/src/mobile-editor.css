@@ -427,3 +427,16 @@
 .pn-mobile-editor .cm-editor :is(.peernotes-img-handle-sw, .peernotes-img-handle-w, .peernotes-img-handle-nw) {
   left: -24px;
 }
+
+.pn-mobile-editor
+  :is(.peernotes-callout-toggle, .peernotes-footnote-ref, .pn-footnote-ref, .pn-footnote-back, .pn-footnote-jump) {
+  display: inline-grid;
+  min-width: 48px;
+  min-height: 48px;
+  place-items: center;
+}
+
+.pn-mobile-editor .peernotes-reading summary.callout-title {
+  min-height: 48px;
+  align-content: center;
+}

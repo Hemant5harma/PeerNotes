@@ -4,11 +4,13 @@ import { findFrontMatter, FRONT_MATTER_RE } from '../../core/lib/front-matter.mj
 import { frontMatterExtension } from './front-matter-parser.ts'
 import {
   addPreviewReference,
+  FOOTNOTE_DEFINITION_RE,
   decodeMarkdownText,
   previewInlineEnd,
   previewBareLinkEnd,
   previewLink,
   previewTaskMarker,
+  type LiveFootnote,
   type PreviewReferences
 } from './markdown.ts'
 import { calloutHeader, parseTableMeta } from './live-preview-blocks.ts'
@@ -54,13 +56,18 @@ export function frontMatterEnd(text: string, from: number): number {
   return block?.start === from ? block.to + 1 : -1
 }
 
-const customInline = { WikiLink: 91, Embed: 33, Tag: 35, Highlight: 61 } as const
+const customInline = { WikiLink: 91, Embed: 33, Tag: 35, Highlight: 61, FootnoteReference: 91 } as const
 const angleLink = /<[^<>\s]+>/y
 const inlineKinds = Object.keys(customInline) as (keyof typeof customInline)[]
 
 const previewExtension: MarkdownConfig = {
   remove: ['HTMLBlock', 'HTMLTag'],
-  defineNodes: [...inlineKinds, 'CRLFHardBreak', { name: 'TableMetadata', block: true }],
+  defineNodes: [
+    ...inlineKinds,
+    'CRLFHardBreak',
+    { name: 'TableMetadata', block: true },
+    { name: 'FootnoteDefinition', block: true }
+  ],
   parseInline: [
     {
       name: 'CRLFHardBreak',
@@ -95,13 +102,48 @@ const previewExtension: MarkdownConfig = {
       name,
       before: 'Link',
       parse(cx: InlineContext, next: number, pos: number) {
-        if (next !== customInline[name]) return -1
+        if (next !== customInline[name] || (name === 'FootnoteReference' && cx.hasOpenLink)) return -1
         const end = previewInlineEnd(name, cx.text, pos - cx.offset)
         return end < 0 ? -1 : cx.addElement(cx.elt(name, pos, end + cx.offset))
       }
     }))
   ],
   parseBlock: [
+    {
+      name: 'FootnoteDefinition',
+      before: 'LinkReference',
+      endLeaf(_cx, line) {
+        return (
+          line.next === 91 &&
+          line.indent - line.baseIndent < 4 &&
+          FOOTNOTE_DEFINITION_RE.test(line.text.slice(line.pos))
+        )
+      },
+      parse(cx, line) {
+        if (
+          line.next !== 91 ||
+          line.indent - line.baseIndent >= 4 ||
+          !FOOTNOTE_DEFINITION_RE.test(line.text.slice(line.pos))
+        )
+          return false
+        const from = cx.lineStart + line.pos
+        let to = cx.lineStart + line.text.length
+        const base = line.baseIndent
+        let quotes = 0
+        for (let depth = 1; depth < cx.depth; depth++) {
+          if (cx.parentType(depth).name === 'Blockquote') quotes++
+        }
+        while (cx.nextLine()) {
+          // An unquoted blank line ends the quote, even before another quote.
+          if (line.markers.length < quotes) break
+          if (line.pos === line.text.length) continue
+          if (line.baseIndent < base || line.indent - line.baseIndent < 4) break
+          to = cx.lineStart + line.text.length
+        }
+        cx.addElement(cx.elt('FootnoteDefinition', from, to))
+        return true
+      }
+    },
     {
       name: 'TableMetadata',
       before: 'Table',
@@ -128,6 +170,7 @@ export interface LiveSyntax {
   blocks: SyntaxNode[]
   fragments: readonly TreeFragment[]
   references: PreviewReferences
+  footnotes: ReadonlyMap<string, LiveFootnote>
 }
 
 const compositeBlocks = new Set(['Document', 'Blockquote', 'BulletList', 'OrderedList', 'ListItem'])
@@ -135,9 +178,11 @@ const compositeBlocks = new Set(['Document', 'Blockquote', 'BulletList', 'Ordere
 export function visitLiveBlocks(tree: Tree, visit: (node: SyntaxNode) => void): void {
   tree.iterate({
     enter(ref) {
+      if (ref.name === 'Blockquote') visit(ref.node)
       if (compositeBlocks.has(ref.name)) return
       if (
         ref.name === 'LinkReference' ||
+        ref.name === 'FootnoteDefinition' ||
         ref.name === 'FencedCode' ||
         ref.name === 'Table' ||
         ref.name === 'SetextHeading2' ||
@@ -194,10 +239,32 @@ export function parseLiveMarkdown(text: string, fragments: readonly TreeFragment
   }
 
   const references: PreviewReferences = Object.create(null)
+  const footnotes = new Map<string, LiveFootnote>()
   for (const node of blocks) {
     if (node.name === 'LinkReference') addPreviewReference(nodeSource(node, read).replace(/\r\n/g, '\n'), references)
+    if (node.name === 'FootnoteDefinition') {
+      const end = text.indexOf('\n', node.from)
+      const label = FOOTNOTE_DEFINITION_RE.exec(read(node.from, end < 0 ? node.to : end))![1]
+      if (!footnotes.has(label)) footnotes.set(label, { from: node.from, number: 0 })
+    }
   }
-  return { tree, blocks, references, fragments: openMermaid.length ? [] : TreeFragment.addTree(tree, fragments) }
+  if (footnotes.size) {
+    let number = 0
+    tree.iterate({
+      enter(ref) {
+        if (ref.name !== 'FootnoteReference') return
+        const note = footnotes.get(read(ref.from + 2, ref.to - 1))
+        if (note && !note.number) note.number = ++number
+      }
+    })
+  }
+  return {
+    tree,
+    blocks,
+    references,
+    footnotes,
+    fragments: openMermaid.length ? [] : TreeFragment.addTree(tree, fragments)
+  }
 }
 
 export function taskBox(item: SyntaxNode, read: ReadSource): { from: number; to: number } | null {

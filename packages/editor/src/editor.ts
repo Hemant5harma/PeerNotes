@@ -38,7 +38,13 @@ import { autoformat } from './autoformat.ts'
 import { computeContext } from './context.ts'
 import type { EditorContext } from './context.ts'
 import { frontMatterExtension } from './front-matter-parser.ts'
-import { livePreview, nextRetryDelay, refreshAttachmentsEffect, setWebImagesEffect } from './live-preview.ts'
+import {
+  calloutFolds,
+  livePreview,
+  nextRetryDelay,
+  refreshAttachmentsEffect,
+  setWebImagesEffect
+} from './live-preview.ts'
 import { toggledTaskBox } from './live-preview-plan.ts'
 import { spellCheckExtension } from './spellcheck.ts'
 import { sourceModeExtensions } from './live-preview-theme.ts'
@@ -67,6 +73,7 @@ import {
   type Typography
 } from './mobile-typography.ts'
 import { findMarks, NoteFind, type FindDirection, type FindResult } from './note-find.ts'
+import { bindReadingFootnotes } from './reading-footnotes.ts'
 import { readingLineAtTop, watchReadingScroll, type ScrollDirection } from './reading-scroll.ts'
 
 /** The Y.Text field inside the Y.Doc that holds the note body. */
@@ -493,6 +500,7 @@ export class Editor implements EditorHandle {
   private readonly presenceClassCompartment = new Compartment()
   private readonly observer: () => void
   private readonly presence: Presence
+  private readonly readingFootnotes: ReturnType<typeof bindReadingFootnotes>
   private readonly onReadingClick: (event: MouseEvent) => void
   private onChange: ((text: string) => void) | undefined
   private onContext: ((ctx: EditorContext) => void) | undefined
@@ -565,6 +573,7 @@ export class Editor implements EditorHandle {
           // retains both characters, including in updates received after binding.
           // CodeMirror inserts LF when typing, so edited notes may have mixed endings.
           EditorState.lineSeparator.of('\n'),
+          calloutFolds,
           ...baseExtensions({ getTitles: () => this.titleProvider, margins: this.margins }),
           markdown({
             base: markdownLanguage,
@@ -641,7 +650,19 @@ export class Editor implements EditorHandle {
       }
     }
 
+    this.readingFootnotes = bindReadingFootnotes(this.readingEl, this.mobile)
+    this.readingEl.addEventListener(
+      'toggle',
+      (event) => {
+        const details = event.target
+        if (details instanceof HTMLDetailsElement && details.hasAttribute('data-callout-fold')) {
+          details.firstElementChild?.setAttribute('aria-expanded', String(details.open))
+        }
+      },
+      true
+    )
     this.onReadingClick = (event: MouseEvent) => {
+      if (this.readingFootnotes.click(event)) return
       const target = event.target
       const copy = target instanceof Element ? target.closest<HTMLButtonElement>('button[data-pn-copy-code]') : null
       if (copy) {
@@ -910,12 +931,14 @@ export class Editor implements EditorHandle {
     this.readingScroll?.reset()
     this.readingPlaceholders.clear()
     this.readingEl.remove()
+    this.readingFootnotes.clear()
     this.readingEl.replaceChildren()
     this.view.dom.style.removeProperty('display')
     this.view.requestMeasure()
   }
 
   private renderReading(): void {
+    this.readingFootnotes.clear()
     const doc = this.view.state.doc
     const active = this.readingEl.ownerDocument.activeElement
     const activeTask =
