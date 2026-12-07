@@ -4,6 +4,7 @@
 // other spaces) must not trigger a reload.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { test } from 'node:test'
 import vm from 'node:vm'
 import ts from 'typescript'
 import { isNoteInfoEvent } from '../src/components/noteinfo/noteInfoEvents.ts'
@@ -147,6 +148,8 @@ function editorFixture({
   keepReplacementDraft = false,
   journaledBody,
   commitGate,
+  acknowledgeFlush = true,
+  rename = async () => {},
   route
 } = {}) {
   const note = {
@@ -163,6 +166,7 @@ function editorFixture({
   const calls = []
   const messages = []
   const scripts = []
+  const flushTimeouts = []
   const routes = []
   const alerts = []
   const toasts = []
@@ -212,6 +216,7 @@ function editorFixture({
       ]
     if (method === 'folders.list')
       return params.spaceId === 'other' ? [{ folderId: 'inbox', name: 'Inbox', parentId: null }] : folders
+    if (method === 'notes.rename') return rename(params)
     if (method === 'notes.createText') return { noteId: 'replacement' }
     if ((method === 'notes.delete' || method === 'notes.deleteEmpty') && params.noteId === N && failDelete) {
       throw new Error('Storage full')
@@ -294,6 +299,10 @@ function editorFixture({
     keptListener?.(next)
   }
   const screen = component('../src/screens/Editor.tsx', {
+    setTimeout: (callback, delay) => {
+      if (delay === 1000) flushTimeouts.push(callback)
+      return 1
+    },
     'react-native': {
       ActivityIndicator: 'ActivityIndicator',
       Alert: { alert: (...args) => alerts.push(args) },
@@ -429,7 +438,9 @@ function editorFixture({
         }
         const message = JSON.parse(JSON.parse(match[1]))
         messages.push(message)
-        if (message.payload?.name === 'flush') queueMicrotask(() => receive('flushed', { scrollTop }))
+        if (acknowledgeFlush && message.payload?.name === 'flush') {
+          queueMicrotask(() => receive('flushed', { reqId: message.payload.reqId, scrollTop }))
+        }
       }
     }
     receive('ready')
@@ -460,6 +471,7 @@ function editorFixture({
     keyboard,
     settings,
     scripts,
+    flushTimeouts,
     alerts,
     toasts,
     kept: () => kept,
@@ -468,6 +480,121 @@ function editorFixture({
     beforePop: () => beforePop()
   }
 }
+
+test('Android Back warns when the WebView does not acknowledge the flush', async () => {
+  const editor = editorFixture({ acknowledgeFlush: false })
+  await editor.ready()
+  const leaving = editor.beforePop()
+  let settled = false
+  void leaving.then(() => {
+    settled = true
+  })
+  editor.flushTimeouts.at(-1)()
+  await flush()
+  const [title, , actions] = editor.alerts.at(-1) ?? []
+  assert.equal(title, 'Not saved')
+  assert.deepEqual(
+    actions.map(({ text }) => text),
+    ['Stay', 'Discard', 'Retry']
+  )
+
+  actions.find(({ text }) => text === 'Retry').onPress()
+  const requests = editor.messages.filter(({ payload }) => payload?.name === 'flush')
+  editor.receive('flushed', { reqId: requests[0].payload.reqId })
+  await flush()
+  assert.equal(settled, false, 'the late acknowledgement belongs to the first attempt')
+  editor.receive('flushed', { reqId: requests[1].payload.reqId })
+  assert.equal(await leaving, true)
+})
+
+test('A delayed host title update preserves newer typing in the focused input', async () => {
+  const editor = editorFixture()
+  await editor.ready()
+  const listeners = {}
+  const input = {
+    value: '',
+    setAttribute() {},
+    addEventListener: (name, handler) => (listeners[name] = handler)
+  }
+  const scroller = {
+    classList: { add() {} },
+    style: { setProperty() {} },
+    prepend: (child) => (child.parentElement = scroller)
+  }
+  const document = {
+    head: { appendChild() {} },
+    addEventListener() {},
+    createElement: (tag) =>
+      tag === 'input'
+        ? input
+        : {
+            style: {},
+            replaceChildren(child) {
+              child.parentElement = this
+            }
+          },
+    querySelector: (selector) => (selector === '.cm-scroller' ? scroller : null)
+  }
+  const context = vm.createContext({
+    document,
+    window: {
+      ReactNativeWebView: {
+        postMessage: (message) => {
+          const { type, payload } = JSON.parse(message)
+          editor.receive(type, payload)
+        }
+      }
+    },
+    ResizeObserver: class {
+      observe() {}
+    },
+    MutationObserver: class {
+      disconnect() {}
+    }
+  })
+  const titleScript = () => editor.scripts.findLast((script) => script.includes('window.__pnDocumentTitle('))
+  vm.runInContext(titleScript(), context)
+  document.activeElement = input
+  input.value = 'A'
+  listeners.input()
+  editor.render()
+  const delayed = titleScript()
+  input.value = 'AB'
+  listeners.input()
+  vm.runInContext(delayed, context)
+  assert.equal(input.value, 'AB')
+})
+
+test('Android Back waits for a blurred title save and shows a rename failure', async () => {
+  for (const blurBeforeBack of [true, false]) {
+    const rename = Promise.withResolvers()
+    const editor = editorFixture({ rename: () => rename.promise })
+    await editor.ready()
+    const blur = () => {
+      editor.receive('noteTitleInput', { title: 'New title', revision: 1 })
+      editor.receive('noteTitleBlur')
+    }
+    if (blurBeforeBack) blur()
+    const leaving = editor.beforePop()
+    if (!blurBeforeBack) blur()
+    let settled = false
+    void leaving.then(() => {
+      settled = true
+    })
+    await flush()
+    assert.equal(settled, false, 'leaving waits for the rename started on blur')
+    assert.equal(editor.alerts.length, 0)
+
+    rename.reject(new Error('Disk write failed'))
+    await flush()
+    const [title, , actions] = editor.alerts.at(-1) ?? []
+    assert.equal(title, 'Not saved')
+    assert.ok(text(editor.render()).includes('Disk write failed'))
+    actions.find(({ text }) => text === 'Stay').onPress()
+    assert.equal(await leaving, false)
+    assert.equal(editor.calls.filter(([method]) => method === 'notes.rename').length, 1)
+  }
+})
 
 {
   const editor = editorFixture({ untitled: true, focus: 'body' })
@@ -490,7 +617,7 @@ function editorFixture({
   assert.equal(editor.web().props.textZoom, 130)
   assert.ok(editor.scripts.some((script) => script.includes('"focusTitle":true')))
   editor.receive('noteTitleFocused')
-  editor.receive('noteTitleInput', { title: 'Lisbon itinerary' })
+  editor.receive('noteTitleInput', { title: 'Lisbon itinerary', revision: 1 })
   editor.receive('noteTitleBlur')
   await flush()
   assert.deepEqual(

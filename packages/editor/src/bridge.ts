@@ -127,7 +127,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
   command   { name: string, arg?: string }     Known names:
                                              - mode:live|source|reading
                                              - readonly:true|false
-                                             - flush   (emit pending localUpdate now)
+                                             - flush   (commit IME, emit pending localUpdate, optional reqId)
                                              - prepareReload (freeze, flush after IME,
                                                then acknowledge with reloadReady)
                                              - focus, blur
@@ -208,9 +208,9 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
   insertImage  { reqId, name, mime, base64,          Ask the host to persist a pasted/dropped image
                  width, height }                     and return its attachment hash. The host
                                                      replies with \`insertImageResult\`.
-   flushed      {}                                   Acknowledges a \`flush\` command, sent after any
-                                                      \`localUpdate\` that the flush produced. If there
-                                                      were no pending edits, this is sent immediately.
+   flushed      { reqId?, scrollTop? }                Acknowledges a \`flush\` command, sent after any
+                                                      \`localUpdate\` that the flush produced. Echoes the
+                                                      command's reqId when supplied.
    presence     { update: string }                   Local awareness update for the core presence channel.
    reloadReady  {}                                   prepareReload has frozen and flushed the editor.
 
@@ -382,6 +382,7 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
   let pending: Uint8Array[] = []
   let timer: ReturnType<typeof setTimeout> | null = null
   let reloadTimer: ReturnType<typeof setTimeout> | null = null
+  const flushListeners = new AbortController()
   let watchDraft = false
   let lastDraftState = ''
 
@@ -434,7 +435,7 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
     opts.postToHost({ type: 'reloadReady', payload: {} })
   }
 
-  const runCommand = (name: string, arg?: string, pos?: number) => {
+  const runCommand = (name: string, arg?: string, pos?: number, reqId?: number) => {
     if (name.startsWith('mode:')) {
       const mode = name.slice(5) as EditorMode
       if (mode === 'live' || mode === 'source' || mode === 'reading') {
@@ -443,9 +444,34 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       return
     }
     if (name === 'flush') {
-      flushPending()
-      const scrollTop = editor.getScrollTop?.()
-      opts.postToHost({ type: 'flushed', payload: scrollTop === undefined ? {} : { scrollTop } })
+      const reply = () => {
+        if (destroyed) return
+        flushPending()
+        const scrollTop = editor.getScrollTop?.()
+        opts.postToHost({
+          type: 'flushed',
+          payload: { ...(reqId !== undefined && { reqId }), ...(scrollTop !== undefined && { scrollTop }) }
+        })
+      }
+      const view = editor.view
+      if (view?.requestMeasure) {
+        // Send edits already in Yjs even if Android pauses animation frames.
+        flushPending()
+        // Android CodeMirror can defer the final composition edit to its next frame.
+        const afterComposition = () => view.requestMeasure({ read: () => null, write: reply })
+        if (view.compositionStarted) {
+          const content = view.contentDOM as HTMLElement & { editContext?: EventTarget | null }
+          const target = content.editContext ?? content
+          target.addEventListener('compositionend', afterComposition, { once: true, signal: flushListeners.signal })
+          opts.blurActive()
+        } else {
+          // A backgrounded WebView might not run its next animation frame.
+          flushPending()
+          afterComposition()
+        }
+      } else {
+        reply()
+      }
       return
     }
     if (name === 'prepareReload') {
@@ -584,7 +610,8 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
         runCommand(
           readString(msg.payload, 'name'),
           readOptionalString(msg.payload, 'arg'),
-          readNumber(msg.payload, 'pos')
+          readNumber(msg.payload, 'pos'),
+          readNumber(msg.payload, 'reqId')
         )
         break
       case 'theme':
@@ -646,6 +673,7 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
     flushPending()
     destroyed = true
     if (reloadTimer !== null) clearTimeout(reloadTimer)
+    flushListeners.abort()
     ydoc.off('update', updateHandler)
   }
 

@@ -128,10 +128,8 @@ type SaveStatus = 'clean' | 'dirty' | 'saving' | 'error'
 // The WebView batches local Yjs updates (50 ms / 50 ops, merged with
 // Y.mergeUpdates) and RN sends each batch via notes.update. Yjs is not imported
 // in RN (lib0 needs a webcrypto polyfill there). Before a flush the WebView is
-// asked to emit its pending batch; we wait for the resulting `localUpdate`
-// (or for the editor to settle if there was nothing pending), whichever first.
-// 1000 ms: on a slow device the ack can take longer than 400 ms, and giving up
-// early loses the last keystrokes when Android kills the app right after.
+// asked to emit its pending batch and acknowledge the flush. Slow devices
+// can take longer than 400 ms to acknowledge.
 const FLUSH_ACK_TIMEOUT_MS = 1000
 
 // Height of the smart keyboard bar above the keyboard / plus panel.
@@ -163,7 +161,8 @@ const DOCUMENT_TITLE_SCRIPT = `
     input.type = 'text';
     input.setAttribute('aria-label', 'Note title');
     input.placeholder = 'Untitled';
-    input.addEventListener('input', () => post('noteTitleInput', { title: input.value }));
+    let revision = 0;
+    input.addEventListener('input', () => post('noteTitleInput', { title: input.value, revision: ++revision }));
     input.addEventListener('blur', () => post('noteTitleBlur'));
     input.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' && !event.isComposing) input.blur();
@@ -232,13 +231,17 @@ const DOCUMENT_TITLE_SCRIPT = `
       input.spellcheck = state.spellCheck;
       input.setAttribute('autocorrect', state.spellCheck ? 'on' : 'off');
       input.setAttribute('autocapitalize', state.spellCheck ? 'sentences' : 'none');
-      if (input.value !== state.title) input.value = state.title;
-      heading.textContent = state.title || 'Untitled';
+      // A host render can arrive after the next input event.
+      if (state.revision >= revision) {
+        revision = state.revision;
+        if (input.value !== state.title) input.value = state.title;
+        heading.textContent = state.title || 'Untitled';
+      }
       const field = state.editable ? input : heading;
       if (field.parentElement !== title) title.replaceChildren(field);
       attach();
       if (!reading) scrollHost.style.setProperty('--pn-title-height', title.offsetHeight + 'px');
-      if (state.focusTitle && state.editable) {
+      if (state.focusTitle && state.editable && document.activeElement !== input) {
         input.focus();
         input.select();
         post('noteTitleFocused');
@@ -285,7 +288,7 @@ export default function Editor() {
   const [folders, setFolders] = useState<Folder[]>([])
   const [onlyOnThisDevice, setOnlyOnThisDevice] = useState(false)
   const writable = canWrite(space)
-  const [title, setTitle] = useState('')
+  const [{ title, revision }, setTitle] = useState({ title: '', revision: 0 })
   // The screen unmounts under pushed screens (App.tsx renders only the top
   // route) and remounts on the way back, so the mode is remembered per note
   // in screenMemory — reading mode survives the image viewer and History.
@@ -370,8 +373,10 @@ export default function Editor() {
   const savingRef = useRef(0)
   const errRef = useRef<string | null>(null)
   const sendingRef = useRef<Promise<void> | null>(null)
+  const renamingRef = useRef<Promise<boolean> | null>(null)
   const postToWebRef = useRef<(type: string, payload?: object) => void>(() => {})
-  const flushAckWaitersRef = useRef<Set<() => void>>(new Set())
+  const flushRequestRef = useRef(0)
+  const flushAckWaitersRef = useRef(new Map<number, () => void>())
   const leavingAfterSaveRef = useRef(false)
 
   const updateStatus = useCallback(() => {
@@ -401,7 +406,7 @@ export default function Editor() {
       const n = await call<Note>('notes.get', { spaceId, noteId })
       if (!mountedRef.current || reloadingRef.current || noteRef.current !== null) return
       setNote(n)
-      setTitle(n.name)
+      setTitle({ title: n.name, revision: 0 })
       noteRef.current = n
       titleRef.current = n.name
       autoTitleRef.current = draft && n.name === 'Untitled'
@@ -476,20 +481,31 @@ export default function Editor() {
   }, [spaceId, refreshFolders, refreshSync])
 
   const flushTitle = useCallback(async () => {
+    while (renamingRef.current) {
+      if (!(await renamingRef.current)) return
+    }
     if (!titleDirtyRef.current) return
     const snapshot = titleRef.current
     titleDirtyRef.current = false
     savingRef.current += 1
     updateStatus()
-    try {
-      await call('notes.rename', { spaceId, noteId, name: snapshot })
-      savingRef.current -= 1
-      applyError(null)
-    } catch (e) {
-      titleDirtyRef.current = true
-      savingRef.current -= 1
-      applyError(userMessage(e))
-    }
+    const run = (async () => {
+      try {
+        await call('notes.rename', { spaceId, noteId, name: snapshot })
+        savingRef.current -= 1
+        applyError(null)
+        return true
+      } catch (e) {
+        titleDirtyRef.current = true
+        savingRef.current -= 1
+        applyError(userMessage(e))
+        return false
+      }
+    })().finally(() => {
+      renamingRef.current = null
+    })
+    renamingRef.current = run
+    await run
   }, [spaceId, noteId, updateStatus, applyError])
 
   const drainPending = useCallback(async () => {
@@ -530,18 +546,18 @@ export default function Editor() {
     // Ask the WebView to emit anything it is still batching, then send.
     let acknowledged = true
     if (openedRef.current) {
-      postToWebRef.current('command', { name: 'flush' })
+      const reqId = ++flushRequestRef.current
       acknowledged = await new Promise<boolean>((resolve) => {
         const timeout = setTimeout(() => {
-          flushAckWaitersRef.current.delete(handler)
+          flushAckWaitersRef.current.delete(reqId)
           resolve(false)
         }, FLUSH_ACK_TIMEOUT_MS)
-        const handler = () => {
+        flushAckWaitersRef.current.set(reqId, () => {
           clearTimeout(timeout)
-          flushAckWaitersRef.current.delete(handler)
+          flushAckWaitersRef.current.delete(reqId)
           resolve(true)
-        }
-        flushAckWaitersRef.current.add(handler)
+        })
+        postToWebRef.current('command', { name: 'flush', reqId })
       })
     }
     await sendPending()
@@ -550,8 +566,9 @@ export default function Editor() {
 
   const flush = useCallback(async () => {
     if (draft) {
+      const renaming = renamingRef.current
       const acknowledged = await flushBody()
-      await flushTitle()
+      if (!renaming || (await renaming)) await flushTitle()
       return acknowledged
     }
     const [, acknowledged] = await Promise.all([flushTitle(), flushBody()])
@@ -597,8 +614,10 @@ export default function Editor() {
   // stay put when the save fails. Called from header/hardware/gesture back and
   // from in-editor navigation (wikilink, image viewer, history, etc.).
   const confirmLeave = useCallback(async (): Promise<boolean> => {
-    await flushRef.current()
-    if (errRef.current === null && !titleDirtyRef.current && !bodyDirtyRef.current) {
+    const acknowledged = await flushRef.current()
+    // A title blur can start a rename while the WebView is flushing.
+    while (renamingRef.current) await renamingRef.current
+    if (acknowledged && errRef.current === null && !titleDirtyRef.current && !bodyDirtyRef.current) {
       leavingAfterSaveRef.current = true
       return true
     }
@@ -651,8 +670,8 @@ export default function Editor() {
   }, [route])
 
   const onTitleChange = useCallback(
-    (value: string) => {
-      setTitle(value)
+    (value: string, editRevision?: number) => {
+      setTitle((previous) => ({ title: value, revision: editRevision ?? previous.revision }))
       titleRef.current = value
       titleDirtyRef.current = true
       applyError(null)
@@ -930,6 +949,7 @@ export default function Editor() {
           index?: number
           dir?: string
           title?: string
+          revision?: number
           line?: number
           excerpt?: string
           hasText?: boolean
@@ -967,9 +987,14 @@ export default function Editor() {
           const name = firstLine || 'Untitled'
           if (name !== titleRef.current) onTitleChange(name)
         }
-      } else if (msg.type === 'noteTitleInput' && writable && typeof msg.payload?.title === 'string') {
+      } else if (
+        msg.type === 'noteTitleInput' &&
+        writable &&
+        typeof msg.payload?.title === 'string' &&
+        typeof msg.payload.revision === 'number'
+      ) {
         autoTitleRef.current = false
-        onTitleChange(msg.payload.title)
+        onTitleChange(msg.payload.title, msg.payload.revision)
       } else if (msg.type === 'noteTitleBlur') {
         void flushTitle()
       } else if (msg.type === 'noteTitleFocused') {
@@ -996,13 +1021,14 @@ export default function Editor() {
         applyError(null)
         void sendPending()
       } else if (msg.type === 'flushed') {
+        const reqId = msg.payload?.reqId
+        const acknowledge = typeof reqId === 'number' ? flushAckWaitersRef.current.get(reqId) : undefined
+        if (!acknowledge) return
         const scrollTop = msg.payload?.scrollTop
         if (typeof scrollTop === 'number' && Number.isFinite(scrollTop) && scrollTop >= 0) {
           setEditorScrollPosition(route, scrollTop)
         }
-        const waiters = [...flushAckWaitersRef.current]
-        flushAckWaitersRef.current.clear()
-        for (const w of waiters) w()
+        acknowledge()
       } else if (msg.type === 'openWikilink' && typeof msg.payload?.target === 'string') {
         void openWikilink(msg.payload.target)
       } else if (msg.type === 'openLink' && typeof msg.payload?.href === 'string') {
@@ -1515,6 +1541,7 @@ export default function Editor() {
       spellCheck,
       marginsDp,
       title,
+      revision,
       focusTitle:
         mode !== 'reading' &&
         !focusBody &&
@@ -1531,7 +1558,7 @@ export default function Editor() {
       focusedNewRef.current = true
       postToWeb('focus')
     }
-  }, [webReady, note, mode, editable, spellCheck, marginsDp, title, scrollToLine, focusBody, postToWeb])
+  }, [webReady, note, mode, editable, spellCheck, marginsDp, title, revision, scrollToLine, focusBody, postToWeb])
 
   useEffect(() => {
     if (webReady && note) editorRouteViews.set(route, mode)
