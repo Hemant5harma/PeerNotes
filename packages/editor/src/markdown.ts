@@ -33,6 +33,7 @@ import katex from 'katex'
 import { imagePlaceholderText, isRemoteImageUrl, parseTableMeta, type TableMeta } from './live-preview-blocks.ts'
 import { isAttachmentUrl } from './live-preview-plan.ts'
 import { parseImageAlt } from './image-size.ts'
+import { INTERRUPTED_UPLOAD_TEXT, UPLOAD_ERROR_TEXT, UPLOAD_OVERSIZED_TEXT } from './paste.ts'
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -62,6 +63,8 @@ export interface RenderOptions {
   mobileReading?: boolean
   /** Enable task toggling in the mobile editor's Reading pane. */
   editableTasks?: boolean
+  editablePendingImages?: boolean
+  pendingImageStatuses?: ReadonlyMap<string, 'uploading' | 'error' | 'oversized'>
 }
 
 /** Front-matter parsed from the leading YAML block, or `null` if absent. */
@@ -642,6 +645,8 @@ function calloutRule(state: StateCore): void {
 interface RenderEnv extends Env {
   mobileLineOffset?: number
   editableTasks?: boolean
+  editablePendingImages?: RenderOptions['editablePendingImages']
+  pendingImageStatuses?: RenderOptions['pendingImageStatuses']
   strippedBom?: boolean
   peernotes?: { math: boolean; mermaid: boolean; webImages: boolean }
 }
@@ -802,6 +807,26 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
   const token = tokens[idx] as Token
   const src = String(token.attrGet('src') ?? '')
   const alt = token.children && token.children.length > 0 ? renderInlineAsText(token.children) : token.content
+  const pending = alt === 'Uploading…' ? /^pending:([\da-f-]+)$/i.exec(src) : null
+  if (pending) {
+    const id = pending[1]!
+    const { editablePendingImages, pendingImageStatuses } = env as RenderEnv
+    const status = pendingImageStatuses?.get(id)
+    if (status === 'uploading') return '<span class="peernotes-image-uploading">Uploading…</span>'
+    if (status === 'error' && editablePendingImages) {
+      return `<button type="button" class="peernotes-image-upload-error" data-pn-retry-image="${id}">${escapeHtml(UPLOAD_ERROR_TEXT)}</button>`
+    }
+    const label =
+      status === 'oversized'
+        ? UPLOAD_OVERSIZED_TEXT
+        : status === 'error'
+          ? "Couldn't add image"
+          : INTERRUPTED_UPLOAD_TEXT
+    if (editablePendingImages) {
+      return `<button type="button" class="peernotes-image-upload-error" data-pn-pending-image="${id}">${escapeHtml(label)} · Remove</button>`
+    }
+    return `<span class="peernotes-image-upload-error">${escapeHtml(label)}</span>`
+  }
   const parsed = parseImageAlt(alt)
   token.attrSet('alt', parsed.text)
   const width = parsed.size?.width
@@ -863,6 +888,8 @@ export function renderMarkdown(body: string, options: RenderOptions = {}): Rende
   const env: RenderEnv = {
     mobileLineOffset: options.mobileReading ? skippedLines : undefined,
     editableTasks: options.mobileReading && options.editableTasks,
+    editablePendingImages: options.editablePendingImages,
+    pendingImageStatuses: options.pendingImageStatuses,
     strippedBom: clean !== body,
     peernotes: {
       math: options.math !== false,

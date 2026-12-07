@@ -458,6 +458,7 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       return
     }
     if (name === 'insertImage') {
+      if (editor.view.state.readOnly) return
       const payload = arg ? (JSON.parse(arg) as unknown) : null
       if (payload && typeof payload === 'object') {
         const p = payload as Record<string, unknown>

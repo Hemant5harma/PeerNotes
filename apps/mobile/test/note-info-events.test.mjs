@@ -227,6 +227,10 @@ function editorFixture({
       return [{ noteId: 'ferry', name: 'Ferries' }]
     }
     if (method === 'attachment.get') return { mime: 'image/jpeg', name: 'Ferry.jpg', data: 'bytes' }
+    if (method === 'attachment.put') {
+      if (params.name === 'broken.png') throw new Error('Storage full')
+      return { hash: 'a'.repeat(64) }
+    }
     if (method === 'sync.status') return [{ spaceId: S, state: solo ? 'solo' : 'up-to-date' }]
     if (method === 'notes.update' && rejectNextUpdate) {
       rejectNextUpdate = false
@@ -467,6 +471,23 @@ function editorFixture({
     back: () => back(),
     beforePop: () => beforePop()
   }
+}
+
+// Image upload replies echo the full WebView request ID on success and failure.
+{
+  const editor = editorFixture()
+  await editor.ready()
+  const image = { mime: 'image/png', base64: 'AA==', width: 1, height: 1 }
+  editor.receive('insertImage', { ...image, reqId: 'shell-one:1', name: 'photo.png' })
+  editor.receive('insertImage', { ...image, reqId: 'shell-two:1', name: 'broken.png' })
+  await flush()
+  assert.deepEqual(
+    editor.messages.filter(({ type }) => type === 'insertImageResult').map(({ payload }) => payload),
+    [
+      { reqId: 'shell-one:1', hash: 'a'.repeat(64) },
+      { reqId: 'shell-two:1', hash: null, error: 'Storage full' }
+    ]
+  )
 }
 
 {
