@@ -7,6 +7,7 @@ import { EditorState } from '@codemirror/state'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { syntaxTree, ensureSyntaxTree } from '@codemirror/language'
 import { frontMatterExtension } from '../src/front-matter-parser.ts'
+import { buildEditorHtml } from '../build-html.mjs'
 import { renderMarkdown } from '../src/markdown.ts'
 import {
   AttachmentImageWidget,
@@ -349,3 +350,76 @@ console.log('PASS custom inline syntax inside link labels')
   assert.doesNotMatch(renderMarkdown(body).html, /data-pn-line/)
   console.log('PASS reading line anchors without mobile layout')
 }
+
+test('Reading applies inline math delimiter rules to equations, prices, and ticker symbols', () => {
+  const html = renderMarkdown('$2+2$ and $x$th').html
+  assert.equal((html.match(/class="katex-mathml"/g) ?? []).length, 2)
+  assert.equal((html.match(/class="katex-html" aria-hidden="true"/g) ?? []).length, 2)
+
+  for (const literal of ['$5 and $10', '$AAPL/$MSFT', '$ x$', '$x $', '$x$2']) {
+    assert.equal(renderMarkdown(literal).html, '<p>' + literal + '</p>\n')
+  }
+  assert.equal(renderMarkdown(String.raw`\$5 and \$x$`).html, '<p>$5 and $x$</p>\n')
+  assert.equal(renderMarkdown(String.raw`$x\$`).html, '<p>$x$</p>\n')
+})
+
+test('Reading display math interrupts paragraphs at the current list indentation', () => {
+  assert.match(renderMarkdown('Intro\n$$\nx^2\n$$').html, /<p>Intro<\/p>\n<div class="math-block">/)
+  const html = renderMarkdown('- Intro\n  $$\n  x^2\n  $$\n- Next').html
+  assert.match(html, /<li>Intro\s*<div class="math-block">/)
+  assert.match(html, /<\/div>\s*<\/li>\s*<li>Next<\/li>/)
+})
+
+test('Reading keeps unclosed display math inside its list item or quote', () => {
+  const list = renderMarkdown('- $$\n  x^2\n- Next\n  $$\n  y^2\n  $$').html
+  assert.match(list, /<li>\$\$\nx\^2<\/li>\s*<li>Next\s*<div class="math-block">/)
+  assert.equal((list.match(/class="math-block"/g) ?? []).length, 1)
+
+  const quote = renderMarkdown('> $$\n> x^2\n$$\n\nafter').html
+  assert.doesNotMatch(quote, /class="math-block"/)
+  assert.match(quote, /\$\$\nx\^2\n\$\$<\/p>/)
+  assert.match(quote, /<p>after<\/p>/)
+
+  const dedented = renderMarkdown('- $$\n  x^2\n$$\n\nAfter').html
+  assert.doesNotMatch(dedented, /class="math-block"/)
+  assert.match(dedented, /<p>After<\/p>/)
+})
+
+test('Reading display math preserves an escaped dollar next to its closing delimiter', () => {
+  for (const markdown of [String.raw`$$x\$$$`, String.raw`Before $$x\$$$ after`]) {
+    const html = renderMarkdown(markdown).html
+    assert.match(html, /class="katex-mathml"/)
+    assert.match(html, /application\/x-tex">x\\\$<\/annotation>/)
+    assert.doesNotMatch(html, /katex-error/)
+  }
+  const unclosed = renderMarkdown(String.raw`$$x\$$`).html
+  assert.equal(unclosed, '<p>$$x$$</p>\n')
+})
+
+test('Reading display math anchors point to the opening source line', () => {
+  const markdown = '---\ntitle: Example\n---\n\n$$ x^2 $$'
+  for (const options of [{ lineAnchors: true }, { mobileReading: true }]) {
+    assert.match(renderMarkdown(markdown, options).html, /<div class="math-block" data-pn-line="5">/)
+    assert.match(renderMarkdown(markdown, { ...options, math: false }).html, /<pre data-pn-line="5"><code/)
+  }
+  assert.doesNotMatch(renderMarkdown(markdown).html, /data-pn-line/)
+})
+
+test('Reading shows the source of invalid equations with KaTeX error styling', () => {
+  const html = renderMarkdown('$x^{$\n\n$$\nx^{\n$$\n\nAfter').html
+  assert.equal((html.match(/class="katex-error"[^>]*style="color:[^"]+"[^>]*>x\^\{<\/span>/g) ?? []).length, 2)
+  assert.match(html, /<p>After<\/p>/)
+})
+
+test('Android WebView bundles the KaTeX MathML hiding rule and only WOFF2 fonts', () => {
+  const html = buildEditorHtml('')
+  const css = Array.from(html.matchAll(/<style>([\s\S]*?)<\/style>/g), (match) => match[1]).join('\n')
+  assert.ok(/\.katex \.katex-mathml\s*\{[^}]*clip-path:\s*inset\(50%\)[^}]*position:\s*absolute/.test(css))
+  const fonts = css.match(/@font-face\s*\{[^}]*font-family:\s*KaTeX_[^}]*\}/g) ?? []
+  assert.ok(fonts.length > 1)
+  for (const font of fonts) {
+    const sources = [...font.matchAll(/url\(([^)]+)\)/g)]
+    assert.equal(sources.length, 1, font.slice(0, font.indexOf('src:')))
+    assert.match(sources[0][1], /^"data:font\/woff2;base64,d09GMg[A-Za-z0-9+/=]*"$/)
+  }
+})
