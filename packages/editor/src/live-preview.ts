@@ -462,7 +462,8 @@ export class CheckboxWidget extends WidgetType {
     target.addEventListener('mousedown', (e) => e.preventDefault())
     target.addEventListener('click', (e) => {
       e.preventDefault()
-      if (mobile && view.state.readOnly) return
+      // readOnly only blocks typing; code-driven changes must check it themselves.
+      if (view.state.readOnly) return
       const pos = view.posAtDOM(target) + this.boxOffset
       const box = view.state.doc.sliceString(pos, pos + 3)
       const next = toggledTaskBox(box)
@@ -725,6 +726,7 @@ function attachResizeHandlers(wrap: HTMLElement, img: HTMLElement, view: EditorV
   const onCancel = () => restore()
 
   const onDown = (e: PointerEvent) => {
+    if (view.state.readOnly) return
     const target = e.target as HTMLElement | null
     const handleEl = target?.closest<HTMLElement>('.peernotes-img-handle')
     if (!handleEl) return

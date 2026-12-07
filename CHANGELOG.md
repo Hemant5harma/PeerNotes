@@ -6,6 +6,26 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Desktop: viewers of a read-only space can no longer tick tasks, resize images or reset
+  an image's size in Live mode. No formatting command or table key edits a read-only
+  note on any platform.
+- Desktop: viewers of a read-only space can follow `[[links]]` to notes that exist.
+- Desktop: `[[Note#Heading]]` and `[[#Heading]]` links scroll to the heading.
+- Desktop: the Outline in the note info panel scrolls the note in Reading mode.
+- The Bold, Italic and Code buttons (desktop toolbar and Android keyboard bar) now act
+  like Ctrl+B, Ctrl+I and Ctrl+Shift+C: a caret inside a word formats the word, and
+  Italic on bold text no longer removes the bold. Pressing Code again removes the code
+  fences it added.
+- Making several paragraphs tasks or headings no longer adds `- [ ]` or `#` to the
+  blank lines between them.
+- macOS: shortcuts work with Cmd (Cmd+B, Cmd+N, ...), and tooltips show Cmd.
+- Desktop: clicking an image that has not finished syncing says so, and clicking it
+  again tries again.
+- Desktop: the image menu works with the keyboard (arrow keys, Esc), and Esc closes the
+  image viewer.
+
 ## [0.1.1] - 2026-12-06
 
 ### Added

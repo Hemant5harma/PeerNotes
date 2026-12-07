@@ -137,6 +137,19 @@ function codePlan(text: string, sel: Range): FormatPlan {
       selection: { anchor: first.from, head: first.from + contentLen }
     }
   }
+  // Selection sits just inside a fenced block (as left by wrapping): remove the fences.
+  const before = first.from > 0 ? lineBounds(text, first.from - 1) : null
+  const after = last.to < text.length ? lineBounds(text, last.to + 1) : null
+  if (before && after && text.slice(before.from, before.to) === '```' && text.slice(after.from, after.to) === '```') {
+    const shift = first.from - before.from
+    return {
+      changes: [
+        { from: before.from, to: first.from, insert: '' },
+        { from: last.to, to: after.to, insert: '' }
+      ],
+      selection: { anchor: sel.from - shift, head: sel.to - shift }
+    }
+  }
   return {
     changes: [
       { from: first.from, to: first.from, insert: '```\n' },
@@ -178,11 +191,13 @@ function linesPlan(text: string, sel: Range, fn: (line: string) => string): Form
   const first = lineBounds(text, sel.from)
   const last = lineBounds(text, sel.to)
   const changes: TextChange[] = []
+  // Over several lines, blank lines between paragraphs stay blank.
+  const multiline = first.from !== last.from
   let pos = first.from
   while (pos <= last.from) {
     const b = lineBounds(text, pos)
     const line = text.slice(b.from, b.to)
-    const next = fn(line)
+    const next = multiline && line.trim() === '' ? line : fn(line)
     if (next !== line) changes.push({ from: b.from, to: b.to, insert: next })
     if (b.to >= text.length) break
     pos = b.to + 1
@@ -227,6 +242,7 @@ export function planFormat(doc: string, sel: Range, kind: FormatKind): FormatPla
 /** Apply `planFormat` to the view's main selection as one transaction. */
 export function applyFormat(view: EditorView, kind: FormatKind): void {
   const { state } = view
+  if (state.readOnly) return
   const main = state.selection.main
   const plan = planFormat(state.doc.toString(), { from: main.from, to: main.to }, kind)
   if (plan.changes.length === 0) return

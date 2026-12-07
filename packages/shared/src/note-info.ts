@@ -56,6 +56,13 @@ export function extractHeadings(md: string): HeadingInfo[] {
   return headings
 }
 
+/** 1-based line of the first heading whose text matches `heading` (case-insensitive), or null. */
+export function headingLineFor(md: string, heading: string): number | null {
+  const wanted = heading.trim().toLowerCase()
+  if (!wanted) return null
+  return extractHeadings(md).find((h) => h.text.toLowerCase() === wanted)?.line ?? null
+}
+
 const WIKILINK_RE = /!?\[\[([^\[\]]+)\]\]/g
 
 /**

@@ -1,0 +1,43 @@
+// Regression checks for desktop editor fixes; they run in `npm test` without Electron.
+// The editor-engine side (read-only guards, line anchors, formatting) is tested
+// in packages/editor/test; these check the desktop wiring around it.
+//   cd apps/desktop && npm test
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const read = (file) => fs.readFileSync(path.join(here, '..', 'src', file), 'utf8')
+
+const app = read('App.tsx')
+const start = app.indexOf('async function openWikilink(')
+assert.ok(start >= 0, 'openWikilink exists')
+const openWikilink = app.slice(start, app.indexOf('function openLink(', start))
+
+// A viewer (read-only space) can follow a [[link]] to an existing note; only
+// creating a missing note needs write access.
+assert.doesNotMatch(openWikilink, /if \(!selectedSpaceId \|\| !writable\) return/, 'viewers can follow links')
+assert.ok(
+  openWikilink.indexOf('if (!writable)') > openWikilink.indexOf('if (match)'),
+  'the write check comes after an existing note is opened'
+)
+// [[Note#Heading]] jumps to the heading.
+assert.match(openWikilink, /pendingHeadingRef\.current = heading/, 'the heading is kept for the opened note')
+assert.match(app, /headingLineFor\(selectedNote\.body, pending\.heading\)/, 'the opened note scrolls to the heading')
+
+const editor = read('components/NoteEditor.tsx')
+// A read-only note offers no "Reset size" (it would edit the note).
+assert.match(editor, /imageMenu\?\.hasSize && !disabled/, 'Reset size is hidden for viewers')
+// A failed image load clears the hash, so clicking the same image again retries.
+const viewer = editor.slice(
+  editor.indexOf(
+    "call<{ name: string; mime: string; data: string }>('attachment.get', { spaceId, hash: openImageHash })"
+  )
+)
+assert.match(viewer.slice(0, 1200), /setOpenImageHash\(null\)/, 'failed loads reset the open hash')
+// The image menu and viewer close with Esc.
+assert.match(editor, /onKeyDown=\{onImageMenuKeyDown\}/, 'the image menu handles keys')
+assert.match(editor, /e\.key !== 'Escape'/, 'the image viewer closes on Esc')
+
+console.log('PASS editor-papercuts.test.mjs')

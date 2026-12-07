@@ -87,7 +87,33 @@ try {
   wrapper.click()
   assert.equal(view.state.doc.toString(), '- [ ] Tickets')
   host.className = ''
-  assert.equal(new CheckboxWidget(false, 2).toDOM(view).className, 'peernotes-checkbox')
+  const desktop = new CheckboxWidget(false, 2).toDOM(view)
+  assert.equal(desktop.className, 'peernotes-checkbox')
+  // Regression: a desktop viewer's click must not tick a read-only task.
+  desktop.listeners.click[0]({ preventDefault() {} })
+  assert.equal(view.state.doc.toString(), '- [ ] Tickets', 'desktop read-only checkbox does not toggle')
+
+  // Regression: a read-only image cannot be drag-resized.
+  const imageView = { state: view.state, dom: { dispatchEvent() {} } }
+  const image = new ImageWidget('https://example.com/a.png', 'web').toDOM(imageView)
+  const handle = image.querySelector('.peernotes-img-handle')
+  const down = (shiftKey = false) =>
+    image.listeners.pointerdown[0]({
+      target: { closest: () => handle },
+      pointerId: 1,
+      clientX: 0,
+      clientY: 0,
+      shiftKey,
+      preventDefault() {},
+      stopPropagation() {}
+    })
+  handle.hasPointerCapture = () => true
+  image.querySelector('img').getBoundingClientRect = () => ({ width: 100, height: 50 })
+  down()
+  assert.ok(!image.classList.contains('resizing'), 'read-only drag does not start')
+  imageView.state = EditorState.create({ doc: '- [ ] Tickets' })
+  down()
+  assert.ok(image.classList.contains('resizing'), 'editable drag still starts')
 } finally {
   uninstall()
 }
@@ -222,6 +248,23 @@ try {
     }
     assert.equal(events[0].detail.pos, first.length, 'resize keeps the widget position')
     assert.equal(events[0].detail.removePos, 0, 'remove receives the selected Markdown occurrence')
+  })
+
+  await check('Desktop Reading: scrollToLine scrolls the block holding the line', () => {
+    const { editor, pane } = readingEditor(async () => null)
+    const scrolled = []
+    const blocks = [1, 4, 9].map((line) => {
+      const el = fakeDocument.createElement('p')
+      el.dataset.pnLine = String(line)
+      el.scrollIntoView = () => scrolled.push(line)
+      return pane.appendChild(el)
+    })
+    pane.querySelectorAll = (selector) => (selector === '[data-pn-line]' ? blocks : [])
+    let dispatched = false
+    Object.assign(editor, { mobile: false, view: { dispatch: () => (dispatched = true) } })
+    editor.scrollToLine(6)
+    assert.deepEqual(scrolled, [4], 'the block starting at or before line 6')
+    assert.equal(dispatched, false, 'the hidden editor is not moved')
   })
 
   await check('Reading refresh skips already resolved images', async () => {

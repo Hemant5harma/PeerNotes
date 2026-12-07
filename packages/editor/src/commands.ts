@@ -9,7 +9,6 @@
 // transaction (one Yjs undo step).
 
 import { startCompletion } from '@codemirror/autocomplete'
-import { EditorSelection } from '@codemirror/state'
 import type { EditorView, KeyBinding } from '@codemirror/view'
 import { yUndoManagerKeymap } from 'y-codemirror.next'
 import { applyFormat, planFormat, type FormatPlan, type TextChange } from './format.ts'
@@ -297,36 +296,6 @@ export function planCommand(
 // View commands (original mobile toolbar set)
 // ---------------------------------------------------------------------------
 
-/** Toggle an inline marker (`**`, `*`, `` ` ``) around the selection. */
-function toggleWrap(view: EditorView, mark: string): void {
-  const { state } = view
-  const len = mark.length
-  view.dispatch(
-    state.changeByRange((range) => {
-      const before = state.sliceDoc(Math.max(0, range.from - len), range.from)
-      const after = state.sliceDoc(range.to, Math.min(state.doc.length, range.to + len))
-      if (before === mark && after === mark) {
-        // Already wrapped: unwrap.
-        return {
-          changes: [
-            { from: range.from - len, to: range.from },
-            { from: range.to, to: range.to + len }
-          ],
-          range: EditorSelection.range(range.from - len, range.to - len)
-        }
-      }
-      return {
-        changes: [
-          { from: range.from, insert: mark },
-          { from: range.to, insert: mark }
-        ],
-        // Selection (or caret) ends up inside the new markers.
-        range: EditorSelection.range(range.from + len, range.to + len)
-      }
-    })
-  )
-}
-
 /** Apply `fn` to every line touched by the selection (as one transaction). */
 function mapLines(view: EditorView, fn: (text: string) => string): void {
   const { state } = view
@@ -395,24 +364,6 @@ function insertLink(view: EditorView): void {
   })
 }
 
-function toggleCode(view: EditorView): void {
-  const { state } = view
-  const r = state.selection.main
-  const multiline = state.doc.lineAt(r.from).number !== state.doc.lineAt(r.to).number
-  if (!multiline) {
-    toggleWrap(view, '`')
-    return
-  }
-  const first = state.doc.lineAt(r.from)
-  const last = state.doc.lineAt(r.to)
-  view.dispatch({
-    changes: [
-      { from: first.from, insert: '```\n' },
-      { from: last.to, insert: '\n```' }
-    ]
-  })
-}
-
 /** Dispatch a plan (skipping no-op changes) as a single undoable transaction. */
 function dispatchPlan(view: EditorView, plan: FormatPlan | null): void {
   if (!plan) return
@@ -422,17 +373,21 @@ function dispatchPlan(view: EditorView, plan: FormatPlan | null): void {
 }
 
 export function runFormatCommand(view: EditorView, name: FormatCommand, arg?: string, pos?: number): void {
+  // readOnly only blocks typing; every command here except scrolling edits the note.
+  if (view.state.readOnly && name !== 'scrollToLine') return
   if (name === 'removeImage' && pos !== undefined) {
     const range = attachmentImageRange(view.state, pos, arg)
     if (range) view.dispatch({ changes: { ...range, insert: '' }, scrollIntoView: true })
     return
   }
   switch (name) {
+    // Same planner as the desktop shortcuts, so a button and its shortcut agree.
     case 'bold':
-      toggleWrap(view, '**')
-      break
     case 'italic':
-      toggleWrap(view, '*')
+    case 'code':
+    case 'strike':
+    case 'highlight':
+      applyFormat(view, name)
       break
     case 'heading':
       cycleHeading(view, arg)
@@ -453,20 +408,11 @@ export function runFormatCommand(view: EditorView, name: FormatCommand, arg?: st
     case 'link':
       insertLink(view)
       break
-    case 'code':
-      toggleCode(view)
-      break
     case 'undo':
       yUndoManagerKeymap[0].run?.(view)
       break
     case 'redo':
       yUndoManagerKeymap[1].run?.(view)
-      break
-    case 'strike':
-      applyFormat(view, 'strike')
-      break
-    case 'highlight':
-      applyFormat(view, 'highlight')
       break
     case 'linkNote': {
       const main = view.state.selection.main
@@ -483,6 +429,7 @@ export function runFormatCommand(view: EditorView, name: FormatCommand, arg?: st
 
 /** Run a table operation at the caret as one transaction; false when the caret is not in a table. */
 export function runTableOp(view: EditorView, op: TableOp, pos = view.state.selection.main.head): boolean {
+  if (view.state.readOnly) return false
   const plan = planTableOp(view.state.doc.toString(), pos, op)
   if (!plan) return false
   view.dispatch({ changes: plan.changes, selection: plan.selection, scrollIntoView: true, userEvent: 'input.table' })
@@ -500,6 +447,7 @@ export const tableKeymap: readonly KeyBinding[] = [
 
 /** Rewrite the image alt suffix at `pos` as one undoable transaction. */
 export function setImageSize(view: EditorView, pos: number, size: ImageSize | null): void {
+  if (view.state.readOnly) return
   const tr = applyImageSize(view.state, pos, size)
   if (tr) view.dispatch(tr)
 }

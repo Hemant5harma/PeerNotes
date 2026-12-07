@@ -1,4 +1,11 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent
+} from 'react'
 import * as Y from 'yjs'
 import * as b4a from 'b4a'
 import {
@@ -395,16 +402,22 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     let cancelled = false
     void call<{ name: string; mime: string; data: string }>('attachment.get', { spaceId, hash: openImageHash }).then(
       (a) => {
-        if (cancelled || !a.mime.startsWith('image/')) return
+        if (cancelled) return
+        if (!a.mime.startsWith('image/')) {
+          setOpenImageHash(null)
+          return
+        }
         setOpenImageData({ name: a.name ?? 'Image', mime: a.mime, data: a.data })
       },
       (e) => {
         if (cancelled) return
+        // Clear the hash so the next click on the same image tries again.
+        setOpenImageHash(null)
+        setOpenImageData(null)
         if (e instanceof ApiError && e.code === 'NOT_FOUND') {
-          setOpenImageData(null)
+          addToast({ message: 'This image is still syncing. Try again in a moment.' })
           return
         }
-        setOpenImageData(null)
         if (!errorLoggedRef.current) {
           errorLoggedRef.current = true
           addToast({ message: 'This image could not be loaded.' })
@@ -425,6 +438,43 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     setImageMenu(null)
     setImageMenuData(null)
   }
+
+  // Keyboard: the menu takes focus when it opens, arrows move between items,
+  // Esc closes it and hands focus back to the note.
+  const imageMenuRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (imageMenu) imageMenuRef.current?.focus()
+  }, [imageMenu])
+
+  const onImageMenuKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      closeImageMenu()
+      editorRef.current?.focus()
+      return
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    e.preventDefault()
+    const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+    if (items.length === 0) return
+    const current = items.indexOf(document.activeElement as HTMLButtonElement)
+    const next = e.key === 'ArrowDown' ? (current + 1) % items.length : current <= 0 ? items.length - 1 : current - 1
+    items[next].focus()
+  }
+
+  // Esc closes the full-screen image viewer.
+  useEffect(() => {
+    if (!openImageData) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      closeImage()
+      editorRef.current?.focus()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [openImageData])
 
   const loadImageData = async (hash: string): Promise<{ name: string; mime: string; data: string } | null> => {
     if (!spaceId) return null
@@ -731,9 +781,12 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
             aria-hidden="true"
           />
           <div
+            ref={imageMenuRef}
             className="context-menu-content"
             role="menu"
             aria-label="Image options"
+            tabIndex={-1}
+            onKeyDown={onImageMenuKeyDown}
             style={{
               position: 'fixed',
               left: menuLeft,
@@ -759,7 +812,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
             >
               Save to device
             </button>
-            {imageMenu?.hasSize ? (
+            {imageMenu?.hasSize && !disabled ? (
               <button type="button" className="context-menu-item" role="menuitem" onClick={resetImageSize}>
                 Reset size
               </button>

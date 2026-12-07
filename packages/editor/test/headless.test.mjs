@@ -306,3 +306,15 @@ for (const s of [
 }
 assert.equal(renderMarkdown('[==hi== y](https://x.y)').html, '<p><a href="https://x.y"><mark>hi</mark> y</a></p>\n')
 console.log('PASS custom inline syntax inside link labels')
+
+// Regression: desktop Reading mode needs line anchors (Outline / [[Note#Heading]]
+// jumps) without the mobile-only figure and table-scroll layout.
+{
+  const body = '---\na: 1\n---\n# Title\n\n![pic](x.png)\n\n| a |\n| - |\n| 1 |'
+  const html = renderMarkdown(body, { lineAnchors: true }).html
+  assert.match(html, /<h1 data-pn-line="4">Title<\/h1>/)
+  assert.match(html, /<p data-pn-line="6">/)
+  assert.doesNotMatch(html, /<figure|pn-table-scroll/)
+  assert.doesNotMatch(renderMarkdown(body).html, /data-pn-line/)
+  console.log('PASS reading line anchors without mobile layout')
+}

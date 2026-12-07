@@ -822,6 +822,8 @@ export class Editor implements EditorHandle {
     this.readingEl.innerHTML = renderMarkdown(doc.toString(), {
       webImages: this.webImages,
       mobileReading: this.mobile,
+      // Line anchors let scrollToLine / topVisibleLine work in Reading mode.
+      lineAnchors: true,
       editableTasks: this.mobile && !this.view.state.readOnly
     }).html
     this.readingTaskDoc = doc
@@ -973,7 +975,7 @@ export class Editor implements EditorHandle {
 
   scrollToLine(line: number): void {
     if (this.destroyed) return
-    if (this.mobile && this.mode === 'reading') {
+    if (this.mode === 'reading') {
       const blocks = this.readingEl.querySelectorAll<HTMLElement>('[data-pn-line]')
       let target = blocks[0]
       for (const block of Array.from(blocks)) {
@@ -996,7 +998,7 @@ export class Editor implements EditorHandle {
   }
 
   topVisibleLine(): number {
-    if (this.mobile && this.mode === 'reading') return readingLineAtTop(this.readingEl)
+    if (this.mode === 'reading') return readingLineAtTop(this.readingEl)
     const { scrollDOM, state } = this.view
     const top = scrollDOM.getBoundingClientRect().top + scrollDOM.clientTop
     const block = this.view.lineBlockAtHeight(top - this.view.documentTop)

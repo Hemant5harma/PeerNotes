@@ -43,6 +43,7 @@ import { errorMessages, userMessage } from './labels'
 import { appliedKeys, allSettingValues, useSetting } from './settings-runtime'
 import { setSetting } from './settings-store'
 import { settingsFor, settingsSchema } from '@peernotes/shared/settings'
+import { headingLineFor } from '@peernotes/shared/note-info'
 import { Modal } from './components/Modal'
 import { Folder, Note, NoteSummary, Space, Person } from './types'
 import { TitleBar } from './shell/TitleBar'
@@ -244,6 +245,8 @@ function AppInner() {
   const titleSelectPendingRef = useRef(false)
   // Quick capture (global hotkey): focus the editor body instead of the title.
   const editorFocusPendingRef = useRef(false)
+  // Heading to scroll to once a note opened from `[[Note#Heading]]` is loaded.
+  const pendingHeadingRef = useRef<{ noteId: string; heading: string } | null>(null)
   const quickNoteRef = useRef<() => void>(() => {})
 
   const editorRef = useRef<NoteEditorHandle | null>(null)
@@ -1074,6 +1077,16 @@ function AppInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedNoteId])
 
+  // A `[[Note#Heading]]` link opened another note: jump to the heading once its
+  // editor is mounted (child effects run before this one).
+  useEffect(() => {
+    const pending = pendingHeadingRef.current
+    if (!pending || selectedNote?.noteId !== pending.noteId) return
+    pendingHeadingRef.current = null
+    const line = headingLineFor(selectedNote.body, pending.heading)
+    if (line !== null) editorRef.current?.scrollToLine(line)
+  }, [selectedNote])
+
   async function goInHistory(delta: -1 | 1) {
     const nav = navRef.current
     const target = nav.entries[nav.index + delta]
@@ -1641,16 +1654,39 @@ function AppInner() {
     }, 4000)
   }
 
-  /** Open the note named `target` (a `[[wikilink]]`), creating it if missing. */
+  /** Scroll the open note to the heading named `heading`, if it has one. */
+  function jumpToHeading(heading: string) {
+    const line = headingLineFor(editorRef.current?.getText() ?? '', heading)
+    if (line !== null) editorRef.current?.scrollToLine(line)
+  }
+
+  /**
+   * Open the note named `target` (a `[[wikilink]]`, optionally `Note#Heading`
+   * or `#Heading`), creating it if missing and the space is writable.
+   */
   async function openWikilink(target: string) {
-    if (!selectedSpaceId || !writable) return
-    const name = (target.split('#')[0] ?? '').trim()
-    if (!name) return
+    if (!selectedSpaceId) return
+    const hash = target.indexOf('#')
+    const name = (hash < 0 ? target : target.slice(0, hash)).trim()
+    const heading = hash < 0 ? '' : target.slice(hash + 1)
+    if (!name) {
+      if (heading) jumpToHeading(heading)
+      return
+    }
     try {
       const all = await call<NoteSummary[]>('notes.list', { spaceId: selectedSpaceId })
       const match = all.find((n) => !n.deleted && (n.name || '').toLowerCase() === name.toLowerCase())
       if (match) {
+        if (match.noteId === noteIdRef.current) {
+          if (heading) jumpToHeading(heading)
+          return
+        }
+        pendingHeadingRef.current = heading ? { noteId: match.noteId, heading } : null
         await openNoteInTabs(match.noteId)
+        return
+      }
+      if (!writable) {
+        addToast({ message: `There’s no note called “${name}”.` })
         return
       }
       const folderId = await resolveWriteFolder()

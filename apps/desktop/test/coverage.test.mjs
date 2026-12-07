@@ -228,6 +228,12 @@ assert.equal(keymap.get(press('ArrowLeft', { altKey: true })), 'nav.back')
 assert.equal(keymap.get(press('1', { ctrlKey: true, altKey: true, code: 'Digit1' })), 'fmt.h1')
 assert.equal(keymap.get(press('Delete')), 'note.delete')
 assert.equal(keymap.get(press(',', { ctrlKey: true })), 'settings.open')
+// Regression: on macOS Cmd stands in for Ctrl (Cmd+B bolds), and labels say Cmd.
+assert.equal(keymap.get(desktopCommands.chordForEvent({ key: 'b', metaKey: true }, true)), 'fmt.bold')
+assert.equal(keymap.get(desktopCommands.chordForEvent({ key: 'N', metaKey: true, shiftKey: true }, true)), 'folder.new')
+assert.equal(desktopCommands.chordForEvent({ key: 'b', metaKey: true }, false), 'Cmd+B', 'Windows key stays separate')
+assert.equal(desktopCommands.shortcutLabel('note.new', true), 'Cmd+N')
+assert.equal(desktopCommands.shortcutLabel('note.new', false), 'Ctrl+N')
 // shortcut hints typed by hand in the UI must equal a registry shortcut
 const registryChords = new Set(
   shared

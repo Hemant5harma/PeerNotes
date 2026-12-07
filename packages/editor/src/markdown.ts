@@ -60,6 +60,8 @@ export interface RenderOptions {
   webImages?: boolean
   /** Mobile-only block captions, horizontal table regions and source line anchors. */
   mobileReading?: boolean
+  /** Add `data-pn-line` source-line anchors to blocks (implied by `mobileReading`). */
+  lineAnchors?: boolean
   /** Enable task toggling in the mobile editor's Reading pane. */
   editableTasks?: boolean
 }
@@ -641,6 +643,8 @@ function calloutRule(state: StateCore): void {
 
 interface RenderEnv extends Env {
   mobileLineOffset?: number
+  /** Set when blocks get `data-pn-line` source-line anchors (mobile, or `lineAnchors`). */
+  lineAnchorOffset?: number
   editableTasks?: boolean
   strippedBom?: boolean
   peernotes?: { math: boolean; mermaid: boolean; webImages: boolean }
@@ -684,14 +688,19 @@ md.core.ruler.push('peernotes_callouts', calloutRule)
 md.block.ruler.before('table', 'peernotes_table_meta', tableMetaRule, { alt: ['paragraph', 'reference', 'blockquote'] })
 md.core.ruler.push('peernotes_table_meta', tableMetaCoreRule)
 md.core.ruler.push('peernotes_mobile_reading', ({ env, tokens }) => {
-  const skippedLines = (env as RenderEnv).mobileLineOffset
-  if (skippedLines === undefined) return
+  const { mobileLineOffset, lineAnchorOffset } = env as RenderEnv
+  if (mobileLineOffset === undefined && lineAnchorOffset === undefined) return
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]
-    if (token.map && (token.nesting === 1 || token.type === 'fence') && !token.hidden) {
-      token.attrSet('data-pn-line', String(token.map[0] + skippedLines + 1))
+    if (
+      lineAnchorOffset !== undefined &&
+      token.map &&
+      (token.nesting === 1 || token.type === 'fence') &&
+      !token.hidden
+    ) {
+      token.attrSet('data-pn-line', String(token.map[0] + lineAnchorOffset + 1))
     }
-    if (token.type !== 'paragraph_open' || token.hidden) continue
+    if (mobileLineOffset === undefined || token.type !== 'paragraph_open' || token.hidden) continue
     const children = tokens[i + 1]?.children
     if (children?.length !== 1 || children[0].type !== 'image' || tokens[i + 2]?.type !== 'paragraph_close') continue
     const image = children[0]
@@ -862,6 +871,7 @@ export function renderMarkdown(body: string, options: RenderOptions = {}): Rende
   const { frontMatter, markdown, skippedLines } = splitFrontMatter(clean)
   const env: RenderEnv = {
     mobileLineOffset: options.mobileReading ? skippedLines : undefined,
+    lineAnchorOffset: options.mobileReading || options.lineAnchors ? skippedLines : undefined,
     editableTasks: options.mobileReading && options.editableTasks,
     strippedBom: clean !== body,
     peernotes: {

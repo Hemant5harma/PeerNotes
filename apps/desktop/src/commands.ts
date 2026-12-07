@@ -127,9 +127,15 @@ export function buildKeymap(): Map<string, CommandId> {
   return map
 }
 
-/** "Ctrl+N" for a command, or '' when it has none (for tooltips and menus). */
-export function shortcutLabel(id: CommandId): string {
-  return getCommand(id)?.shortcut ?? ''
+/** True on macOS, where Cmd plays the role that Ctrl has in the shortcut registry. */
+export function isMacPlatform(): boolean {
+  return typeof navigator !== 'undefined' && /^mac/i.test(navigator.platform ?? '')
+}
+
+/** "Ctrl+N" ("Cmd+N" on macOS) for a command, or '' when it has none (for tooltips and menus). */
+export function shortcutLabel(id: CommandId, mac: boolean = isMacPlatform()): string {
+  const shortcut = getCommand(id)?.shortcut ?? ''
+  return mac ? shortcut.replace(/\bCtrl\b/, 'Cmd') : shortcut
 }
 
 const KEY_ALIASES: Record<string, string> = {
@@ -150,20 +156,24 @@ const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta'])
  * Turn a keyboard event into a normalized chord ("Ctrl+N", "Del", ...), or null
  * when the event is not a usable shortcut (a lone modifier, or no key).
  */
-export function chordForEvent(e: {
-  ctrlKey?: boolean
-  metaKey?: boolean
-  shiftKey?: boolean
-  altKey?: boolean
-  key?: string
-  code?: string
-}): string | null {
+export function chordForEvent(
+  e: {
+    ctrlKey?: boolean
+    metaKey?: boolean
+    shiftKey?: boolean
+    altKey?: boolean
+    key?: string
+    code?: string
+  },
+  mac: boolean = isMacPlatform()
+): string | null {
   const key = (e.key ?? '').trim()
   if (key === '' || MODIFIER_KEYS.has(key)) return null
 
   const parts: string[] = []
-  if (e.ctrlKey) parts.push('Ctrl')
-  if (e.metaKey) parts.push('Cmd')
+  // On macOS Cmd+B means what Ctrl+B means elsewhere.
+  if (e.ctrlKey || (mac && e.metaKey)) parts.push('Ctrl')
+  if (e.metaKey && !mac) parts.push('Cmd')
   if (e.altKey) parts.push('Alt')
   if (e.shiftKey) parts.push('Shift')
 

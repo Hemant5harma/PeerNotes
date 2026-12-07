@@ -76,4 +76,12 @@ assert.equal(run('a\nb', 2, 2, 'task').text, 'a\n- [ ] b')
 assert.equal(run('', 0, 0, 'task').text, '- [ ] ')
 assert.equal(run('', 0, 0, 'h1').text, '# ')
 
+// Regression: across paragraphs, blank lines stay blank (no stray `- [ ] ` / `# `).
+assert.equal(run('one\n\ntwo', 0, 8, 'task').text, '- [ ] one\n\n- [ ] two')
+assert.equal(run('one\n\ntwo', 0, 8, 'h2').text, '## one\n\n## two')
+assert.deepEqual(run('one\n\ntwo', 0, 8, 'task').selected, '- [ ] one\n\n- [ ] two'.slice(6))
+
+// Regression: Code on lines just inside a fenced block removes the fences.
+assert.deepEqual(run('```\na\nb\n```', 4, 7, 'code'), { text: 'a\nb', selected: 'a\nb' })
+
 console.log('PASS format.test.mjs')
