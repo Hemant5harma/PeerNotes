@@ -4,6 +4,7 @@ import {
   Bold,
   CheckSquare,
   ChevronDown,
+  CodeXml,
   Heading,
   Highlighter,
   Image,
@@ -14,6 +15,8 @@ import {
   ListOrdered,
   Outdent,
   Plus,
+  Quote,
+  SquareCode,
   Strikethrough,
   Undo2
 } from 'lucide-react-native'
@@ -48,7 +51,10 @@ const ICONS: Record<BarItemId, { icon: React.ComponentType<{ size: number; color
   italic: { icon: Italic, label: 'Italic' },
   highlight: { icon: Highlighter, label: 'Highlight' },
   link: { icon: Link, label: 'Link' },
-  strike: { icon: Strikethrough, label: 'Strike' }
+  strike: { icon: Strikethrough, label: 'Strike' },
+  code: { icon: CodeXml, label: 'Inline code' },
+  quote: { icon: Quote, label: 'Quote' },
+  codeblock: { icon: SquareCode, label: 'Code block' }
 }
 
 const COMMAND_FOR: Partial<Record<BarItemId, string>> = {
@@ -63,6 +69,9 @@ const COMMAND_FOR: Partial<Record<BarItemId, string>> = {
   highlight: 'highlight',
   link: 'link',
   strike: 'strike',
+  code: 'code',
+  quote: 'quote',
+  codeblock: 'codeblock',
   undo: 'undo'
 }
 

@@ -6,6 +6,9 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { test } from 'node:test'
+import ts from 'typescript'
+import * as formatToolbar from '../../../packages/shared/src/format-toolbar.ts'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const read = (file) => fs.readFileSync(path.join(here, '..', 'src', file), 'utf8')
@@ -47,5 +50,45 @@ assert.match(editor, /onKeyDown=\{onImageMenuKeyDown\}/, 'the image menu handles
 assert.match(editor, /e\.key !== 'Escape'/, 'the image viewer closes on Esc')
 
 assert.match(read('main.tsx'), /^import 'katex\/dist\/katex\.min\.css'$/m, 'Reading loads the KaTeX stylesheet')
+
+test('desktop toolbar renders mixed formatting, block style and shortcut labels', () => {
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useCallback: (fn) => fn,
+    useRef: () => ({ current: null })
+  }
+  const shortcuts = []
+  const modules = {
+    react: React,
+    'lucide-react': new Proxy({}, { get: (_, icon) => icon }),
+    '@radix-ui/react-tooltip': { Root: 'tooltip', Trigger: 'trigger', Content: 'content' },
+    '@peernotes/shared/format-toolbar': formatToolbar,
+    '../commands': {
+      isMacPlatform: () => true,
+      shortcutLabel: (id) => {
+        shortcuts.push(id)
+        return 'Cmd+B'
+      }
+    }
+  }
+  const { outputText } = ts.transpileModule(read('shell/FormatToolbar.tsx'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true }
+  })
+  const loaded = {}
+  new Function('require', 'exports', outputText)((id) => modules[id], loaded)
+  const view = loaded.FormatToolbar({ context: { formatting: { bold: 'mixed', heading6: true, link: true } } })
+  const buttons = view.children[0].map((tooltip) => tooltip.children[0].children[0].props)
+  const button = (label) => buttons.find((props) => props['aria-label'] === label)
+  assert.equal(button('Bold')['aria-pressed'], 'mixed')
+  assert.equal(button('Link')['aria-pressed'], true)
+  assert.equal(button('Italic')['aria-pressed'], false)
+  assert.equal(button('Heading 6')['aria-pressed'], true)
+  assert.equal(button('Inline code')['aria-pressed'], false)
+  assert.equal(button('Code block')['aria-pressed'], false)
+  assert.equal(button('Table')['aria-pressed'], undefined)
+  assert.ok(shortcuts.includes('fmt.bold'))
+  const bold = view.children[0].find((tooltip) => tooltip.props.key === 'bold')
+  assert.equal(bold.children[1].children[1].children[0], 'Cmd+B')
+})
 
 console.log('PASS editor-papercuts.test.mjs')

@@ -13,9 +13,10 @@ import {
   livePreview,
   setFocusEffect
 } from '../src/live-preview.ts'
+import { computeContext } from '../src/context.ts'
 import { renderMarkdown } from '../src/markdown.ts'
 import { bindReadingFootnotes } from '../src/reading-footnotes.ts'
-import { scanDecorations, livePreviewClasses } from '../src/live-preview-scan.ts'
+import { highlightSyntax, parseLiveMarkdown, scanDecorations, livePreviewClasses } from '../src/live-preview-scan.ts'
 import { linkAtOffset, wikilinkMarkers } from '../src/live-preview-plan.ts'
 import { scanMermaidBlocks, renderCellHtml } from '../src/live-preview-blocks.ts'
 import { fakeDocument, install, uninstall } from './fake-dom.mjs'
@@ -464,6 +465,20 @@ test('Live replaces resolved footnotes off the caret and leaves their definition
       .map((d) => state.doc.lineAt(d.from).text),
     ['[^1]: Other', '[^note]: Definition', '    continuation']
   )
+})
+
+test('Live keeps footnote markers inside links literal while the editor reports highlights', () => {
+  const doc = '==highlight== [See [^linked]](https://example.com) and text[^note].\n\n[^linked]: Linked\n[^note]: Note'
+  const state = EditorState.create({
+    doc,
+    selection: { anchor: doc.indexOf('highlight') + 1 },
+    extensions: [markdown({ base: markdownLanguage, extensions: [highlightSyntax] })]
+  })
+  assert.equal(computeContext(state, null).formatting.highlight, true)
+
+  const { footnotes } = parseLiveMarkdown(doc)
+  assert.equal(footnotes.get('linked')?.number, 0)
+  assert.equal(footnotes.get('note')?.number, 1)
 })
 
 test('Reading renders nested foldable callouts with independent default states', () => {

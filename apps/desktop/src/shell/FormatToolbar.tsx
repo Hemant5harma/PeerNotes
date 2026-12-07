@@ -5,6 +5,12 @@ import {
   CodeXml,
   FileText,
   Heading,
+  Heading1,
+  Heading2,
+  Heading3,
+  Heading4,
+  Heading5,
+  Heading6,
   Highlighter,
   Image,
   Info,
@@ -15,6 +21,7 @@ import {
   ListIndentIncrease,
   ListOrdered,
   Minus,
+  Pilcrow,
   Redo2,
   SquareCheck,
   SquareCode,
@@ -23,7 +30,16 @@ import {
   TextQuote,
   Undo2
 } from 'lucide-react'
-import { DESKTOP_TOOLBAR, type EditorContext, type FormatToolbarItem } from '@peernotes/shared/format-toolbar'
+import {
+  DESKTOP_TOOLBAR,
+  formatPressed,
+  textBlockStyle,
+  type EditorContext,
+  type FormatToolbarItem
+} from '@peernotes/shared/format-toolbar'
+import { isMacPlatform, shortcutLabel } from '../commands'
+
+const TEXT_BLOCK_ICONS = [Pilcrow, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6]
 
 const ICONS: Record<string, React.ComponentType<{ size?: number; className?: string }>> = {
   'undo-2': Undo2,
@@ -55,27 +71,6 @@ export interface FormatToolbarProps {
   onInsertImage: (file: File) => void
 }
 
-// Buttons that reflect a state of the cursor; only these expose aria-pressed.
-const TOGGLE_IDS = new Set(['heading', 'list', 'numbered', 'checklist', 'code'])
-
-function isActive(item: FormatToolbarItem, ctx: EditorContext | null): boolean {
-  if (!ctx) return false
-  switch (item.id) {
-    case 'heading':
-      return ctx.heading > 0
-    case 'list':
-      return ctx.list === 'bullet'
-    case 'numbered':
-      return ctx.list === 'ordered'
-    case 'checklist':
-      return ctx.list === 'task'
-    case 'code':
-      return ctx.inCode
-    default:
-      return false
-  }
-}
-
 function isDisabled(item: FormatToolbarItem, ctx: EditorContext | null): boolean {
   if (ctx === null) return true
   if (item.id === 'undo') return !ctx.canUndo
@@ -96,20 +91,27 @@ export function FormatToolbar({ context, onCommand, onInsertImage }: FormatToolb
     [onInsertImage]
   )
 
+  const formatting = context?.formatting ?? {}
+  const textBlock = textBlockStyle(formatting)
   return (
     <div className="format-toolbar" role="toolbar" aria-label="Formatting">
       {DESKTOP_TOOLBAR.map((item: FormatToolbarItem) => {
-        const Icon = ICONS[item.icon]
-        const active = isActive(item, context)
+        const level = item.id === 'heading' && typeof textBlock === 'number' ? textBlock : undefined
+        const Icon = level === undefined ? ICONS[item.icon] : TEXT_BLOCK_ICONS[level]
+        const label = level === undefined ? item.label : level === 0 ? 'Paragraph' : `Heading ${level}`
+        const pressed = formatPressed(item.id, formatting)
+        const shortcut = item.shortcutId
+          ? shortcutLabel(item.shortcutId)
+          : item.shortcut?.replace('Ctrl', isMacPlatform() ? 'Cmd' : 'Ctrl')
         const disabled = isDisabled(item, context)
         return (
           <Tooltip.Root key={item.id}>
             <Tooltip.Trigger asChild>
               <button
                 type="button"
-                className={`format-toolbar-button ${active ? 'active' : ''}`}
-                aria-pressed={TOGGLE_IDS.has(item.id) ? active : undefined}
-                aria-label={item.label}
+                className={`format-toolbar-button ${pressed === true ? 'active' : ''}`}
+                aria-pressed={pressed}
+                aria-label={label}
                 disabled={disabled}
                 onClick={() => {
                   if (item.id === 'image') {
@@ -123,8 +125,8 @@ export function FormatToolbar({ context, onCommand, onInsertImage }: FormatToolb
               </button>
             </Tooltip.Trigger>
             <Tooltip.Content className="tooltip-content" side="bottom">
-              {item.label}
-              {item.shortcut ? <span className="tooltip-shortcut">{item.shortcut}</span> : null}
+              {label}
+              {shortcut ? <span className="tooltip-shortcut">{shortcut}</span> : null}
             </Tooltip.Content>
           </Tooltip.Root>
         )

@@ -32,6 +32,9 @@ All notable changes to PeerNotes are recorded here. The format follows
 - The slash menu stays closed inside code and front matter.
 - The slash menu opens file pickers for images and attachments and adds note links, math blocks, Mermaid diagrams, headings 4–6 and footnotes.
 - Note link completion preserves existing aliases and headings, handles special characters in titles and suggests headings.
+- Desktop and Android formatting bars show the styles applied to the cursor or selection, including mixed selections.
+- The Android keyboard bar shows body formatting controls only while editing the note body.
+- The editor recognises indented code blocks and keeps the prose after inline code in the normal formatting bar.
 - Live mode opens complete link destinations and supports reference links.
 - Live mode shows checkboxes for ordered tasks, and Reading keeps non-task markers as text.
 - Live mode recognises nested callouts, and Reading preserves their escaped text and entities.

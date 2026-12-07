@@ -10,7 +10,7 @@ import type { EmbedAttachment } from './markdown.ts'
 import { createEditor } from './editor.ts'
 import type { EditorHandle, EditorMode } from './editor.ts'
 import { isFormatCommand, runFormatCommand } from './commands.ts'
-import type { EditorContext } from './context.ts'
+import type { ReportedContext } from './context.ts'
 import { setOriginalImagesEffect, type ImageFile, type InsertImageCallback } from './paste.ts'
 import { defaultTypography, type Typography } from './mobile-typography.ts'
 
@@ -713,7 +713,7 @@ export function shellCallbacks(post: (msg: BridgeMessage) => void): {
   onLocalDelta?: (updateB64: string) => void
   onOpenWikilink: (target: string) => void
   onOpenLink: (href: string) => void
-  onContext: (ctx: EditorContext) => void
+  onContext: (ctx: ReportedContext) => void
   onOpenImage: (hash: string) => void
   onPickImage: () => void
   onPickAttachment: () => void
@@ -741,7 +741,7 @@ export function mountEditorBridge(opts: {
   onOpenWikilink?: (target: string) => void
   onOpenLink?: (href: string) => void
   onCopyText?: (text: string) => Promise<boolean>
-  onContext?: (ctx: EditorContext) => void
+  onContext?: (ctx: ReportedContext) => void
   onResolveAttachment?: (hash: string) => Promise<string | null>
   onOpenImage?: (hash: string) => void
   onInsertImage?: InsertImageCallback
