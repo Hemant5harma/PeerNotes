@@ -323,15 +323,13 @@ assert.equal(sizedWidget.eq(new AttachmentImageWidget(h64, 'pic|200', null)), tr
     '<p>A[note <em>emphasis</em> and ![[missing</p>\n'
   )
 
-  const html = renderMarkdown(
-    'A[^1] and [[Note#Part|alias]] and ![[pic.png]] [^ x] [[a]] [^]\n\n[^1]: def [^2] ok'
-  ).html
+  const html = renderMarkdown('A[^1] and [[Note#Part|alias]] and ![[pic.png]] [^ x] [[a]] [^]').html
   assert.equal(
     html,
     '<p>A[^1] and <a class="wikilink" data-wikilink="Note#Part" data-wikilink-heading="Part">alias</a> and ' +
       '<span class="embed embed-image" data-embed="pic.png">pic.png</span> [^ x] ' +
-      '<a class="wikilink" data-wikilink="a">a</a> [^]</p>\n<p>[^1]: def [^2] ok</p>\n',
-    'footnote refs and wikilinks render as before'
+      '<a class="wikilink" data-wikilink="a">a</a> [^]</p>\n',
+    'unresolved footnotes stay literal alongside wikilinks'
   )
   console.log(`PASS 200 KB unclosed footnote and wikilink runs (${times.join(' / ')} ms)`)
 }

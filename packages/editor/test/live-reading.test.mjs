@@ -1,15 +1,23 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import katex from 'katex'
-import { EditorState } from '@codemirror/state'
+import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
-import { buildPreview, CheckboxWidget, ImageWidget, livePreview, setFocusEffect } from '../src/live-preview.ts'
+import {
+  buildPreview,
+  calloutFolds,
+  CheckboxWidget,
+  ImageWidget,
+  livePreview,
+  setFocusEffect
+} from '../src/live-preview.ts'
 import { renderMarkdown } from '../src/markdown.ts'
+import { bindReadingFootnotes } from '../src/reading-footnotes.ts'
 import { scanDecorations, livePreviewClasses } from '../src/live-preview-scan.ts'
 import { linkAtOffset, wikilinkMarkers } from '../src/live-preview-plan.ts'
 import { scanMermaidBlocks, renderCellHtml } from '../src/live-preview-blocks.ts'
-import { fakeDocument } from './fake-dom.mjs'
+import { fakeDocument, install, uninstall } from './fake-dom.mjs'
 
 test('parsed link destinations and references agree with Reading', () => {
   const text =
@@ -347,4 +355,274 @@ test('Live display math ignores front matter and recovers when a closing delimit
 
   const closed = editorState(prefix + '$$y^2$$')
   assert.equal(mathWidgets(closed)[0].widget.formula.source, 'y^2')
+})
+
+function blockDecorations(state) {
+  return state.facet(EditorView.decorations).flatMap((set) => (typeof set === 'function' ? [] : ranges(set, state)))
+}
+
+test('Reading numbers footnotes by first reference and links back to every occurrence', () => {
+  const text = [
+    'First[^note], second[^1], again[^note], missing[^missing], `[^note]`, and \\[^note].',
+    '',
+    '[^1]: Other',
+    '[^note]: A **definition**.',
+    '    Across two lines.',
+    '',
+    '    Another paragraph with <script>.',
+    '',
+    'Ordinary text outside the definition.'
+  ].join('\n')
+  for (const mobileReading of [false, true]) {
+    const { html } = renderMarkdown(text, { mobileReading })
+    assert.deepEqual(
+      [...html.matchAll(/class="pn-footnote-ref"[^>]*>(\d+)<\/a>/g)].map((m) => m[1]),
+      ['1', '2', '1']
+    )
+    assert.match(html, /missing\[\^missing\], <code>\[\^note\]<\/code>, and \[\^note\]/)
+    assert.ok(html.indexOf('Ordinary text') < html.indexOf('class="pn-footnotes"'))
+    assert.match(html, /<strong>definition<\/strong>\.\nAcross two lines\./)
+    assert.match(html, /<p>Another paragraph with &lt;script&gt;\.<\/p>/)
+    for (const id of ['1-1', '1-2', '2-1']) {
+      assert.match(html, new RegExp('id="pn-fnref-' + id + '"'))
+      assert.match(html, new RegExp('href="#pn-fnref-' + id + '"[^>]*>↩</a>'))
+    }
+  }
+})
+
+test('Live replaces resolved footnotes off the caret and leaves their definitions editable', () => {
+  const text =
+    'First[^note] and [^1], [^missing], `[^note]` and \\[^note]\n[^1]: Other\n[^note]: Definition\n    continuation'
+  const state = editorState(text, { anchor: text.indexOf('[^note]') + 3 })
+  const numbers = (focused) =>
+    ranges(inlineDecorations(state, focused).atomic, state)
+      .filter((d) => d.widget?.number !== undefined)
+      .map((d) => [text.slice(d.from, d.to), d.widget.number])
+  assert.deepEqual(numbers(false), [
+    ['[^note]', 1],
+    ['[^1]', 2]
+  ])
+  assert.deepEqual(numbers(true), [['[^1]', 2]])
+  assert.deepEqual(
+    ranges(inlineDecorations(state).decorations, state)
+      .filter((d) => d.class === 'peernotes-footnote-definition')
+      .map((d) => state.doc.lineAt(d.from).text),
+    ['[^1]: Other', '[^note]: Definition', '    continuation']
+  )
+})
+
+test('Reading renders nested foldable callouts with independent default states', () => {
+  const text = '> [!tip]- Parent\n> Body\n>\n> > [!note]+ Child\n> > Nested body\n\n> [!info] Plain'
+  const { html } = renderMarkdown(text)
+  assert.match(
+    html,
+    /<details class="callout callout-tip"[^>]*>\n<summary class="callout-title" aria-expanded="false">Parent<\/summary>/
+  )
+  assert.match(
+    html,
+    /<details class="callout callout-note"[^>]* open[^>]*>\n<summary class="callout-title" aria-expanded="true">Child<\/summary>/
+  )
+  assert.match(html, /Nested body<\/p>\n<\/details>\n<\/details>/)
+  assert.doesNotMatch(html, /<details class="callout callout-tip"[^>]* open/)
+  assert.match(html, /<div class="callout callout-info"[^>]*>/)
+})
+
+test('Live callout buttons fold nested bodies independently without editing the note', () => {
+  const text = '> [!tip]+ Parent\n> Body\n>\n> > [!note]- Child\n> > Nested body\n\nAfter'
+  const mode = new Compartment()
+  let state = EditorState.create({ doc: text, extensions: [calloutFolds, mode.of(livePreview())] })
+  const view = {
+    dom: { ownerDocument: fakeDocument },
+    get state() {
+      return state
+    },
+    posAtDOM(dom) {
+      return dom.calloutPosition
+    },
+    dispatch(spec) {
+      const tr = state.update(spec)
+      assert.equal(tr.docChanged, false)
+      state = tr.state
+    }
+  }
+  function toggle(label, expanded) {
+    const decoration = ranges(inlineDecorations(state).decorations, state).find((d) => d.widget?.title === label)
+    assert.ok(decoration, label)
+    const button = decoration.widget.toDOM(view)
+    button.calloutPosition = decoration.from
+    assert.equal(button.tagName, 'BUTTON')
+    assert.equal(button.getAttribute('aria-expanded'), String(expanded))
+    button.listeners.click[0]()
+  }
+  const hidden = () =>
+    blockDecorations(state)
+      .filter((d) => d.block !== true)
+      .map((d) => text.slice(d.from, d.to))
+  install()
+  try {
+    assert.deepEqual(hidden(), ['\n> > Nested body'])
+    toggle('Child', false)
+    assert.deepEqual(hidden(), [])
+    toggle('Parent', true)
+    assert.deepEqual(hidden(), ['\n> Body\n>\n> > [!note]- Child\n> > Nested body'])
+    toggle('Parent', false)
+    assert.deepEqual(hidden(), [], 'the child stays open')
+    view.dispatch({ effects: mode.reconfigure([]) })
+    view.dispatch({ effects: mode.reconfigure(livePreview()) })
+    assert.deepEqual(hidden(), [], 'the note remembers folds across mode switches')
+    assert.equal(state.doc.toString(), text)
+  } finally {
+    uninstall()
+  }
+})
+
+test('Live footnote activation reveals its definition inside a closed callout', () => {
+  const text = 'Reference[^note]\n\n> [!tip]- Parent\n> [^note]: Definition'
+  const parent = fakeDocument.createElement('div')
+  for (const activation of [{ ctrlKey: true }, { metaKey: true }, { detail: 0 }, { mobile: true }]) {
+    let state = editorState(text)
+    parent.classList.toggle('pn-mobile-editor', activation.mobile === true)
+    const view = {
+      dom: { ownerDocument: fakeDocument, parentElement: parent },
+      get state() {
+        return state
+      },
+      dispatch(spec) {
+        const tr = state.update(spec)
+        assert.equal(tr.docChanged, false)
+        state = tr.state
+      },
+      focus() {}
+    }
+    assert.equal(blockDecorations(state).length, 1)
+    const widget = ranges(inlineDecorations(state).atomic, state).find((d) => d.widget?.number === 1).widget
+    const button = widget.toDOM(view)
+    assert.equal(button.getAttribute('aria-label'), 'Go to footnote 1')
+    button.listeners.click[0]({ detail: 1, ...activation })
+    assert.equal(state.selection.main.head, text.indexOf('[^note]:'))
+    assert.equal(blockDecorations(state).length, 0)
+  }
+})
+
+test('Reading previews a footnote on hover or tap and follows its links with the keyboard', () => {
+  for (const mobile of [false, true]) {
+    const pane = fakeDocument.createElement('div')
+    pane.ownerDocument = {
+      documentElement: { clientWidth: 400, clientHeight: 800 },
+      createElement(tag) {
+        const element = fakeDocument.createElement(tag)
+        element.getBoundingClientRect = () => ({ width: 160, height: 80 })
+        return element
+      }
+    }
+    const reference = fakeDocument.createElement('a')
+    reference.className = 'pn-footnote-ref'
+    reference.setAttribute('href', '#pn-fn-1')
+    reference.hash = '#pn-fn-1'
+    reference.matches = (selector) => selector === 'a.pn-footnote-ref'
+    reference.closest = () => reference
+    reference.getBoundingClientRect = () => ({ top: 100, bottom: 148, left: 100 })
+    const definition = fakeDocument.createElement('li')
+    const body = fakeDocument.createElement('div')
+    body.className = 'pn-footnote-body'
+    body.textContent = 'The definition'
+    definition.append(body)
+    const back = fakeDocument.createElement('a')
+    back.setAttribute('href', '#pn-fnref-1-1')
+    back.closest = () => back
+    definition.append(back)
+    pane.append(reference, definition)
+    pane.querySelector = (selector) => (selector === '#pn-fn-1' ? definition : reference)
+    let scrolledTo
+    for (const element of [reference, definition])
+      element.scrollIntoView = () => {
+        scrolledTo = element
+      }
+    const footnotes = bindReadingFootnotes(pane, mobile)
+    const click = (target, detail = 0) => footnotes.click({ target, detail, preventDefault() {} })
+    if (mobile) click(reference, 1)
+    else pane.listeners.pointerover[0]({ target: reference })
+    const popup = pane.children.at(-1)
+    assert.equal(popup.className, 'pn-footnote-popup')
+    assert.match(popup.textContent, /^The definition/)
+    if (mobile) assert.equal(fakeDocument.activeElement, popup.children[1])
+    pane.listeners.keydown[0]({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
+    assert.equal(popup.parentElement, null)
+    assert.equal(click(reference), true)
+    assert.equal(fakeDocument.activeElement, definition)
+    assert.equal(scrolledTo, definition)
+    assert.equal(click(back), true)
+    assert.equal(fakeDocument.activeElement, reference)
+    assert.equal(scrolledTo, reference)
+  }
+})
+
+test('Live footnotes in table cells use the same numbering as the note body', () => {
+  const text =
+    '| Heading[^first] |\n| --- |\n| Cell[^second] |\n\nParagraph[^first]\n\n[^first]: First\n[^second]: Second'
+  const state = editorState(text)
+  const widget = blockDecorations(state).find((decoration) => decoration.widget?.table).widget
+  const { header, rows } = widget.table
+  assert.match(renderCellHtml(header[0].text, false, {}, widget.footnotes), />1<\/button>/)
+  assert.match(renderCellHtml(rows[0][0].text, false, {}, widget.footnotes), />2<\/button>/)
+  assert.deepEqual(
+    ranges(inlineDecorations(state).atomic, state)
+      .map((d) => d.widget?.number)
+      .filter(Boolean),
+    [1]
+  )
+})
+
+test('Live footnote continuations stop at the boundary between quoted blocks', () => {
+  const text = '> [!tip]- First\n> [^note]: Definition\n>\n>     Continued\n\n> [!note]+ Second\n> Body'
+  const state = editorState(text)
+  assert.deepEqual(
+    blockDecorations(state).map((d) => text.slice(d.from, d.to)),
+    ['\n> [^note]: Definition\n>\n>     Continued']
+  )
+  assert.deepEqual(
+    ranges(inlineDecorations(state).decorations, state).flatMap((d) => d.widget?.title ?? []),
+    ['First', 'Second']
+  )
+})
+
+test('Live footnote navigation restores math widgets inside a folded callout', () => {
+  const text = [
+    'Reference[^note] and $y$.',
+    '',
+    '> [!tip]- Details',
+    '> [^note]: Definition with **$x$** and `$literal$`.',
+    '>     Continued with $z$ and $m+',
+    '>     n$.',
+    '>',
+    '> $$',
+    '> a^2',
+    '> $$'
+  ].join('\n')
+  let state = editorState(text)
+  const formulas = () =>
+    mathWidgets(state)
+      .map((d) => d.widget.formula.source)
+      .sort()
+  assert.deepEqual(formulas(), ['y'])
+  const reference = ranges(inlineDecorations(state).atomic, state).find((d) => d.widget?.number === 1)
+  assert.ok(reference)
+  const button = reference.widget.toDOM({
+    dom: { ownerDocument: fakeDocument, parentElement: fakeDocument.createElement('div') },
+    get state() {
+      return state
+    },
+    dispatch(spec) {
+      state = state.update(spec).state
+    },
+    focus() {}
+  })
+  button.listeners.click[0]({ detail: 0 })
+  assert.deepEqual(formulas(), ['a^2', 'm+\nn', 'x', 'y', 'z'])
+  assert.ok(
+    ranges(inlineDecorations(state).decorations, state).some((d) => d.class === 'peernotes-footnote-definition')
+  )
+  const html = renderMarkdown(text).html
+  assert.match(html, /class="math-block"[^>]*>[\s\S]*a\^2/)
+  assert.match(html, /class="pn-footnotes"[\s\S]*<annotation encoding="application\/x-tex">x<\/annotation>/)
 })

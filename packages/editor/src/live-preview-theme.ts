@@ -184,6 +184,29 @@ const liveRules = (
     padding: '0 6px'
   },
 
+  '.peernotes-footnote-ref, .peernotes-callout-toggle': {
+    display: 'inline-grid',
+    placeItems: 'center',
+    color: 'inherit',
+    background: 'transparent',
+    border: '0',
+    padding: '0',
+    font: 'inherit',
+    cursor: 'pointer'
+  },
+  '.peernotes-footnote-ref': {
+    color: accent,
+    fontSize: '0.75em',
+    verticalAlign: 'super',
+    lineHeight: '1',
+    textDecoration: 'underline'
+  },
+  '.peernotes-footnote-definition': { color: muted, fontSize: '0.9em' },
+  '.peernotes-footnote-ref:focus-visible, .peernotes-callout-toggle:focus-visible': {
+    outline: `2px solid ${accent}`,
+    outlineOffset: '-2px'
+  },
+
   // Blockquotes and callouts.
   '.peernotes-quote': { borderLeft: `3px solid ${border}`, paddingLeft: '12px', color: muted },
   '.peernotes-callout': {
@@ -196,6 +219,9 @@ const liveRules = (
   // Title line: bold, in the callout colour. Body lines are plain.
   '.peernotes-callout:not(.peernotes-callout-body)': { fontWeight: '600', color: 'var(--co)', paddingTop: '4px' },
   '.peernotes-callout-body': { fontWeight: '400' },
+  '.peernotes-callout-toggle': { width: '1.5em', height: '1.5em', marginInlineEnd: '0.25em' },
+  '.peernotes-callout-toggle::before': { content: '"›" / ""', fontSize: '1.25em', lineHeight: '1' },
+  '.peernotes-callout-toggle[aria-expanded="true"]::before': { transform: 'rotate(90deg)' },
   '.peernotes-callout-head': { display: 'inline-flex', alignItems: 'center', gap: '0.45em' },
   '.peernotes-callout-icon': { display: 'inline-block', minWidth: '1.2em', textAlign: 'center', fontWeight: '700' },
   ...calloutColors({

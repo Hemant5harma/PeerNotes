@@ -3,6 +3,7 @@ import {
   GFM,
   parser,
   type BlockContext,
+  type Element,
   type InlineContext,
   type MarkdownConfig,
   type MarkdownParser
@@ -11,6 +12,7 @@ import { findFrontMatter, FRONT_MATTER_RE } from '../../core/lib/front-matter.mj
 import { frontMatterExtension } from './front-matter-parser.ts'
 import {
   addPreviewReference,
+  FOOTNOTE_DEFINITION_RE,
   decodeMarkdownText,
   matchInlineMath,
   previewMathBlocks,
@@ -18,6 +20,7 @@ import {
   previewBareLinkEnd,
   previewLink,
   previewTaskMarker,
+  type LiveFootnote,
   type PreviewMathBlock,
   type PreviewReferences
 } from './markdown.ts'
@@ -64,7 +67,7 @@ export function frontMatterEnd(text: string, from: number): number {
   return block?.start === from ? block.to + 1 : -1
 }
 
-const customInline = { WikiLink: 91, Embed: 33, Tag: 35, Highlight: 61 } as const
+const customInline = { WikiLink: 91, Embed: 33, Tag: 35, Highlight: 61, FootnoteReference: 91 } as const
 const angleLink = /<[^<>\s]+>/y
 const inlineKinds = Object.keys(customInline) as (keyof typeof customInline)[]
 
@@ -77,6 +80,36 @@ function mathBlockAt(cx: BlockContext, from: number): PreviewMathBlock | undefin
   return (cx as unknown as { input?: LiveInput }).input?.mathBlocks?.get(from)
 }
 
+interface FootnoteLine {
+  start: number
+  from: number
+  text: string
+}
+
+function footnoteMath(cx: BlockContext, body: readonly FootnoteLine[]): Element[] {
+  if (!body.some(({ text }) => text.includes('$'))) return []
+  const children: Element[] = []
+  let index = 0
+  let offset = 0
+  // Parse the body as Markdown so code and escaped delimiters stay literal.
+  cx.parser.parse(body.map(({ text }) => text).join('\n')).iterate({
+    enter(ref) {
+      if (ref.name !== 'InlineMath' && ref.name !== 'InlineDisplayMath') return
+      while (ref.from >= offset + body[index].text.length + 1) offset += body[index++].text.length + 1
+      const from = body[index].from + ref.from - offset
+      const prefixes: Element[] = []
+      while (ref.to > offset + body[index].text.length) {
+        offset += body[index++].text.length + 1
+        const line = body[index]
+        if (line.start < line.from) prefixes.push(cx.elt('FootnoteIndent', line.start, line.from))
+      }
+      children.push(cx.elt(ref.name, from, body[index].from + ref.to - offset, prefixes))
+      return false
+    }
+  })
+  return children
+}
+
 const previewExtension: MarkdownConfig = {
   remove: ['HTMLBlock', 'HTMLTag'],
   defineNodes: [
@@ -84,8 +117,10 @@ const previewExtension: MarkdownConfig = {
     'CRLFHardBreak',
     'InlineMath',
     'InlineDisplayMath',
+    'FootnoteIndent',
     { name: 'DisplayMath', block: true },
-    { name: 'TableMetadata', block: true }
+    { name: 'TableMetadata', block: true },
+    { name: 'FootnoteDefinition', block: true }
   ],
   parseInline: [
     {
@@ -133,7 +168,7 @@ const previewExtension: MarkdownConfig = {
       name,
       before: 'Link',
       parse(cx: InlineContext, next: number, pos: number) {
-        if (next !== customInline[name]) return -1
+        if (next !== customInline[name] || (name === 'FootnoteReference' && cx.hasOpenLink)) return -1
         const end = previewInlineEnd(name, cx.text, pos - cx.offset)
         return end < 0 ? -1 : cx.addElement(cx.elt(name, pos, end + cx.offset))
       }
@@ -155,6 +190,42 @@ const previewExtension: MarkdownConfig = {
         }
         cx.nextLine()
         cx.addElement(cx.elt('DisplayMath', block.from, block.to))
+        return true
+      }
+    },
+    {
+      name: 'FootnoteDefinition',
+      before: 'LinkReference',
+      endLeaf(_cx, line) {
+        return (
+          line.next === 91 &&
+          line.indent - line.baseIndent < 4 &&
+          FOOTNOTE_DEFINITION_RE.test(line.text.slice(line.pos))
+        )
+      },
+      parse(cx, line) {
+        if (line.next !== 91 || line.indent - line.baseIndent >= 4) return false
+        const header = line.text.slice(line.pos)
+        const match = FOOTNOTE_DEFINITION_RE.exec(header)
+        if (!match) return false
+        const from = cx.lineStart + line.pos
+        let to = cx.lineStart + line.text.length
+        const body = [{ start: cx.lineStart, from: from + match[0].length, text: header.slice(match[0].length) }]
+        const base = line.baseIndent
+        let quotes = 0
+        for (let depth = 1; depth < cx.depth; depth++) {
+          if (cx.parentType(depth).name === 'Blockquote') quotes++
+        }
+        while (cx.nextLine()) {
+          // An unquoted blank line ends the quote, even before another quote.
+          if (line.markers.length < quotes) break
+          const blank = line.pos === line.text.length
+          if (!blank && (line.baseIndent < base || line.indent - line.baseIndent < 4)) break
+          const pos = blank ? line.pos : line.findColumn(line.baseIndent + 4)
+          body.push({ start: cx.lineStart, from: cx.lineStart + pos, text: line.text.slice(pos) })
+          if (!blank) to = cx.lineStart + line.text.length
+        }
+        cx.addElement(cx.elt('FootnoteDefinition', from, to, footnoteMath(cx, body)))
         return true
       }
     },
@@ -184,6 +255,7 @@ export interface LiveSyntax {
   blocks: SyntaxNode[]
   fragments: readonly TreeFragment[]
   references: PreviewReferences
+  footnotes: ReadonlyMap<string, LiveFootnote>
   mathBlocks: ReadonlyMap<number, PreviewMathBlock>
 }
 
@@ -192,9 +264,11 @@ const compositeBlocks = new Set(['Document', 'Blockquote', 'BulletList', 'Ordere
 export function visitLiveBlocks(tree: Tree, visit: (node: SyntaxNode) => void): void {
   tree.iterate({
     enter(ref) {
+      if (ref.name === 'Blockquote') visit(ref.node)
       if (compositeBlocks.has(ref.name)) return
       if (
         ref.name === 'LinkReference' ||
+        ref.name === 'FootnoteDefinition' ||
         ref.name === 'FencedCode' ||
         ref.name === 'Table' ||
         ref.name === 'SetextHeading2' ||
@@ -212,10 +286,11 @@ export type ReadSource = (from: number, to: number) => string
 export function nodeSource(node: SyntaxNode, read: ReadSource): string {
   let from = node.from
   let source = ''
-  for (const mark of node.getChildren('QuoteMark')) {
+  for (let mark = node.firstChild; mark; mark = mark.nextSibling) {
+    if (mark.name !== 'QuoteMark' && mark.name !== 'FootnoteIndent') continue
     source += read(from, mark.from)
     from = mark.to
-    if (read(from, from + 1) === ' ') from++
+    if (mark.name === 'QuoteMark' && read(from, from + 1) === ' ') from++
   }
   return source + read(from, node.to)
 }
@@ -272,13 +347,30 @@ export function parseLiveMarkdown(
   }
 
   const references: PreviewReferences = Object.create(null)
+  const footnotes = new Map<string, LiveFootnote>()
   for (const node of blocks) {
     if (node.name === 'LinkReference') addPreviewReference(nodeSource(node, read).replace(/\r\n/g, '\n'), references)
+    if (node.name === 'FootnoteDefinition') {
+      const end = text.indexOf('\n', node.from)
+      const label = FOOTNOTE_DEFINITION_RE.exec(read(node.from, end < 0 ? node.to : end))![1]
+      if (!footnotes.has(label)) footnotes.set(label, { from: node.from, number: 0 })
+    }
+  }
+  if (footnotes.size) {
+    let number = 0
+    tree.iterate({
+      enter(ref) {
+        if (ref.name !== 'FootnoteReference') return
+        const note = footnotes.get(read(ref.from + 2, ref.to - 1))
+        if (note && !note.number) note.number = ++number
+      }
+    })
   }
   return {
     tree,
     blocks,
     references,
+    footnotes,
     mathBlocks,
     fragments: openMermaid.length ? [] : TreeFragment.addTree(tree, fragments)
   }

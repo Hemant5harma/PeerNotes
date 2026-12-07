@@ -255,3 +255,56 @@
 .peernotes-reading .hljs .hljs-strong {
   font-weight: 700;
 }
+
+.peernotes-reading .callout > summary.callout-title {
+  list-style: none;
+  cursor: pointer;
+}
+
+.peernotes-reading .callout-title::-webkit-details-marker {
+  display: none;
+}
+
+.peernotes-reading summary.callout-title::after {
+  display: inline-block;
+  margin-inline-start: 0.45em;
+  content: '›' / '';
+}
+
+.peernotes-reading details[open] > summary.callout-title::after {
+  transform: rotate(90deg);
+}
+
+.peernotes-reading .pn-footnotes {
+  margin-block: 1.5em 0;
+  border-block-start: 1px solid var(--pn-reading-rule);
+  font-size: 0.9em;
+}
+
+.peernotes-reading .pn-footnote-body > :last-child {
+  margin-block-end: 0;
+}
+
+.peernotes-reading :is(.pn-footnote-ref, .pn-footnote-back, .pn-footnote-jump) {
+  color: var(--pn-reading-accent);
+}
+
+.peernotes-reading :is(.callout-title, .pn-footnote-ref, .pn-footnote-back, .pn-footnote-jump):focus-visible {
+  outline: 2px solid var(--pn-reading-accent);
+  outline-offset: 2px;
+}
+
+.peernotes-reading .pn-footnote-popup {
+  position: fixed;
+  z-index: 10;
+  box-sizing: border-box;
+  max-width: min(24rem, calc(100vw - 16px));
+  max-height: min(16rem, 50vh);
+  overflow: auto;
+  padding: 8px 12px;
+  border: 1px solid var(--pn-reading-rule);
+  border-radius: 6px;
+  background: var(--pn-reading-surface);
+  font-size: 0.9em;
+  white-space: pre-line;
+}

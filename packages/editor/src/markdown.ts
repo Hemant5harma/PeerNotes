@@ -22,16 +22,18 @@
 //   YAML front-matter, [[wiki links]] + ![[embeds]] + #tags, callouts,
 //   mermaid fences, KaTeX math ($…$, $$…$$), hljs code blocks, ==highlights==.
 //
-// Footnotes ([^1] … [^1]: definition) are not rendered yet.
-//   `footnoteRefRule` below keeps `[^1]` literal so it is not mistaken for a
-//   reference link. Footnote support (e.g. markdown-it-footnote) is a welcome
-//   contribution.
 import MarkdownIt from 'markdown-it'
 import type { Env, StateBlock, StateCore, StateInline, Token } from 'markdown-it'
 import hljs from 'highlight.js'
 import katex from 'katex'
 import { findFrontMatter, FRONT_MATTER_KEY_RE } from '../../core/lib/front-matter.mjs'
-import { imagePlaceholderText, isRemoteImageUrl, parseTableMeta, type TableMeta } from './live-preview-blocks.ts'
+import {
+  calloutHeader,
+  imagePlaceholderText,
+  isRemoteImageUrl,
+  parseTableMeta,
+  type TableMeta
+} from './live-preview-blocks.ts'
 import { isAttachmentUrl } from './live-preview-plan.ts'
 import { parseImageAlt } from './image-size.ts'
 import { INTERRUPTED_UPLOAD_TEXT, UPLOAD_ERROR_TEXT, UPLOAD_OVERSIZED_TEXT } from './paste.ts'
@@ -245,26 +247,20 @@ function unclosedBracketRule(state: StateInline, silent: boolean): boolean {
   return true
 }
 
-/**
- * `[^label]` renders as literal text until real footnote support lands (see
- * the note at the top of this file). Without this rule, markdown-it parses
- * `[^1]` as a reference link as soon as a `[^1]: …` definition exists —
- * producing a bogus `<a href="…">^1</a>`.
- */
+const FOOTNOTE_REF_RE = /\[\^([^[\]\s]+)\]/y
+export const FOOTNOTE_DEFINITION_RE = /^\[\^([^[\]\s]+)\]:[ \t]*/
+
 function footnoteRefRule(state: StateInline, silent: boolean): boolean {
-  const src = state.src
-  const pos = state.pos
-  if (src.charCodeAt(pos) !== 0x5b || src.charCodeAt(pos + 1) !== 0x5e /* ^ */) return false
-  const close = src.indexOf(']', pos + 2)
-  if (close === -1) return false
-  if (!src.slice(pos + 2, close).trim()) return false // `[^]` → normal parsing
-  if (silent) {
-    state.pos = close + 1
-    return true
+  const { src, pos, posMax } = state
+  if (src[pos] !== '[' || src[pos + 1] !== '^') return false
+  FOOTNOTE_REF_RE.lastIndex = pos
+  const match = FOOTNOTE_REF_RE.exec(src)
+  if (!match || FOOTNOTE_REF_RE.lastIndex > posMax) return false
+  state.pos = FOOTNOTE_REF_RE.lastIndex
+  if (!silent) {
+    const token = state.push(state.linkLevel ? 'text' : 'footnote_ref', '', 0)
+    token.content = match[0]
   }
-  const text = state.push('text', '', 0)
-  text.content = src.slice(pos, close + 1)
-  state.pos = close + 1
   return true
 }
 
@@ -410,35 +406,29 @@ function highlightRule(state: StateInline, silent: boolean): boolean {
 // Custom block rule
 // ---------------------------------------------------------------------------
 
-/**
- * `[^label]:` definition lines stay visible as ordinary paragraphs until real
- * footnote support lands (see the note at the top of this file). Without this
- * rule markdown-it's reference parser silently consumes them as link
- * definitions — the text would vanish from the rendered note.
- */
 function footnoteDefRule(state: StateBlock, startLine: number, endLine: number, silent: boolean): boolean {
+  if (state.sCount[startLine] - state.blkIndent >= 4) return false
   const start = state.bMarks[startLine] + state.tShift[startLine]
-  if (start + 3 > state.eMarks[startLine]) return false
-  if (state.src.charCodeAt(start) !== 0x5b || state.src.charCodeAt(start + 1) !== 0x5e /* ^ */) return false
-  if (!/^\[\^[^\]\n]+\]:/.test(state.src.slice(start, state.eMarks[startLine]))) return false
+  if (!state.src.startsWith('[^', start)) return false
+  const header = state.src.slice(start, state.eMarks[startLine])
+  const match = FOOTNOTE_DEFINITION_RE.exec(header)
+  if (!match) return false
   if (silent) return true
 
-  // Consume the definition plus directly following non-blank lines as one
-  // paragraph (inline parsing happens later in the core `inline` rule, which
-  // also routes `[^1]` through `footnoteRefRule`).
-  let next = startLine + 1
-  for (; next < endLine; next++) {
-    if (state.isEmpty(next)) break
+  const indent = state.blkIndent + 4
+  let end = startLine + 1
+  for (let line = end; line < endLine; line++) {
+    if (state.isEmpty(line)) continue
+    if (state.sCount[line] < indent) break
+    end = line + 1
   }
-  const open = state.push('paragraph_open', 'p', 1)
-  open.map = [startLine, next]
-  const inline = state.push('inline', '', 0)
-  // markdown-it's core `inline` rule parses `content` into this exact array,
-  // so it must be initialized here (same as the built-in paragraph rule).
-  inline.children = []
-  inline.content = state.getLines(startLine, next, state.tShift[startLine], true)
-  state.push('paragraph_close', 'p', -1)
-  state.line = next
+  const env = state.env as RenderEnv
+  const definitions = (env.footnoteDefinitions ??= new Map())
+  if (!definitions.has(match[1])) {
+    const rest = state.getLines(startLine + 1, end, indent, false)
+    definitions.set(match[1], { content: header.slice(match[0].length) + (rest ? '\n' + rest : ''), line: startLine })
+  }
+  state.line = end
   return true
 }
 
@@ -574,13 +564,6 @@ function taskListRule(state: StateCore): void {
 }
 
 // `[!note]`, `[!warning]-`, `[!custom-type] Title …`
-const CALLOUT_MARKER_RE = /^\[!([A-Za-z][\w-]*)\]([+-]?)[ \t]*(.*)$/
-
-/**
- * Obsidian-style callouts: a blockquote whose first paragraph starts with
- * `[!type] [fold] [Title]` becomes `<div class="callout callout-type">` with
- * a title paragraph followed by the remaining content.
- */
 function calloutRule(state: StateCore): void {
   const tokens = state.tokens
   for (let i = 0; i < tokens.length; i++) {
@@ -593,19 +576,18 @@ function calloutRule(state: StateCore): void {
     const content = inline.content
     const nl = content.indexOf('\n')
     const firstLine = nl === -1 ? content : content.slice(0, nl)
-    const m = CALLOUT_MARKER_RE.exec(firstLine)
-    if (!m) continue
+    const header = calloutHeader('>' + firstLine)
+    if (!header) continue
 
-    const type = (m[1] ?? 'note').toLowerCase()
-    const fold = m[2] ?? ''
-    const title = (m[3] ?? '').trim() || type[0].toUpperCase() + type.slice(1)
-
-    // Re-shape the blockquote into a callout div.
+    const { type, fold, defaultTitle } = header
+    const title = header.title.trim() || defaultTitle
+    const tag = fold ? 'details' : 'div'
     const open = tokens[i]
-    open.tag = 'div'
+    open.tag = tag
     open.attrSet('class', `callout callout-${type}`)
     open.attrSet('data-callout', type)
     if (fold) open.attrSet('data-callout-fold', fold)
+    if (fold === '+') open.attrSet('open', '')
     let depth = 1
     let k = i + 1
     while (k < tokens.length && depth > 0) {
@@ -614,15 +596,17 @@ function calloutRule(state: StateCore): void {
       k++
     }
     const closeIdx = k - 1
-    if (closeIdx > i) tokens[closeIdx].tag = 'div'
+    if (closeIdx > i) tokens[closeIdx].tag = tag
 
-    // Insert `<p class="callout-title">…</p>` before the body.
-    const titleOpen = new state.Token('paragraph_open', 'p', 1)
+    const titleTag = fold ? 'summary' : 'p'
+    const titleOpen = new state.Token('paragraph_open', titleTag, 1)
     titleOpen.attrSet('class', 'callout-title')
+    if (fold) titleOpen.attrSet('aria-expanded', String(fold === '+'))
     const titleInline = new state.Token('inline', '', 0)
     titleInline.content = title
     titleInline.children = state.md.parseInline(title, state.env)[0].children
-    const titleClose = new state.Token('paragraph_close', 'p', -1)
+    const titleClose = new state.Token('paragraph_close', titleTag, -1)
+    titleClose.block = !!fold
     tokens.splice(i + 1, 0, titleOpen, titleInline, titleClose)
 
     // The marker line was the first paragraph of the body: replace it with
@@ -643,7 +627,56 @@ function calloutRule(state: StateCore): void {
 // Renderer rules
 // ---------------------------------------------------------------------------
 
+interface RenderedFootnote {
+  number: number
+  occurrences: number
+  line: number
+  tokens: Token[]
+}
+
+function footnotesRule(state: StateCore): void {
+  const env = state.env as RenderEnv
+  const definitions = env.footnoteDefinitions
+  if (env.footnoteBody || !definitions?.size) return
+  const notes = new Map<string, RenderedFootnote>()
+  const numberReferences = (tokens: Token[]) => {
+    for (const token of tokens) {
+      for (const ref of token.children ?? []) {
+        if (ref.type !== 'footnote_ref') continue
+        const label = ref.content.slice(2, -1)
+        const definition = definitions.get(label)
+        if (!definition) continue
+        let note = notes.get(label)
+        if (!note) {
+          note = {
+            number: notes.size + 1,
+            occurrences: 0,
+            line: definition.line,
+            tokens: state.md.parse(definition.content, {
+              footnoteBody: true,
+              references: env.references,
+              peernotes: env.peernotes
+            } satisfies RenderEnv)
+          }
+          notes.set(label, note)
+        }
+        ref.meta = { number: note.number, occurrence: ++note.occurrences }
+      }
+    }
+  }
+  numberReferences(state.tokens)
+  for (const note of notes.values()) numberReferences(note.tokens)
+  if (notes.size) {
+    const section = new state.Token('footnotes', 'section', 0)
+    section.meta = { notes: [...notes.values()] }
+    state.tokens.push(section)
+  }
+}
+
 interface RenderEnv extends Env {
+  footnoteDefinitions?: Map<string, { content: string; line: number }>
+  footnoteBody?: boolean
+  liveFootnotes?: ReadonlyMap<string, LiveFootnote>
   mobileLineOffset?: number
   /** Set when blocks get `data-pn-line` source-line anchors (mobile, or `lineAnchors`). */
   lineAnchorOffset?: number
@@ -687,10 +720,13 @@ md.inline.ruler.after('peernotes_tag', 'peernotes_math_inline', mathInlineRule)
 md.inline.ruler.after('peernotes_math_inline', 'peernotes_highlight', highlightRule)
 md.block.ruler.before('fence', 'peernotes_math_block', mathBlockRule, { alt: ['paragraph', 'blockquote'] })
 // Before the reference parser, so `[^1]: …` is not eaten as a link definition.
-md.block.ruler.before('reference', 'peernotes_footnote_def', footnoteDefRule)
+md.block.ruler.before('reference', 'peernotes_footnote_def', footnoteDefRule, {
+  alt: ['paragraph', 'reference', 'blockquote']
+})
 // Core rules run at the end of the chain, over the finished token stream.
 md.core.ruler.push('peernotes_task_lists', taskListRule)
 md.core.ruler.push('peernotes_callouts', calloutRule)
+md.core.ruler.push('peernotes_footnotes', footnotesRule)
 md.block.ruler.before('table', 'peernotes_table_meta', tableMetaRule, { alt: ['paragraph', 'reference', 'blockquote'] })
 md.core.ruler.push('peernotes_table_meta', tableMetaCoreRule)
 md.core.ruler.push('peernotes_mobile_reading', ({ env, tokens }) => {
@@ -717,6 +753,39 @@ md.core.ruler.push('peernotes_mobile_reading', ({ env, tokens }) => {
     close.meta = { caption: parseImageAlt(alt).text }
   }
 })
+
+md.renderer.rules.footnote_ref = (tokens, idx, _options, env) => {
+  const token = tokens[idx]
+  const { number, occurrence } = token.meta ?? {}
+  const label = token.content.slice(2, -1)
+  const live = (env as RenderEnv).liveFootnotes?.get(label)
+  if (live?.number) {
+    return `<sup><button type="button" contenteditable="false" class="peernotes-footnote-ref" data-pn-live-footnote="${escapeHtml(label)}" aria-label="Go to footnote ${live.number}">${live.number}</button></sup>`
+  }
+  if (!number) return escapeHtml(token.content)
+  return (
+    `<sup><a class="pn-footnote-ref" id="pn-fnref-${number}-${occurrence}" href="#pn-fn-${number}" ` +
+    `aria-label="Footnote ${number}" aria-describedby="pn-fn-body-${number}">${number}</a></sup>`
+  )
+}
+
+md.renderer.rules.footnotes = (tokens, idx, options, env, self) => {
+  const notes = tokens[idx].meta?.notes as RenderedFootnote[]
+  const offset = (env as RenderEnv).lineAnchorOffset
+  const items = notes.map(({ number, occurrences, tokens, line }) => {
+    const anchor = offset === undefined ? '' : ` data-pn-line="${line + offset + 1}"`
+    const back = Array.from(
+      { length: occurrences },
+      (_, i) =>
+        `<a class="pn-footnote-back" href="#pn-fnref-${number}-${i + 1}" aria-label="Back to footnote ${number}, reference ${i + 1}">↩</a>`
+    ).join(' ')
+    return (
+      `<li id="pn-fn-${number}" tabindex="-1"${anchor}>` +
+      `<div class="pn-footnote-body" id="pn-fn-body-${number}">${self.render(tokens, options, env)}</div>${back}</li>\n`
+    )
+  })
+  return `<section class="pn-footnotes" aria-label="Footnotes"><ol>\n${items.join('')}</ol></section>\n`
+}
 
 md.renderer.rules.paragraph_close = (tokens, idx, options, _env, self) => {
   const caption = tokens[idx].meta?.caption
@@ -929,12 +998,18 @@ export function addPreviewReference(source: string, references: PreviewReference
   md.block.parse(source, md, { references }, [])
 }
 
-type PreviewInlineKind = 'WikiLink' | 'Embed' | 'Tag' | 'Highlight'
+type PreviewInlineKind = 'WikiLink' | 'Embed' | 'Tag' | 'Highlight' | 'FootnoteReference'
 
 export function previewInlineEnd(kind: PreviewInlineKind, src: string, pos: number): number {
   // In silent mode these rules only inspect the source and advance pos.
   const state = { src, pos, posMax: src.length } as StateInline
-  const rule = { WikiLink: wikilinkRule, Embed: embedRule, Tag: tagRule, Highlight: highlightRule }[kind]
+  const rule = {
+    WikiLink: wikilinkRule,
+    Embed: embedRule,
+    Tag: tagRule,
+    Highlight: highlightRule,
+    FootnoteReference: footnoteRefRule
+  }[kind]
   return rule(state, true) ? state.pos : -1
 }
 
@@ -977,7 +1052,22 @@ md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
   return self.renderToken(tokens, idx, options)
 }
 
-export function renderPreviewCell(source: string, webImages: boolean, references?: PreviewReferences): string {
-  const env: RenderEnv = { liveCell: true, references, peernotes: { math: false, mermaid: false, webImages } }
+export interface LiveFootnote {
+  from: number
+  number: number
+}
+
+export function renderPreviewCell(
+  source: string,
+  webImages: boolean,
+  references?: PreviewReferences,
+  liveFootnotes?: ReadonlyMap<string, LiveFootnote>
+): string {
+  const env: RenderEnv = {
+    liveCell: true,
+    references,
+    liveFootnotes,
+    peernotes: { math: false, mermaid: false, webImages }
+  }
   return md.renderInline(source, env)
 }
