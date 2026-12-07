@@ -34,6 +34,12 @@ A shared space is a folder you share; everyone invited to it can see everything 
 
 If you remove someone, their changes stop reaching the space once the other devices learn about it — but notes they already have stay with them.
 
+## Desktop shortcuts
+
+- Press Ctrl+Shift+D (Cmd+Shift+D on macOS) to open today's daily note from anywhere in the workspace.
+- In Live or Source mode, press Ctrl+D (Cmd+D on macOS) to select the word at the caret.
+  Press it again to add the next occurrence. If text is already selected, the first press adds the next match.
+
 ## Where to go next
 
 - [Privacy](privacy.md): what the app does and does not do with your data.

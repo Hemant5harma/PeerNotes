@@ -234,6 +234,17 @@ assert.equal(keymap.get(desktopCommands.chordForEvent({ key: 'N', metaKey: true,
 assert.equal(desktopCommands.chordForEvent({ key: 'b', metaKey: true }, false), 'Cmd+B', 'Windows key stays separate')
 assert.equal(desktopCommands.shortcutLabel('note.new', true), 'Cmd+N')
 assert.equal(desktopCommands.shortcutLabel('note.new', false), 'Ctrl+N')
+{
+  const name = 'the daily note uses Ctrl/Cmd+Shift+D and leaves Ctrl/Cmd+D to the editor'
+  for (const mac of [false, true]) {
+    const modifier = mac ? { metaKey: true } : { ctrlKey: true }
+    const plain = desktopCommands.chordForEvent({ key: 'd', ...modifier }, mac)
+    const shifted = desktopCommands.chordForEvent({ key: 'D', shiftKey: true, ...modifier }, mac)
+    assert.equal(keymap.has(plain), false, name)
+    assert.equal(keymap.get(shifted), 'daily.open', name)
+    assert.equal(desktopCommands.shortcutLabel('daily.open', mac), mac ? 'Cmd+Shift+D' : 'Ctrl+Shift+D', name)
+  }
+}
 // shortcut hints typed by hand in the UI must equal a registry shortcut
 const registryChords = new Set(
   shared

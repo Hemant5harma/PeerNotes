@@ -6,10 +6,15 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The desktop Daily note shortcut is now Ctrl+Shift+D (Cmd+Shift+D on macOS).
+
 ### Fixed
 
 - Desktop and Android show local saves separately from the open note’s sync status.
 - Desktop: undo and redo survive open-note reloads when the refreshed note includes the current edits.
+- On desktop, Ctrl+D (Cmd+D on macOS) selects the next occurrence in the editor.
 - Desktop: viewers of a read-only space can no longer tick tasks, resize images or reset
   an image's size in Live mode. No formatting command or table key edits a read-only
   note on any platform.
