@@ -20,6 +20,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { WebView } from 'react-native-webview'
 import type { WebViewMessageEvent } from 'react-native-webview'
+import * as Clipboard from 'expo-clipboard'
 import { File, Paths } from 'expo-file-system'
 import * as b4a from 'b4a'
 import * as ImagePicker from 'expo-image-picker'
@@ -959,7 +960,8 @@ export default function Editor() {
           update?: string
           target?: string
           href?: string
-          reqId?: number
+          reqId?: number | string
+          text?: string
           hash?: string
           dataUrl?: string | null
           x?: number
@@ -993,6 +995,13 @@ export default function Editor() {
       if (!msg || typeof msg !== 'object') return
       if (msg.type === 'ready') {
         setWebReady(true)
+      } else if (msg.type === 'copyText') {
+        const { reqId, text } = msg.payload ?? {}
+        if (typeof reqId !== 'string' || typeof text !== 'string') return
+        void Clipboard.setStringAsync(text).then(
+          (ok) => postToWebRef.current('copyTextResult', { reqId, ok }),
+          () => postToWebRef.current('copyTextResult', { reqId, ok: false })
+        )
       } else if (msg.type === 'findResult') {
         const { count, index } = msg.payload ?? {}
         if (typeof count === 'number' && typeof index === 'number') setFindResult({ count, index })

@@ -8,6 +8,7 @@ import { createBridge, mountEditorBridge, shellCallbacks } from './bridge.ts'
 
 const ATTACHMENT_RESOLVE_TIMEOUT_MS = 30000
 const INSERT_IMAGE_TIMEOUT_MS = 120000
+const COPY_TEXT_TIMEOUT_MS = 5000
 
 interface PendingResolve {
   resolve: (dataUrl: string | null) => void
@@ -77,8 +78,29 @@ function start() {
     })
   }
 
+  const pendingCopies = new Map<string, (ok: boolean) => void>()
+  const copyText = (text: string): Promise<boolean> =>
+    new Promise((resolve) => {
+      const reqId = `${uploadSession}:${nextReqId++}`
+      const timer = setTimeout(() => {
+        pendingCopies.delete(reqId)
+        resolve(false)
+      }, COPY_TEXT_TIMEOUT_MS)
+      pendingCopies.set(reqId, (ok) => {
+        clearTimeout(timer)
+        pendingCopies.delete(reqId)
+        resolve(ok)
+      })
+      bridge.post({ type: 'copyText', payload: { reqId, text } })
+    })
+
   const bridge = createBridge({
     onMessage: (msg) => {
+      if (msg.type === 'copyTextResult') {
+        const { reqId, ok } = msg.payload as { reqId?: string; ok?: boolean }
+        if (typeof reqId === 'string') pendingCopies.get(reqId)?.(ok === true)
+        return
+      }
       if (msg.type === 'attachmentData') {
         const payload = msg.payload as { reqId?: number; dataUrl?: string | null }
         const reqIdOrNull = typeof payload.reqId === 'number' ? payload.reqId : null
@@ -115,7 +137,8 @@ function start() {
     root: editorRoot,
     ...shellCallbacks((msg) => bridge.post(msg)),
     onResolveAttachment: resolveAttachment,
-    onInsertImage: insertImage
+    onInsertImage: insertImage,
+    onCopyText: copyText
   })
 
   const handleMessage = (event: MessageEvent | Event) => {

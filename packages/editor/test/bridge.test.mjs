@@ -8,10 +8,71 @@ import { mock, test } from 'node:test'
 import { EditorState } from '@codemirror/state'
 import * as Y from 'yjs'
 import { applyTypography } from '../src/mobile-typography.ts'
+import { CALLOUT_ALIASES, CALLOUT_KINDS } from '../src/live-preview-blocks.ts'
 import { findMarks, NoteFind } from '../src/note-find.ts'
 import { readingLineAtTop, watchReadingScroll } from '../src/reading-scroll.ts'
 import { renderMarkdown } from '../src/markdown.ts'
-import { toggleReadingTask } from '../src/editor.ts'
+import { readFileSync } from 'node:fs'
+import { copyReadingCode, toggleReadingTask } from '../src/editor.ts'
+
+test('Reading Copy writes the original code through the browser or host and resets its feedback', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const source = '  a < b && b > c\n\n'
+  const status = { textContent: '' }
+  const button = { dataset: { pnCopyCode: JSON.stringify(source) }, nextElementSibling: status }
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  t.after(() => {
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+    else delete navigator.clipboard
+  })
+  const writes = []
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (text) => writes.push(text) }
+  })
+  await copyReadingCode(button)
+  assert.deepEqual(writes, [source])
+  assert.equal(button.textContent, 'Copied')
+  assert.equal(status.textContent, 'Copied')
+  t.mock.timers.tick(1499)
+  assert.equal(button.textContent, 'Copied')
+  t.mock.timers.tick(1)
+  assert.equal(button.textContent, 'Copy')
+  assert.equal(status.textContent, '')
+
+  delete navigator.clipboard
+  await copyReadingCode(button, async (text) => {
+    writes.push(text)
+    return true
+  })
+  assert.deepEqual(writes, [source, source])
+  assert.equal(button.textContent, 'Copied')
+  t.mock.timers.tick(1500)
+  await copyReadingCode(button, async () => false)
+  assert.equal(button.textContent, 'Copy failed')
+  assert.equal(status.textContent, 'Copy failed')
+})
+
+test('Reading styles the same callout types and aliases as Live', () => {
+  const css = readFileSync(new URL('../src/reading.css', import.meta.url), 'utf8')
+  assert.match(css, /\.callout\s*\{[^}]*--co-icon:/, 'unknown callouts use the note icon')
+  for (const type of [...CALLOUT_KINDS.filter((kind) => kind !== 'note'), ...Object.keys(CALLOUT_ALIASES)]) {
+    assert.ok(css.includes('.callout-' + type), type)
+  }
+})
+
+test('Android Reading wraps sized table cells and gives Copy a visible 48 px target', () => {
+  const html = renderMarkdown('<!-- table cols=48,48 -->\n| A | B |\n| --- | ---: |\n| alongword | 42 |', {
+    mobileReading: true
+  }).html
+  assert.match(html, /<table[^>]*style="table-layout:fixed;width:96px">/)
+  assert.match(html, /<td style="text-align:right">42<\/td>/)
+  const css = readFileSync(new URL('../src/mobile-editor.css', import.meta.url), 'utf8')
+  const reading = readFileSync(new URL('../src/reading.css', import.meta.url), 'utf8')
+  assert.match(reading, /table:has\(> colgroup\)[^{]*\{[^}]*white-space: normal;[^}]*overflow-wrap: anywhere/)
+  assert.match(css, /\.pn-code-copy\s*\{[^}]*min-width: 48px;[^}]*min-height: 48px/)
+  assert.match(reading, /\.pn-code-block pre\s*\{[^}]*overflow-x: auto/)
+})
 import {
   createBridge,
   createBridgeCore,

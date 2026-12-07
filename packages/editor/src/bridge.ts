@@ -35,6 +35,8 @@ export type BridgeMessageType =
   | 'ready'
   | 'openWikilink'
   | 'openLink'
+  | 'copyText'
+  | 'copyTextResult'
   | 'context'
   | 'resolveAttachment'
   | 'attachmentData'
@@ -87,6 +89,8 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'ready',
   'openWikilink',
   'openLink',
+  'copyText',
+  'copyTextResult',
   'context',
   'resolveAttachment',
   'attachmentData',
@@ -715,6 +719,7 @@ export function mountEditorBridge(opts: {
   onLocalDelta?: (updateB64: string) => void
   onOpenWikilink?: (target: string) => void
   onOpenLink?: (href: string) => void
+  onCopyText?: (text: string) => Promise<boolean>
   onContext?: (ctx: EditorContext) => void
   onResolveAttachment?: (hash: string) => Promise<string | null>
   onOpenImage?: (hash: string) => void
@@ -733,6 +738,7 @@ export function mountEditorBridge(opts: {
       mobile: true,
       onFindResult: (result) => bridgePost({ type: 'findResult', payload: result }),
       onReadingScroll: (dir) => bridgePost({ type: 'scrollDir', payload: { dir } }),
+      onCopyText: nativeWebView()?.postMessage ? opts.onCopyText : undefined,
       getNoteTitles: () => noteTitles,
       onContext: opts.onContext,
       resolveAttachment: opts.onResolveAttachment,

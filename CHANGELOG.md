@@ -30,6 +30,9 @@ All notable changes to PeerNotes are recorded here. The format follows
 - Display equations can follow text directly or appear in lists. Unclosed equations stay as text,
   and escaped dollar signs inside equations render correctly.
 - Jumping to a display equation in Reading mode scrolls to its opening line.
+- Desktop and Android: Reading styles tables, callouts, quotes, links, tags, and highlighted code for light and dark themes.
+- Desktop and Android: wide tables and code scroll inside the note, and text wraps in fixed-width table columns.
+- Desktop and Android: fenced code blocks in Reading have a Copy button.
 - Desktop and Android show local saves separately from the open note’s sync status.
 - Desktop: undo and redo survive open-note reloads when the refreshed note includes the current edits.
 - On desktop, Ctrl+D (Cmd+D on macOS) selects the next occurrence in the editor.

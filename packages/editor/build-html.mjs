@@ -17,6 +17,7 @@ const outDir = path.join(__dirname, 'dist')
 const outHtml = path.join(outDir, 'editor.html')
 
 export function buildEditorHtml(js) {
+  const readingStyles = fs.readFileSync(path.join(__dirname, 'src', 'reading.css'), 'utf8')
   const FONT_PATH = path.join(__dirname, 'assets', 'SourceSerif4-latin.woff2')
   const FONT_SIZE_LIMIT = 600 * 1024
 
@@ -65,6 +66,7 @@ export function buildEditorHtml(js) {
   .cm-selectionBackground { background: var(--pn-selection, rgba(10,132,255,.25)) !important; }
   ${fontFace}
   ${katexStyles}
+  ${readingStyles}
 </style>
 </head>
 <body>

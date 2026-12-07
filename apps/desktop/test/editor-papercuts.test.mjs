@@ -10,6 +10,15 @@ import { fileURLToPath } from 'node:url'
 const here = path.dirname(fileURLToPath(import.meta.url))
 const read = (file) => fs.readFileSync(path.join(here, '..', 'src', file), 'utf8')
 
+const styles = read('styles.css')
+assert.match(styles, /@import .*reading\.css/, 'desktop loads the shared Reading styles')
+const reading = fs.readFileSync(path.join(here, '../../../packages/editor/src/reading.css'), 'utf8')
+assert.match(reading, /\.pn-table-scroll\s*\{[^}]*overflow-x: auto/, 'wide tables scroll locally')
+assert.match(reading, /\.callout-title::before/, 'callout titles have type icons')
+assert.match(reading, /\.hljs-keyword/, 'fenced code uses theme-aware syntax colours')
+assert.match(styles, /\.pn-code-block:hover \.pn-code-copy/, 'desktop reveals Copy on hover')
+assert.match(styles, /\.pn-code-block:focus-within \.pn-code-copy/, 'desktop reveals Copy on keyboard focus')
+
 const app = read('App.tsx')
 const start = app.indexOf('async function openWikilink(')
 assert.ok(start >= 0, 'openWikilink exists')

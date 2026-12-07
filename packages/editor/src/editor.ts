@@ -75,6 +75,39 @@ const MD_KEY = 'md'
 /** Debounce (ms) for re-rendering reading mode on text changes. */
 const READING_REFRESH_MS = 100
 
+const codeCopyTimers = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout>>()
+
+export async function copyReadingCode(
+  button: HTMLButtonElement,
+  copyInHost?: (text: string) => Promise<boolean>
+): Promise<void> {
+  const status = button.nextElementSibling
+  if (!status || button.dataset.pnCopyCode === undefined) return
+  let copied = false
+  try {
+    const text = JSON.parse(button.dataset.pnCopyCode) as string
+    if (copyInHost) copied = await copyInHost(text)
+    else {
+      await navigator.clipboard.writeText(text)
+      copied = true
+    }
+  } catch {
+    copied = false
+  }
+  clearTimeout(codeCopyTimers.get(button))
+  const feedback = copied ? 'Copied' : 'Copy failed'
+  button.textContent = feedback
+  status.textContent = feedback
+  codeCopyTimers.set(
+    button,
+    setTimeout(() => {
+      button.textContent = 'Copy'
+      status.textContent = ''
+      codeCopyTimers.delete(button)
+    }, 1500)
+  )
+}
+
 /** A Reading checkbox's source location is valid only for the rendered document. */
 export function toggleReadingTask(
   view: Pick<EditorView, 'state' | 'dispatch'>,
@@ -102,6 +135,7 @@ export interface EditorOptions {
   mobile?: boolean
   onFindResult?: (result: FindResult) => void
   onReadingScroll?: (direction: ScrollDirection) => void
+  onCopyText?: (text: string) => Promise<boolean>
   /** Initial mode. Defaults to 'live'. */
   mode?: EditorMode
   /**
@@ -609,6 +643,11 @@ export class Editor implements EditorHandle {
 
     this.onReadingClick = (event: MouseEvent) => {
       const target = event.target
+      const copy = target instanceof Element ? target.closest<HTMLButtonElement>('button[data-pn-copy-code]') : null
+      if (copy) {
+        void copyReadingCode(copy, options.onCopyText)
+        return
+      }
       if (target instanceof HTMLElement && target.dataset.pnRetryImage) {
         event.preventDefault()
         retryPendingImage(this.view, target.dataset.pnRetryImage)

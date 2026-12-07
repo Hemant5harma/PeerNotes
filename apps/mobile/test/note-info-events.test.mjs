@@ -197,6 +197,7 @@ function editorFixture({
     pop: () => routes.push(['back'])
   }
   const imageWrites = []
+  const codeCopies = []
   const call = async (method, params) => {
     calls.push([method, params])
     if (method === 'notes.get') {
@@ -337,7 +338,12 @@ function editorFixture({
     'react-native-webview': { WebView: 'WebView' },
     'expo-file-system': { File: class {}, Paths: {} },
     'expo-file-system/legacy': {},
-    'expo-clipboard': {},
+    'expo-clipboard': {
+      setStringAsync: async (text) => {
+        codeCopies.push(text)
+        return true
+      }
+    },
     'expo-sharing': {},
     'expo-image-picker': {},
     'expo-document-picker': {},
@@ -467,6 +473,7 @@ function editorFixture({
     setRole: (value) => (role = value),
     event: (name, payload) => events.get(name)(payload),
     imageWrites,
+    codeCopies,
     ready,
     press,
     control,
@@ -486,6 +493,16 @@ function editorFixture({
     beforePop: () => beforePop()
   }
 }
+
+test('Android Reading copies exact code to the native clipboard and acknowledges it', async () => {
+  const editor = editorFixture({ defaultView: 'reading' })
+  await editor.ready()
+  const text = '  const message = "<&>"\n\n'
+  editor.receive('copyText', { reqId: 'session:1', text })
+  await flush()
+  assert.deepEqual(editor.codeCopies, [text])
+  assert.deepEqual(editor.messages.at(-1), { type: 'copyTextResult', payload: { reqId: 'session:1', ok: true } })
+})
 
 test('Android Back warns when the WebView does not acknowledge the flush', async () => {
   const editor = editorFixture({ acknowledgeFlush: false })
