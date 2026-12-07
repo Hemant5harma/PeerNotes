@@ -8,6 +8,7 @@
 
 import { build } from 'esbuild'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -15,24 +16,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const outDir = path.join(__dirname, 'dist')
 const outHtml = path.join(outDir, 'editor.html')
 
-async function main() {
-  if (!fs.existsSync(outDir)) {
-    fs.mkdirSync(outDir, { recursive: true })
-  }
-
-  const result = await build({
-    entryPoints: [path.join(__dirname, 'src', 'shell.ts')],
-    bundle: true,
-    write: false,
-    format: 'iife',
-    target: 'es2022',
-    minify: true,
-    sourcemap: false,
-    treeShaking: true
-  })
-
-  const js = result.outputFiles[0].text
-
+export function buildEditorHtml(js) {
   const FONT_PATH = path.join(__dirname, 'assets', 'SourceSerif4-latin.woff2')
   const FONT_SIZE_LIMIT = 600 * 1024
 
@@ -50,7 +34,16 @@ async function main() {
     console.log(`Source Serif 4 woff2 not found at ${FONT_PATH}; skipping inline font`)
   }
 
-  const html = `<!doctype html>
+  // The WebView loads a single file and only needs KaTeX's WOFF2 sources.
+  const katexCssPath = createRequire(import.meta.url).resolve('katex/dist/katex.min.css')
+  const katexStyles = fs
+    .readFileSync(katexCssPath, 'utf8')
+    .replace(/src:url\(fonts\/([^()]+\.woff2)\)[^;}]+/g, (_, font) => {
+      const base64 = fs.readFileSync(path.join(path.dirname(katexCssPath), 'fonts', font)).toString('base64')
+      return `src:url("data:font/woff2;base64,${base64}") format("woff2")`
+    })
+
+  return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -71,6 +64,7 @@ async function main() {
   .cm-cursor { border-left-color: var(--pn-foreground, #1a1a1a) !important; }
   .cm-selectionBackground { background: var(--pn-selection, rgba(10,132,255,.25)) !important; }
   ${fontFace}
+  ${katexStyles}
 </style>
 </head>
 <body>
@@ -81,14 +75,34 @@ async function main() {
 <script>${js}</script>
 </body>
 </html>`
+}
 
+async function main() {
+  if (!fs.existsSync(outDir)) {
+    fs.mkdirSync(outDir, { recursive: true })
+  }
+
+  const result = await build({
+    entryPoints: [path.join(__dirname, 'src', 'shell.ts')],
+    bundle: true,
+    write: false,
+    format: 'iife',
+    target: 'es2022',
+    minify: true,
+    sourcemap: false,
+    treeShaking: true
+  })
+
+  const html = buildEditorHtml(result.outputFiles[0].text)
   fs.writeFileSync(outHtml, html, 'utf8')
 
   const stat = fs.statSync(outHtml)
   console.log(`Wrote ${path.relative(__dirname, outHtml)} — ${stat.size} bytes`)
 }
 
-main().catch((err) => {
-  console.error(err)
-  process.exit(1)
-})
+if (import.meta.main ?? (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))) {
+  main().catch((err) => {
+    console.error(err)
+    process.exit(1)
+  })
+}

@@ -40,4 +40,6 @@ assert.match(viewer.slice(0, 1200), /setOpenImageHash\(null\)/, 'failed loads re
 assert.match(editor, /onKeyDown=\{onImageMenuKeyDown\}/, 'the image menu handles keys')
 assert.match(editor, /e\.key !== 'Escape'/, 'the image viewer closes on Esc')
 
+assert.match(read('main.tsx'), /^import 'katex\/dist\/katex\.min\.css'$/m, 'Reading loads the KaTeX stylesheet')
+
 console.log('PASS editor-papercuts.test.mjs')

@@ -324,59 +324,50 @@ function tagRule(state: StateInline, silent: boolean): boolean {
 
 /** `$…$` inline math and `$$…$$` display math appearing inside a paragraph. */
 function mathInlineRule(state: StateInline, silent: boolean): boolean {
-  const src = state.src
-  const start = state.pos
-  if (src.charCodeAt(start) !== 0x24 /* $ */) return false
-  const next = src[start + 1]
-  if (next === undefined) return false
-  if (next === '$') {
-    // `$$…$$` written inside a paragraph line: display math.
-    const close = src.indexOf('$$', start + 2)
-    if (close === -1) return false
-    const before = src[close - 1]
-    if (before === undefined || /[ \t\n]/.test(before) || before === '$') return false
-    if (silent) {
-      state.pos = close + 2
-      return true
-    }
-    const token = state.push('math_inline', 'span', 0)
-    token.content = src.slice(start + 2, close)
-    token.markup = '$$'
-    token.meta = { display: true }
-    state.pos = close + 2
-    return true
-  }
-  // Opening `$` must be followed by content (Pandoc-style): no whitespace and
-  // no digit directly after it, so prices like "$5" stay literal text.
-  if (next === ' ' || next === '\t' || next === '\n' || /[0-9]/.test(next)) return false
+  const { src, pos: start, posMax } = state
+  if (src[start] !== '$') return false
+  const display = start + 1 < posMax && src[start + 1] === '$'
+  const markup = display ? '$$' : '$'
+  const contentStart = start + markup.length
+  if (!display && (contentStart >= posMax || /\s/.test(src[contentStart]))) return false
 
-  let close = -1
-  let pos = start + 1
-  while (pos < state.posMax) {
-    const ch = src[pos]
-    if (ch === '\\') {
-      // Skip escaped characters; keep the backslash in the TeX source.
-      pos += 2
+  for (let close = contentStart; close < posMax; close++) {
+    const ch = src[close]
+    if (display && ch === '\n') break
+    if (ch === '\\' && (!display || src[close + 1] !== '\n')) {
+      close++
       continue
     }
-    if (ch === '$') {
-      const before = src[pos - 1]
-      // Closing `$` must hug content: no space/tab/newline before it.
-      if (before === ' ' || before === '\t' || before === '\n') return false
-      close = pos
+    const end = close + markup.length
+    if (end > posMax || !src.startsWith(markup, close)) continue
+    const before = src[close - 1]
+    const after = src[end] ?? ''
+    if (close === contentStart || /\s/.test(before)) break
+    if (!display && (before === '\\' || /[0-9]/.test(after))) break
+    // Keep ticker pairs such as $AAPL/$MSFT literal.
+    if (
+      !display &&
+      before === '/' &&
+      /[A-Z]/.test(after) &&
+      /^[A-Z][A-Z0-9.]*\/$/.test(src.slice(contentStart, close))
+    ) {
       break
     }
-    pos++
-  }
-  if (close === -1) return false
-  if (silent) {
-    state.pos = close + 1
+
+    if (!silent) {
+      const token = state.push('math_inline', 'span', 0)
+      token.content = src.slice(contentStart, close)
+      token.markup = markup
+      if (display) token.meta = { display: true }
+    }
+    state.pos = end
     return true
   }
-  const token = state.push('math_inline', 'span', 0)
-  token.content = src.slice(start + 1, close)
-  token.markup = '$'
-  state.pos = close + 1
+
+  if (!display) return false
+  // An unmatched double delimiter is literal, including its second dollar.
+  if (!silent) state.pending += markup
+  state.pos = contentStart
   return true
 }
 
@@ -446,7 +437,6 @@ function footnoteDefRule(state: StateBlock, startLine: number, endLine: number, 
   return true
 }
 
-/** `$$ … $$` math block, single- or multi-line. */
 /**
  * Table settings comment (`<!-- table cols=120,240 full -->`, see
  * live-preview-blocks.ts): never shown, its widths and full width are applied
@@ -473,47 +463,43 @@ function tableMetaCoreRule(state: StateCore): void {
   }
 }
 
+/** `$$ … $$` math block, single- or multi-line. */
 function mathBlockRule(state: StateBlock, startLine: number, endLine: number, silent: boolean): boolean {
+  const indent = state.sCount[startLine]
+  if (indent - state.blkIndent >= 4) return false
   const start = state.bMarks[startLine] + state.tShift[startLine]
-  const max = state.eMarks[startLine]
-  if (start + 2 > max) return false
-  if (state.src.charCodeAt(start) !== 0x24 || state.src.charCodeAt(start + 1) !== 0x24) return false
+  const first = state.src.slice(start, state.eMarks[startLine])
+  if (!first.startsWith('$$')) return false
+
+  const firstRest = first.slice(2)
+  let content = /^((?:\\.|[^\\])*)\$\$[ \t]*$/.exec(firstRest)?.[1]
+  let next = startLine + 1
+  if (content === undefined) {
+    const parts = firstRest.trim() ? [firstRest] : []
+    // Silent checks can start on a dedented line that opens math in an outer block.
+    const minIndent = Math.min(indent, state.blkIndent)
+    for (; next < endLine; next++) {
+      if (state.sCount[next] < minIndent && !state.isEmpty(next)) break
+      const linePos = state.bMarks[next] + state.tShift[next]
+      const lineText = state.src.slice(linePos, state.eMarks[next])
+      if (lineText.trim() === '$$') {
+        content = parts.join('\n')
+        next++
+        break
+      }
+      parts.push(lineText)
+    }
+    if (content === undefined) return false
+  }
   if (silent) return true
 
-  const firstRest = state.src.slice(start + 2, max)
-
-  // Single-line form: `$$ x $$` (nothing but optional whitespace after the
-  // closing `$$`).
-  const inlineMatch = /^(.*?)\$\$[ \t]*$/.exec(firstRest)
-  if (inlineMatch) {
-    const token = state.push('math_block', 'div', 0)
-    token.block = true
-    token.content = inlineMatch[1] ?? ''
-    token.markup = '$$'
-    token.map = [startLine, startLine + 1]
-    state.line = startLine + 1
-    return true
-  }
-
-  // Multi-line form: closing line contains only `$$`.
-  const parts: string[] = []
-  if (firstRest.trim() !== '') parts.push(firstRest)
-  for (let line = startLine + 1; line < endLine; line++) {
-    const linePos = state.bMarks[line] + state.tShift[line]
-    const lineText = state.src.slice(linePos, state.eMarks[line])
-    const trimmed = lineText.trim()
-    if (trimmed === '$$') {
-      const token = state.push('math_block', 'div', 0)
-      token.block = true
-      token.content = parts.join('\n')
-      token.markup = '$$'
-      token.map = [startLine, line + 1]
-      state.line = line + 1
-      return true
-    }
-    parts.push(lineText)
-  }
-  return false
+  const token = state.push('math_block', 'div', 0)
+  token.block = true
+  token.content = content
+  token.markup = '$$'
+  token.map = [startLine, next]
+  state.line = next
+  return true
 }
 
 // ---------------------------------------------------------------------------
@@ -668,7 +654,7 @@ md.inline.ruler.after('peernotes_embed', 'peernotes_wikilink', wikilinkRule)
 md.inline.ruler.after('peernotes_wikilink', 'peernotes_tag', tagRule)
 md.inline.ruler.after('peernotes_tag', 'peernotes_math_inline', mathInlineRule)
 md.inline.ruler.after('peernotes_math_inline', 'peernotes_highlight', highlightRule)
-md.block.ruler.before('fence', 'peernotes_math_block', mathBlockRule)
+md.block.ruler.before('fence', 'peernotes_math_block', mathBlockRule, { alt: ['paragraph', 'blockquote'] })
 // Before the reference parser, so `[^1]: …` is not eaten as a link definition.
 md.block.ruler.before('reference', 'peernotes_footnote_def', footnoteDefRule)
 // Core rules run at the end of the chain, over the finished token stream.
@@ -684,7 +670,7 @@ md.core.ruler.push('peernotes_mobile_reading', ({ env, tokens }) => {
     if (
       lineAnchorOffset !== undefined &&
       token.map &&
-      (token.nesting === 1 || token.type === 'fence') &&
+      (token.nesting === 1 || token.type === 'fence' || token.type === 'math_block') &&
       !token.hidden
     ) {
       token.attrSet('data-pn-line', String(token.map[0] + lineAnchorOffset + 1))
@@ -778,11 +764,12 @@ md.renderer.rules.math_inline = (tokens, idx, _options, env) => {
   return `<span class="${cls}">${tex}</span>`
 }
 
-md.renderer.rules.math_block = (tokens, idx, _options, env) => {
+md.renderer.rules.math_block = (tokens, idx, _options, env, self) => {
   const token = tokens[idx] as Token
-  const flags = renderFlags(env)
-  if (!flags.math) return `<pre><code class="math-source">${escapeHtml(token.content)}</code></pre>\n`
-  return `<div class="math-block">${renderKatex(token.content, true)}</div>\n`
+  const attrs = self.renderAttrs(token)
+  if (!renderFlags(env).math)
+    return `<pre${attrs}><code class="math-source">${escapeHtml(token.content)}</code></pre>\n`
+  return `<div class="math-block"${attrs}>${renderKatex(token.content, true)}</div>\n`
 }
 
 /** Flatten inline tokens to plain text, mirroring markdown-it's renderInlineAsText. */
