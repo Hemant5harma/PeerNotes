@@ -2,8 +2,7 @@
 //
 // Covers list continuation via markdown()'s built-in Enter/Backspace
 // commands (insertNewlineContinueMarkup / deleteMarkupBackward), the input
-// rules (every rule, the code exclusion, start-of-line gating, and undo), and
-// the paste-URL-over-a-selection rule (selection + single-URL gating, undo).
+// rules (every rule, the code exclusion, start-of-line gating, and undo).
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -15,7 +14,7 @@ import {
   markdownLanguage
 } from '@codemirror/lang-markdown'
 import * as Y from 'yjs'
-import { autoformatChange, autoformatLine, autoformatPasteChange } from '../src/autoformat.ts'
+import { autoformatChange, autoformatLine } from '../src/autoformat.ts'
 import { toggledTaskBox } from '../src/live-preview-plan.ts'
 
 const md = [markdown({ base: markdownLanguage })]
@@ -181,28 +180,6 @@ test('Autoformat preserves the CRLF line ending', () => {
   const pos = open.indexOf(']') + 1
   assert.equal(change(open, pos, ' '), null, 'inside an unclosed fenced code block')
 }
-
-// --- paste a URL over a selection -------------------------------------------
-{
-  const plan = autoformatPasteChange(0, 4, 'https://example.com')
-  assert.deepEqual(plan, [
-    { from: 0, to: 0, insert: '[' },
-    { from: 4, to: 4, insert: '](https://example.com)' }
-  ])
-  assert.equal(applyChanges('word', plan), '[word](https://example.com)')
-  assert.equal(undoOnce('word', plan), 'word', 'one undo restores the selection')
-}
-assert.equal(autoformatPasteChange(0, 0, 'https://example.com'), null, 'empty selection falls through')
-assert.equal(autoformatPasteChange(0, 4, 'https://example.com and more'), null, 'not a single URL')
-assert.equal(autoformatPasteChange(0, 4, 'www.example.com'), null, 'www. is not http(s)')
-assert.equal(autoformatPasteChange(0, 4, 'mailto:a@b.c'), null)
-assert.equal(autoformatPasteChange(0, 4, 'see https://example.com'), null)
-assert.equal(autoformatPasteChange(0, 4, ''), null)
-assert.deepEqual(
-  autoformatPasteChange(0, 4, '  https://example.com\n'),
-  autoformatPasteChange(0, 4, 'https://example.com'),
-  'surrounding whitespace is trimmed'
-)
 
 // --- tap-to-tick: the CheckboxWidget toggles `[ ]` <-> `[x]` in ONE step -----
 {

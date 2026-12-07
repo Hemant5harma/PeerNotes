@@ -59,9 +59,11 @@ import {
   imagePasteAndDrop,
   insertImageFile,
   pendingStatuses,
+  plainPasteKeymap,
   removePendingImage,
   retryPendingImage,
   setOriginalImagesEffect,
+  smartPaste,
   type ImageFile,
   type InsertImageCallback
 } from './paste.ts'
@@ -589,16 +591,13 @@ export class Editor implements EditorHandle {
             base: markdownLanguage,
             codeLanguages: languages,
             extensions: [frontMatterExtension],
-            // The paste rule (autoformat) is the only URL-over-selection
+            // Smart paste is the only URL-over-selection
             // handler; the built-in one also rewrites `www.` / `mailto:`.
             pasteURLAsLink: false
           }),
-          // Automatic writing: list continuation is provided by markdown()'s
-          // Enter/Backspace keymap above; these are the input rules and the
-          // paste-URL-over-a-selection handler.
           autoformat(),
-          // Image paste/drop: runs before the default paste handler so that
-          // non-image clipboard data still falls through to autoformat / CM.
+          Prec.high(smartPaste(this.undoManager)),
+          ...(this.mobile ? [] : [Prec.high(keymap.of(plainPasteKeymap))]),
           Prec.high(
             imagePasteAndDrop({
               onInsertImage: options.onInsertImage,

@@ -1,4 +1,5 @@
 import {
+  EditorSelection,
   Facet,
   StateEffect,
   StateField,
@@ -8,11 +9,21 @@ import {
   type StateEffectType,
   type TransactionSpec
 } from '@codemirror/state'
-import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
+import {
+  Decoration,
+  EditorView,
+  ViewPlugin,
+  WidgetType,
+  type DecorationSet,
+  type KeyBinding,
+  type ViewUpdate
+} from '@codemirror/view'
 import type { Range } from '@codemirror/state'
 import { isolateHistory } from '@codemirror/commands'
 import { ySyncFacet } from 'y-codemirror.next'
 import type { UndoManager } from 'yjs'
+import { insideCode } from './autoformat.ts'
+import { escapeLinkLabel, htmlToMarkdown, markdownDestination } from './html-to-markdown.ts'
 
 /** A host-provided image, ready for scaling and upload. */
 export interface ImageFile {
@@ -623,6 +634,111 @@ const pendingImagesPlugin = ViewPlugin.fromClass(PendingImagesPlugin, {
 // ---------------------------------------------------------------------------
 // Public extension
 // ---------------------------------------------------------------------------
+
+const plainPasteTimers = new WeakMap<EditorView, ReturnType<typeof setTimeout>>()
+
+export const plainPasteKeymap: KeyBinding[] = [
+  {
+    key: 'Mod-Shift-v',
+    run(view) {
+      // Chromium provides the clipboard data through its native paste shortcut.
+      clearTimeout(plainPasteTimers.get(view))
+      plainPasteTimers.set(
+        view,
+        setTimeout(() => plainPasteTimers.delete(view), 1000)
+      )
+      return false
+    }
+  }
+]
+
+function singlePastedUrl(text: string): string | null {
+  const url = text.trim()
+  if (!/^https?:\/\/[^/\s?#]+(?:[/?#][^\r\n\t]*)?$/i.test(url) || /\shttps?:\/\//i.test(url)) return null
+  try {
+    new URL(url)
+    return url
+  } catch {
+    return null
+  }
+}
+
+export function smartPaste(undo: UndoManager): Extension {
+  return [
+    EditorView.domEventHandlers({
+      paste(event, view) {
+        const timer = plainPasteTimers.get(view)
+        clearTimeout(timer)
+        plainPasteTimers.delete(view)
+        const data = event.clipboardData
+        if (view.state.readOnly) return true
+        if (!data) return false
+        const text = data.getData('text/plain')
+        const html = data.getData('text/html')
+        const url = timer === undefined ? singlePastedUrl(text) : null
+        const { state } = view
+
+        // Keep CodeMirror's linewise and multi-cursor behavior for plain text.
+        if (
+          !html &&
+          (!url || state.selection.ranges.every((range) => range.empty)) &&
+          (timer === undefined || extractImageFiles(data).length === 0)
+        ) {
+          if (text || data.getData('text/uri-list')) undo.stopCapturing()
+          return false
+        }
+
+        const code = new Set(
+          state.selection.ranges.filter(
+            (range) =>
+              timer === undefined &&
+              (html || url) &&
+              (insideCode(state, range.from, false) || insideCode(state, range.to, false))
+          )
+        )
+        let markdown = ''
+        if (html && !url && timer === undefined && code.size < state.selection.ranges.length) {
+          try {
+            markdown = htmlToMarkdown(html, view.dom.ownerDocument)
+          } catch {
+            // A clipboard fragment that cannot be converted still has a plain-text fallback.
+          }
+        }
+        if (!text && !markdown) return true
+        const block =
+          markdown.includes('\n\n') || /^(?:#{1,6} |(?:-|\d{1,9}\.) |>+|---$|\|.*\||`{3,}[^`]*$)/m.test(markdown)
+        const replacement = state.changeByRange((range) => {
+          const inCode = code.has(range)
+          if (inCode && !text) return { range }
+          let content = inCode ? text : markdown || text
+          if (!inCode && url && !range.empty) {
+            content = `[${escapeLinkLabel(state.sliceDoc(range.from, range.to))}](${markdownDestination(url)})`
+          } else if (!inCode && block) {
+            if (range.from > state.doc.lineAt(range.from).from) content = '\n\n' + content
+            if (range.to < state.doc.lineAt(range.to).to) content += '\n\n'
+          }
+          const insert = state.toText(content)
+          return {
+            changes: { from: range.from, to: range.to, insert },
+            range: EditorSelection.cursor(range.from + insert.length, -1)
+          }
+        })
+        undo.stopCapturing()
+        view.dispatch({
+          ...replacement,
+          annotations: isolateHistory.of('full'),
+          userEvent: 'input.paste',
+          scrollIntoView: true
+        })
+        return true
+      }
+    }),
+    EditorView.updateListener.of(({ docChanged, transactions }) => {
+      // Update listeners run after yCollab has applied the CodeMirror transaction.
+      if (docChanged && transactions.some((tr) => tr.isUserEvent('input.paste'))) undo.stopCapturing()
+    })
+  ]
+}
 
 export async function handlePastedFiles(
   view: EditorView,

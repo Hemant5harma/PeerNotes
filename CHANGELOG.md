@@ -15,6 +15,10 @@ All notable changes to PeerNotes are recorded here. The format follows
 - Desktop and Android: Reading and Live show numbered footnotes and let you jump to their definitions.
 - Desktop and Android: foldable callouts open and close independently in Reading and Live.
 - Desktop and Android show images, file cards, and note links for wiki embeds in Reading and Live.
+- Desktop and Android preserve formatting when pasting rich text into notes.
+- Desktop uses Ctrl+Shift+V (Cmd+Shift+V on macOS) to paste plain text.
+- Pasting a URL over selected text creates a link even when the label or URL contains special characters.
+- Undo reverses a text paste in one step without undoing nearby typing.
 - Live mode opens complete link destinations and supports reference links.
 - Live mode shows checkboxes for ordered tasks, and Reading keeps non-task markers as text.
 - Live mode recognises nested callouts, and Reading preserves their escaped text and entities.
