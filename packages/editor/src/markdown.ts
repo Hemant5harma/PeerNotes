@@ -160,7 +160,7 @@ function parseFrontMatterScalar(value: string, depth = 0): FrontMatterScalar | u
 // KaTeX
 // ---------------------------------------------------------------------------
 
-function renderKatex(tex: string, displayMode: boolean): string {
+export function renderKatex(tex: string, displayMode: boolean): string {
   try {
     return katex.renderToString(tex, { displayMode, throwOnError: false })
   } catch {
@@ -322,14 +322,13 @@ function tagRule(state: StateInline, silent: boolean): boolean {
   return true
 }
 
-/** `$…$` inline math and `$$…$$` display math appearing inside a paragraph. */
-function mathInlineRule(state: StateInline, silent: boolean): boolean {
-  const { src, pos: start, posMax } = state
-  if (src[start] !== '$') return false
+/** Match math inside a paragraph, including a literal unmatched double delimiter. */
+export function matchInlineMath(src: string, start: number, posMax = src.length) {
+  if (src[start] !== '$') return null
   const display = start + 1 < posMax && src[start + 1] === '$'
   const markup = display ? '$$' : '$'
   const contentStart = start + markup.length
-  if (!display && (contentStart >= posMax || /\s/.test(src[contentStart]))) return false
+  if (!display && (contentStart >= posMax || /\s/.test(src[contentStart]))) return null
 
   for (let close = contentStart; close < posMax; close++) {
     const ch = src[close]
@@ -354,20 +353,26 @@ function mathInlineRule(state: StateInline, silent: boolean): boolean {
       break
     }
 
-    if (!silent) {
-      const token = state.push('math_inline', 'span', 0)
-      token.content = src.slice(contentStart, close)
-      token.markup = markup
-      if (display) token.meta = { display: true }
-    }
-    state.pos = end
-    return true
+    return { end, content: src.slice(contentStart, close), markup, display }
   }
 
-  if (!display) return false
   // An unmatched double delimiter is literal, including its second dollar.
-  if (!silent) state.pending += markup
-  state.pos = contentStart
+  return display ? { end: contentStart, content: null, markup, display } : null
+}
+
+function mathInlineRule(state: StateInline, silent: boolean): boolean {
+  const match = matchInlineMath(state.src, state.pos, state.posMax)
+  if (!match) return false
+  if (!silent) {
+    if (match.content === null) state.pending += match.markup
+    else {
+      const token = state.push('math_inline', 'span', 0)
+      token.content = match.content
+      token.markup = match.markup
+      if (match.display) token.meta = { display: true }
+    }
+  }
+  state.pos = match.end
   return true
 }
 
@@ -463,6 +468,13 @@ function tableMetaCoreRule(state: StateCore): void {
   }
 }
 
+export interface PreviewMathBlock {
+  from: number
+  to: number
+  sourceFrom: number
+  source: string
+}
+
 /** `$$ … $$` math block, single- or multi-line. */
 function mathBlockRule(state: StateBlock, startLine: number, endLine: number, silent: boolean): boolean {
   const indent = state.sCount[startLine]
@@ -498,8 +510,26 @@ function mathBlockRule(state: StateBlock, startLine: number, endLine: number, si
   token.content = content
   token.markup = '$$'
   token.map = [startLine, next]
+  const preview = (state.env as RenderEnv).previewMath
+  if (preview) {
+    const { offset, blocks } = preview
+    const sourceLine = next > startLine + 2 && !firstRest.trim() ? startLine + 1 : startLine
+    const sourceFrom = sourceLine === startLine ? start + 2 : state.bMarks[sourceLine] + state.tShift[sourceLine]
+    const from = start + offset
+    blocks.set(from, { from, to: state.eMarks[next - 1] + offset, sourceFrom: sourceFrom + offset, source: content })
+  }
   state.line = next
   return true
+}
+
+/** Use the Reading block rules to locate display math in editor source. */
+export function previewMathBlocks(source: string): Map<number, PreviewMathBlock> {
+  const blocks = new Map<number, PreviewMathBlock>()
+  if (!source.includes('$$')) return blocks
+  const frontMatter = findFrontMatter(source)
+  const offset = frontMatter ? frontMatter.to + 1 : 0
+  md.block.parse(source.slice(offset), md, { previewMath: { offset, blocks } }, [])
+  return blocks
 }
 
 // ---------------------------------------------------------------------------
@@ -622,6 +652,7 @@ interface RenderEnv extends Env {
   pendingImageStatuses?: RenderOptions['pendingImageStatuses']
   strippedBom?: boolean
   liveCell?: boolean
+  previewMath?: { offset: number; blocks: Map<number, PreviewMathBlock> }
   peernotes?: { math: boolean; mermaid: boolean; webImages: boolean }
 }
 

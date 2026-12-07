@@ -1,14 +1,24 @@
-import { TreeFragment, type SyntaxNode, type Tree } from '@lezer/common'
-import { GFM, parser, type InlineContext, type MarkdownConfig, type MarkdownParser } from '@lezer/markdown'
+import { TreeFragment, type Input, type SyntaxNode, type Tree } from '@lezer/common'
+import {
+  GFM,
+  parser,
+  type BlockContext,
+  type InlineContext,
+  type MarkdownConfig,
+  type MarkdownParser
+} from '@lezer/markdown'
 import { findFrontMatter, FRONT_MATTER_RE } from '../../core/lib/front-matter.mjs'
 import { frontMatterExtension } from './front-matter-parser.ts'
 import {
   addPreviewReference,
   decodeMarkdownText,
+  matchInlineMath,
+  previewMathBlocks,
   previewInlineEnd,
   previewBareLinkEnd,
   previewLink,
   previewTaskMarker,
+  type PreviewMathBlock,
   type PreviewReferences
 } from './markdown.ts'
 import { calloutHeader, parseTableMeta } from './live-preview-blocks.ts'
@@ -58,9 +68,25 @@ const customInline = { WikiLink: 91, Embed: 33, Tag: 35, Highlight: 61 } as cons
 const angleLink = /<[^<>\s]+>/y
 const inlineKinds = Object.keys(customInline) as (keyof typeof customInline)[]
 
+interface LiveInput extends Input {
+  mathBlocks: ReadonlyMap<number, PreviewMathBlock>
+}
+
+function mathBlockAt(cx: BlockContext, from: number): PreviewMathBlock | undefined {
+  // Lezer can only peek one line. Reading ranges let us leave unclosed math untouched.
+  return (cx as unknown as { input?: LiveInput }).input?.mathBlocks?.get(from)
+}
+
 const previewExtension: MarkdownConfig = {
   remove: ['HTMLBlock', 'HTMLTag'],
-  defineNodes: [...inlineKinds, 'CRLFHardBreak', { name: 'TableMetadata', block: true }],
+  defineNodes: [
+    ...inlineKinds,
+    'CRLFHardBreak',
+    'InlineMath',
+    'InlineDisplayMath',
+    { name: 'DisplayMath', block: true },
+    { name: 'TableMetadata', block: true }
+  ],
   parseInline: [
     {
       name: 'CRLFHardBreak',
@@ -91,6 +117,18 @@ const previewExtension: MarkdownConfig = {
         return end < 0 ? -1 : cx.addElement(cx.elt('URL', pos, end + cx.offset))
       }
     },
+    {
+      name: 'PeerNotesMath',
+      before: 'Link',
+      parse(cx, next, pos) {
+        if (next !== 36) return -1
+        const match = matchInlineMath(cx.text, pos - cx.offset)
+        if (!match) return -1
+        const end = match.end + cx.offset
+        const name = match.display ? 'InlineDisplayMath' : 'InlineMath'
+        return match.content === null ? end : cx.addElement(cx.elt(name, pos, end))
+      }
+    },
     ...inlineKinds.map((name) => ({
       name,
       before: 'Link',
@@ -102,6 +140,24 @@ const previewExtension: MarkdownConfig = {
     }))
   ],
   parseBlock: [
+    {
+      name: 'DisplayMath',
+      before: 'FencedCode',
+      endLeaf(cx, line) {
+        return line.next === 36 && !!mathBlockAt(cx, cx.lineStart + line.pos)
+      },
+      parse(cx, line) {
+        if (line.next !== 36) return false
+        const block = mathBlockAt(cx, cx.lineStart + line.pos)
+        if (!block) return false
+        while (cx.lineStart + line.text.length < block.to) {
+          if (!cx.nextLine()) break
+        }
+        cx.nextLine()
+        cx.addElement(cx.elt('DisplayMath', block.from, block.to))
+        return true
+      }
+    },
     {
       name: 'TableMetadata',
       before: 'Table',
@@ -128,6 +184,7 @@ export interface LiveSyntax {
   blocks: SyntaxNode[]
   fragments: readonly TreeFragment[]
   references: PreviewReferences
+  mathBlocks: ReadonlyMap<number, PreviewMathBlock>
 }
 
 const compositeBlocks = new Set(['Document', 'Blockquote', 'BulletList', 'OrderedList', 'ListItem'])
@@ -168,11 +225,31 @@ export function isMermaidFence(node: SyntaxNode, read: ReadSource): boolean {
   return !!info && decodeMarkdownText(read(info.from, info.to)).trim().split(/\s+/, 1)[0] === 'mermaid'
 }
 
-export function parseLiveMarkdown(text: string, fragments: readonly TreeFragment[] = []): LiveSyntax {
+export function parseLiveMarkdown(
+  text: string,
+  fragments: readonly TreeFragment[] = [],
+  previousMath: readonly { from: number; to: number }[] = []
+): LiveSyntax {
   const markdownParser = (liveParser ??= parser.configure([GFM, frontMatterExtension, previewExtension]))
   // Treat CRLF as a single line break while keeping the original offsets.
   const input = text.includes('\r') ? text.replace(/\r(?=\n)/g, ' ') : text
-  let tree = markdownParser.parse(input, fragments)
+  const parse = (source: string, mathBlocks: Map<number, PreviewMathBlock>, reuse: readonly TreeFragment[] = []) => {
+    if (!mathBlocks.size) return markdownParser.parse(source, reuse)
+    const input: LiveInput = {
+      length: source.length,
+      lineChunks: false,
+      chunk: (from) => source.slice(from),
+      read: (from, to) => source.slice(from, to),
+      mathBlocks
+    }
+    return markdownParser.parse(input, reuse)
+  }
+  let mathBlocks = previewMathBlocks(input)
+  // A new or removed closing delimiter can change the meaning of a distant opener.
+  if (previousMath.length !== mathBlocks.size || previousMath.some(({ from, to }) => mathBlocks.get(from)?.to !== to)) {
+    fragments = []
+  }
+  let tree = parse(input, mathBlocks, fragments)
   const read: ReadSource = (from, to) => text.slice(from, to)
   let blocks: SyntaxNode[] = []
   visitLiveBlocks(tree, (node) => blocks.push(node))
@@ -188,7 +265,8 @@ export function parseLiveMarkdown(text: string, fragments: readonly TreeFragment
       const mark = node.getChild('CodeMark')!
       source = source.slice(0, mark.from) + '!'.repeat(mark.to - mark.from) + source.slice(mark.to)
     }
-    tree = markdownParser.parse(source)
+    mathBlocks = previewMathBlocks(source)
+    tree = parse(source, mathBlocks)
     blocks = []
     visitLiveBlocks(tree, (node) => blocks.push(node))
   }
@@ -197,7 +275,13 @@ export function parseLiveMarkdown(text: string, fragments: readonly TreeFragment
   for (const node of blocks) {
     if (node.name === 'LinkReference') addPreviewReference(nodeSource(node, read).replace(/\r\n/g, '\n'), references)
   }
-  return { tree, blocks, references, fragments: openMermaid.length ? [] : TreeFragment.addTree(tree, fragments) }
+  return {
+    tree,
+    blocks,
+    references,
+    mathBlocks,
+    fragments: openMermaid.length ? [] : TreeFragment.addTree(tree, fragments)
+  }
 }
 
 export function taskBox(item: SyntaxNode, read: ReadSource): { from: number; to: number } | null {

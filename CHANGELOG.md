@@ -25,6 +25,7 @@ All notable changes to PeerNotes are recorded here. The format follows
 - Live mode displays literal HTML and decodes entities when the cursor is elsewhere.
 - Live mode previews closed Mermaid diagrams in quotes and lists and keeps headings visible after an unfinished diagram.
 - Live mode updates visible formatting faster when typing in long notes.
+- Live mode renders equations on desktop and Android and previews display equations while you edit them.
 - Reading mode renders equations once with the correct fonts on desktop and Android.
 - Reading mode keeps prices, ticker symbols and escaped dollar signs as text.
 - Display equations can follow text directly or appear in lists. Unclosed equations stay as text,
