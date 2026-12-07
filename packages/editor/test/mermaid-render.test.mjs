@@ -3,7 +3,7 @@
 // Node has no layout, so the real drawing is checked by hand (test matrix U-3).
 
 import assert from 'node:assert/strict'
-import { FakeElement, install, uninstall } from './fake-dom.mjs'
+import { fakeDocument, FakeElement, install, uninstall } from './fake-dom.mjs'
 import {
   CACHE_SIZE,
   MAX_ERROR_LENGTH,
@@ -12,12 +12,13 @@ import {
   errorMessage,
   fillDiagram,
   mermaidConfig,
+  mountReadingDiagrams,
+  observeDiagramTheme,
   pickTheme,
   renderDiagram,
   renderDiagrams,
   setDiagramEngine
 } from '../src/mermaid-render.ts'
-
 install()
 
 /** Engine that records calls and draws `<svg>` + source, or throws for `BAD`. */
@@ -30,8 +31,8 @@ function fakeEngine() {
     get maxActive() {
       return maxActive
     },
-    async render(id, source, theme) {
-      calls.push({ id, source, theme })
+    async render(id, source, theme, width) {
+      calls.push({ id, source, theme, width })
       active++
       maxActive = Math.max(maxActive, active)
       await new Promise((resolve) => setTimeout(resolve, 2))
@@ -43,7 +44,7 @@ function fakeEngine() {
 }
 
 /** A reading pane holding the placeholders renderMarkdown emits. */
-function pane(...sources) {
+function placeholders(...sources) {
   const root = new FakeElement('div')
   for (const s of sources) {
     const div = new FakeElement('div')
@@ -52,6 +53,10 @@ function pane(...sources) {
     root.appendChild(div)
   }
   return root
+}
+
+function pane(...sources) {
+  return fakeDocument.body.appendChild(placeholders(...sources))
 }
 
 // --- Hardening config --------------------------------------------------------
@@ -87,9 +92,13 @@ assert.ok(colorLuminance('rgb(255, 255, 255)') > 0.5)
 }
 
 // --- Error text ------------------------------------------------------------------
-assert.equal(errorMessage(new Error('Parse error\n  on line 2')), 'Parse error on line 2')
+assert.equal(
+  errorMessage(new Error('Parse error on line 2:\nA -->\n-----^\nExpecting a node')),
+  'Diagram has an error on line 2: Parse error',
+  'syntax errors show the source line without the Mermaid parser dump'
+)
 assert.equal(errorMessage('x'.repeat(500)).length, MAX_ERROR_LENGTH)
-assert.equal(errorMessage(undefined), 'Unknown error')
+assert.equal(errorMessage(undefined), 'Diagram could not be drawn: Unknown error')
 
 // --- No placeholders: the engine is never asked ---------------------------------
 {
@@ -181,9 +190,8 @@ assert.equal(errorMessage(undefined), 'Unknown error')
 {
   setDiagramEngine(fakeEngine())
   const root = pane('graph TD; late')
-  let current = true
-  const done = renderDiagrams(root, () => current)
-  current = false
+  const done = renderDiagrams(root)
+  root.remove()
   await done
   assert.ok(root.childNodes[0].classList.contains('peernotes-mermaid-pending'), 'stale result not applied')
 }
@@ -195,11 +203,155 @@ assert.equal(errorMessage(undefined), 'Unknown error')
   svg.style.maxWidth = '900px'
   svg.setAttribute('width', '100%')
   // Stand in for innerHTML parsing: the setter is a plain property here.
-  container.querySelector = () => svg
+  container.parseSvg = () => svg
   fillDiagram(container, 'graph LR; wide', { svg: '<svg></svg>' })
-  assert.equal(svg.style.width, '900px')
-  assert.equal(svg.style.maxWidth, 'none')
+  const graphic = container.querySelector('.peernotes-mermaid-graphic')
+  assert.equal(graphic.style.width, '900px', 'natural width belongs to the local scroll track')
+  assert.equal(svg.style.width, '100%')
+  assert.equal(svg.style.maxWidth, '100%')
+  assert.equal(svg.style.height, 'auto')
   assert.equal(svg.getAttribute('width'), null)
+}
+
+// --- A detached pane is skipped, even when the next pane needs a queued source ---
+{
+  let release
+  const started = []
+  setDiagramEngine({
+    async render(_id, source) {
+      started.push(source)
+      if (source === 'active')
+        await new Promise((resolve) => {
+          release = resolve
+        })
+      return '<svg></svg>'
+    }
+  })
+  const old = pane('active', 'stale', 'shared')
+  const oldDone = renderDiagrams(old)
+  while (!release) await Promise.resolve()
+  old.remove()
+  const next = pane('new', 'shared')
+  const nextDone = renderDiagrams(next)
+  release()
+  await Promise.all([oldDone, nextDone])
+  assert.deepEqual(started, ['active', 'new', 'shared'], 'detached work does not block the new pane')
+}
+
+// --- A Reading refresh preserves mounted diagrams beyond the cache limit ---
+{
+  const engine = fakeEngine()
+  setDiagramEngine(engine)
+  const sources = Array.from({ length: CACHE_SIZE + 2 }, (_, i) => 'graph TD; d' + i)
+  const root = pane(...sources)
+  await renderDiagrams(root)
+  assert.equal(cachedDiagram(sources[0], 'default'), undefined)
+  const diagrams = [...root.children]
+  const next = placeholders('new diagram', ...sources)
+  next.children[1].setAttribute('data-pn-line', '10')
+  mountReadingDiagrams(root, next)
+  const done = renderDiagrams(root)
+  assert.ok(
+    diagrams.every((diagram, i) => diagram === root.children[i + 1]),
+    'unchanged diagrams retain their DOM'
+  )
+  assert.equal(diagrams[0].getAttribute('data-pn-line'), '10', 'reused diagrams follow the new line anchors')
+  assert.equal(root.children[1].className, 'peernotes-mermaid', 'no flash of raw source')
+  await done
+  assert.equal(engine.calls.length, sources.length + 1)
+}
+
+// --- Desktop theme attributes and Android inline tokens redraw mounted diagrams ---
+{
+  const engine = fakeEngine()
+  setDiagramEngine(engine)
+  const root = pane('gantt', 'graph TD; theme')
+  root.children[0].clientWidth = 326
+  let dark = false
+  let notify
+  let filter
+  globalThis.getComputedStyle = () => ({ backgroundColor: dark ? 'rgb(0, 0, 0)' : 'rgb(255, 255, 255)' })
+  globalThis.MutationObserver = class {
+    constructor(callback) {
+      notify = callback
+    }
+    observe(_root, options) {
+      filter = options.attributeFilter
+    }
+    disconnect() {}
+  }
+  try {
+    await renderDiagrams(root)
+    let redraw
+    const stop = observeDiagramTheme(root, () => {
+      redraw = renderDiagrams(root)
+    })
+    assert.ok(filter.includes('data-mode') && filter.includes('data-theme') && filter.includes('style'))
+    dark = true
+    notify()
+    await redraw
+    dark = false
+    notify()
+    await redraw
+    assert.deepEqual(
+      engine.calls.map(({ source, theme, width }) => [source, theme, width]),
+      [
+        ['gantt', 'default', 326],
+        ['graph TD; theme', 'default', 0],
+        ['gantt', 'dark', 326],
+        ['graph TD; theme', 'dark', 0]
+      ],
+      'mounted diagrams redraw by theme and gantt gets the column width'
+    )
+    stop()
+  } finally {
+    delete globalThis.getComputedStyle
+    delete globalThis.MutationObserver
+  }
+}
+
+// --- Android Reading opens the SVG in a keyboard-accessible pan and zoom dialog ---
+{
+  const root = pane('graph LR; wide')
+  const container = root.firstChild
+  const svg = new FakeElement('svg')
+  svg.style.maxWidth = '900px'
+  container.parseSvg = () => svg
+  const makeElement = fakeDocument.createElement
+  fakeDocument.createElement = (tag) => {
+    const el = makeElement(tag)
+    el.clientWidth = 320
+    return el
+  }
+  try {
+    fillDiagram(container, 'graph LR; wide', { svg: '<svg></svg>' }, undefined, true)
+    const button = container.querySelector('button')
+    assert.equal(button.getAttribute('aria-label'), 'Open diagram full screen')
+    button.listeners.click[0]()
+    const dialog = container.querySelector('dialog')
+    assert.ok(dialog.open)
+    const close = dialog.querySelector('button')
+    assert.equal(fakeDocument.activeElement, close, 'opening focuses the close button')
+    const viewport = dialog.querySelector('.peernotes-mermaid-viewer-scroll')
+    const image = viewport.querySelector('img')
+    assert.match(image.src, /^data:image\/svg\+xml/)
+    assert.equal(image.style.width, '100%')
+    assert.equal(image.style.maxWidth, '900px')
+    const touches = (distance) => ({
+      touches: [
+        { clientX: 0, clientY: 0 },
+        { clientX: distance, clientY: 0 }
+      ]
+    })
+    viewport.listeners.touchstart[0](touches(100))
+    viewport.listeners.touchmove[0](touches(200))
+    assert.equal(image.style.width, '200%', 'pinching enlarges the diagram within its scroll area')
+    close.listeners.click[0]()
+    assert.equal(container.querySelector('dialog'), null)
+    assert.equal(fakeDocument.activeElement, button, 'closing restores focus')
+  } finally {
+    fakeDocument.createElement = makeElement
+  }
 }
 
 // --- The cache is bounded --------------------------------------------------------------

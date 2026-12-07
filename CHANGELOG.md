@@ -12,6 +12,13 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Mermaid syntax errors show a short message, and Live mode keeps the last valid diagram visible.
+- Mermaid diagrams update when the app switches between light and dark.
+- Switching notes skips queued Mermaid renders for the previous note.
+- Reading updates keep unchanged Mermaid diagrams on screen, even in notes with many diagrams.
+- Wide Mermaid diagrams scroll within the note, and Gantt charts use the note column width.
+- On Android, tap a Mermaid diagram in Reading to pan and zoom full screen.
+
 - Desktop and Android show local saves separately from the open note’s sync status.
 - Desktop: undo and redo survive open-note reloads when the refreshed note includes the current edits.
 - On desktop, Ctrl+D (Cmd+D on macOS) selects the next occurrence in the editor.

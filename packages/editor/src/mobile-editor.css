@@ -119,6 +119,79 @@
   text-decoration: underline;
 }
 
+.pn-mobile-editor .peernotes-mermaid-graphic {
+  position: relative;
+}
+
+.pn-mobile-editor .peernotes-mermaid-open {
+  position: absolute;
+  inset: 0;
+  min-width: 48px;
+  min-height: 48px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.pn-mobile-editor .peernotes-mermaid-graphic:has(.peernotes-mermaid-open) {
+  min-width: 48px;
+  min-height: 48px;
+}
+
+.pn-mobile-editor .peernotes-mermaid-viewer {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--pn-background);
+  color: var(--pn-foreground);
+}
+
+.pn-mobile-editor .peernotes-mermaid-viewer[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.pn-mobile-editor .peernotes-mermaid-viewer-controls {
+  display: flex;
+  gap: 8px;
+  padding-inline: 8px;
+  background: var(--pn-surface);
+  border-bottom: 1px solid var(--pn-border);
+}
+
+.pn-mobile-editor .peernotes-mermaid-viewer-controls button {
+  min-width: 48px;
+  min-height: 48px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.pn-mobile-editor .peernotes-mermaid-viewer-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  touch-action: pan-x pan-y;
+}
+
+.pn-mobile-editor .peernotes-mermaid-viewer-scroll img {
+  display: block;
+  max-width: none;
+  height: auto;
+  margin: 0 auto;
+}
+
+.pn-mobile-editor .peernotes-mermaid-edit {
+  min-width: 48px;
+  min-height: 48px;
+}
+
 .pn-mobile-editor .peernotes-reading img {
   border-radius: 10px;
 }
