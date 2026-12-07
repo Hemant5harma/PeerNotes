@@ -6,6 +6,8 @@
 import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
 import { EditorState } from '@codemirror/state'
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
+import { computeContext } from '../src/context.ts'
 import * as Y from 'yjs'
 import { applyTypography } from '../src/mobile-typography.ts'
 import { CALLOUT_ALIASES, CALLOUT_KINDS } from '../src/live-preview-blocks.ts'
@@ -80,6 +82,22 @@ import {
   __encodeBase64ForTests,
   __decodeBase64ForTests
 } from '../src/bridge.ts'
+
+test('WebView context preserves formatting and body focus', () => {
+  const posted = []
+  const state = EditorState.create({
+    doc: '**bold** plain',
+    selection: { anchor: 0, head: 14 },
+    extensions: [markdown({ base: markdownLanguage })]
+  })
+  shellCallbacks((message) => posted.push(JSON.parse(JSON.stringify(message)))).onContext({
+    ...computeContext(state, null),
+    bodyFocused: true
+  })
+  assert.equal(posted[0].type, 'context')
+  assert.equal(posted[0].payload.bodyFocused, true)
+  assert.deepEqual(posted[0].payload.formatting, { bold: 'mixed', paragraph: true })
+})
 
 // Run the WebView messages through the transport and dispatch using a real
 // CodeMirror state. The WebView root and scroll surface need no browser.

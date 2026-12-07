@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict'
-import { barFor, cleanKeyboardTools, DESKTOP_TOOLBAR } from '../src/format-toolbar.ts'
+import {
+  barFor,
+  cleanKeyboardTools,
+  DESKTOP_TOOLBAR,
+  formatPressed,
+  readFormatState,
+  textBlockStyle
+} from '../src/format-toolbar.ts'
 import { COMMANDS } from '../src/commands.ts'
 
 function ctx(overrides = {}) {
@@ -9,6 +16,7 @@ function ctx(overrides = {}) {
     listDepth: 0,
     heading: 0,
     inCode: false,
+    formatting: {},
     canUndo: true,
     canRedo: false,
     ...overrides
@@ -17,7 +25,15 @@ function ctx(overrides = {}) {
 
 // Bar state: copied from the former mobile keyboard-bar test.
 assert.deepStrictEqual(barFor(ctx()), ['plus', 'checklist', 'bullet', 'heading', 'photo', 'undo', 'hide'])
-assert.deepStrictEqual(barFor(ctx({ hasSelection: true })), ['bold', 'italic', 'highlight', 'link', 'strike', 'hide'])
+assert.deepStrictEqual(barFor(ctx({ hasSelection: true })), [
+  'bold',
+  'italic',
+  'highlight',
+  'link',
+  'strike',
+  'code',
+  'hide'
+])
 assert.deepStrictEqual(barFor(ctx({ list: 'bullet', listDepth: 1 })), [
   'outdent',
   'indent',
@@ -37,13 +53,13 @@ assert.deepStrictEqual(barFor(ctx({ list: 'ordered', listDepth: 2 })), [
 assert.deepStrictEqual(barFor(ctx({ list: 'task' })), ['outdent', 'indent', 'checklist', 'numbered', 'undo', 'hide'])
 assert.deepStrictEqual(barFor(ctx({ inCode: true })), ['undo', 'hide'])
 assert.deepStrictEqual(
-  barFor(ctx({ hasSelection: true, inCode: true })),
-  ['undo', 'hide'],
-  'inCode overrides selection'
+  barFor(ctx({ hasSelection: true, inCode: true, formatting: { codeblock: true } })),
+  ['undo', 'codeblock', 'hide'],
+  'a selection wholly inside a code block keeps the code block tools'
 )
 assert.deepStrictEqual(
   barFor(ctx({ hasSelection: true, list: 'bullet' })),
-  ['bold', 'italic', 'highlight', 'link', 'strike', 'hide'],
+  ['bold', 'italic', 'highlight', 'link', 'strike', 'code', 'hide'],
   'selection overrides list'
 )
 
@@ -68,30 +84,27 @@ for (const item of DESKTOP_TOOLBAR) {
 const ids = DESKTOP_TOOLBAR.map((item) => item.id)
 assert.equal(new Set(ids).size, ids.length, 'toolbar ids are unique')
 
-// Tooltip shortcuts must match the registry shortcuts of the matching fmt.* command.
-const FMT_FOR_TOOLBAR = {
-  bold: 'fmt.bold',
-  italic: 'fmt.italic',
-  strike: 'fmt.strike',
-  highlight: 'fmt.highlight',
-  code: 'fmt.code'
-}
 for (const item of DESKTOP_TOOLBAR) {
-  const fmtId = FMT_FOR_TOOLBAR[item.id]
-  if (!fmtId) continue
-  const command = COMMANDS.find((c) => c.id === fmtId)
-  assert.ok(command, `${fmtId} must exist in commands.ts`)
-  assert.equal(item.shortcut, command.shortcut, `toolbar shortcut for ${item.id} must match ${fmtId}`)
-}
-// Any toolbar item with a shortcut that has no fmt.* mapping must be a known exception (history keys).
-for (const item of DESKTOP_TOOLBAR) {
-  if (item.shortcut && !FMT_FOR_TOOLBAR[item.id]) {
-    assert.ok(
-      ['undo', 'redo'].includes(item.id),
-      `toolbar item ${item.id} has a shortcut but no fmt.* command to check it against`
-    )
+  if (item.shortcutId) {
+    assert.equal(item.shortcutId, `fmt.${item.id}`)
+    assert.ok(COMMANDS.find((command) => command.id === item.shortcutId)?.shortcut)
   }
+  if (item.shortcut) assert.ok(['undo', 'redo'].includes(item.id))
 }
+
+assert.deepEqual(barFor(null), ['hide'], 'only Hide keyboard is available without body focus')
+assert.deepEqual(
+  barFor(ctx({ list: 'bullet', formatting: { bullet: true } })),
+  ['outdent', 'indent', 'checklist', 'numbered', 'undo', 'bullet', 'hide'],
+  'an active bullet list is visible on the contextual bar'
+)
+const formatting = readFormatState({ bold: 'mixed', heading6: true, code: true, link: 'true', undo: true })
+assert.deepEqual(formatting, { bold: 'mixed', heading6: true, code: true })
+assert.equal(textBlockStyle(formatting), 6)
+assert.equal(formatPressed('bold', formatting), 'mixed')
+assert.equal(formatPressed('heading', formatting), true)
+assert.equal(formatPressed('undo', formatting), undefined)
+assert.equal(formatPressed('heading', { paragraph: 'mixed', heading2: 'mixed' }), 'mixed')
 
 console.log('PASS format-toolbar.test.mjs')
 

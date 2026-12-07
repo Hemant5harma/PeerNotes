@@ -68,6 +68,23 @@ const customInline = { WikiLink: 91, Embed: 33, Tag: 35, Highlight: 61 } as cons
 const angleLink = /<[^<>\s]+>/y
 const inlineKinds = Object.keys(customInline) as (keyof typeof customInline)[]
 
+function previewInlineRule(name: keyof typeof customInline) {
+  return {
+    name,
+    before: 'Link',
+    parse(cx: InlineContext, next: number, pos: number) {
+      if (next !== customInline[name]) return -1
+      const end = previewInlineEnd(name, cx.text, pos - cx.offset)
+      return end < 0 ? -1 : cx.addElement(cx.elt(name, pos, end + cx.offset))
+    }
+  }
+}
+
+export const highlightSyntax: MarkdownConfig = {
+  defineNodes: ['Highlight'],
+  parseInline: [previewInlineRule('Highlight')]
+}
+
 interface LiveInput extends Input {
   mathBlocks: ReadonlyMap<number, PreviewMathBlock>
 }
@@ -129,15 +146,7 @@ const previewExtension: MarkdownConfig = {
         return match.content === null ? end : cx.addElement(cx.elt(name, pos, end))
       }
     },
-    ...inlineKinds.map((name) => ({
-      name,
-      before: 'Link',
-      parse(cx: InlineContext, next: number, pos: number) {
-        if (next !== customInline[name]) return -1
-        const end = previewInlineEnd(name, cx.text, pos - cx.offset)
-        return end < 0 ? -1 : cx.addElement(cx.elt(name, pos, end + cx.offset))
-      }
-    }))
+    ...inlineKinds.map(previewInlineRule)
   ],
   parseBlock: [
     {

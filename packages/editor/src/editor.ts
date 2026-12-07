@@ -17,7 +17,7 @@
 
 import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { defaultKeymap, indentWithTab } from '@codemirror/commands'
-import { indentOnInput } from '@codemirror/language'
+import { indentOnInput, syntaxTree } from '@codemirror/language'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { languages } from '@codemirror/language-data'
@@ -30,13 +30,14 @@ import {
   highlightSpecialChars,
   keymap,
   rectangularSelection,
-  ViewPlugin
+  ViewPlugin,
+  type ViewUpdate
 } from '@codemirror/view'
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next'
 import * as Y from 'yjs'
 import { autoformat } from './autoformat.ts'
-import { computeContext } from './context.ts'
-import type { EditorContext } from './context.ts'
+import { computeContext, type EditorContext, type ReportedContext } from './context.ts'
+import { highlightSyntax } from './live-preview-scan.ts'
 import { frontMatterExtension } from './front-matter-parser.ts'
 import { livePreview, nextRetryDelay, refreshAttachmentsEffect, setWebImagesEffect } from './live-preview.ts'
 import { toggledTaskBox } from './live-preview-plan.ts'
@@ -163,7 +164,7 @@ export interface EditorOptions {
    * at most once per animation frame, and only when the value changed
    * (shallow compare).
    */
-  onContext?: (ctx: EditorContext) => void
+  onContext?: (ctx: ReportedContext) => void
   /**
    * Called with a base64 awareness update whenever the local cursor/selection
    * changes. Hosts forward it through the core presence channel.
@@ -422,8 +423,7 @@ function keepCaretVisible(): Extension {
   )
 }
 
-/** Field-by-field comparison for the cursor context (all fields are primitives). */
-function contextEqual(a: EditorContext, b: EditorContext): boolean {
+function contextEqual(a: ReportedContext, b: ReportedContext): boolean {
   return (
     a.hasSelection === b.hasSelection &&
     a.list === b.list &&
@@ -431,7 +431,12 @@ function contextEqual(a: EditorContext, b: EditorContext): boolean {
     a.heading === b.heading &&
     a.inCode === b.inCode &&
     a.canUndo === b.canUndo &&
-    a.canRedo === b.canRedo
+    a.canRedo === b.canRedo &&
+    a.bodyFocused === b.bodyFocused &&
+    Object.keys(a.formatting).length === Object.keys(b.formatting).length &&
+    (Object.keys(a.formatting) as (keyof EditorContext['formatting'])[]).every(
+      (id) => a.formatting[id] === b.formatting[id]
+    )
   )
 }
 
@@ -439,11 +444,11 @@ function contextEqual(a: EditorContext, b: EditorContext): boolean {
  * Report the cursor context via `onContext` whenever it changes, coalescing
  * updates within one animation frame so a burst of transactions costs one call.
  */
-function contextReporting(undo: Y.UndoManager, onContext?: (ctx: EditorContext) => void): Extension {
+function contextReporting(undo: Y.UndoManager, onContext?: (ctx: ReportedContext) => void): Extension {
   if (!onContext) return []
   return ViewPlugin.fromClass(
     class {
-      private last: EditorContext | null = null
+      private last: ReportedContext | null = null
       private raf = 0
       private disposed = false
       private readonly view: EditorView
@@ -451,8 +456,15 @@ function contextReporting(undo: Y.UndoManager, onContext?: (ctx: EditorContext) 
         this.view = view
         this.schedule()
       }
-      update(): void {
-        this.schedule()
+      update(update: ViewUpdate): void {
+        if (
+          update.docChanged ||
+          update.focusChanged ||
+          !update.startState.selection.main.eq(update.state.selection.main) ||
+          syntaxTree(update.startState) !== syntaxTree(update.state)
+        ) {
+          this.schedule()
+        }
       }
       destroy(): void {
         this.disposed = true
@@ -463,7 +475,7 @@ function contextReporting(undo: Y.UndoManager, onContext?: (ctx: EditorContext) 
         this.raf = requestAnimationFrame(() => {
           this.raf = 0
           if (this.disposed) return
-          const ctx = computeContext(this.view.state, undo)
+          const ctx = { ...computeContext(this.view.state, undo), bodyFocused: this.view.hasFocus }
           if (this.last && contextEqual(this.last, ctx)) return
           this.last = ctx
           onContext(ctx)
@@ -495,7 +507,7 @@ export class Editor implements EditorHandle {
   private readonly presence: Presence
   private readonly onReadingClick: (event: MouseEvent) => void
   private onChange: ((text: string) => void) | undefined
-  private onContext: ((ctx: EditorContext) => void) | undefined
+  private onContext: ((ctx: ReportedContext) => void) | undefined
   private webImages: boolean
   private titleProvider: TitleProvider | undefined
   private showCursors: boolean
@@ -569,7 +581,7 @@ export class Editor implements EditorHandle {
           markdown({
             base: markdownLanguage,
             codeLanguages: languages,
-            extensions: [frontMatterExtension],
+            extensions: [frontMatterExtension, highlightSyntax],
             // The paste rule (autoformat) is the only URL-over-selection
             // handler; the built-in one also rewrites `www.` / `mailto:`.
             pasteURLAsLink: false

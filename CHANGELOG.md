@@ -12,6 +12,9 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Desktop and Android formatting bars show the styles applied to the cursor or selection, including mixed selections.
+- The Android keyboard bar shows body formatting controls only while editing the note body.
+- The editor recognises indented code blocks and keeps the prose after inline code in the normal formatting bar.
 - Live mode opens complete link destinations and supports reference links.
 - Live mode shows checkboxes for ordered tasks, and Reading keeps non-task markers as text.
 - Live mode recognises nested callouts, and Reading preserves their escaped text and entities.

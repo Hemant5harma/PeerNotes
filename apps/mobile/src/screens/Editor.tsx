@@ -35,6 +35,7 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardPaste,
+  CodeXml,
   Copy,
   Download,
   FileSymlink,
@@ -43,6 +44,9 @@ import {
   Heading1,
   Heading2,
   Heading3,
+  Heading4,
+  Heading5,
+  Heading6,
   Highlighter,
   Image,
   Indent,
@@ -59,6 +63,7 @@ import {
   Outdent,
   PanelRight,
   Paperclip,
+  Pilcrow,
   Plus,
   Quote,
   RotateCcw,
@@ -88,7 +93,14 @@ import {
 } from '../components/NoteActionsSheet'
 import { NoteSheet } from '../components/NoteSheet'
 import { TypographySheet, type NoteView } from '../components/TypographySheet'
-import { barFor, type BarItemId, type EditorContext } from '@peernotes/shared/format-toolbar'
+import {
+  barFor,
+  formatPressed,
+  readFormatState,
+  textBlockStyle,
+  type BarItemId,
+  type EditorContext
+} from '@peernotes/shared/format-toolbar'
 import {
   noteSaveReceipt,
   SAVE_RECEIPT_DELAY_MS,
@@ -170,6 +182,7 @@ const DOCUMENT_TITLE_SCRIPT = `
     let revision = 0;
     input.addEventListener('input', () => post('noteTitleInput', { title: input.value, revision: ++revision }));
     input.addEventListener('blur', () => post('noteTitleBlur'));
+    input.addEventListener('focus', () => post('noteTitleFocused'));
     input.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' && !event.isComposing) input.blur();
     });
@@ -250,7 +263,6 @@ const DOCUMENT_TITLE_SCRIPT = `
       if (state.focusTitle && state.editable && document.activeElement !== input) {
         input.focus();
         input.select();
-        post('noteTitleFocused');
       }
       return true;
     };
@@ -348,12 +360,15 @@ export default function Editor() {
   const movingDestinationRef = useRef(false)
   const restoreDestinationFocus = useRef(false)
   const keepRequestedRef = useRef(false)
+  const [bodyFocused, setBodyFocused] = useState(false)
+  const [titleFocused, setTitleFocused] = useState(false)
   const [context, setContext] = useState<EditorContext>({
     hasSelection: false,
     list: null,
     listDepth: 0,
     heading: 0,
     inCode: false,
+    formatting: {},
     canUndo: false,
     canRedo: false
   })
@@ -994,6 +1009,8 @@ export default function Editor() {
       }
       if (!msg || typeof msg !== 'object') return
       if (msg.type === 'ready') {
+        setBodyFocused(false)
+        setTitleFocused(false)
         setWebReady(true)
       } else if (msg.type === 'copyText') {
         const { reqId, text } = msg.payload ?? {}
@@ -1033,8 +1050,13 @@ export default function Editor() {
         autoTitleRef.current = false
         onTitleChange(msg.payload.title, msg.payload.revision)
       } else if (msg.type === 'noteTitleBlur') {
+        setTitleFocused(false)
+        setBodyFocused(false)
         void flushTitle()
       } else if (msg.type === 'noteTitleFocused') {
+        setTitleFocused(true)
+        setBodyFocused(false)
+        setPlusOpen(false)
         focusedNewRef.current = true
       } else if (msg.type === 'reloadReady') {
         reloadReadyRef.current?.()
@@ -1043,12 +1065,14 @@ export default function Editor() {
         const p = msg.payload as Record<string, unknown>
         const list = p.list === 'bullet' || p.list === 'ordered' || p.list === 'task' ? p.list : null
         const heading = typeof p.heading === 'number' && p.heading >= 0 && p.heading <= 6 ? p.heading : 0
+        setBodyFocused(p.bodyFocused === true)
         setContext({
           hasSelection: p.hasSelection === true,
           list,
           listDepth: typeof p.listDepth === 'number' ? p.listDepth : 0,
           heading: heading as 0 | 1 | 2 | 3 | 4 | 5 | 6,
           inCode: p.inCode === true,
+          formatting: readFormatState(p.formatting),
           canUndo: p.canUndo === true,
           canRedo: p.canRedo === true
         })
@@ -1663,6 +1687,12 @@ export default function Editor() {
       postToWeb('command', { name: 'focus' })
     }
   }
+  const bodyToolsVisible = webReady && bodyFocused && !titleFocused
+  const keyboardItems: BarItemId[] =
+    plusOpen && !titleFocused && !bodyToolsVisible
+      ? ['plus', 'hide']
+      : barFor(bodyToolsVisible ? context : null, keyboardTools)
+  const textBlock = textBlockStyle(context.formatting)
   const chooseKeyboardTool = (id: BarItemId) => {
     if (id === 'plus') togglePlus()
     else if (id === 'photo') void onPickPhoto()
@@ -1869,19 +1899,28 @@ export default function Editor() {
                 style={[styles.accessory, { borderColor: theme.colors.borderStrong }]}
                 contentContainerStyle={styles.accessoryCells}
               >
-                {barFor(context, keyboardTools).map((id) => (
-                  <ChromeButton
-                    key={id}
-                    label={KEYBOARD_TOOLS[id].label}
-                    icon={KEYBOARD_TOOLS[id].icon}
-                    iconSize={22}
-                    onPress={() => chooseKeyboardTool(id)}
-                    onLongPress={id === 'undo' && context.canRedo ? redo : undefined}
-                    disabled={id === 'undo' && !context.canUndo && !context.canRedo}
-                    active={id === 'plus' && plusOpen}
-                    style={styles.accessoryButton}
-                  />
-                ))}
+                {keyboardItems.map((id) => {
+                  const tool = KEYBOARD_TOOLS[id]
+                  const level = id === 'heading' && typeof textBlock === 'number' ? textBlock : undefined
+                  const label = level === undefined ? tool.label : level === 0 ? 'Paragraph' : `Heading ${level}`
+                  const pressed = formatPressed(id, context.formatting)
+                  return (
+                    <ChromeButton
+                      key={id}
+                      label={pressed === 'mixed' ? `${label} (partially applied)` : label}
+                      icon={level === undefined ? tool.icon : TEXT_BLOCK_ICONS[level]}
+                      iconSize={22}
+                      onPress={() => chooseKeyboardTool(id)}
+                      onLongPress={id === 'undo' && context.canRedo ? redo : undefined}
+                      disabled={id === 'undo' && !context.canUndo && !context.canRedo}
+                      active={pressed === true || (id === 'plus' && plusOpen)}
+                      accent={pressed === 'mixed'}
+                      expanded={id === 'plus' ? plusOpen : undefined}
+                      selected={pressed === undefined ? undefined : pressed === true}
+                      style={styles.accessoryButton}
+                    />
+                  )
+                })}
               </ScrollView>
             )}
 
@@ -2060,6 +2099,8 @@ export default function Editor() {
 type EditorIcon = typeof ArrowLeft
 type Tool = { label: string; icon: EditorIcon; command?: string; arg?: string }
 
+const TEXT_BLOCK_ICONS = [Pilcrow, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6]
+
 const KEYBOARD_TOOLS: Record<BarItemId, Tool> = {
   plus: { label: 'More options', icon: Plus },
   checklist: { label: 'Checklist', icon: ListChecks, command: 'checklist' },
@@ -2075,7 +2116,10 @@ const KEYBOARD_TOOLS: Record<BarItemId, Tool> = {
   italic: { label: 'Italic', icon: Italic, command: 'italic' },
   highlight: { label: 'Highlight', icon: Highlighter, command: 'highlight' },
   link: { label: 'Link', icon: Link, command: 'link' },
-  strike: { label: 'Strike', icon: Strikethrough, command: 'strike' }
+  strike: { label: 'Strike', icon: Strikethrough, command: 'strike' },
+  code: { label: 'Inline code', icon: CodeXml, command: 'code' },
+  quote: { label: 'Quote', icon: Quote, command: 'quote' },
+  codeblock: { label: 'Code block', icon: SquareCode, command: 'codeblock' }
 }
 
 const INSERT_TOOLS: Record<PlusItemId, Tool> = {
@@ -2123,6 +2167,7 @@ function ChromeButton({
   accent,
   active,
   expanded,
+  selected,
   disabled,
   iconSize = 20,
   style
@@ -2136,6 +2181,7 @@ function ChromeButton({
   accent?: boolean
   active?: boolean
   expanded?: boolean
+  selected?: boolean
   disabled?: boolean
   iconSize?: number
   style?: StyleProp<ViewStyle>
@@ -2150,7 +2196,7 @@ function ChromeButton({
       disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ disabled, expanded: expanded ?? active }}
+      accessibilityState={{ disabled, expanded: expanded ?? (selected === undefined ? active : undefined), selected }}
       accessibilityActions={onLongPress ? [{ name: 'redo', label: 'Redo' }] : undefined}
       onAccessibilityAction={(event) => {
         if (event.nativeEvent.actionName === 'redo') onLongPress?.()
