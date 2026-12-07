@@ -98,6 +98,7 @@ import {
   type SaveStatus,
   type SpaceSyncStatus
 } from '@peernotes/shared/note-save-receipt'
+import type { EditorPosition } from '@peernotes/editor/position'
 import editorHtml from '../generated/editorHtml'
 import { deleteEmptyDraftAndClearPlace } from '../confirm'
 import { shareAttachment, type AttachmentInfo } from '../components/noteinfo/useNoteInfo'
@@ -109,13 +110,7 @@ import { useBackHandler, useBeforePop, useNav } from '../nav'
 import { createNewNote } from '../newNote'
 import { performImageAction, resolveNoteLink, type ImageAction, type ImageAttachment } from '../noteActions'
 import { editorChromeLayer } from '../sheetState'
-import {
-  getEditorMode,
-  getEditorScrollPosition,
-  markScrollApplied,
-  setEditorMode,
-  setEditorScrollPosition
-} from '../screenMemory'
+import { getEditorMode, getEditorPosition, markScrollApplied, setEditorMode, setEditorPosition } from '../screenMemory'
 import { useSetting } from '../settings'
 import { useAccountStatus } from '../account'
 import { useTheme } from '../theme'
@@ -985,7 +980,7 @@ export default function Editor() {
           excerpt?: string
           hasText?: boolean
           firstLine?: string
-          scrollTop?: number
+          position?: EditorPosition
         }
       }
       try {
@@ -1062,10 +1057,8 @@ export default function Editor() {
         const reqId = msg.payload?.reqId
         const acknowledge = typeof reqId === 'number' ? flushAckWaitersRef.current.get(reqId) : undefined
         if (!acknowledge) return
-        const scrollTop = msg.payload?.scrollTop
-        if (typeof scrollTop === 'number' && Number.isFinite(scrollTop) && scrollTop >= 0) {
-          setEditorScrollPosition(route, scrollTop)
-        }
+        const position = msg.payload?.position
+        if (position) setEditorPosition(route, spaceId, noteId, position)
         acknowledge()
       } else if (msg.type === 'openWikilink' && typeof msg.payload?.target === 'string') {
         void openWikilink(msg.payload.target)
@@ -1308,9 +1301,9 @@ export default function Editor() {
 
   // Send the editing/reading mode to the WebView whenever it changes.
   useEffect(() => {
-    if (!webReady) return
+    if (!webReady || !openedRef.current) return
     postToWeb('command', { name: `mode:${mode}` })
-  }, [webReady, mode, postToWeb])
+  }, [webReady, note, mode, postToWeb])
 
   const selectMode = useCallback(
     (view: NoteView) => {
@@ -1639,19 +1632,23 @@ export default function Editor() {
     )
       return
     scrollRouteRef.current = { route, webVersion }
-    const previous = getEditorScrollPosition(route)
-    if (previous !== undefined) {
-      postToWeb('command', { name: 'restoreScroll', arg: String(previous) })
-      return
+    const routePosition = getEditorPosition(spaceId, noteId, route)
+    if (!routePosition && scrollParams && scrollToLine !== null) {
+      const key = `${spaceId}:${noteId}:${scrollToLine}`
+      const jump =
+        resume !== null
+          ? markScrollApplied(`${key}:${resume}`, route)
+          : scrollParams.fromWikilink
+            ? !appliedWikilinks.has(scrollParams)
+            : markScrollApplied(key)
+      if (jump) {
+        if (scrollParams.fromWikilink) appliedWikilinks.add(scrollParams)
+        postToWeb('command', { name: 'scrollToLine', arg: String(scrollToLine) })
+        return
+      }
     }
-    if (!scrollParams || scrollToLine === null) return
-    if (resume !== null) {
-      if (!markScrollApplied(`${spaceId}:${noteId}:${scrollToLine}:${resume}`, route)) return
-    } else if (scrollParams.fromWikilink) {
-      if (appliedWikilinks.has(scrollParams)) return
-      appliedWikilinks.add(scrollParams)
-    } else if (!markScrollApplied(`${spaceId}:${noteId}:${scrollToLine}`)) return
-    postToWeb('command', { name: 'scrollToLine', arg: String(scrollToLine) })
+    const previous = routePosition ?? getEditorPosition(spaceId, noteId)
+    if (previous) postToWeb('command', { name: 'restorePosition', arg: JSON.stringify(previous) })
   }, [webReady, webVersion, note, scrollParams, scrollToLine, resume, route, spaceId, noteId, postToWeb])
 
   const focusTitle = useCallback(() => {

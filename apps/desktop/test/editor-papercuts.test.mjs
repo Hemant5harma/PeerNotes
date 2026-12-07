@@ -32,7 +32,7 @@ assert.ok(
   'the write check comes after an existing note is opened'
 )
 // [[Note#Heading]] jumps to the heading.
-assert.match(openWikilink, /pendingHeadingRef\.current = heading/, 'the heading is kept for the opened note')
+assert.match(openWikilink, /pendingJumpRef\.current = heading/, 'the heading is kept for the opened note')
 assert.match(app, /headingLineFor\(selectedNote\.body, pending\.heading\)/, 'the opened note scrolls to the heading')
 
 const editor = read('components/NoteEditor.tsx')
@@ -47,5 +47,18 @@ assert.match(editor, /onKeyDown=\{onImageMenuKeyDown\}/, 'the image menu handles
 assert.match(editor, /e\.key !== 'Escape'/, 'the image viewer closes on Esc')
 
 assert.match(read('main.tsx'), /^import 'katex\/dist\/katex\.min\.css'$/m, 'Reading loads the KaTeX stylesheet')
+
+assert.match(editor, /'beforeunload', savePosition/, 'desktop saves the active note position on shutdown')
+assert.match(
+  editor,
+  /editor\.restorePosition\(position\)/,
+  'desktop restores the stored caret and source line on mount'
+)
+assert.match(app, /else pendingJumpRef.current = { spaceId, noteId, line }/, 'search waits for the destination editor')
+assert.match(
+  read('components/CommandPalette.tsx'),
+  /onSelectNote\(note\.noteId, query\)/,
+  'full-text results request a jump'
+)
 
 console.log('PASS editor-papercuts.test.mjs')

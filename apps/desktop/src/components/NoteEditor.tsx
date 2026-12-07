@@ -2,6 +2,7 @@ import {
   forwardRef,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent
@@ -20,6 +21,7 @@ import {
   type FormatCommand,
   type FormatKind
 } from '@peernotes/editor'
+import { loadNotePosition, saveNotePosition } from '../note-position'
 import { useSetting } from '../settings-runtime'
 import { ApiError, call, onEvent } from '../api'
 import { useToasts } from '../hooks/useToasts'
@@ -194,6 +196,21 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [documentVersion, setDocumentVersion] = useState(0)
 
+  useLayoutEffect(() => {
+    const { spaceId, noteId } = boundRef.current
+    if (!spaceId) return
+    const savePosition = () => {
+      const editor = editorRef.current
+      if (editor) saveNotePosition(spaceId, noteId, editor.getPosition())
+    }
+    window.addEventListener('beforeunload', savePosition)
+    return () => {
+      window.removeEventListener('beforeunload', savePosition)
+      // Read the viewport before React detaches it on a note or tab change.
+      savePosition()
+    }
+  }, [])
+
   useEffect(() => {
     const bound = boundRef.current
     if (!bound.spaceId) return
@@ -316,6 +333,8 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       editor.view.scrollDOM.scrollTop = position.scrollTop
       if (position.focused) editor.focus()
     } else {
+      const position = spaceId && loadNotePosition(spaceId, noteId)
+      if (position) editor.restorePosition(position)
       editor.focus()
     }
 

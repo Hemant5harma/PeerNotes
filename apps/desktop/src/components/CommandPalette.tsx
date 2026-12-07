@@ -22,7 +22,7 @@ interface PaletteProps {
   commandContext: CommandContext
   canWriteFolders: boolean
   onSelectFolder: (folderId: string) => void
-  onSelectNote: (noteId: string) => void
+  onSelectNote: (noteId: string, query?: string) => void
 }
 
 /** Commands that make no sense to list inside the palette itself. */
@@ -162,7 +162,7 @@ export function CommandPalette(props: PaletteProps) {
                     value={`result:${note.noteId}`}
                     onSelect={() => {
                       onOpenChange(false)
-                      onSelectNote(note.noteId)
+                      onSelectNote(note.noteId, query)
                     }}
                     className="cmdk-item"
                   >

@@ -8,13 +8,13 @@ import { component, find, flush, nodes, text } from './component-harness.mjs'
 import {
   __resetScreenMemory,
   getEditorMode,
-  getEditorScrollPosition,
+  getEditorPosition,
   getLastSearchQuery,
   getTodayDate,
   markScrollApplied,
   resetScrollApplied,
   setEditorMode,
-  setEditorScrollPosition,
+  setEditorPosition,
   setLastSearchQuery,
   setTodayDate
 } from '../src/screenMemory.ts'
@@ -62,15 +62,19 @@ assert.equal(markScrollApplied('s1:n1:43'), false)
 // __resetScreenMemory clears everything, like a fresh app run.
 setLastSearchQuery('leftover')
 const readerRoute = {}
-setEditorScrollPosition(readerRoute, 412)
-assert.equal(getEditorScrollPosition(readerRoute), 412)
-assert.equal(getEditorScrollPosition({}), undefined, 'a new route to the same note starts without an offset')
+const position = { line: 21, anchor: 95, head: 90 }
+setEditorPosition(readerRoute, 's', 'n', position)
+assert.equal(getEditorPosition('s', 'n', readerRoute), position)
+assert.equal(getEditorPosition('s', 'n'), position, 'a new route to the same note restores its position')
+assert.equal(getEditorPosition('s', 'other'), undefined, 'a different note starts without a saved position')
+setEditorPosition({}, 's', 'n', { line: 30, anchor: 140, head: 140 })
+assert.equal(getEditorPosition('s', 'n', readerRoute), position, 'Back restores the original route position')
 setEditorMode('s', 'n', 'reading')
 markScrollApplied('k')
 __resetScreenMemory()
 assert.equal(getLastSearchQuery(), '')
 assert.equal(getEditorMode('s', 'n'), undefined)
-assert.equal(getEditorScrollPosition(readerRoute), undefined)
+assert.equal(getEditorPosition('s', 'n', readerRoute), undefined)
 assert.equal(markScrollApplied('k'), true)
 
 const todayRoute = { name: 'today' }
