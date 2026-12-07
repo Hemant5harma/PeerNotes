@@ -344,6 +344,102 @@ function editorDecorations(view) {
   return ranges
 }
 
+test('a peer edit maps the active table cell caret and preserves a backward selection', (context) => {
+  const markdown = 'abcdef | B\n--- | ---\nx | y'
+  const peer = new Y.Doc()
+  const local = new Y.Doc()
+  context.after(() => peer.destroy())
+  const text = peer.getText('md')
+  text.insert(0, markdown)
+  Y.applyUpdate(local, Y.encodeStateAsUpdate(peer))
+  const view = bindEditorState(context, local)
+  install()
+  try {
+    const widget = () => editorDecorations(view).find(({ deco }) => deco.spec.widget?.table).deco.spec.widget
+    const cell = fakeDocument.createElement('th')
+    const selection = {
+      select: [3, 3],
+      removeAllRanges() {},
+      addRange(range) {
+        this.select = [range.endOffset, range.endOffset]
+      },
+      setBaseAndExtent(anchor, anchorOffset, focus, focusOffset) {
+        this.anchorNode = anchor
+        this.focusNode = focus
+        this.select = [anchorOffset, focusOffset]
+      },
+      get anchorOffset() {
+        return this.select[0]
+      },
+      get focusOffset() {
+        return this.select[1]
+      }
+    }
+    const owner = {
+      activeElement: cell,
+      getSelection: () => selection,
+      createRange: () => ({
+        selectNodeContents: () => {},
+        collapse() {
+          this.endOffset = cell.textContent.length
+        },
+        setEnd(_node, offset) {
+          this.endOffset = offset
+        },
+        toString() {
+          return cell.textContent.slice(0, this.endOffset)
+        }
+      })
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(cell), 'textContent')
+    Object.defineProperty(cell, 'textContent', {
+      get: () => descriptor.get.call(cell),
+      set(value) {
+        descriptor.set.call(cell, value)
+        Object.defineProperty(cell, 'firstChild', {
+          configurable: true,
+          value: value ? { textContent: value, contains: () => false } : null
+        })
+      }
+    })
+    cell.ownerDocument = owner
+    cell.contains = (node) => node === cell || node === cell.firstChild
+    cell.textContent = 'abcdef'
+    selection.anchorNode = selection.focusNode = cell.firstChild
+    const wrap = fakeDocument.createElement('div')
+    wrap.dataset.editable = 'true'
+    const table = fakeDocument.createElement('table')
+    table.appendChild(fakeDocument.createElement('colgroup'))
+    table.rows = [
+      { cells: [cell, fakeDocument.createElement('th')] },
+      { cells: [fakeDocument.createElement('td'), fakeDocument.createElement('td')] }
+    ]
+    wrap.appendChild(table)
+
+    const previous = widget()
+    const start = markdown.indexOf('abcdef')
+    peer.transact(() => {
+      text.insert(start + 5, 'Z')
+      text.insert(start, 'XY')
+    })
+    Y.applyUpdate(local, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(local)))
+    const next = widget()
+    assert.equal(next.updateDOM(wrap, view, previous), true)
+    assert.equal(cell.textContent, 'XYabcdeZf')
+    assert.deepEqual(selection.select, [5, 5])
+
+    selection.select = [6, 3]
+    const before = text.toString()
+    text.delete(before.indexOf('XYabcdeZf') + 3, 1)
+    Y.applyUpdate(local, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(local)))
+    assert.equal(widget().updateDOM(wrap, view, next), true)
+    assert.equal(cell.textContent, 'XYacdeZf')
+    assert.deepEqual(selection.select, [5, 3])
+  } finally {
+    uninstall()
+  }
+})
+
 test('CRLF line endings have no special-character markers', (context) => {
   const doc = new Y.Doc()
   const text = 'one\r\ntwo\u0007\r'

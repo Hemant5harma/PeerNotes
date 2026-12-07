@@ -382,29 +382,39 @@ function ensureReadingBaseStyles(): void {
   document.head.appendChild(style)
 }
 
-/**
- * Re-scroll the caret into view when the visual viewport resizes (the soft
- * keyboard opening on Android / iOS shrinks it without resizing the layout).
- */
-/** Report focus changes to presence so the heartbeat only runs while active. */
+/** Window deactivation can leave the editor's DOM element focused. */
 function presenceFocus(presence: Presence): Extension {
   return ViewPlugin.fromClass(
     class {
-      private readonly view: EditorView
+      private readonly window: Window | null
+      private readonly onBlur = () => presence.setFocused(false)
+      private readonly onFocus: () => void
+
       constructor(view: EditorView) {
-        this.view = view
-        presence.setFocused(view.hasFocus)
+        this.window = view.dom.ownerDocument.defaultView
+        this.onFocus = () => {
+          if (view.hasFocus) view.dispatch({})
+        }
+        this.window?.addEventListener('blur', this.onBlur)
+        this.window?.addEventListener('focus', this.onFocus)
       }
+
       update(update: { view: { hasFocus: boolean } }) {
         presence.setFocused(update.view.hasFocus)
       }
+
       destroy() {
-        presence.setFocused(false)
+        this.window?.removeEventListener('blur', this.onBlur)
+        this.window?.removeEventListener('focus', this.onFocus)
       }
     }
   )
 }
 
+/**
+ * Re-scroll the caret into view when the visual viewport resizes (the soft
+ * keyboard opening on Android / iOS shrinks it without resizing the layout).
+ */
 function keepCaretVisible(): Extension {
   return ViewPlugin.fromClass(
     class {
@@ -502,7 +512,7 @@ export class Editor implements EditorHandle {
   private readonly spellCheckCompartment = new Compartment()
   private readonly readOnlyCompartment = new Compartment()
   private readonly presenceClassCompartment = new Compartment()
-  private readonly observer: () => void
+  private readonly observer: (event: Y.YTextEvent) => void
   private readonly presence: Presence
   private readonly readingFootnotes: ReturnType<typeof bindReadingFootnotes>
   private readonly onReadingClick: (event: MouseEvent) => void
@@ -565,11 +575,7 @@ export class Editor implements EditorHandle {
     this.undoManager = new Y.UndoManager(this.ytext)
 
     // --- Presence / live cursors --------------------------------------------
-    this.presence = createPresence(this.ydoc, {
-      onPresence: options.onPresence,
-      throttleMs: 100,
-      heartbeatMs: 15000
-    })
+    this.presence = createPresence(this.ydoc, { onPresence: options.onPresence })
     this.showCursors = true
 
     // --- CodeMirror side ----------------------------------------------------
@@ -737,8 +743,9 @@ export class Editor implements EditorHandle {
     this.readingEl.addEventListener('click', this.onReadingClick)
 
     // --- Text-change fan-out: onChange + reading refresh ----------------------
-    this.observer = () => {
+    this.observer = (event) => {
       if (this.destroyed) return
+      if (event.transaction.local && this.view.hasFocus) this.presence.markTyping()
       if (this.onChange && !this.notifyQueued) {
         this.notifyQueued = true
         queueMicrotask(() => {

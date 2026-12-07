@@ -3,8 +3,7 @@
 // y-codemirror.next renders each remote caret as
 //   <span class="cm-ySelectionCaret" style="background-color:C"><span class="cm-ySelectionInfo">NAME</span></span>
 // and hides the label unless the caret is hovered (no hover on phones). This
-// plugin shows a person's label while they are active (their awareness state
-// changed within the last LABEL_ACTIVE_MS) and fades it out afterwards.
+// plugin shows a person's label briefly after they type.
 //
 // The y-codemirror DOM carries no client id, so labels are matched to awareness
 // states by (name, colour). Clients sharing both are treated together.
@@ -79,6 +78,7 @@ export function presenceLabels(awareness: Awareness): ViewPlugin<{ destroy(): vo
   return ViewPlugin.fromClass(
     class {
       private readonly lastActive = new Map<number, number>()
+      private readonly lastTyping = new Map<number, number>()
       private readonly normalize = makeColorNormalizer()
       private timer: ReturnType<typeof setTimeout> | null = null
       private disposed = false
@@ -90,9 +90,24 @@ export function presenceLabels(awareness: Awareness): ViewPlugin<{ destroy(): vo
         this.view = view
         this.onChange = ({ added, updated, removed }) => {
           const now = Date.now()
-          for (const id of added) if (id !== awareness.clientID) this.lastActive.set(id, now)
-          for (const id of updated) if (id !== awareness.clientID) this.lastActive.set(id, now)
-          for (const id of removed) this.lastActive.delete(id)
+          for (const id of [...added, ...updated]) {
+            if (id === awareness.clientID) continue
+            const state = awareness.getStates().get(id)
+            const typing = state?.typing
+            if (state?.cursor == null) this.lastActive.delete(id)
+            // Use cursor movement as a fallback for older peers.
+            else if (
+              typing === undefined ||
+              (typeof typing === 'number' && typing > 0 && typing !== this.lastTyping.get(id))
+            ) {
+              this.lastActive.set(id, now)
+            }
+            if (typeof typing === 'number') this.lastTyping.set(id, typing)
+          }
+          for (const id of removed) {
+            this.lastActive.delete(id)
+            this.lastTyping.delete(id)
+          }
           this.schedule()
         }
         awareness.on('change', this.onChange)

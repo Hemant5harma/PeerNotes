@@ -12,6 +12,9 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Collaborator names appear briefly after typing and while you hover over their caret.
+- Desktop and Android clear collaborator cursors when they leave the editor and quickly hide disconnected cursors.
+- Live tables keep your caret and selection in place when a collaborator edits the same cell.
 - Desktop and Android: Reading and Live show numbered footnotes and let you jump to their definitions.
 - Desktop and Android: foldable callouts open and close independently in Reading and Live.
 - Desktop and Android show images, file cards, and note links for wiki embeds in Reading and Live.
