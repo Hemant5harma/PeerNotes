@@ -302,17 +302,20 @@ function SettingRow({ entry }: { entry: SettingEntry }) {
             </button>
           </div>
         ) : null}
+        {entry.control === 'stepper' && entry.type === 'number' && entry.allowedValues ? (
+          <SettingStepper label={entry.label} values={entry.allowedValues} value={Number(value)} onChange={setValue} />
+        ) : null}
       </div>
       {entry.control === 'multiselect' ? (
         <SpellLanguagesControl settingKey={entry.key} labelId={`${id}-label`} />
       ) : null}
-      {entry.control !== 'toggle' && entry.control !== 'multiselect' ? (
+      {entry.type === 'enum' ? (
         <div
           className={`settings-options settings-options-${entry.control}`}
           role="radiogroup"
           aria-labelledby={`${id}-label`}
         >
-          {optionsOf(entry).map((opt) => (
+          {entry.options.map((opt) => (
             <OptionButton
               key={opt}
               entry={entry}
@@ -327,8 +330,41 @@ function SettingRow({ entry }: { entry: SettingEntry }) {
   )
 }
 
-function optionsOf(entry: SettingEntry): string[] {
-  return entry.type === 'enum' ? [...entry.options] : []
+function SettingStepper({
+  label,
+  values,
+  value,
+  onChange
+}: {
+  label: string
+  values: readonly number[]
+  value: number
+  onChange: (value: number) => void
+}) {
+  const index = values.indexOf(value)
+  return (
+    <div className="settings-row-control settings-options-segmented settings-stepper">
+      <button
+        type="button"
+        className="settings-segment"
+        aria-label={`Decrease ${label.toLowerCase()}`}
+        disabled={index <= 0}
+        onClick={() => onChange(values[index - 1])}
+      >
+        −
+      </button>
+      <output aria-label={label}>{value}</output>
+      <button
+        type="button"
+        className="settings-segment"
+        aria-label={`Increase ${label.toLowerCase()}`}
+        disabled={index >= values.length - 1}
+        onClick={() => onChange(values[index + 1])}
+      >
+        +
+      </button>
+    </div>
+  )
 }
 
 function OptionButton({

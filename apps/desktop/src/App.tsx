@@ -11,7 +11,7 @@ import { SettingsDialog } from './components/SettingsDialog'
 import { BackupNotifier } from './screens/backup/BackupNotifier'
 import { UpdateBanner } from './components/UpdateBanner'
 import { UpdateRequired } from './components/UpdateRequired'
-import { NoteEditor, NoteEditorHandle } from './components/NoteEditor'
+import type { NoteEditorHandle, NoteWritingStats } from './components/NoteEditor'
 import { TextInputDialog } from './ui/TextInputDialog'
 import { ConfirmDialog } from './ui/ConfirmDialog'
 import { TypeConfirmDialog } from './ui/TypeConfirmDialog'
@@ -41,7 +41,7 @@ import { AiWriteApprovalPrompt } from './screens/ai/AiWriteApprovalPrompt'
 import { useToasts } from './hooks/useToasts'
 import { errorMessages, userMessage } from './labels'
 import { appliedKeys, allSettingValues, useSetting } from './settings-runtime'
-import { setSetting } from './settings-store'
+import { getSetting, setSetting } from './settings-store'
 import { settingsFor, settingsSchema } from '@peernotes/shared/settings'
 import { headingLineFor } from '@peernotes/shared/note-info'
 import { Modal } from './components/Modal'
@@ -184,6 +184,7 @@ function AppInner() {
   const restoringAtStartRef = useRef(false)
   const [editorMode, setEditorMode] = useState<EditorMode>('live')
   const [editorContext, setEditorContext] = useState<EditorContext | null>(null)
+  const [writingStats, setWritingStats] = useState<NoteWritingStats | null>(null)
   const [showToolbar] = useSetting<boolean>('editor.toolbar')
   const [openIn] = useSetting<EditorMode>('editor.openIn')
   const [confirmDelete] = useSetting<boolean>('notes.confirmDelete')
@@ -1293,6 +1294,12 @@ function AppInner() {
     registerCommand('mode.live', () => setEditorMode('live'))
     registerCommand('mode.source', () => setEditorMode('source'))
     registerCommand('mode.reading', toggleEditorMode)
+    registerCommand('editor.toggleFocus', () => {
+      void setSetting('editor.focusMode', !getSetting<boolean>('editor.focusMode'))
+    })
+    registerCommand('editor.toggleTypewriter', () => {
+      void setSetting('editor.typewriterScrolling', !getSetting<boolean>('editor.typewriterScrolling'))
+    })
     // Sidebar / View menu. In Focus, the sidebar toggle leaves Focus first.
     registerCommand('sidebar.toggle', () => {
       if (layout === 'focus') {
@@ -2524,6 +2531,7 @@ function AppInner() {
                       infoActive={rightOpen}
                       onToggleInfo={toggleRightPanel}
                       onContext={setEditorContext}
+                      onWritingStats={setWritingStats}
                       onRunCommand={(c, a) => editorRef.current?.run(c, a)}
                       onInsertImage={insertImageFromToolbar}
                       showToolbar={showToolbar !== false}
@@ -2582,6 +2590,13 @@ function AppInner() {
                   devices={devices}
                   note={selectedNote}
                   mode={editorMode}
+                  writingStats={
+                    writingStats &&
+                    writingStats.noteId === selectedNote?.noteId &&
+                    writingStats.spaceId === selectedSpaceId
+                      ? writingStats
+                      : null
+                  }
                   onRetry={flush}
                   phraseSaved={account ? account.phraseSaved : null}
                   onSavePhrase={() => {

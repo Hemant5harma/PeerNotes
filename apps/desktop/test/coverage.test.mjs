@@ -284,6 +284,18 @@ assert.deepEqual(missingIcons, [], 'every command icon is mapped')
 
 // ---------- (d) settings ----------
 const shown = sharedSettings.settingsFor('desktop').map((e) => e.key)
+for (const key of [
+  'appearance.lineSpacing',
+  'appearance.margins',
+  'editor.focusMode',
+  'editor.focusUnit',
+  'editor.typewriterScrolling'
+]) {
+  assert.ok(shown.includes(key), 'desktop exposes the writing setting: ' + key)
+}
+assert.equal(keymap.get('Ctrl+Shift+F'), 'search.full')
+assert.equal(keymap.get('Ctrl+Alt+F'), 'editor.toggleFocus')
+assert.equal(keymap.get('Ctrl+Alt+T'), 'editor.toggleTypewriter')
 const applied = store.appliedKeys()
 assert.ok(shown.length >= 8, 'desktop shows a meaningful number of settings (' + shown.length + ')')
 assert.deepEqual(sharedSettings.missingApplies(shown, new Set(applied)), [], 'every shown setting has an applier')
@@ -331,7 +343,7 @@ for (const gone of [
 // every shown setting has labels, help, a control and human option labels (no raw values)
 for (const e of sharedSettings.settingsFor('desktop')) {
   assert.ok(e.label.length > 0 && e.description.length > 0, 'label and help: ' + e.key)
-  assert.ok(['segmented', 'cards', 'toggle', 'dots', 'multiselect'].includes(e.control), 'control: ' + e.key)
+  assert.ok(['segmented', 'cards', 'toggle', 'dots', 'multiselect', 'stepper'].includes(e.control), 'control: ' + e.key)
   assert.ok(!/[a-z]+\.[A-Za-z]+/.test(e.label + e.description), 'no raw key in the text of ' + e.key)
   if (e.type === 'enum') {
     for (const opt of e.options) assert.ok(e.optionLabels && e.optionLabels[opt], `human label for ${e.key}=${opt}`)
@@ -353,7 +365,13 @@ assert.equal(store.getSetting('appearance.layout'), undefined, 'removed keys fro
 
 for (const entry of sharedSettings.settingsFor('desktop')) {
   const values =
-    entry.type === 'boolean' ? [false, true] : entry.type === 'stringList' ? [[], ['en-US']] : [...entry.options]
+    entry.type === 'boolean'
+      ? [false, true]
+      : entry.type === 'stringList'
+        ? [[], ['en-US']]
+        : entry.type === 'number'
+          ? entry.allowedValues
+          : [...entry.options]
   const seen = new Set()
   for (const v of values) {
     await store.setSetting(entry.key, v)

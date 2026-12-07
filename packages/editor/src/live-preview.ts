@@ -533,6 +533,10 @@ const blockField = StateField.define<BlockState>({
   ]
 })
 
+export function liveMarkdownTree(state: EditorState) {
+  return state.field(blockField, false)?.scan.syntax.tree
+}
+
 // ---------------------------------------------------------------------------
 // Widgets
 // ---------------------------------------------------------------------------

@@ -2,6 +2,7 @@
 // reminder and device count in the middle, and a quiet command hint on the right.
 
 import { useEffect, useState } from 'react'
+import type { WritingStatistics } from '@peernotes/editor'
 import {
   noteSaveReceipt,
   SAVE_RECEIPT_DELAY_MS,
@@ -31,6 +32,7 @@ export interface StatusBarProps {
   spaceId: string | null
   /** Current editor mode (live/source/reading), shown as a label. */
   mode?: EditorMode
+  writingStats?: WritingStatistics | null
   onRetry: () => void
   /** false when no recovery phrase is saved yet: shows a calm reminder. */
   phraseSaved?: boolean | null
@@ -101,12 +103,54 @@ function NoteSaveIndicator({
   )
 }
 
+const countFormat = new Intl.NumberFormat()
+const statViews = ['Words', 'Characters', 'Reading time'] as const
+const READING_WORDS_PER_MINUTE = 230
+
+function readingMinutes(wordCount: number): string {
+  if (wordCount > 0 && wordCount < READING_WORDS_PER_MINUTE) return '<1'
+  return countFormat.format(Math.ceil(wordCount / READING_WORDS_PER_MINUTE))
+}
+
+function WritingCount({ stats, reading }: { stats: WritingStatistics; reading: boolean }) {
+  const [view, setView] = useState(0)
+  const next = (view + 1) % statViews.length
+  const { total } = stats
+  const selection = reading ? null : stats.selection
+  let label: string
+  if (statViews[view] === 'Reading time') {
+    const estimate = `${readingMinutes(total.words)} min read`
+    label = selection ? `${readingMinutes(selection.words)} min selected · ${estimate}` : estimate
+  } else {
+    const unit = statViews[view] === 'Words' ? 'words' : 'characters'
+    const count = total[unit]
+    const formatted = countFormat.format(count)
+    const labelUnit = count === 1 ? unit.slice(0, -1) : unit
+    label = selection
+      ? `${countFormat.format(selection[unit])} of ${formatted} ${labelUnit}`
+      : `${formatted} ${labelUnit}`
+  }
+  const action = `Show ${statViews[next].toLowerCase()}`
+  return (
+    <button
+      type="button"
+      className="status-writing-stats"
+      title={action}
+      aria-label={`${label}. ${action}`}
+      onClick={() => setView(next)}
+    >
+      {label}
+    </button>
+  )
+}
+
 export function StatusBar({
   saveStatus,
   devices,
   note,
   spaceId,
   mode,
+  writingStats,
   onRetry,
   phraseSaved,
   onSavePhrase,
@@ -141,10 +185,11 @@ export function StatusBar({
         ) : null}
       </div>
       <div className="status-right">
+        {writingStats ? <WritingCount stats={writingStats} reading={mode === 'reading'} /> : null}
         {mode ? (
           <span className="status-mode">{mode === 'source' ? 'Source' : mode === 'reading' ? 'Reading' : 'Live'}</span>
         ) : null}
-        {commandHint ? `${commandHint} commands` : ''}
+        {commandHint ? <span className="status-command-hint">{commandHint} commands</span> : null}
       </div>
     </footer>
   )

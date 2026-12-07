@@ -3,6 +3,7 @@
 // in packages/editor/test; these check the desktop wiring around it.
 //   cd apps/desktop && npm test
 import assert from 'node:assert/strict'
+import { test } from 'node:test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -48,4 +49,20 @@ assert.match(editor, /e\.key !== 'Escape'/, 'the image viewer closes on Esc')
 
 assert.match(read('main.tsx'), /^import 'katex\/dist\/katex\.min\.css'$/m, 'Reading loads the KaTeX stylesheet')
 
-console.log('PASS editor-papercuts.test.mjs')
+test('the desktop editor reports note statistics to the status bar', () => {
+  assert.match(editor, /onWritingStats:/)
+  assert.match(read('shell/EditorPane.tsx'), /onWritingStats=\{onWritingStats\}/)
+  assert.match(app, /onWritingStats=\{setWritingStats\}/)
+  assert.match(read('shell/StatusBar.tsx'), /<button[\s\S]*?className="status-writing-stats"/)
+})
+
+test('desktop writing focus and typewriter settings reach the open editor', () => {
+  assert.match(editor, /setWritingModes\(focusMode \? focusUnit : null, typewriter\)/)
+  assert.match(editor, /pn-typewriter/)
+  assert.match(read('components/SettingsDialog.tsx'), /entry\.control === 'stepper'/)
+})
+
+test('the shared editor names its textbox for desktop screen readers', () => {
+  const engine = fs.readFileSync(path.join(here, '../../../packages/editor/src/editor.ts'), 'utf8')
+  assert.match(engine, /EditorView\.contentAttributes\.of\(\{ 'aria-label': 'Note body' \}\),\s*\.\.\.\(this\.mobile/)
+})

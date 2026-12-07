@@ -43,3 +43,6 @@ export type { TitleProvider } from './wikilink-complete'
 // Image paste, drop, and upload.
 export { fileToImageFile, imagePasteAndDrop, insertImageFile, setOriginalImagesEffect, scalePlan } from './paste'
 export type { ImageFile, InsertImageCallback, PasteOptions } from './paste'
+
+export type { WritingFocus } from './mobile-typography'
+export type { WritingStatistics } from './writing-statistics'

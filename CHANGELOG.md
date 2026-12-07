@@ -12,6 +12,10 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Desktop shows live word and selection counts, character counts, and reading time in the status bar.
+- Desktop adds line spacing, margins, sentence and paragraph focus, and typewriter scrolling for writing notes.
+- Desktop screen readers announce the note editor by name.
+
 - Desktop and Android: Reading and Live show numbered footnotes and let you jump to their definitions.
 - Desktop and Android: foldable callouts open and close independently in Reading and Live.
 - Desktop and Android show images, file cards, and note links for wiki embeds in Reading and Live.
