@@ -29,8 +29,9 @@ function start() {
   }
 
   let nextReqId = 1
+  const uploadSession = Array.from(crypto.getRandomValues(new Uint32Array(4)), (word) => word.toString(16)).join('-')
   const pendingResolves = new Map<number, PendingResolve>()
-  const pendingInsertImages = new Map<number, PendingInsertImage>()
+  const pendingInsertImages = new Map<string, PendingInsertImage>()
 
   const resolveAttachment = (hash: string): Promise<string | null> => {
     return new Promise((resolve, reject) => {
@@ -52,7 +53,7 @@ function start() {
     height: number
   }): Promise<string> => {
     return new Promise((resolve, reject) => {
-      const reqId = nextReqId++
+      const reqId = `${uploadSession}:${nextReqId++}`
       const timer = setTimeout(() => {
         pendingInsertImages.delete(reqId)
         reject(new Error('insertImage timeout'))
@@ -90,12 +91,12 @@ function start() {
         return
       }
       if (msg.type === 'insertImageResult') {
-        const payload = msg.payload as { reqId?: number; hash?: string | null; error?: string }
-        const reqIdOrNull = typeof payload.reqId === 'number' ? payload.reqId : null
-        const pending = reqIdOrNull === null ? undefined : pendingInsertImages.get(reqIdOrNull)
-        if (pending && reqIdOrNull !== null) {
+        const payload = msg.payload as { reqId?: string; hash?: string | null; error?: string }
+        if (typeof payload.reqId !== 'string') return
+        const pending = pendingInsertImages.get(payload.reqId)
+        if (pending) {
           clearTimeout(pending.timer)
-          pendingInsertImages.delete(reqIdOrNull)
+          pendingInsertImages.delete(payload.reqId)
           if (typeof payload.error === 'string' && payload.error) {
             pending.reject(new Error(payload.error))
           } else if (typeof payload.hash === 'string' && payload.hash) {

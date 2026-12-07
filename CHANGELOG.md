@@ -35,6 +35,14 @@ All notable changes to PeerNotes are recorded here. The format follows
 - Clearing the first cell keeps the other cells in their columns.
 - Notes that start with a horizontal rule keep their text in Live, Reading, previews, and Markdown imports.
 - Reading opens notes with deeply nested properties and shows those values as text.
+- Failed image uploads and pasted images that couldn't be read show a working retry button.
+- Reopened notes show a removable message for interrupted image uploads.
+- Android: late upload replies cannot attach the wrong photo after the editor reloads.
+- Android: picked photos appear in selection order, with the caret after the last photo.
+- Read-only notes reject image inserts and upload completions.
+- Undo removes an uploaded image in one step.
+- Backspace and Delete remove the entire pending image and cancel its upload.
+- Pasted images use the original paste location even if the caret moves during decoding.
 
 ## [0.1.1] - 2026-12-06
 

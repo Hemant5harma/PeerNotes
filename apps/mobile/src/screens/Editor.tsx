@@ -1070,7 +1070,7 @@ export default function Editor() {
         void call('presence.publish', { spaceId, noteId, update: msg.payload.update }).catch(() => {})
       } else if (
         msg.type === 'insertImage' &&
-        typeof msg.payload?.reqId === 'number' &&
+        typeof msg.payload?.reqId === 'string' &&
         typeof msg.payload?.name === 'string' &&
         typeof msg.payload?.mime === 'string' &&
         typeof msg.payload?.base64 === 'string' &&

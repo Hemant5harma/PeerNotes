@@ -49,6 +49,9 @@ import { wikilinkCompletion, type TitleProvider } from './wikilink-complete.ts'
 import {
   imagePasteAndDrop,
   insertImageFile,
+  pendingStatuses,
+  removePendingImage,
+  retryPendingImage,
   setOriginalImagesEffect,
   type ImageFile,
   type InsertImageCallback
@@ -542,7 +545,14 @@ export class Editor implements EditorHandle {
           // Image paste/drop: runs before the default paste handler so that
           // non-image clipboard data still falls through to autoformat / CM.
           Prec.high(
-            imagePasteAndDrop({ onInsertImage: options.onInsertImage, originalImages: options.originalImages })
+            imagePasteAndDrop({
+              onInsertImage: options.onInsertImage,
+              originalImages: options.originalImages,
+              undoManager: this.undoManager,
+              onPendingChange: () => {
+                if (this.mode === 'reading') this.scheduleReadingRender()
+              }
+            })
           ),
           // Yjs undo owns Ctrl+Z / Ctrl+Y (no CodeMirror history extension is
           // installed); give it priority over the default keymap.
@@ -597,6 +607,16 @@ export class Editor implements EditorHandle {
 
     this.onReadingClick = (event: MouseEvent) => {
       const target = event.target
+      if (target instanceof HTMLElement && target.dataset.pnRetryImage) {
+        event.preventDefault()
+        retryPendingImage(this.view, target.dataset.pnRetryImage)
+        return
+      }
+      if (target instanceof HTMLElement && target.dataset.pnPendingImage) {
+        event.preventDefault()
+        removePendingImage(this.view, target.dataset.pnPendingImage)
+        return
+      }
       if (this.mobile && target instanceof HTMLInputElement && target.dataset.pnTask) {
         if (toggleReadingTask(this.view, this.readingTaskDoc, target.dataset.pnTask)) {
           // Toggling a marker keeps all source locations valid for the next tap.
@@ -844,7 +864,9 @@ export class Editor implements EditorHandle {
       mobileReading: this.mobile,
       // Line anchors let scrollToLine / topVisibleLine work in Reading mode.
       lineAnchors: true,
-      editableTasks: this.mobile && !this.view.state.readOnly
+      editableTasks: this.mobile && !this.view.state.readOnly,
+      editablePendingImages: !this.view.state.readOnly,
+      pendingImageStatuses: pendingStatuses(this.view.state)
     }).html
     this.readingTaskDoc = doc
     if (activeTask) {
@@ -964,7 +986,7 @@ export class Editor implements EditorHandle {
   setReadOnly(value: boolean): void {
     if (this.destroyed || this.view.state.readOnly === value) return
     this.view.dispatch({ effects: this.readOnlyCompartment.reconfigure(EditorState.readOnly.of(value)) })
-    if (this.mobile && this.mode === 'reading') this.renderReading()
+    if (this.mode === 'reading') this.renderReading()
   }
 
   setOriginalImages(value: boolean): void {
