@@ -17,11 +17,21 @@
 
 import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { defaultKeymap, indentWithTab } from '@codemirror/commands'
-import { indentOnInput } from '@codemirror/language'
+import { ensureSyntaxTree, getIndentUnit, indentOnInput, syntaxTree } from '@codemirror/language'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
-import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
+import { insertNewlineContinueMarkup, markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { languages } from '@codemirror/language-data'
-import { Compartment, EditorState, Prec, type Extension, type Text } from '@codemirror/state'
+import {
+  Compartment,
+  countColumn,
+  EditorState,
+  MapMode,
+  Prec,
+  type Extension,
+  type Text,
+  type Transaction,
+  type TransactionSpec
+} from '@codemirror/state'
 import {
   crosshairCursor,
   drawSelection,
@@ -32,6 +42,7 @@ import {
   rectangularSelection,
   ViewPlugin
 } from '@codemirror/view'
+import type { SyntaxNode } from '@lezer/common'
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next'
 import * as Y from 'yjs'
 import { autoformat } from './autoformat.ts'
@@ -351,6 +362,270 @@ function baseExtensions(hooks: {
   ]
 }
 
+const quotePrefix = /^(?:[ \t]*>[ \t]?)*/
+
+function listLine(doc: Text, item: SyntaxNode) {
+  const from = item.getChild('ListMark')!.from
+  const line = doc.lineAt(from)
+  const prefix = doc.sliceString(line.from, from)
+  const quote = quotePrefix.exec(prefix)![0]
+  const text = doc.sliceString(from, line.to).replace(/\r$/, '')
+  const [, marker, gap] = /^([-+*]|\d+[.)])([ \t]*)/.exec(text)!
+  const task = /^\[[ xX]\](?:[ \t]+|$)/.exec(text.slice(marker.length + gap.length))?.[0] ?? ''
+  return { item, from, line, prefix, quote, marker, gap, task, text }
+}
+
+function listLineAt(state: EditorState, pos: number) {
+  const line = state.doc.lineAt(pos)
+  const quote = quotePrefix.exec(line.text)![0]
+  const from = line.from + quote.length + /^[ \t]*/.exec(line.text.slice(quote.length))![0].length
+  const tree = ensureSyntaxTree(state, line.to) ?? syntaxTree(state)
+  const item = listItemAtMarker(tree, from)
+  return item && listLine(state.doc, item)
+}
+
+function listItemAtMarker(tree: ReturnType<typeof syntaxTree>, from: number): SyntaxNode | null {
+  for (let node: SyntaxNode | null = tree.resolveInner(from, 1); node; node = node.parent) {
+    if (node.name === 'ListItem' && node.getChild('ListMark')?.from === from) return node
+  }
+  return null
+}
+
+function parentListItem(item: SyntaxNode): SyntaxNode | null {
+  for (let node = item.parent; node && node.name !== 'Blockquote'; node = node.parent) {
+    if (node.name === 'ListItem') return node
+  }
+  return null
+}
+
+function orderedMarks(doc: Text, list: SyntaxNode) {
+  return list.getChildren('ListItem').map((item) => {
+    const mark = item.getChild('ListMark')!
+    return { item, from: mark.from, to: mark.to - 1, number: Number(doc.sliceString(mark.from, mark.to - 1)) }
+  })
+}
+
+function nextListMarker(doc: Text, item: SyntaxNode, marker: string): string {
+  if (item.parent?.name !== 'OrderedList') return marker
+  const marks = orderedMarks(doc, item.parent)
+  const repeated = marks.length > 1 && marks.every((mark) => mark.number === 1)
+  return String(repeated ? 1 : Number(marker.slice(0, -1)) + 1) + marker.slice(-1)
+}
+
+function continueList({ state, dispatch }: EditorView): boolean {
+  const { main, ranges } = state.selection
+  if (state.readOnly || ranges.length !== 1 || !main.empty) return false
+  const list = listLineAt(state, main.head)
+  if (!list) return false
+
+  const { doc } = state
+  const { item, from, line, quote, marker, gap, task, text } = list
+  const end = from + (marker + gap + task).trimEnd().length
+  if (main.head < end) return false
+  let change: { from: number; to: number; insert: string } | undefined
+  if (text.trimEnd() === (marker + gap + task).trimEnd()) {
+    const parent = parentListItem(item)
+    let insert = quote.trimEnd()
+    if (parent) {
+      const outer = listLine(doc, parent)
+      const next = nextListMarker(doc, parent, outer.marker)
+      insert = outer.prefix + next + (outer.gap || ' ') + (outer.task ? '[ ] ' : '')
+    }
+    change = { from: line.from, to: from + text.length, insert }
+  } else if (item.parent?.name === 'OrderedList') {
+    // Reuse CodeMirror's continuation layout and calculate numbering from the whole old list.
+    insertNewlineContinueMarkup({
+      state,
+      dispatch(tr) {
+        tr.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
+          if (inserted.lines === 1) return
+          const next = nextListMarker(doc, item, marker)
+          const checkbox = task ? '[ ] ' : ''
+          const insert = inserted.toString().replace(/\d+[.)]([ \t]*)$/, (_, space) => next + space + checkbox)
+          change = { from, to, insert }
+        }, true)
+      }
+    })
+  }
+  if (!change) return false
+  dispatch(
+    state.update({
+      changes: change,
+      selection: { anchor: change.from + change.insert.length },
+      scrollIntoView: true,
+      userEvent: 'input.list'
+    })
+  )
+  return true
+}
+
+type ListIndent = { from: number; to: number; column: number; base: number }
+
+function shiftListBody(doc: Text, item: SyntaxNode, delta: number, indents: Map<number, ListIndent>) {
+  if (!delta) return
+  const { line, quote, prefix, marker, gap } = listLine(doc, item)
+  const depth = (quote.match(/>/g) ?? []).length
+  const leading = new RegExp('^((?:[ \\t]*>[ \\t]?){' + depth + '})([ \\t]*)(?=\\S)')
+  const contentColumn = countColumn(prefix + marker + gap, 4)
+  for (let number = line.number + 1, last = doc.lineAt(item.to).number; number <= last; number++) {
+    const body = doc.line(number)
+    const match = leading.exec(body.text)
+    if (!match || countColumn(match[0], 4) < contentColumn) continue
+    const from = body.from + match[1].length
+    const indent = indents.get(from) ?? {
+      from,
+      to: body.from + match[0].length,
+      column: countColumn(match[0], 4),
+      base: countColumn(match[1], 4)
+    }
+    indent.column += delta
+    indents.set(from, indent)
+  }
+}
+
+function listIndentChanges(indents: Map<number, ListIndent>) {
+  return [...indents.values()].map(({ from, to, column, base }) => ({
+    from,
+    to,
+    insert: ' '.repeat(Math.max(0, column - base))
+  }))
+}
+
+function changeListNesting({ state, dispatch }: EditorView, outdent: boolean): boolean {
+  const { main, ranges } = state.selection
+  if (
+    state.readOnly ||
+    ranges.length !== 1 ||
+    state.doc.lineAt(main.from).number !== state.doc.lineAt(main.to).number
+  ) {
+    return false
+  }
+  const list = listLineAt(state, main.from)
+  if (!list) return false
+
+  const { doc } = state
+  const { item, from, line, prefix, quote, marker, gap } = list
+  const relative = outdent ? parentListItem(item) : item.prevSibling
+  if (relative?.name !== 'ListItem' && !quote) return false
+
+  const quoteColumn = countColumn(quote, 4)
+  let column = Math.max(quoteColumn, countColumn(prefix, 4) + getIndentUnit(state) * (outdent ? -1 : 1))
+  let next = marker
+  if (relative?.name === 'ListItem') {
+    const outer = listLine(doc, relative)
+    column = countColumn(outdent ? outer.prefix : outer.prefix + outer.marker + (outer.gap || ' '), 4)
+    if (item.parent?.name === 'OrderedList') {
+      const neighbor = outdent ? relative : relative.lastChild?.lastChild
+      const neighborList = neighbor?.parent
+      const sibling =
+        neighbor?.name === 'ListItem' && neighborList?.name === 'OrderedList' ? listLine(doc, neighbor) : null
+      next =
+        sibling && sibling.marker.slice(-1) === marker.slice(-1)
+          ? nextListMarker(doc, sibling.item, sibling.marker)
+          : '1' + marker.slice(-1)
+    }
+  }
+  const indent = ' '.repeat(Math.max(0, column - quoteColumn))
+  if (quote + indent === prefix && next === marker) return false
+
+  const indents = new Map<number, ListIndent>()
+  const delta = countColumn(quote + indent + next + gap, 4) - countColumn(prefix + marker + gap, 4)
+  shiftListBody(doc, item, delta, indents)
+  dispatch(
+    state.update({
+      changes: [
+        { from: line.from + quote.length, to: from, insert: indent },
+        ...(next === marker ? [] : [{ from, to: from + marker.length, insert: next }]),
+        ...listIndentChanges(indents)
+      ],
+      scrollIntoView: true,
+      userEvent: 'input.list'
+    })
+  )
+  return true
+}
+
+function renumberOrderedLists(tr: Transaction): TransactionSpec | readonly TransactionSpec[] {
+  if (!tr.docChanged || !['input', 'delete'].some((event) => tr.isUserEvent(event))) return tr
+  const { startState, newDoc, changes } = tr
+  const oldDoc = startState.doc
+  let oldTree: ReturnType<typeof syntaxTree> | undefined
+  const oldLists = new Map<number, SyntaxNode>()
+  changes.iterChanges((from, to, _fromB, _toB, inserted) => {
+    const first = oldDoc.lineAt(from)
+    const last = oldDoc.lineAt(to)
+    const removedMarker = tr.isUserEvent('delete') && /\d+[.)]/.test(oldDoc.sliceString(from, to))
+    if (!removedMarker && !tr.isUserEvent('input.list') && inserted.lines === 1 && first.number === last.number) return
+    const before = (oldTree ??= ensureSyntaxTree(startState, oldDoc.length) ?? syntaxTree(startState))
+    before.iterate({
+      from: first.from,
+      to: last.to,
+      enter: ({ node, name }) => {
+        if (name === 'OrderedList' && (node.to < before.length || before.length === oldDoc.length)) {
+          oldLists.set(node.from, node)
+        }
+      }
+    })
+  })
+  if (!oldLists.size) return tr
+
+  // Check both complete sequences because the first changed line can precede a custom marker.
+  const end = Math.max(...[...oldLists.values()].map((list) => changes.mapPos(list.to, 1)))
+  const tree = ensureSyntaxTree(tr.state, end)
+  if (!tree) return tr
+  const numberChanges = []
+  const indents = new Map<number, ListIndent>()
+  const handled = new Set<number>()
+  for (const oldList of oldLists.values()) {
+    const oldMarks = orderedMarks(oldDoc, oldList)
+    const firstNumber = oldMarks[0].number
+    if (!oldMarks.every(({ number }, i) => number === firstNumber + i)) continue
+
+    const retained = new Set(
+      oldMarks.flatMap(({ from }) => {
+        const pos = changes.mapPos(from, 1, MapMode.TrackAfter)
+        return pos === null ? [] : [pos]
+      })
+    )
+    let list: SyntaxNode | null = null
+    for (const from of retained) {
+      const item = listItemAtMarker(tree, from)
+      if (item?.parent?.name === 'OrderedList') {
+        list = item.parent
+        break
+      }
+    }
+    if (!list || handled.has(list.from)) continue
+    // Removing a separator can join distinct lists, each with its own numbering.
+    const start = changes.mapPos(oldList.from, -1)
+    const end = changes.mapPos(oldList.to, 1)
+    const newMarks = orderedMarks(newDoc, list).filter(({ from }) => from >= start && from < end)
+    if (oldMarks.length === newMarks.length && newMarks.every(({ from }) => retained.has(from))) continue
+    handled.add(list.from)
+    for (const [index, { item, from, to, number }] of newMarks.entries()) {
+      if (number === firstNumber + index) continue
+      const insert = String(firstNumber + index)
+      numberChanges.push({ from, to, insert })
+      shiftListBody(newDoc, item, insert.length - (to - from), indents)
+    }
+  }
+
+  if (!numberChanges.length) return tr
+  return [tr, { changes: [...numberChanges, ...listIndentChanges(indents)], sequential: true }]
+}
+
+export function listEditing(): Extension {
+  return [
+    Prec.high(
+      keymap.of([
+        { key: 'Enter', run: continueList },
+        { key: 'Tab', run: (view) => changeListNesting(view, false), shift: (view) => changeListNesting(view, true) }
+      ])
+    ),
+    EditorState.transactionFilter.of(renumberOrderedLists)
+  ]
+}
+
 /** Mode-specific look: live preview, or plain source (also used while reading). */
 function modeExtensions(mode: EditorMode, options: LivePreviewOptions): Extension {
   return mode === 'live' ? livePreview(options) : sourceModeExtensions(options.mobile === true)
@@ -587,6 +862,7 @@ export class Editor implements EditorHandle {
           EditorState.lineSeparator.of('\n'),
           calloutFolds,
           ...baseExtensions({ getTitles: () => this.titleProvider, margins: this.margins }),
+          listEditing(),
           markdown({
             base: markdownLanguage,
             codeLanguages: languages,
@@ -595,7 +871,7 @@ export class Editor implements EditorHandle {
             // handler; the built-in one also rewrites `www.` / `mailto:`.
             pasteURLAsLink: false
           }),
-          autoformat(),
+          autoformat(this.undoManager),
           Prec.high(smartPaste(this.undoManager)),
           ...(this.mobile ? [] : [Prec.high(keymap.of(plainPasteKeymap))]),
           Prec.high(

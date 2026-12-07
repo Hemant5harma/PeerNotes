@@ -1,22 +1,19 @@
-// Automatic writing behaviour: small Markdown corrections that fire
-// as you type.
-//
-// Input rules replace what was just typed in ONE dispatch, so each correction
-// is a single undo step (undo restores the typed characters). They fire only at
-// the very start of a line (the whole resulting line is exactly the pattern)
-// and never inside fenced or inline code:
-//   - `[] ` / `[ ] `  ->  `- [ ] `
-//   - `* `            ->  `- `
-//   - `1) `           ->  `1. `
+// Automatic Markdown corrections that fire when typing a whole-line trigger outside code.
 
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
-import type { EditorState, Extension } from '@codemirror/state'
-import { EditorView } from '@codemirror/view'
+import { Prec, StateField, type EditorState, type Extension } from '@codemirror/state'
+import { EditorView, keymap } from '@codemirror/view'
 import type { SyntaxNode } from '@lezer/common'
+import type { UndoManager } from 'yjs'
 
 /** The replacement for a whole line, or null when it is not an autoformat rule. */
 export function autoformatLine(line: string): string | null {
-  if (line === '[] ' || line === '[ ] ') return '- [ ] '
+  const task = /^(?:- )?\[([ xX]?)\] $/.exec(line)
+  if (task) {
+    const marker = task[1].toLowerCase() || ' '
+    const replacement = `- [${marker}] `
+    return replacement === line ? null : replacement
+  }
   if (line === '* ') return '- '
   if (line === '1) ') return '1. '
   return null
@@ -44,19 +41,13 @@ export function insideCode(state: EditorState, pos: number, includeInline = true
   return false
 }
 
-/** A single replacement, applied as one undo step. */
 export interface AutoformatChange {
   from: number
   to: number
   insert: string
 }
 
-/**
- * The correction for `text` typed at `[from, to)`, or null when no rule
- * applies. Pure: no dispatch, no DOM. Fires only for a collapsed cursor and
- * only when the whole line after the insertion is exactly one of the rules
- * (so it never fires with content before or after the typed pattern).
- */
+/** Plan a correction only when typing at a caret makes the whole line a trigger. */
 export function autoformatChange(state: EditorState, from: number, to: number, text: string): AutoformatChange | null {
   if (from !== to || text === '') return null
   if (insideCode(state, from)) return null
@@ -69,20 +60,51 @@ export function autoformatChange(state: EditorState, from: number, to: number, t
   return { from: line.from, to: line.from + content.length, insert: replacement }
 }
 
-export function autoformat(): Extension[] {
+const recentAutoformat = StateField.define<boolean>({
+  create: () => false,
+  update(recent, tr) {
+    if (tr.isUserEvent('input.autoformat')) return true
+    if (tr.docChanged || (tr.selection && !tr.selection.eq(tr.startState.selection))) return false
+    return recent
+  }
+})
+
+export function autoformat(undo: UndoManager): Extension[] {
   return [
-    EditorView.inputHandler.of((view, from, to, text) => {
-      // Don't fight an active IME composition (Android keyboards rewrite the
-      // composing text node; transforming it mid-composition corrupts it).
-      if (view.composing) return false
+    recentAutoformat,
+    Prec.highest(
+      keymap.of([
+        {
+          key: 'Backspace',
+          run: ({ state }) => !state.readOnly && state.field(recentAutoformat) && undo.undo() !== null
+        }
+      ])
+    ),
+    EditorView.inputHandler.of((view, from, to, text, defaultInsert) => {
+      // Android IMEs can replace composing text, and CodeMirror distributes ordinary input to all cursors.
+      if (view.composing || view.state.readOnly || view.state.selection.ranges.length !== 1) return false
       const change = autoformatChange(view.state, from, to, text)
       if (change === null) return false
+
+      const typed = defaultInsert()
+      const start = typed.changes.mapPos(change.from, -1)
+      // A cursor can sit after the CR in a CRLF line. Keep that CR at the end of the corrected line.
+      const afterCR = from > change.to
+      const end = typed.changes.mapPos(Math.max(from, change.to), 1)
+      const literal = typed.newDoc.sliceString(start, end)
+      const trigger = afterCR ? literal.replace('\r', '') : literal
+      if (autoformatLine(trigger) !== change.insert) return false
+      view.dispatch(typed)
+
+      // Keep the literal keystroke in history and isolate the correction from subsequent typing.
+      undo.stopCapturing()
       view.dispatch({
-        changes: change,
-        selection: { anchor: change.from + change.insert.length },
-        userEvent: 'input.type',
+        changes: { from: start, to: end, insert: change.insert + (afterCR ? '\r' : '') },
+        selection: { anchor: start + change.insert.length },
+        userEvent: 'input.autoformat',
         scrollIntoView: true
       })
+      undo.stopCapturing()
       return true
     })
   ]
