@@ -4,7 +4,16 @@
 // tests (test/blocks.test.mjs) can run it directly.
 
 import MarkdownIt, { type StateBlock } from 'markdown-it'
-import { frontMatterEnd, FRONT_MATTER_RE } from './live-preview-scan.ts'
+import type { SyntaxNode } from '@lezer/common'
+import { renderPreviewCell, type PreviewReferences } from './markdown.ts'
+import {
+  frontMatterEnd,
+  FRONT_MATTER_RE,
+  isMermaidFence,
+  parseLiveMarkdown,
+  type ReadSource,
+  type SourceLine
+} from './live-preview-scan.ts'
 import { findFrontMatter } from '../../core/lib/front-matter.mjs'
 import type { Span } from './live-preview-plan.ts'
 
@@ -21,34 +30,9 @@ export function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;')
 }
 
-/**
- * Cell text -> safe inline HTML. Everything is escaped FIRST; the light inline
- * formatting (code, bold, italic, strike, highlight, links, wikilinks) is then
- * applied to the escaped text, so no source character can introduce markup.
- * Only http(s) link targets become `<a>`.
- */
-export function renderCellHtml(text: string): string {
-  let html = escapeHtml(text.replace(/\\\|/g, '|'))
-  const codes: string[] = []
-  html = html.replace(/`([^`]+)`/g, (_m, code: string) => {
-    codes.push(`<code>${code}</code>`)
-    return `\u0000${codes.length - 1}\u0000`
-  })
-  html = html
-    .replace(
-      /!?\[\[([^\[\]|]+)\|([^\[\]]*)\]\]/g,
-      (_m, _t: string, alias: string) => `<span class="peernotes-wikilink">${alias}</span>`
-    )
-    .replace(/!?\[\[([^\[\]|]+)\]\]/g, '<span class="peernotes-wikilink">$1</span>')
-    .replace(/\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" rel="noopener noreferrer">$1</a>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/__([^_]+)__/g, '<strong>$1</strong>')
-    .replace(/(^|[^*\w])\*([^*\s][^*]*)\*(?!\*)/g, '$1<em>$2</em>')
-    .replace(/(^|[^_\w])_([^_\s][^_]*)_(?![_\w])/g, '$1<em>$2</em>')
-    .replace(/~~([^~]+)~~/g, '<del>$1</del>')
-    .replace(/==([^=]+)==/g, '<mark>$1</mark>')
-  // eslint-disable-next-line no-control-regex
-  return html.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => codes[Number(i)])
+/** Render a cell with the same inline grammar and image policy as Reading. */
+export function renderCellHtml(text: string, webImages = false, references?: PreviewReferences): string {
+  return renderPreviewCell(text.replace(/\\\|/g, '|'), webImages, references)
 }
 
 // ---------------------------------------------------------------------------
@@ -67,6 +51,8 @@ export interface TableCell {
 export interface TableBlock extends Span {
   /** `from` = start of the header line, `to` = end of the last row line. */
   align: TableAlign[]
+  /** When the table is inside a container, structural edits may be unavailable. */
+  editable?: boolean
   header: TableCell[]
   rows: TableCell[][]
   /** Source from `blockFrom` to `to` (settings line included). */
@@ -160,8 +146,6 @@ function delimiterAligns(cells: TableCell[]): TableAlign[] | null {
   return out
 }
 
-const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/
-
 // Parse block boundaries only. Recognize HTML blocks to keep them outside the
 // editable table range, even though Reading mode escapes raw HTML.
 const tableParser = new MarkdownIt({ html: true })
@@ -252,43 +236,83 @@ export interface MermaidBlock extends Span {
   sourceFrom: number
 }
 
-/**
- * ```` ```mermaid ```` / `~~~mermaid` fences outside front matter, matching the
- * reading renderer: the first word of the info string is exactly `mermaid`.
- * Unclosed fences are left alone (they stay code).
- */
+/** Convert parser rows to source cells, preserving offsets for the table editor. */
+export function tableFromSyntax(
+  node: SyntaxNode,
+  read: ReadSource,
+  lineAt: (pos: number) => SourceLine
+): TableBlock | null {
+  const headerNode = node.getChild('TableHeader')
+  const delimiter = node.getChild('TableDelimiter') ?? node.getChild('HeaderMark')
+  if (!delimiter) return null
+  const cells = (row: SyntaxNode) => splitRow(read(row.from, row.to), row.from)
+  const headerLine = lineAt(node.from)
+  const headerText = read(node.from, headerNode?.to ?? headerLine.to)
+  // Lezer reads a single-column table with a pipe-less delimiter as a heading.
+  if (!headerNode && (!headerText.includes('|') || lineAt(delimiter.from).from !== headerLine.to + 1)) return null
+  const header = splitRow(headerText, node.from)
+  const align = delimiterAligns(cells(delimiter))
+  if (!align || header.length !== align.length) return null
+
+  const rows = node.getChildren('TableRow').map(cells)
+  const from = lineAt(node.from).from
+  const to = lineAt(node.to).to
+  let prev = node.prevSibling
+  while (prev?.name === 'QuoteMark') prev = prev.prevSibling
+  const meta = prev?.name === 'TableMetadata' ? parseTableMeta(read(prev.from, prev.to).trimEnd()) : null
+  const blockFrom = meta && prev ? lineAt(prev.from).from : from
+  let editable = true
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (parent.name === 'Blockquote' || (parent.name === 'ListItem' && lineAt(parent.from).from === from)) {
+      editable = false
+      break
+    }
+  }
+  return {
+    align,
+    header,
+    rows,
+    from,
+    to,
+    blockFrom,
+    editable,
+    source: read(blockFrom, to),
+    meta: meta ?? { widths: [], full: false }
+  }
+}
+
+export function mermaidFromSyntax(
+  node: SyntaxNode,
+  read: ReadSource,
+  lineAt: (pos: number) => SourceLine
+): MermaidBlock | null {
+  if (!isMermaidFence(node, read)) return null
+  const [open, close] = node.getChildren('CodeMark')
+  if (!close) return null
+  const content = node.getChildren('CodeText')
+  return {
+    from: lineAt(open.from).from,
+    to: lineAt(close.from).to,
+    source: content
+      .map((part) => read(part.from, part.to))
+      .join('')
+      .replace(/\r\n/g, '\n')
+      .replace(/\r$/, ''),
+    sourceFrom: content[0]?.from ?? Math.min(lineAt(open.to).to + 1, lineAt(close.from).from)
+  }
+}
+
 export function scanMermaidBlocks(text: string): MermaidBlock[] {
   const blocks: MermaidBlock[] = []
-  let pos = 0
-  const firstNl = text.indexOf('\n')
-  if (firstNl !== -1 && FRONT_MATTER_RE.test(text.slice(0, firstNl))) {
-    const end = frontMatterEnd(text, firstNl + 1)
-    if (end !== -1) pos = end
+  const read: ReadSource = (from, to) => text.slice(from, to)
+  const lineAt = (pos: number) => {
+    const end = text.indexOf('\n', pos)
+    return { from: pos === 0 ? 0 : text.lastIndexOf('\n', pos - 1) + 1, to: end < 0 ? text.length : end }
   }
-  let fence: { ch: string; len: number; mermaid: boolean; from: number; sourceFrom: number } | null = null
-  while (pos <= text.length) {
-    let nl = text.indexOf('\n', pos)
-    if (nl === -1) nl = text.length
-    const line = text.slice(pos, nl)
-    const fm = FENCE_RE.exec(line)
-    if (fence) {
-      if (fm && fm[1][0] === fence.ch && fm[1].length >= fence.len && line.slice(fm[0].length).trim() === '') {
-        if (fence.mermaid) {
-          const source = text.slice(fence.sourceFrom, pos).replace(/\r\n/g, '\n').replace(/\n$/, '')
-          blocks.push({ from: fence.from, to: nl, source, sourceFrom: Math.min(fence.sourceFrom, pos) })
-        }
-        fence = null
-      }
-    } else if (fm) {
-      const info = line.slice(fm[0].length).trim()
-      const ch = fm[1][0]
-      // A backtick fence's info string cannot contain a backtick (CommonMark).
-      if (!(ch === '`' && info.includes('`'))) {
-        fence = { ch, len: fm[1].length, mermaid: info.split(/\s+/)[0] === 'mermaid', from: pos, sourceFrom: nl + 1 }
-      }
-    }
-    if (nl >= text.length) break
-    pos = nl + 1
+  for (const node of parseLiveMarkdown(text).blocks) {
+    if (node.name !== 'FencedCode') continue
+    const diagram = mermaidFromSyntax(node, read, lineAt)
+    if (diagram) blocks.push(diagram)
   }
   return blocks
 }

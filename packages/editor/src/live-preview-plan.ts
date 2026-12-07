@@ -1,3 +1,7 @@
+import type { SyntaxNode, Tree } from '@lezer/common'
+import { previewLink, type PreviewReferences } from './markdown.ts'
+import { nodeSource, parseLiveMarkdown, type ReadSource } from './live-preview-scan.ts'
+
 // Pure helpers for the Obsidian-style live preview (marker hiding, link
 // hit-testing, task toggling). Like live-preview-scan.ts this module is
 // CodeMirror-free and DOM-free so Node tests (test/plan.test.mjs) can run it
@@ -56,25 +60,22 @@ export function hiddenSpans(groups: readonly MarkerGroup[], selection: readonly 
  */
 export function wikilinkMarkers(src: string, base: number): Span[] {
   const open = src.startsWith('![[') ? 3 : src.startsWith('[[') ? 2 : 0
-  if (open === 0 || !src.endsWith(']]') || src.length < open + 3) return []
+  if (!open || !src.endsWith(']]')) return []
+  const close = src.length - 2
   const bar = src.indexOf('|', open)
-  const closeAt = src.length - 2
-  if (bar === -1) {
-    return [
-      { from: base, to: base + open },
-      { from: base + closeAt, to: base + src.length }
-    ]
-  }
-  if (bar + 1 === closeAt) {
-    // `[[target|]]` - empty alias, keep the target visible.
-    return [
-      { from: base, to: base + open },
-      { from: base + bar, to: base + src.length }
-    ]
-  }
+  const target = src.slice(open, bar < 0 ? close : bar)
+  const alias = bar < 0 ? '' : src.slice(bar + 1, close)
+  const trimmed = target.trim()
+  if (!trimmed) return []
+  const heading = trimmed.indexOf('#')
+  const page = open === 2 && heading > 0 ? trimmed.slice(0, heading) : trimmed
+  const label = alias.trim() || page
+  const labelFrom = alias.trim()
+    ? bar + 1 + alias.length - alias.trimStart().length
+    : open + target.length - target.trimStart().length
   return [
-    { from: base, to: base + bar + 1 },
-    { from: base + closeAt, to: base + src.length }
+    { from: base, to: base + labelFrom },
+    { from: base + labelFrom + label.length, to: base + src.length }
   ]
 }
 
@@ -90,33 +91,42 @@ export function highlightMarkers(span: Span): Span[] {
 /** What a Ctrl/Cmd+click on a line offset should open. */
 export type LinkTarget = { kind: 'external'; href: string } | { kind: 'wikilink'; target: string }
 
-const WIKILINK_G = /!?\[\[([^[\]|]+)(?:\|[^[\]|]*)?\]\]/g
-const MD_LINK_G = /\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g
-const BARE_URL_G = /https?:\/\/[^\s<>)\]]+/g
+export function parsedLink(node: SyntaxNode, read: ReadSource, references: PreviewReferences): LinkTarget | null {
+  if (node.name === 'WikiLink' || node.name === 'Embed') {
+    const target = nodeSource(node, read)
+      .slice(node.name === 'Embed' ? 3 : 2, -2)
+      .split('|', 1)[0]
+      .trim()
+    return { kind: 'wikilink', target }
+  }
+  if (node.name !== 'Link' && node.name !== 'Autolink' && node.name !== 'URL') return null
+  if (node.name === 'URL' && ['Link', 'Image', 'Autolink', 'LinkReference'].includes(node.parent?.name ?? ''))
+    return null
+  const href = previewLink(nodeSource(node, read), references)
+  return href === null ? null : { kind: 'external', href }
+}
 
-function find(re: RegExp, line: string, offset: number): RegExpExecArray | null {
-  re.lastIndex = 0
-  let m: RegExpExecArray | null
-  while ((m = re.exec(line))) {
-    if (offset >= m.index && offset <= m.index + m[0].length) return m
-    if (m[0].length === 0) re.lastIndex++
+export function linkAtPosition(
+  tree: Tree,
+  read: ReadSource,
+  references: PreviewReferences,
+  offset: number
+): LinkTarget | null {
+  if (offset < 0 || offset > tree.length) return null
+  for (const side of [1, -1] as const) {
+    let node: SyntaxNode | null = tree.resolveInner(offset, side)
+    while (node && node.name !== 'Image' && node.name !== 'LinkReference') {
+      const link = parsedLink(node, read, references)
+      if (link) return link
+      node = node.parent
+    }
   }
   return null
 }
 
-/**
- * The link under `offset` (a position within `line`), or null. Recognizes
- * `[[target|alias]]` / `![[target]]` wikilinks, `[text](url)` Markdown links
- * and bare http(s) URLs, in that priority order.
- */
-export function linkAtOffset(line: string, offset: number): LinkTarget | null {
-  const wiki = find(WIKILINK_G, line, offset)
-  if (wiki) return { kind: 'wikilink', target: wiki[1].trim() }
-  const md = find(MD_LINK_G, line, offset)
-  if (md) return { kind: 'external', href: md[1] }
-  const bare = find(BARE_URL_G, line, offset)
-  if (bare) return { kind: 'external', href: bare[0] }
-  return null
+export function linkAtOffset(text: string, offset: number): LinkTarget | null {
+  const { tree, references } = parseLiveMarkdown(text)
+  return linkAtPosition(tree, (from, to) => text.slice(from, to), references, offset)
 }
 
 /**

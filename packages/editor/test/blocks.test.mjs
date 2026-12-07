@@ -22,7 +22,7 @@ assert.equal(escapeHtml(`<a href="x">&'`), '&lt;a href=&quot;x&quot;&gt;&amp;&#3
 assert.equal(renderCellHtml('<img src=x onerror=alert(1)>'), '&lt;img src=x onerror=alert(1)&gt;')
 assert.equal(
   renderCellHtml('**b** *i* `<c>` ~~s~~ ==h=='),
-  '<strong>b</strong> <em>i</em> <code>&lt;c&gt;</code> <del>s</del> <mark>h</mark>'
+  '<strong>b</strong> <em>i</em> <code>&lt;c&gt;</code> <s>s</s> <mark>h</mark>'
 )
 assert.equal(renderCellHtml('[x](javascript:alert(1))'), '[x](javascript:alert(1))', 'non-http links stay text')
 assert.equal(
