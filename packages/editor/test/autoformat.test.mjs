@@ -6,6 +6,7 @@
 // the paste-URL-over-a-selection rule (selection + single-URL gating, undo).
 
 import assert from 'node:assert/strict'
+import { test } from 'node:test'
 import { EditorSelection, EditorState } from '@codemirror/state'
 import {
   deleteMarkupBackward,
@@ -155,6 +156,16 @@ function change(doc, pos, text) {
   const st = EditorState.create({ doc: '[]', extensions: md })
   assert.equal(autoformatChange(st, 0, 2, ' '), null)
 }
+
+test('Autoformat preserves the CRLF line ending', () => {
+  const doc = '[]\r\nnext line'
+  const state = EditorState.create({ doc, extensions: [EditorState.lineSeparator.of('\n'), ...md] })
+  for (const pos of [2, 3]) {
+    const change = autoformatChange(state, pos, pos, ' ')
+    assert.deepEqual(change, { from: 0, to: 2, insert: '- [ ] ' })
+    assert.equal(applyChanges(doc, [change]), '- [ ] \r\nnext line')
+  }
+})
 
 // --- input rules: never inside code -----------------------------------------
 // A fenced code block is the case that matters: a line inside it can be exactly

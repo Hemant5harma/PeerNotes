@@ -23,6 +23,10 @@ The apps import `@peernotes/core`, `@peernotes/shared` and `@peernotes/editor`
 by package name through the workspace links. There are no copies and no sync
 scripts.
 
+CodeMirror splits note text on LF and keeps existing carriage returns so its
+offsets match Yjs. Enter inserts LF, so a note can have both LF and CRLF line
+endings after editing. Live tables and Reading mode handle both.
+
 ## Data model
 
 - **Account.** One person identity: an Ed25519 key pair derived from a 32-byte

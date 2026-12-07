@@ -1,8 +1,7 @@
 // Table editing: add / delete / move rows and columns, alignment, column
 // widths and full width, moving between cells, and keeping the columns lined
 // up. Every operation is a pure planner (text + caret in, one change + caret
-// out) so it runs in Node tests without a DOM. Structural operations rewrite
-// the whole table in one change, so each one is one undo step.
+// out) so it runs in Node tests without a DOM.
 
 import { formatTableMeta, scanTables, type TableAlign, type TableBlock } from './live-preview-blocks.ts'
 import type { FormatPlan } from './format.ts'
@@ -60,8 +59,7 @@ function cellAt(doc: string, t: TableBlock, pos: number, cols: number): { row: n
   const before = doc.slice(lineStart, pos)
   let pipes = 0
   for (let i = 0; i < before.length; i++) {
-    if (before[i] === '\\') i++
-    else if (before[i] === '|') pipes++
+    if (before[i] === '|' && before[i - 1] !== '\\') pipes++
   }
   if (/^[ \t]*\|/.test(doc.slice(lineStart)) && pipes > 0) pipes--
   return { row, col: Math.max(0, Math.min(cols - 1, pipes)) }
@@ -80,14 +78,17 @@ function toModel(t: TableBlock): Model {
   }
 }
 
+function columnWidths(m: Model): number[] {
+  return m.align.map((_, c) => Math.max(3, ...m.rows.map((r) => r[c].length)))
+}
+
 /**
  * Render the model with padded columns (settings line first, when there is
  * one); returns the text and each cell's text start offset.
  */
 function render(m: Model): { text: string; starts: number[][] } {
   const cols = m.align.length
-  const widths: number[] = []
-  for (let c = 0; c < cols; c++) widths.push(Math.max(3, ...m.rows.map((r) => r[c].length)))
+  const widths = columnWidths(m)
   const lines: string[] = []
   const starts: number[][] = []
   let offset = 0
@@ -146,6 +147,25 @@ function rewrite(t: TableBlock, m: Model, row: number, col: number): FormatPlan 
   return { changes: [{ from: t.blockFrom, to: t.to, insert: text }], selection: caret(anchor) }
 }
 
+/** Insert after the delimiter or a body row without replacing any existing cells. */
+function insertRow(doc: string, t: TableBlock, m: Model, row: number, col: number): FormatPlan {
+  const headerEnd = doc.indexOf('\n', t.from)
+  let end = headerEnd
+  for (let line = 0; line < row; line++) end = doc.indexOf('\n', end + 1)
+  const from = end < 0 ? t.to : end + 1
+  const separator = doc[(end < 0 ? headerEnd : end) - 1] === '\r' ? '\r\n' : '\n'
+  // Insert after the existing newline so an append to the previous cell
+  // still lands in that cell when its source has no trailing pipe.
+  let insert = (end < 0 ? separator : '') + '|'
+  let anchor = from
+  for (const [c, width] of columnWidths(m).entries()) {
+    if (c === col) anchor = from + insert.length + 1
+    insert += ' '.repeat(width + 2) + '|'
+  }
+  if (end >= 0) insert += separator
+  return { changes: [{ from, to: from, insert }], selection: caret(anchor) }
+}
+
 /**
  * Plan a table operation at caret `pos`, or at cell `at` when given (row 0 =
  * header). Returns null when the caret is not in a table (so keyboard handlers
@@ -164,27 +184,16 @@ export function planTableOp(
   let { row, col } = at
     ? { row: Math.max(0, Math.min(m.rows.length - 1, at.row)), col: Math.max(0, Math.min(cols - 1, at.col)) }
     : cellAt(doc, t, pos, cols)
-  const empty = () => Array<string>(m.align.length).fill('')
-
   switch (op) {
     case 'format':
       break
     case 'addRow':
-      m.rows.splice(row + 1, 0, empty())
-      row++
-      break
+      return insertRow(doc, t, m, row + 1, col)
     case 'insertRowAbove':
       // The header stays first: above it means the first body row.
-      if (row === 0) {
-        m.rows.splice(1, 0, empty())
-        row = 1
-      } else m.rows.splice(row, 0, empty())
-      break
+      return insertRow(doc, t, m, Math.max(1, row), col)
     case 'addRowEnd':
-      m.rows.push(empty())
-      row = m.rows.length - 1
-      col = 0
-      break
+      return insertRow(doc, t, m, m.rows.length, 0)
     case 'addColumn':
       insertColumn(m, col + 1)
       col++
@@ -247,11 +256,7 @@ export function planTableOp(
       else if (row < m.rows.length - 1) {
         row++
         col = 0
-      } else {
-        m.rows.push(empty())
-        row++
-        col = 0
-      }
+      } else return insertRow(doc, t, m, row + 1, 0)
       break
     case 'prevCell':
       if (col > 0) col--
@@ -269,9 +274,7 @@ export function planTableOp(
         const insert = doc.startsWith('\n', t.to) ? text : text + '\n'
         return { changes: [{ from: t.blockFrom, to: t.to, insert }], selection: caret(t.blockFrom + text.length + 1) }
       }
-      m.rows.splice(row + 1, 0, empty())
-      row++
-      break
+      return insertRow(doc, t, m, row + 1, col)
     }
   }
   return rewrite(t, m, row, col)
@@ -337,9 +340,8 @@ export function escapeCellText(text: string): string {
 
 /**
  * Plan setting the text of cell (`row`, `col`) of the table holding `pos`
- * (row 0 = header). An existing cell is replaced in place, so concurrent edits
- * to other cells merge; a cell the row is missing is added by rewriting the
- * table. Returns null when there is no such table or nothing changes.
+ * (row 0 = header). Keep the unchanged ends of an existing cell so concurrent
+ * edits can merge there. Returns null when there is no table or nothing changes.
  */
 export function planSetCell(doc: string, pos: number, row: number, col: number, text: string): FormatPlan | null {
   const t = tableAt(doc, pos)
@@ -352,8 +354,32 @@ export function planSetCell(doc: string, pos: number, row: number, col: number, 
   const cell = cells[col]
   if (cell) {
     if (cell.text === value) return null
-    if (cell.from !== cell.to)
-      return { changes: [{ from: cell.from, to: cell.to, insert: value }], selection: caret(cell.from + value.length) }
+    if (cell.from !== cell.to) {
+      const start = doc.lastIndexOf('\n', cell.from - 1) + 1
+      if (col === 0 && !value && !doc.slice(start, cell.from).includes('|')) {
+        const hasPipe = /^[ \t]*\|/.test(doc.slice(cell.to))
+        const insert = hasPipe ? '| ' : '|  |'
+        return { changes: [{ from: cell.from, to: cell.to, insert }], selection: caret(cell.from + 2) }
+      }
+      let prefix = 0
+      while (prefix < cell.text.length && prefix < value.length && cell.text[prefix] === value[prefix]) prefix++
+      // Yjs replaces split surrogate pairs with U+FFFD.
+      if (/[\uD800-\uDBFF]/.test(cell.text.charAt(prefix - 1))) prefix--
+      let oldEnd = cell.text.length
+      let newEnd = value.length
+      while (oldEnd > prefix && newEnd > prefix && cell.text[oldEnd - 1] === value[newEnd - 1]) {
+        oldEnd--
+        newEnd--
+      }
+      if (/[\uDC00-\uDFFF]/.test(cell.text.charAt(oldEnd))) {
+        oldEnd++
+        newEnd++
+      }
+      return {
+        changes: [{ from: cell.from + prefix, to: cell.from + oldEnd, insert: value.slice(prefix, newEnd) }],
+        selection: caret(cell.from + value.length)
+      }
+    }
     // An empty cell: replace the blank run between its pipes with " value ".
     let from = cell.from
     let to = cell.to

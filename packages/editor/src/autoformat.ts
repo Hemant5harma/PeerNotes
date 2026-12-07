@@ -62,10 +62,12 @@ export function autoformatChange(state: EditorState, from: number, to: number, t
   if (from !== to || text === '') return null
   if (insideCode(state, from)) return null
   const line = state.doc.lineAt(from)
-  const combined = state.sliceDoc(line.from, from) + text + state.sliceDoc(to, line.to)
+  const content = line.text.endsWith('\r') ? line.text.slice(0, -1) : line.text
+  const offset = from - line.from
+  const combined = content.slice(0, offset) + text + content.slice(offset)
   const replacement = autoformatLine(combined)
   if (replacement === null) return null
-  return { from: line.from, to: line.to, insert: replacement }
+  return { from: line.from, to: line.from + content.length, insert: replacement }
 }
 
 /**

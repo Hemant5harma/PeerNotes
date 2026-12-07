@@ -5,10 +5,16 @@
 // which throws mid-update. currentTable must report "no table" instead.
 
 import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import * as Y from 'yjs'
+import { ySync } from 'y-codemirror.next'
+import { Editor } from '../src/editor.ts'
+import { planSetCell } from '../src/table-edit.ts'
 import { readFileSync } from 'node:fs'
 import { EditorState } from '@codemirror/state'
-import { EditorView } from '@codemirror/view'
-import { bindTableChrome, currentTable, layoutTableOverlay, livePreview } from '../src/live-preview.ts'
+import { EditorView, runScopeHandlers } from '@codemirror/view'
+import { bindTableChrome, currentTable, layoutTableOverlay, livePreview, MermaidWidget } from '../src/live-preview.ts'
+import { renderMarkdown } from '../src/markdown.ts'
 import { chromeTheme, liveTheme } from '../src/live-preview-theme.ts'
 import { fakeDocument, install, uninstall } from './fake-dom.mjs'
 
@@ -258,5 +264,167 @@ assert.match(
 )
 assert.match(mobileStyles, /\.task-list-item-checkbox\s*\{[^}]*width:\s*20px;[^}]*height:\s*20px;/)
 assert.match(mobileStyles, /\.peernotes-checkbox\s*\{[^}]*width:\s*20px;[^}]*height:\s*20px;/)
+
+function bindEditorState(context, doc) {
+  // Capture the real Editor's initial state before EditorView needs a browser.
+  const create = EditorState.create
+  const stop = new Error('Editor state captured')
+  const stateCapture = context.mock.method(EditorState, 'create', (config) => {
+    state = create(config)
+    throw stop
+  })
+  let state
+  try {
+    assert.throws(
+      () => new Editor({ parent: {}, doc }),
+      (err) => err === stop
+    )
+  } finally {
+    stateCapture.mock.restore()
+  }
+  const view = {
+    get state() {
+      return state
+    },
+    dispatch(spec) {
+      const tr = state.update(spec)
+      state = tr.state
+      sync.update({ changes: tr.changes, docChanged: tr.docChanged, transactions: [tr] })
+    }
+  }
+  const sync = ySync.create(view)
+  context.after(() => {
+    sync.destroy()
+    doc.destroy()
+  })
+  return view
+}
+
+for (const load of ['before binding', 'after binding']) {
+  test('Live cell edits preserve CRLF loaded ' + load, (context) => {
+    const text = '<!-- table cols=80,90 full -->\r\n| A | B |\r\n| --- | --- |\r\n| x | y |'
+    const local = new Y.Doc()
+    const peer = new Y.Doc()
+    context.after(() => peer.destroy())
+    peer.getText('md').insert(0, text)
+    const initialUpdate = Y.encodeStateAsUpdate(peer)
+    if (load === 'before binding') Y.applyUpdate(local, initialUpdate)
+    const view = bindEditorState(context, local)
+    if (load === 'after binding') Y.applyUpdate(local, initialUpdate)
+    const doc = view.state.doc.toString()
+    const plan = planSetCell(doc, 0, 1, 0, 'EDIT')
+    assert.ok(plan)
+    view.dispatch({ changes: plan.changes })
+    const expected = text.replace('| x |', '| EDIT |')
+    assert.equal(local.getText('md').toString(), expected)
+    assert.equal(view.state.doc.toString(), expected)
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(local, Y.encodeStateVector(peer)))
+    assert.equal(peer.getText('md').toString(), expected)
+  })
+}
+
+function editorDecorations(view) {
+  const viewport = { from: 0, to: view.state.doc.length }
+  const plugins = new Map()
+  Object.assign(view, {
+    dom: fakeDocument.createElement('div'),
+    viewport,
+    visibleRanges: [viewport],
+    hasFocus: false,
+    plugin(plugin) {
+      if (!plugins.has(plugin)) plugins.set(plugin, plugin.create(view))
+      return plugins.get(plugin)
+    }
+  })
+  const ranges = []
+  for (const source of view.state.facet(EditorView.decorations)) {
+    const decorations = typeof source === 'function' ? source(view) : source
+    decorations.between(0, viewport.to, (from, to, deco) => ranges.push({ from, to, deco }))
+  }
+  return ranges
+}
+
+test('CRLF line endings have no special-character markers', (context) => {
+  const doc = new Y.Doc()
+  const text = 'one\r\ntwo\u0007\r'
+  doc.getText('md').insert(0, text)
+  const before = Y.encodeStateVector(doc)
+  const view = bindEditorState(context, doc)
+
+  install()
+  try {
+    const markers = editorDecorations(view).filter(
+      ({ from, deco }) => ['\r', '\u0007'].includes(text[from]) && deco.spec.widget
+    )
+    const visible = markers.filter(({ deco }) => deco.spec.widget.toDOM(view).classList.contains('cm-specialChar'))
+    assert.deepEqual(
+      visible.map(({ from }) => text[from]),
+      ['\u0007']
+    )
+  } finally {
+    uninstall()
+  }
+  assert.equal(doc.getText('md').toString(), text)
+  assert.deepEqual(Y.encodeStateVector(doc), before)
+})
+
+const markdownLines = ['# Title', '', '- [ ] task', '', '**bold**', '', '```mermaid', 'graph TD', '  A-->B', '```']
+const windowsMarkdown = markdownLines.join('\r\n') + '\r'
+
+test('Live previews CRLF headings, tasks, bold text and Mermaid fences', (context) => {
+  const doc = new Y.Doc()
+  doc.getText('md').insert(0, windowsMarkdown)
+  const view = bindEditorState(context, doc)
+
+  install()
+  try {
+    const ranges = editorDecorations(view)
+    const hidden = ranges
+      .filter(({ from, to, deco }) => from < to && !deco.spec.widget && !deco.spec.class)
+      .map(({ from, to }) => windowsMarkdown.slice(from, to))
+    assert.ok(hidden.includes('# '), 'heading marker is hidden')
+    assert.ok(
+      ranges.some(({ from, to, deco }) => from === 0 && to === 0 && deco.spec.class === 'peernotes-h1'),
+      'heading is styled'
+    )
+    assert.equal(hidden.filter((text) => text === '**').length, 2)
+
+    const checkbox = ranges.find(
+      ({ from, to, deco }) => windowsMarkdown.slice(from, to) === '- [ ]' && deco.spec.widget
+    )
+    assert.ok(checkbox?.deco.spec.widget.toDOM(view).classList.contains('peernotes-checkbox'))
+    const diagram = ranges.find(({ deco }) => deco.spec.widget instanceof MermaidWidget)
+    assert.ok(diagram)
+    assert.equal(windowsMarkdown.slice(diagram.from, diagram.to), '```mermaid\r\ngraph TD\r\n  A-->B\r\n```\r')
+    assert.equal(diagram.deco.spec.widget.block.source, 'graph TD\n  A-->B')
+  } finally {
+    uninstall()
+  }
+})
+
+test('Reading renders CRLF Markdown the same as LF Markdown', () => {
+  const options = { mobileReading: true, editableTasks: true }
+  assert.deepEqual(renderMarkdown(windowsMarkdown, options), renderMarkdown(markdownLines.join('\n'), options))
+})
+
+test('Enter continues a CRLF task with LF and leaves mixed-ending tables editable', (context) => {
+  const text = '- [x] task\r\n\r\n| A | B |\r\n| --- | --- |\n| x | y |\r\n'
+  const doc = new Y.Doc()
+  doc.getText('md').insert(0, text)
+  const view = bindEditorState(context, doc)
+  const end = text.indexOf('\r')
+  view.dispatch({ selection: { anchor: end } })
+  assert.equal(runScopeHandlers(view, { key: 'Enter', keyCode: 13 }, 'editor'), true)
+
+  const continued = text.replace('- [x] task', '- [x] task\n- [ ] ')
+  assert.equal(doc.getText('md').toString(), continued)
+  assert.equal(view.state.doc.toString(), continued)
+  assert.equal(view.state.selection.main.head, end + '\n- [ ] '.length)
+
+  const plan = planSetCell(continued, continued.indexOf('| A'), 1, 0, 'EDIT')
+  assert.ok(plan)
+  view.dispatch({ changes: plan.changes })
+  assert.equal(doc.getText('md').toString(), continued.replace('| x |', '| EDIT |'))
+})
 
 console.log('table-redraw tests passed')

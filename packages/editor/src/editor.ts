@@ -266,7 +266,23 @@ function baseExtensions(hooks: {
     // Room for overlays (mobile toolbar) when scrolling the caret into view.
     EditorView.scrollMargins.of(() => ({ top: hooks.margins.top, bottom: hooks.margins.bottom })),
     keepCaretVisible(),
-    highlightSpecialChars(),
+    highlightSpecialChars({
+      render(code, description, placeholder) {
+        const span = document.createElement('span')
+        if (code === 13) {
+          // A retained CR belongs to the line ending and takes up no space.
+          span.hidden = true
+        } else {
+          span.className = 'cm-specialChar'
+          span.textContent = placeholder
+          if (description !== null) {
+            span.title = description
+            span.setAttribute('aria-label', description)
+          }
+        }
+        return span
+      }
+    }),
     drawSelection(),
     dropCursor(),
     EditorState.allowMultipleSelections.of(true),
@@ -506,6 +522,10 @@ export class Editor implements EditorHandle {
       state: EditorState.create({
         doc: this.ytext.toString(),
         extensions: [
+          // y-codemirror uses raw Y.Text offsets. Split only on LF so CRLF
+          // retains both characters, including in updates received after binding.
+          // CodeMirror inserts LF when typing, so edited notes may have mixed endings.
+          EditorState.lineSeparator.of('\n'),
           ...baseExtensions({ getTitles: () => this.titleProvider, margins: this.margins }),
           markdown({
             base: markdownLanguage,

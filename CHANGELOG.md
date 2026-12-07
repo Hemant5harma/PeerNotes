@@ -29,6 +29,10 @@ All notable changes to PeerNotes are recorded here. The format follows
   and warns if the editor does not finish saving.
 - Android: delayed title updates no longer erase characters while typing.
 - Android: leaving a note waits for a pending rename and warns if it fails.
+- Editing a Live table cell no longer corrupts notes with Windows line endings.
+- Live tables stop before headings and other blocks and keep rows with no pipes.
+- Concurrent cell edits and row insertions keep changes in the intended cells.
+- Clearing the first cell keeps the other cells in their columns.
 
 ## [0.1.1] - 2026-12-06
 

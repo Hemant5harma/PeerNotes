@@ -3,6 +3,7 @@
 // live-preview-scan.ts this module is CodeMirror-free and DOM-free so Node
 // tests (test/blocks.test.mjs) can run it directly.
 
+import MarkdownIt from 'markdown-it'
 import { frontMatterEnd, FRONT_MATTER_RE } from './live-preview-scan.ts'
 import type { Span } from './live-preview-plan.ts'
 
@@ -133,12 +134,7 @@ export function splitRow(line: string, base: number): TableCell[] {
     cells.push({ from: base + a, to: base + b, text: line.slice(a, b) })
   }
   for (; i < line.length; i++) {
-    const ch = line[i]
-    if (ch === '\\') {
-      i++
-      continue
-    }
-    if (ch === '|') {
+    if (line[i] === '|' && line[i - 1] !== '\\') {
       push(i)
       start = i + 1
     }
@@ -164,56 +160,50 @@ function delimiterAligns(cells: TableCell[]): TableAlign[] | null {
 
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/
 
-/**
- * GFM tables at column 0-3, outside fenced code and front matter. A table is a
- * header row, a delimiter row with the same number of cells, then rows up to
- * the first blank line / line without a pipe.
- */
+// Parse block boundaries only. Recognize HTML blocks to keep them outside the
+// editable table range, even though Reading mode escapes raw HTML.
+const tableParser = new MarkdownIt({ html: true })
+
+/** Top-level GFM tables with offsets into the original source. */
 export function scanTables(text: string): TableBlock[] {
+  if (!text.includes('|')) return []
   const tables: TableBlock[] = []
-  const lines: { text: string; from: number }[] = []
+  const lines: { text: string; from: number; to: number }[] = []
   let pos = 0
   for (;;) {
     let nl = text.indexOf('\n', pos)
     if (nl === -1) nl = text.length
-    lines.push({ text: text.slice(pos, nl), from: pos })
+    const end = nl < text.length && text[nl - 1] === '\r' ? nl - 1 : nl
+    lines.push({ text: text.slice(pos, end), from: pos, to: nl })
     if (nl >= text.length) break
     pos = nl + 1
   }
-  let i = 0
-  if (lines.length > 0 && FRONT_MATTER_RE.test(lines[0].text)) {
-    const end = frontMatterEnd(text, lines[0].text.length + 1)
-    if (end !== -1) while (i < lines.length && lines[i].from < end) i++
+  let first = 0
+  if (FRONT_MATTER_RE.test(lines[0].text)) {
+    const end = frontMatterEnd(text, lines[0].to + 1)
+    if (end !== -1) while (first < lines.length && lines[first].from < end) first++
   }
-  let fence: { ch: string; len: number } | null = null
-  for (; i < lines.length; i++) {
-    const line = lines[i]
-    const fm = FENCE_RE.exec(line.text)
-    if (fence) {
-      if (fm && fm[1][0] === fence.ch && fm[1].length >= fence.len && line.text.slice(fm[0].length).trim() === '')
-        fence = null
-      continue
-    }
-    if (fm) {
-      fence = { ch: fm[1][0], len: fm[1].length }
-      continue
-    }
-    const next = lines[i + 1]
-    if (!next || !line.text.includes('|') || !/^[ \t|:-]+$/.test(next.text) || !next.text.includes('-')) continue
-    if (/^ {4,}|^\t/.test(line.text) || /^\s*>/.test(line.text)) continue
-    const header = splitRow(line.text, line.from)
-    const align = delimiterAligns(splitRow(next.text, next.from))
+  const tokens: ReturnType<typeof tableParser.parse> = []
+  tableParser.block.parse(
+    lines
+      .slice(first)
+      .map((line) => line.text)
+      .join('\n'),
+    tableParser,
+    {},
+    tokens
+  )
+  const cells = (line: (typeof lines)[number]) => splitRow(line.text, line.from)
+  for (const token of tokens) {
+    if (token.type !== 'table_open' || token.level !== 0 || !token.map) continue
+    const i = first + token.map[0]
+    const end = first + token.map[1]
+    const header = cells(lines[i])
+    const align = delimiterAligns(cells(lines[i + 1]))
     if (!align || header.length !== align.length) continue
-    const rows: TableCell[][] = []
-    let last = i + 1
-    for (let j = i + 2; j < lines.length; j++) {
-      const row = lines[j]
-      if (row.text.trim() === '' || !row.text.includes('|') || FENCE_RE.test(row.text) || /^\s*>/.test(row.text)) break
-      rows.push(splitRow(row.text, row.from))
-      last = j
-    }
-    const from = line.from
-    const to = lines[last].from + lines[last].text.length
+    const rows = lines.slice(i + 2, end).map(cells)
+    const from = lines[i].from
+    const to = lines[end - 1].to
     const prev = lines[i - 1]
     const meta = prev ? parseTableMeta(prev.text) : null
     const blockFrom = meta ? prev.from : from
@@ -227,7 +217,6 @@ export function scanTables(text: string): TableBlock[] {
       meta: meta ?? { widths: [], full: false },
       blockFrom
     })
-    i = last
   }
   return tables
 }
@@ -262,8 +251,7 @@ export function scanMermaidBlocks(text: string): MermaidBlock[] {
     if (fence) {
       if (fm && fm[1][0] === fence.ch && fm[1].length >= fence.len && line.slice(fm[0].length).trim() === '') {
         if (fence.mermaid) {
-          const source =
-            fence.sourceFrom <= pos ? text.slice(fence.sourceFrom, Math.max(fence.sourceFrom, pos - 1)) : ''
+          const source = text.slice(fence.sourceFrom, pos).replace(/\r\n/g, '\n').replace(/\n$/, '')
           blocks.push({ from: fence.from, to: nl, source, sourceFrom: Math.min(fence.sourceFrom, pos) })
         }
         fence = null

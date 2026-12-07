@@ -2,6 +2,8 @@
 // cell navigation and column alignment, run as pure text transforms.
 
 import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import * as Y from 'yjs'
 import { planMoveColumn, planMoveRow, planSetCell, planSetWidths, planTableOp, tableAt } from '../src/table-edit.ts'
 import { formatTableMeta, parseTableMeta, scanTables } from '../src/live-preview-blocks.ts'
 import { renderMarkdown } from '../src/markdown.ts'
@@ -47,13 +49,13 @@ assert.equal(
 
 assert.equal(
   run('| A | B |\n| --- | --- |\n| 1^ | 2 |', 'addRow'),
-  '| A   | B   |\n| --- | --- |\n| 1   | 2   |\n| ^    |     |',
+  '| A | B |\n| --- | --- |\n| 1 | 2 |\n| ^    |     |',
   'addRow inserts a row below, caret in the same column'
 )
 
 assert.equal(
   run('| A^ | B |\n| --- | --- |\n| 1 | 2 |', 'addRow'),
-  '| A   | B   |\n| --- | --- |\n| ^    |     |\n| 1   | 2   |',
+  '| A | B |\n| --- | --- |\n| ^    |     |\n| 1 | 2 |',
   'addRow from the header adds the first body row'
 )
 
@@ -76,7 +78,7 @@ assert.equal(run('| A^ | B |\n| --- | --- |\n| 1 | 2 |', 'nextCell'), '| A   | B
 assert.equal(run('| A | B^ |\n| --- | --- |\n| 1 | 2 |', 'nextCell'), '| A   | B   |\n| --- | --- |\n| 1^   | 2   |')
 assert.equal(
   run('| A | B |\n| --- | --- |\n| 1 | 2^ |', 'nextCell'),
-  '| A   | B   |\n| --- | --- |\n| 1   | 2   |\n| ^    |     |',
+  '| A | B |\n| --- | --- |\n| 1 | 2 |\n| ^    |     |',
   'Tab in the last cell adds a row'
 )
 assert.equal(run('| A | B |\n| --- | --- |\n| 1^ | 2 |', 'prevCell'), '| A   | B^   |\n| --- | --- |\n| 1   | 2   |')
@@ -85,7 +87,7 @@ assert.equal(run('| A^ | B |\n| --- | --- |', 'prevCell'), null, 'Shift-Tab in t
 // Enter adds a row; Enter on an empty last row leaves the table.
 assert.equal(
   run('| A | B |\n| --- | --- |\n| 1 | 2^ |\nafter', 'enter'),
-  '| A   | B   |\n| --- | --- |\n| 1   | 2   |\n|     | ^    |\nafter'
+  '| A | B |\n| --- | --- |\n| 1 | 2 |\n|       | ^    |\nafter'
 )
 assert.equal(
   run('| A | B |\n| --- | --- |\n| 1 | 2 |\n| ^ |  |', 'enter'),
@@ -169,7 +171,7 @@ assert.equal(
       '| A | B |\n| --- | --- |\n| 1 | 2 |',
       planTableOp('| A | B |\n| --- | --- |\n| 1 | 2 |', 0, 'addRow', { row: 1, col: 1 })
     ).text,
-  '| A   | B   |\n| --- | --- |\n| 1   | 2   |\n|     |     |'
+  '| A | B |\n| --- | --- |\n| 1 | 2 |\n|     |     |'
 )
 
 // ---------------------------------------------------------------------------
@@ -243,10 +245,7 @@ assert.equal(op(sized, 'moveRowDown', at(1, 0)).split('\n').slice(3).join('|'), 
 assert.equal(op(sized, 'moveRowUp', at(2, 0)).split('\n').slice(3).join('|'), '| 3   | 4   ||| 1   | 2   |')
 assert.equal(op(sized, 'moveRowUp', at(1, 0)), null, 'the first body row cannot go above the header')
 assert.equal(op(sized, 'moveRowDown', at(0, 0)), null, 'the header does not move')
-assert.equal(
-  op(sized, 'insertRowAbove', at(2, 0)).split('\n').slice(3).join('|'),
-  '| 1   | 2   |||     |     ||| 3   | 4   |'
-)
+assert.equal(op(sized, 'insertRowAbove', at(2, 0)).split('\n').slice(3).join('|'), '| 1 | 2 |||     |     ||| 3 | 4 |')
 assert.equal(op(sized, 'insertRowAbove', at(0, 1)).split('\n')[3], '|     |     |', 'above the header = first body row')
 
 // Alignment.
@@ -300,5 +299,150 @@ assert.equal(apply(sized, planSetCell(sized, 0, 1, 0, 'x')).text.split('\n')[0],
   assert.ok(html.includes('&lt;!-- other --&gt;'), 'other comments render as before')
   assert.ok(!renderMarkdown('| A |\n| --- |').html.includes('colgroup'), 'a plain table is unchanged')
 }
+
+const simpleTable = '| A | B |\n| --- | --- |\n| x | y |'
+
+for (const [description, suffix] of [
+  ['heading', '# Status | next'],
+  ['bullet list', '- a | b'],
+  ['ordered list', '2. a | b'],
+  ['blockquote', '> a | b'],
+  ['fence', '~~~ a | b\ncode\n~~~'],
+  ['indented code', '    a | b'],
+  ['tab-indented code', '\ta | b'],
+  ['thematic break', '---'],
+  ['HTML block', '<div title="a | b">\n</div>']
+]) {
+  test('table stops before a following ' + description, () => {
+    const doc = simpleTable + '\n' + suffix
+    const table = tableAt(doc, 0)
+    assert.equal(table.to, simpleTable.length)
+    assert.equal(table.rows.length, 1)
+    assert.equal(planMoveRow(doc, 0, 1, 2), null)
+    const result = op(doc, 'deleteRow', at(1, 0))
+    assert.ok(result.endsWith('\n' + suffix))
+    if (description !== 'HTML block') {
+      const tableHtml = renderMarkdown(doc).html.split('</table>')[0]
+      assert.equal((tableHtml.match(/<tr>/g) ?? []).length, 2)
+    }
+  })
+}
+
+test('pipe-less body text remains a row as in Reading mode', () => {
+  const doc = simpleTable + '\nsolo\n| z | w |\n\nTail'
+  assert.match(renderMarkdown(doc).html, /<td>solo<\/td>\s*<td><\/td>/)
+  const table = tableAt(doc, 0)
+  assert.deepEqual(
+    table.rows.map((row) => row.map((cell) => cell.text)),
+    [['x', 'y'], ['solo'], ['z', 'w']]
+  )
+  assert.equal(op(doc, 'deleteRow', at(2, 0)).includes('solo'), false)
+})
+
+for (const [description, row, expected] of [
+  ['header', 0, '|  | B\n--- | ---\nx | y'],
+  ['body', 1, 'A | B\n--- | ---\n|  | y'],
+  ['pipe-less body row', 2, 'A | B\n--- | ---\nx | y\n|  |']
+]) {
+  test('clearing a first cell preserves its column in the ' + description, () => {
+    const doc = 'A | B\n--- | ---\nx | y' + (row === 2 ? '\nsolo' : '')
+    const result = apply(doc, planSetCell(doc, 0, row, 0, '')).text
+    assert.equal(result, expected)
+    const table = tableAt(result, 0)
+    assert.deepEqual(
+      (row === 0 ? table.header : table.rows[row - 1]).map((cell) => cell.text),
+      row === 2 ? [''] : ['', row === 0 ? 'B' : 'y']
+    )
+  })
+}
+
+function mergeTableEdits(doc, planA, planB) {
+  const a = new Y.Doc()
+  const b = new Y.Doc()
+  try {
+    const aText = a.getText('md')
+    const bText = b.getText('md')
+    aText.insert(0, doc)
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(a))
+    for (const [replica, text, plan] of [
+      [a, aText, planA],
+      [b, bText, planB]
+    ]) {
+      replica.transact(() => {
+        for (const { from, to, insert } of [...plan.changes].reverse()) {
+          if (to > from) text.delete(from, to - from)
+          if (insert) text.insert(from, insert)
+        }
+      })
+    }
+    const updateA = Y.encodeStateAsUpdate(a, Y.encodeStateVector(b))
+    const updateB = Y.encodeStateAsUpdate(b, Y.encodeStateVector(a))
+    Y.applyUpdate(a, updateB)
+    Y.applyUpdate(b, updateA)
+    assert.equal(aText.toString(), bText.toString())
+    return aText.toString()
+  } finally {
+    a.destroy()
+    b.destroy()
+  }
+}
+
+const collabTable = simpleTable.replace('| x |', '| abc |')
+
+test('concurrent edits to opposite ends of a cell merge without duplication', () => {
+  assert.equal(
+    mergeTableEdits(collabTable, planSetCell(collabTable, 0, 1, 0, 'abcX'), planSetCell(collabTable, 0, 1, 0, 'Yabc')),
+    collabTable.replace('abc', 'YabcX')
+  )
+})
+
+test('cell diffs keep whole Unicode characters in Yjs', () => {
+  for (const value of ['\u{1f642}', '\u{1fa01}']) {
+    const doc = simpleTable.replace('x', '\u{1f601}')
+    const plan = planSetCell(doc, 0, 1, 0, value)
+    assert.equal(mergeTableEdits(doc, plan, { changes: [] }), simpleTable.replace('x', value))
+  }
+})
+
+test('row insertion preserves CRLF and the following block', () => {
+  const doc = (simpleTable + '\n# Status | next').replaceAll('\n', '\r\n')
+  const result = op(doc, 'addRowEnd', at(1, 0))
+  assert.equal(result, doc.replace('\r\n# Status', '\r\n|     |     |\r\n# Status'))
+})
+
+test('concurrent row insertion leaves a peer edit in its original cell', () => {
+  const doc = collabTable + '\n# Status | next'
+  for (const [name, row, index] of [
+    ['addRowEnd', 1, 1],
+    ['addRow', 1, 1],
+    ['insertRowAbove', 1, 0],
+    ['nextCell', 1, 1],
+    ['enter', 1, 1]
+  ]) {
+    const plan = planTableOp(doc, 0, name, at(row, 1))
+    const merged = mergeTableEdits(doc, plan, planSetCell(doc, 0, 1, 0, 'abcX'))
+    const table = tableAt(merged, 0)
+    assert.equal(table.header[0].text, 'A', name)
+    assert.equal(table.rows.length, 2, name)
+    assert.deepEqual(
+      table.rows[index].map((cell) => cell.text),
+      ['', ''],
+      name
+    )
+    assert.deepEqual(
+      table.rows[1 - index].map((cell) => cell.text),
+      ['abcX', 'y'],
+      name
+    )
+    assert.ok(merged.endsWith('\n# Status | next'), name)
+  }
+})
+
+test('a cell append stays above the inserted row when there is no trailing pipe', () => {
+  const doc = '| A | B |\n| --- | --- |\nx | abc\n# Status | next'
+  const plan = planTableOp(doc, 0, 'addRowEnd', at(1, 0))
+  const result = mergeTableEdits(doc, plan, planSetCell(doc, 0, 1, 1, 'abcX'))
+  assert.equal(result, '| A | B |\n| --- | --- |\nx | abcX\n|     |     |\n# Status | next')
+})
 
 console.log('table-edit tests passed')
