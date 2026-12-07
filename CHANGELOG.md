@@ -12,6 +12,13 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Enter moves an empty nested list item up one level and ends a top-level list without leaving spaces.
+- Typing task shortcuts creates checked or unchecked tasks, with or without a bullet prefix.
+- Enter starts an unchecked task after a completed task in ordered and unordered lists.
+- Tab aligns nested items with the parent text and keeps indentation inside blockquotes.
+- Undo or an immediate Backspace restores the exact text typed before autoformat.
+- Autoformat preserves all cursors when typing with multiple selections.
+- Inserting or deleting items keeps sequential ordered lists numbered and preserves custom numbering.
 - Live mode opens complete link destinations and supports reference links.
 - Live mode shows checkboxes for ordered tasks, and Reading keeps non-task markers as text.
 - Live mode recognises nested callouts, and Reading preserves their escaped text and entities.
