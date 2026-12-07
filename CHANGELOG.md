@@ -12,6 +12,7 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Desktop and Android show images, file cards, and note links for wiki embeds in Reading and Live.
 - Live mode opens complete link destinations and supports reference links.
 - Live mode shows checkboxes for ordered tasks, and Reading keeps non-task markers as text.
 - Live mode recognises nested callouts, and Reading preserves their escaped text and entities.

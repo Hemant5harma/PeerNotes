@@ -5,7 +5,7 @@
 
 import MarkdownIt, { type StateBlock } from 'markdown-it'
 import type { SyntaxNode } from '@lezer/common'
-import { renderPreviewCell, type PreviewReferences } from './markdown.ts'
+import { renderPreviewCell, type EmbedResolvers, type PreviewReferences } from './markdown.ts'
 import {
   frontMatterEnd,
   FRONT_MATTER_RE,
@@ -31,8 +31,13 @@ export function escapeHtml(text: string): string {
 }
 
 /** Render a cell with the same inline grammar and image policy as Reading. */
-export function renderCellHtml(text: string, webImages = false, references?: PreviewReferences): string {
-  return renderPreviewCell(text.replace(/\\\|/g, '|'), webImages, references)
+export function renderCellHtml(
+  text: string,
+  webImages = false,
+  references?: PreviewReferences,
+  embeds?: EmbedResolvers
+): string {
+  return renderPreviewCell(text.replace(/\\\|/g, '|'), webImages, references, embeds)
 }
 
 // ---------------------------------------------------------------------------

@@ -18,6 +18,7 @@ import {
   IMAGE_HANDLE_DIRECTIONS,
   ImageWidget,
   attachmentCacheField,
+  buildPreview,
   livePreview
 } from '../src/live-preview.ts'
 
@@ -27,10 +28,16 @@ const URL2 = 'data:image/png;base64,BBBB'
 
 // A view whose attachment cache is filled the real way: the resolver plugin
 // looks the hash up and dispatches the cache effect.
-async function viewWithCache(cached) {
+async function viewWithCache(cached, doc = `![pic](attachment:${HASH})`) {
   let state = EditorState.create({
-    doc: `![pic](attachment:${HASH})`,
-    extensions: [markdown({ base: markdownLanguage }), livePreview({ resolveAttachment: async () => cached })]
+    doc,
+    extensions: [
+      markdown({ base: markdownLanguage }),
+      livePreview({
+        resolveAttachment: async () => cached,
+        resolveAttachmentName: (name) => (name === 'pic.png' ? { hash: HASH, name, mime: 'image/png' } : undefined)
+      })
+    ]
   })
   ensureSyntaxTree(state, state.doc.length, 5000)
   state = state.update({}).state
@@ -171,6 +178,17 @@ try {
     URL1,
     'sanity: the resolver filled the cache'
   )
+
+  await check('Live wiki image embeds load their attachment data at the requested size', async () => {
+    const view = await viewWithCache(URL1, '![[pic.png|80x40]]')
+    const { decorations } = buildPreview({ ...view, hasFocus: false })
+    let markup
+    decorations.between(0, view.state.doc.length, (_from, _to, decoration) => {
+      if (decoration.spec.widget?.markup) markup = decoration.spec.widget.markup
+    })
+    assert.match(markup, /<img src="data:image\/png;base64,AAAA" alt="pic\.png"/)
+    assert.match(markup, /width:80px;.*aspect-ratio:80\/40/)
+  })
 
   await check('(a) resolved attachment: wrapper holds one <img> then the 8 handles', () => {
     const dom = new AttachmentImageWidget(HASH, 'pic', URL1).toDOM(emptyView)

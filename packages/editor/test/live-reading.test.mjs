@@ -9,6 +9,60 @@ import { scanDecorations, livePreviewClasses } from '../src/live-preview-scan.ts
 import { linkAtOffset, wikilinkMarkers } from '../src/live-preview-plan.ts'
 import { scanMermaidBlocks, renderCellHtml } from '../src/live-preview-blocks.ts'
 
+const embedAttachment = (name) =>
+  ({
+    'photo.png': { hash: 'a'.repeat(64), name: 'photo.png', mime: 'image/png' },
+    'Report.pdf': { hash: 'b'.repeat(64), name: 'Report.pdf', mime: 'application/pdf', size: 2048 }
+  })[name]
+const embedTitle = (name) => (name === 'Note' ? 'Note' : undefined)
+
+test('Reading renders wiki embed images, file cards, note actions and missing targets', () => {
+  const { html } = renderMarkdown(
+    '![[photo.png|240]] ![[photo.png|80x40]] ![[Report.pdf]] ![[Note]] ![[Note#Roadmap]] ![[<missing>]]',
+    { resolveAttachmentName: embedAttachment, resolveNoteTitle: embedTitle }
+  )
+  assert.match(html, /data-peernotes-attachment="a{64}" data-w="240"/)
+  assert.match(html, /data-peernotes-attachment="a{64}" data-w="80" data-h="40"/)
+  assert.match(html, /<button[^>]+data-pn-open-attachment="b{64}"[^>]*>.*Report\.pdf.*2\.0 KB/)
+  assert.match(html, /<button[^>]+data-wikilink="Note"[^>]*>.*Open/)
+  assert.match(html, /<button[^>]+data-wikilink="Note#Roadmap"[^>]*>.*Roadmap.*Open/)
+  assert.match(html, /Not found: &lt;missing&gt;/)
+  const image = renderMarkdown('![[photo.png|240]]', {
+    resolveAttachmentName: embedAttachment,
+    imageUrl: () => 'data:image/png;base64,AAAA'
+  }).html
+  assert.match(image, /<img src="data:image\/png;base64,AAAA" alt="photo\.png"[^>]+width:240px/)
+  assert.match(
+    renderCellHtml('![[Note#Roadmap]]', false, undefined, { resolveNoteTitle: embedTitle }),
+    /data-wikilink="Note#Roadmap"/
+  )
+})
+
+test('Live replaces wiki embeds with the Reading widgets when the caret leaves', () => {
+  const doc = '![[photo.png|80x40]] ![[Report.pdf]] ![[Note#Roadmap]] ![[missing]]'
+  const state = EditorState.create({
+    doc,
+    selection: { anchor: doc.indexOf('photo') },
+    extensions: [
+      markdown({ base: markdownLanguage }),
+      livePreview({ resolveAttachmentName: embedAttachment, resolveNoteTitle: embedTitle })
+    ]
+  })
+  const widgets = (hasFocus) => {
+    const { decorations } = buildPreview({ state, visibleRanges: [{ from: 0, to: doc.length }], hasFocus })
+    const found = []
+    decorations.between(0, doc.length, (_from, _to, decoration) => {
+      if (decoration.spec.widget?.markup) found.push(decoration.spec.widget.markup)
+    })
+    return found.join('')
+  }
+  assert.doesNotMatch(widgets(true), /data-peernotes-attachment/)
+  assert.match(widgets(false), /data-peernotes-attachment="a{64}" data-w="80" data-h="40"/)
+  assert.match(widgets(true), /data-pn-open-attachment="b{64}"/)
+  assert.match(widgets(true), /data-wikilink="Note#Roadmap"/)
+  assert.match(widgets(true), /Not found: missing/)
+})
+
 test('parsed link destinations and references agree with Reading', () => {
   const text =
     '[one](https://example.org/a(b)c) [two](<https://example.org/a(b)>) https://example.org/end?field=1. [Docs][ref] [ref][] [ref]\n\n[ref]: https://example.org/ref'

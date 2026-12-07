@@ -150,6 +150,7 @@ function editorFixture({
   journaledBody,
   commitGate,
   acknowledgeFlush = true,
+  attachments = [],
   rename = async () => {},
   route
 } = {}) {
@@ -198,6 +199,7 @@ function editorFixture({
   }
   const imageWrites = []
   const codeCopies = []
+  const sharedAttachments = []
   const call = async (method, params) => {
     calls.push([method, params])
     if (method === 'notes.get') {
@@ -233,6 +235,7 @@ function editorFixture({
       if (params.spaceId === 'other') return missingReplacement ? [] : [{ noteId: 'replacement', folderId: 'inbox' }]
       return [{ noteId: 'ferry', name: 'Ferries' }]
     }
+    if (method === 'attachments.list') return attachments
     if (method === 'attachment.get') return { mime: 'image/jpeg', name: 'Ferry.jpg', data: 'bytes' }
     if (method === 'attachment.put') {
       if (params.name === 'broken.png') throw new Error('Storage full')
@@ -355,6 +358,7 @@ function editorFixture({
     '../api': { call },
     '../canWrite': { canWrite },
     '../editor/pasteImage': {},
+    '../components/noteinfo/useNoteInfo': { shareAttachment: (...args) => sharedAttachments.push(args) },
     '../components/NoteSheet': { NoteSheet: 'NoteSheet' },
     '../components/NoteActionsSheet': {
       NoteActionsSheet: 'NoteActionsSheet',
@@ -469,6 +473,7 @@ function editorFixture({
     render,
     nav,
     sharedCopies,
+    sharedAttachments,
     setScrollTop: (top) => (scrollTop = top),
     setRole: (value) => (role = value),
     event: (name, payload) => events.get(name)(payload),
@@ -502,6 +507,19 @@ test('Android Reading copies exact code to the native clipboard and acknowledges
   await flush()
   assert.deepEqual(editor.codeCopies, [text])
   assert.deepEqual(editor.messages.at(-1), { type: 'copyTextResult', payload: { reqId: 'session:1', ok: true } })
+})
+
+test('Android sends space attachment metadata to wiki embeds and opens file cards through sharing', async () => {
+  const report = { hash: 'c'.repeat(64), name: 'Report.pdf', mime: 'application/pdf', size: 2048 }
+  const editor = editorFixture({ attachments: [report, { ...report, name: 'Removed.pdf', deleted: true }] })
+  await editor.ready()
+  await flush()
+  assert.deepEqual(
+    editor.messages.find((message) => message.type === 'attachmentsChanged' && message.payload.attachments),
+    { type: 'attachmentsChanged', payload: { attachments: [report] } }
+  )
+  editor.receive('openAttachment', { hash: report.hash })
+  assert.deepEqual(editor.sharedAttachments, [[S, report.hash]])
 })
 
 test('Android Back warns when the WebView does not acknowledge the flush', async () => {

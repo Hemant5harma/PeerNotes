@@ -38,11 +38,19 @@ import { autoformat } from './autoformat.ts'
 import { computeContext } from './context.ts'
 import type { EditorContext } from './context.ts'
 import { frontMatterExtension } from './front-matter-parser.ts'
-import { livePreview, nextRetryDelay, refreshAttachmentsEffect, setWebImagesEffect } from './live-preview.ts'
+import {
+  livePreview,
+  nextRetryDelay,
+  openEmbedAction,
+  refreshAttachmentsEffect,
+  refreshEmbedsEffect,
+  setWebImagesEffect,
+  type LivePreviewOptions
+} from './live-preview.ts'
 import { toggledTaskBox } from './live-preview-plan.ts'
 import { spellCheckExtension } from './spellcheck.ts'
 import { sourceModeExtensions } from './live-preview-theme.ts'
-import { renderMarkdown } from './markdown.ts'
+import { renderMarkdown, type EmbedResolvers } from './markdown.ts'
 import { mountReadingDiagrams, observeDiagramTheme, renderDiagrams } from './mermaid-render.ts'
 import { slashCompletion } from './slash.ts'
 import { wikilinkCompletion, type TitleProvider } from './wikilink-complete.ts'
@@ -175,6 +183,8 @@ export interface EditorOptions {
    * syncing (a placeholder is shown and retried on `refreshAttachments`).
    */
   resolveAttachment?: (hash: string) => Promise<string | null>
+  /** Look up an attachment by file name in the current space. */
+  resolveAttachmentName?: EmbedResolvers['resolveAttachmentName']
   /**
    * Called for each image pasted or dropped into the editor after scaling.
    * Return the attachment hash that will be written into the document.
@@ -266,6 +276,8 @@ export interface EditorHandle {
    * arrived (e.g. after sync).
    */
   refreshAttachments(): void
+  /** Refresh embeds after the space's attachment names or note titles change. */
+  refreshEmbeds(): void
   /** Insert a host-provided image through the same pending/scaling/upload path. */
   insertImageFile(file: ImageFile): void
   /** Remove every `!(attachment:<hash>)` reference from the document. */
@@ -336,13 +348,8 @@ function baseExtensions(hooks: {
 }
 
 /** Mode-specific look: live preview, or plain source (also used while reading). */
-function modeExtensions(
-  mode: EditorMode,
-  mobile: boolean,
-  webImages: boolean,
-  resolveAttachment?: (hash: string) => Promise<string | null>
-): Extension {
-  return mode === 'live' ? livePreview({ mobile, webImages, resolveAttachment }) : sourceModeExtensions(mobile)
+function modeExtensions(mode: EditorMode, options: LivePreviewOptions): Extension {
+  return mode === 'live' ? livePreview(options) : sourceModeExtensions(options.mobile === true)
 }
 
 /**
@@ -498,6 +505,10 @@ export class Editor implements EditorHandle {
   private onContext: ((ctx: EditorContext) => void) | undefined
   private webImages: boolean
   private titleProvider: TitleProvider | undefined
+  private embedTitles = new Map<string, string>()
+  private embedTitleRequest = 0
+  private hasEmbeds = false
+  private readonly embedResolvers: EmbedResolvers
   private showCursors: boolean
   private readonly margins = { top: 0, bottom: 0 }
   private readonly remoteQueue: { update: Uint8Array; origin: unknown }[] = []
@@ -523,6 +534,10 @@ export class Editor implements EditorHandle {
     this.onChange = options.onChange
     this.onContext = options.onContext
     this.resolveAttachment = options.resolveAttachment
+    this.embedResolvers = {
+      resolveAttachmentName: options.resolveAttachmentName,
+      resolveNoteTitle: (name) => this.embedTitles.get(name.trim().toLowerCase())
+    }
     this.parent = params.parent
     this.mode = options.mode ?? 'live'
     this.webImages = options.webImages === true
@@ -599,7 +614,7 @@ export class Editor implements EditorHandle {
           this.presenceClassCompartment.of(EditorView.editorAttributes.of({ class: 'peernotes-show-cursors' })),
           presenceLabels(this.presence.awareness),
           presenceFocus(this.presence),
-          this.modeCompartment.of(modeExtensions(this.mode, this.mobile, this.webImages, this.resolveAttachment)),
+          this.modeCompartment.of(modeExtensions(this.mode, this.liveOptions())),
           this.spellCheckCompartment.of(spellCheckExtension(spellCheckOn)),
           this.readOnlyCompartment.of(EditorState.readOnly.of(false)),
           ...(this.mobile
@@ -642,6 +657,7 @@ export class Editor implements EditorHandle {
     }
 
     this.onReadingClick = (event: MouseEvent) => {
+      if (openEmbedAction(event)) return
       const target = event.target
       const copy = target instanceof Element ? target.closest<HTMLButtonElement>('button[data-pn-copy-code]') : null
       if (copy) {
@@ -716,8 +732,10 @@ export class Editor implements EditorHandle {
         })
       }
       if (this.mode === 'reading') this.scheduleReadingRender()
+      if (!this.hasEmbeds) this.loadEmbedTitles()
     }
     this.ytext.observe(this.observer)
+    this.loadEmbedTitles()
 
     if (this.mode === 'reading') this.enterReading()
   }
@@ -746,9 +764,7 @@ export class Editor implements EditorHandle {
     // Reconfigure only when the live <-> source/reading flavour changed.
     if ((prev === 'live') !== (mode === 'live')) {
       this.view.dispatch({
-        effects: this.modeCompartment.reconfigure(
-          modeExtensions(mode, this.mobile, this.webImages, this.resolveAttachment)
-        )
+        effects: this.modeCompartment.reconfigure(modeExtensions(mode, this.liveOptions()))
       })
     }
     if (this.mobile) {
@@ -806,6 +822,48 @@ export class Editor implements EditorHandle {
 
   setNoteTitles(provider: TitleProvider | null): void {
     this.titleProvider = provider ?? undefined
+    this.loadEmbedTitles()
+  }
+
+  private liveOptions(): LivePreviewOptions {
+    return {
+      ...this.embedResolvers,
+      mobile: this.mobile,
+      webImages: this.webImages,
+      resolveAttachment: this.resolveAttachment
+    }
+  }
+
+  private loadEmbedTitles(): void {
+    this.hasEmbeds = this.getText().includes('![[')
+    if (!this.hasEmbeds) return
+    const request = ++this.embedTitleRequest
+    const provider = this.titleProvider
+    void Promise.resolve()
+      .then(() => provider?.() ?? [])
+      .then((titles) => {
+        if (this.destroyed || request !== this.embedTitleRequest) return
+        const next = new Map(titles.map((title) => [title.trim().toLowerCase(), title]))
+        if (
+          next.size === this.embedTitles.size &&
+          [...next].every(([key, title]) => this.embedTitles.get(key) === title)
+        )
+          return
+        this.embedTitles = next
+        this.redrawEmbeds()
+      })
+      .catch(() => {})
+  }
+
+  private redrawEmbeds(): void {
+    if (this.mode === 'live') this.view.dispatch({ effects: refreshEmbedsEffect.of() })
+    if (this.mode === 'reading') this.scheduleReadingRender()
+  }
+
+  refreshEmbeds(): void {
+    if (this.destroyed) return
+    this.loadEmbedTitles()
+    if (this.hasEmbeds) this.redrawEmbeds()
   }
 
   setScrollMargins(margins: { top?: number; bottom?: number }): void {
@@ -924,6 +982,7 @@ export class Editor implements EditorHandle {
         : undefined
     const content = this.readingEl.ownerDocument.createElement('template')
     content.innerHTML = renderMarkdown(doc.toString(), {
+      ...this.embedResolvers,
       webImages: this.webImages,
       mobileReading: this.mobile,
       // Line anchors let scrollToLine / topVisibleLine work in Reading mode.
@@ -987,7 +1046,7 @@ export class Editor implements EditorHandle {
       const img = document.createElement('img')
       img.className = 'peernotes-reading-image'
       img.src = url
-      const caption = el.closest('figure')?.querySelector('figcaption')?.textContent
+      const caption = el.dataset.pnEmbedImage ?? el.closest('figure')?.querySelector('figcaption')?.textContent
       img.alt = caption ?? el.textContent ?? ''
       img.loading = 'lazy'
       img.dataset.peernotesAttachment = hash
@@ -1001,10 +1060,11 @@ export class Editor implements EditorHandle {
         img.style.aspectRatio = height === undefined ? '' : `${width} / ${height}`
         img.style.maxWidth = '100%'
       }
-      if (this.mobile) {
+      if (this.mobile || el.dataset.pnEmbedImage !== undefined) {
         const button = document.createElement('button')
         button.type = 'button'
-        button.className = 'pn-attachment-open'
+        button.className =
+          el.dataset.pnEmbedImage === undefined ? 'pn-attachment-open' : 'pn-attachment-open pn-embed-image'
         button.dataset.peernotesAttachment = hash
         button.setAttribute('aria-label', caption ? `Open image: ${caption}` : 'Open image')
         button.appendChild(img)
