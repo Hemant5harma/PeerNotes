@@ -384,7 +384,7 @@ function buildBlocks(
   }
   for (const diagram of scan.diagrams) {
     const editing = selectionTouches(selection, diagram.from, diagram.to)
-    const widget = new MermaidWidget(diagram, editing)
+    const widget = new MermaidWidget(diagram, editing, !state.readOnly)
     if (editing) {
       ranges.push(Decoration.widget({ widget, block: true, side: 1 }).range(diagram.to))
     } else {
@@ -421,15 +421,17 @@ const blockField = StateField.define<BlockState>({
     for (const e of tr.effects) if (e.is(setFocusEffect)) focused = e.value
     const webImagesChanged = tr.startState.field(webImagesField) !== tr.state.field(webImagesField)
     const mathChanged = tr.startState.facet(mathEnabled) !== tr.state.facet(mathEnabled)
+    const readOnlyChanged = tr.startState.readOnly !== tr.state.readOnly
     if (
       !tr.docChanged &&
       !tr.selection &&
       focused === value.focused &&
       !webImagesChanged &&
       !mathChanged &&
-      tr.startState.readOnly === tr.state.readOnly
-    )
+      !readOnlyChanged
+    ) {
       return value
+    }
     let scan = value.scan
     if (tr.docChanged) {
       const changes: ChangedRange[] = []
@@ -1916,10 +1918,10 @@ function bindTableCells(wrap: HTMLElement, view: EditorView): void {
   })
 }
 
-/** A Mermaid fence drawn as a diagram. Activating it reveals the source. */
+/** A Mermaid fence drawn in place or previewed below its source. */
 export class MermaidWidget extends WidgetType {
-  // The widget is removed while the caret is in the fence. Keep its last SVG
-  // with the opening fence position, which must follow edits elsewhere in the note.
+  // Keep the last SVG across widget replacements, keyed by the opening fence
+  // position so it follows edits elsewhere in the note.
   static readonly history = ViewPlugin.define(() => ({
     drawn: new Map<number, { source: string; theme: DiagramTheme; svg: string }>(),
     update(update: ViewUpdate) {
@@ -1937,17 +1939,20 @@ export class MermaidWidget extends WidgetType {
 
   readonly block: MermaidBlock
   private readonly editing: boolean
+  private readonly editable: boolean
 
-  constructor(block: MermaidBlock, editing = false) {
+  constructor(block: MermaidBlock, editing = false, editable = true) {
     super()
     this.block = block
     this.editing = editing
+    this.editable = editable
   }
 
   eq(other: MermaidWidget): boolean {
     return (
       other.block.source === this.block.source &&
       other.editing === this.editing &&
+      other.editable === this.editable &&
       other.block.to - other.block.from === this.block.to - this.block.from &&
       other.block.sourceFrom - other.block.from === this.block.sourceFrom - this.block.from
     )
@@ -1961,17 +1966,21 @@ export class MermaidWidget extends WidgetType {
     const { source, from, to, sourceFrom } = this.block
     const wrap = document.createElement('div')
     wrap.className = 'peernotes-mermaid-widget'
+    if (this.editing) wrap.classList.add('peernotes-mermaid-widget-editing')
     const diagram = document.createElement('div')
     wrap.appendChild(diagram)
     const history = view.plugin(MermaidWidget.history)
     let latest = history?.drawn.get(from)
     if (latest) fillDiagram(diagram, source, latest)
-    else fillPending(diagram, source)
+    else if (!this.editing) fillPending(diagram, source)
 
     let mounted = true
     let generation = 0
     let stopTheme: (() => void) | undefined
-    const redraw = () => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const redraw = (debounce: boolean) => {
+      clearTimeout(timer)
+      timer = undefined
       const theme = pickTheme(view.dom)
       const width = diagram.clientWidth || 0
       const request = ++generation
@@ -1999,31 +2008,47 @@ export class MermaidWidget extends WidgetType {
         }
       }
       const hit = cachedDiagram(source, theme, width)
+      const render = () => {
+        timer = undefined
+        void renderDiagram(source, theme, width, isCurrent).then(apply)
+      }
       if (hit) apply(hit)
-      else void renderDiagram(source, theme, width, isCurrent).then(apply)
+      else if (debounce) timer = setTimeout(render, 300)
+      else render()
     }
     // CodeMirror attaches the widget after toDOM returns.
     queueMicrotask(() => {
       if (!mounted || !wrap.isConnected) return
-      redraw()
-      stopTheme = observeDiagramTheme(view.dom, redraw)
+      redraw(this.editing)
+      stopTheme = observeDiagramTheme(view.dom, () => redraw(timer !== undefined))
     })
     MermaidWidget.cleanup.set(wrap, () => {
       mounted = false
+      clearTimeout(timer)
       stopTheme?.()
     })
 
-    if (!this.editing) {
+    if (!this.editing && this.editable) {
+      const enterEdit = () => {
+        if (view.state.readOnly) return
+        const start = view.posAtDOM(wrap)
+        view.dispatch({
+          selection: { anchor: Math.min(start + sourceFrom - from, view.state.doc.length) },
+          scrollIntoView: true
+        })
+        view.focus()
+      }
       const edit = document.createElement('button')
       edit.type = 'button'
       edit.className = 'peernotes-mermaid-edit'
-      edit.textContent = view.state.readOnly ? 'Show diagram source' : 'Edit diagram'
+      edit.textContent = 'Edit'
+      edit.setAttribute('aria-label', 'Edit diagram')
+      edit.addEventListener('click', enterEdit)
       wrap.appendChild(edit)
-      wrap.addEventListener('click', () => {
-        const start = view.posAtDOM(wrap)
-        view.dispatch({ selection: { anchor: Math.min(start + sourceFrom - from, view.state.doc.length) } })
-        view.focus()
-      })
+      if (!view.dom.parentElement?.classList.contains('pn-mobile-editor')) {
+        wrap.classList.add('peernotes-mermaid-widget-clickable')
+        diagram.addEventListener('click', enterEdit)
+      }
     }
     return wrap
   }

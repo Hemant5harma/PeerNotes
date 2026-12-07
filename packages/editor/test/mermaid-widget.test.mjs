@@ -2,7 +2,8 @@
 // Builds the live-preview state in Node and reads the block decorations.
 
 import assert from 'node:assert/strict'
-import { EditorState } from '@codemirror/state'
+import { test } from 'node:test'
+import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { fakeDocument, FakeElement, install, uninstall } from './fake-dom.mjs'
@@ -30,11 +31,11 @@ function widgets(state) {
   return out
 }
 
-function stateAt(anchor, focused) {
+function stateAt(anchor, focused, extensions = []) {
   let state = EditorState.create({
     doc,
     selection: { anchor },
-    extensions: [markdown({ base: markdownLanguage }), livePreview()]
+    extensions: [markdown({ base: markdownLanguage }), livePreview(), ...extensions]
   })
   if (focused) state = state.update({ effects: setFocusEffect.of(true) }).state
   return state
@@ -76,8 +77,7 @@ function stateAt(anchor, focused) {
   assert.equal(c.block.source, 'graph TD\n  A-->C')
 }
 
-// toDOM draws through the renderer; clicking puts the caret on the first source line.
-{
+await test('Live Mermaid Edit and desktop diagram clicks reveal the source with its preview', async () => {
   setDiagramEngine({
     async render(_id, source) {
       return `<svg data-src="${source}"></svg>`
@@ -115,20 +115,85 @@ function stateAt(anchor, focused) {
   await Promise.resolve()
   assert.equal(again.firstChild.className, 'peernotes-mermaid')
 
-  assert.equal(dom.querySelector('button').textContent, 'Edit diagram')
-  dom.listeners.click[0]()
+  const edit = dom.querySelector('button')
+  assert.equal(edit.textContent, 'Edit')
+  assert.equal(edit.getAttribute('aria-label'), 'Edit diagram')
+  edit.listeners.click[0]()
   assert.ok(focused)
   assert.equal(state.selection.main.head, doc.indexOf('graph TD'))
   const opened = widgets(state).find((w) => w.widget instanceof MermaidWidget)
-  assert.equal(opened.from, diagramTo, 'fence revealed after the click')
+  assert.equal(opened.from, diagramTo, 'preview follows the revealed fence')
+  assert.equal(opened.to, diagramTo)
+  view.posAtDOM = () => diagramTo
+  const preview = view.dom.appendChild(opened.widget.toDOM(view))
+  assert.equal(preview.querySelector('button'), null, 'the editing preview needs no Edit button')
+  opened.widget.destroy(preview)
+  preview.remove()
+
+  state = stateAt(0, true)
+  focused = false
+  view.posAtDOM = () => diagramFrom
+  diagram.listeners.click[0]()
+  assert.ok(focused)
+  assert.equal(state.selection.main.head, doc.indexOf('graph TD'))
+  state = state.update({ selection: { anchor: doc.length } }).state
+  const collapsed = widgets(state).find((w) => w.widget instanceof MermaidWidget)
+  assert.equal(collapsed.from, diagramFrom, 'leaving the fence hides its source again')
+  assert.equal(collapsed.to, diagramTo)
   assert.equal(widget.ignoreEvent(), true)
   widget.destroy(dom)
   widget.destroy(again)
   view.dom.remove()
-}
+})
 
-// A mounted widget tracks theme changes and keeps its last good SVG while the source is edited.
-{
+await test('Android Live diagrams require Edit, and read-only diagrams have no Edit action', () => {
+  const permissions = new Compartment()
+  let state = stateAt(0, true, [permissions.of(EditorState.readOnly.of(false))])
+  const host = fakeDocument.body.appendChild(new FakeElement('div'))
+  const view = {
+    dom: host.appendChild(new FakeElement('div')),
+    get state() {
+      return state
+    },
+    plugin: () => null,
+    posAtDOM: () => diagramFrom,
+    dispatch(spec) {
+      state = state.update(spec).state
+    },
+    focus() {}
+  }
+  try {
+    const diagram = () => widgets(state).find((entry) => entry.widget instanceof MermaidWidget).widget
+    host.classList.add('pn-mobile-editor')
+    const editable = diagram()
+    const mobile = view.dom.appendChild(editable.toDOM(view))
+    for (const listener of [...(mobile.firstChild.listeners.click ?? []), ...(mobile.listeners.click ?? [])]) {
+      listener()
+    }
+    assert.equal(state.selection.main.head, 0, 'a diagram tap leaves the Android caret alone')
+    mobile.querySelector('button').listeners.click[0]()
+    assert.equal(state.selection.main.head, doc.indexOf('graph TD'))
+    editable.destroy(mobile)
+
+    state = state.update({ selection: { anchor: 0 } }).state
+    host.classList.remove('pn-mobile-editor')
+    const before = diagram()
+    state = state.update({ effects: permissions.reconfigure(EditorState.readOnly.of(true)) }).state
+    const after = diagram()
+    assert.ok(!before.eq(after), 'changing permissions refreshes the mounted widget')
+    const readOnly = view.dom.appendChild(after.toDOM(view))
+    assert.equal(readOnly.querySelector('button'), null)
+    for (const listener of [...(readOnly.firstChild.listeners.click ?? []), ...(readOnly.listeners.click ?? [])]) {
+      listener()
+    }
+    assert.equal(state.selection.main.head, 0, 'a click leaves the read-only caret alone')
+    after.destroy(readOnly)
+  } finally {
+    host.remove()
+  }
+})
+
+await test('Live Mermaid debounces source edits and keeps its last valid diagram through errors and theme changes', async (t) => {
   const calls = []
   let dark = false
   let notify
@@ -187,9 +252,19 @@ function stateAt(anchor, focused) {
     const preview = widgets(state).find((entry) => entry.widget instanceof MermaidWidget)
     assert.equal(preview.from, preview.widget.block.to, 'the editing preview is after the visible source')
     view.posAtDOM = () => preview.from
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     const edited = view.dom.appendChild(preview.widget.toDOM(view))
-    await new Promise((resolve) => setTimeout(resolve, 0))
     const diagram = edited.firstChild
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(calls.length, 2, 'editing does not immediately render the new source')
+    assert.equal(diagram.innerHTML, '<svg data-theme="dark"></svg>', 'the last render stays during the delay')
+    t.mock.timers.tick(299)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(calls.length, 2)
+    t.mock.timers.tick(1)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(calls.length, 3)
+    t.mock.timers.reset()
     assert.equal(
       diagram.innerHTML,
       '<svg data-theme="dark"></svg>',
@@ -214,7 +289,7 @@ function stateAt(anchor, focused) {
     delete globalThis.getComputedStyle
     delete globalThis.MutationObserver
   }
-}
+})
 
 // Removing a Live widget cancels its queued render.
 {

@@ -35,6 +35,7 @@ All notable changes to PeerNotes are recorded here. The format follows
 - Desktop and Android: wide tables and code scroll inside the note, and text wraps in fixed-width table columns.
 - Desktop and Android: fenced code blocks in Reading have a Copy button.
 - Mermaid syntax errors show a short message, and Live mode keeps the last valid diagram visible.
+- Live mode shows Mermaid diagrams below their source as you type and offers an Edit button.
 - Mermaid diagrams update when the app switches between light and dark.
 - Switching notes skips queued Mermaid renders for the previous note.
 - Reading updates keep unchanged Mermaid diagrams on screen, even in notes with many diagrams.

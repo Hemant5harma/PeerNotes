@@ -327,10 +327,14 @@ const liveRules = (
     margin: '0.5em 0',
     padding: '8px 0',
     textAlign: 'center',
-    borderRadius: '6px',
-    cursor: 'text'
+    borderRadius: '6px'
   },
-  '.peernotes-mermaid:hover': { outline: `1px solid ${border}`, backgroundColor: surface },
+  '.peernotes-mermaid-widget-clickable .peernotes-mermaid': { cursor: 'text' },
+  '.peernotes-mermaid-widget-clickable .peernotes-mermaid:hover': {
+    outline: `1px solid ${border}`,
+    backgroundColor: surface
+  },
+  '.peernotes-mermaid-widget-editing .peernotes-mermaid > pre': { display: 'none' },
   '.peernotes-mermaid-graphic': { marginInline: 'auto' },
   '.peernotes-mermaid-stale .peernotes-mermaid-graphic': { opacity: '0.6' },
   '.peernotes-mermaid-edit': {
@@ -338,9 +342,12 @@ const liveRules = (
     backgroundColor: surface,
     color: 'inherit',
     font: 'inherit',
+    fontSize: '0.85em',
+    borderRadius: '4px',
     padding: '4px 8px',
     cursor: 'pointer'
   },
+  '.peernotes-mermaid-edit:focus-visible': { outline: `2px solid ${accent}`, outlineOffset: '-2px' },
   '.peernotes-mermaid-failed, .peernotes-mermaid-pending': { textAlign: 'left' },
   '.peernotes-mermaid-pending': { opacity: '0.6' },
   '.peernotes-mermaid pre': {
