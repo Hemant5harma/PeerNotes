@@ -296,6 +296,29 @@ const liveRules = (
     verticalAlign: 'bottom'
   },
 
+  '.peernotes-math-block': {
+    display: 'block',
+    maxWidth: '100%',
+    overflowX: 'auto',
+    textAlign: 'center'
+  },
+  '.peernotes-math-button': {
+    background: 'transparent',
+    border: '0',
+    padding: '0',
+    color: 'inherit',
+    font: 'inherit',
+    cursor: 'pointer',
+    ...(mobile ? { minWidth: '48px', minHeight: '48px' } : {})
+  },
+  '.peernotes-math-button:focus-visible': { outline: `2px solid ${accent}`, outlineOffset: '-2px' },
+  '.peernotes-math .katex-error': {
+    color: `${errorColor} !important`,
+    fontSize: '0.85em',
+    whiteSpace: 'normal',
+    overflowWrap: 'anywhere'
+  },
+
   // Mermaid diagrams (block widget): see the change's reference/mermaid-states.html.
   '.peernotes-mermaid': {
     display: 'block',

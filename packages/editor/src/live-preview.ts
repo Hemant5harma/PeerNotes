@@ -67,6 +67,7 @@ import {
   type LiveSyntax
 } from './live-preview-scan.ts'
 import { decodeMarkdownText, previewImage, type PreviewReferences } from './markdown.ts'
+import { inlineMath, MathWidget, type LiveMath } from './live-preview-math.ts'
 import {
   highlightMarkers,
   isAttachmentUrl,
@@ -115,6 +116,8 @@ function decorationFor(spec: Pick<DecorationSpec, 'type' | 'class'>): Decoration
 
 /** Effect that switches remote (http/https) image previews on or off. */
 export const setWebImagesEffect = StateEffect.define<boolean>()
+
+const mathEnabled = Facet.define<boolean, boolean>({ combine: (values) => values[0] ?? true })
 
 const webImagesInit = Facet.define<boolean, boolean>({ combine: (v) => (v.length ? v[0] : false) })
 
@@ -307,6 +310,7 @@ interface BlockScan {
   frontMatter: FrontMatterBlock | null
   tables: TableBlock[]
   diagrams: MermaidBlock[]
+  math: LiveMath[]
 }
 
 interface BlockState {
@@ -318,9 +322,9 @@ interface BlockState {
   covered: readonly Span[]
 }
 
-function scanBlocks(doc: Text, fragments: readonly TreeFragment[] = []): BlockScan {
+function scanBlocks(doc: Text, fragments: readonly TreeFragment[] = [], previousMath: readonly Span[] = []): BlockScan {
   const text = doc.toString()
-  const syntax = parseLiveMarkdown(text, fragments)
+  const syntax = parseLiveMarkdown(text, fragments, previousMath)
   const read = (from: number, to: number) => text.slice(from, to)
   const lineAt = (pos: number) => doc.lineAt(pos)
   let frontMatter: FrontMatterBlock | null = null
@@ -340,7 +344,21 @@ function scanBlocks(doc: Text, fragments: readonly TreeFragment[] = []): BlockSc
   }
   // Share the row boundaries used by structural edits of editable tables.
   if (hasEditableTable) tables.push(...scanTables(text))
-  return { frontMatter, tables, diagrams, syntax }
+  const math: LiveMath[] = []
+  if (text.includes('$')) {
+    syntax.tree.iterate({
+      enter(ref) {
+        if (ref.name === 'Table') return false
+        if (ref.name === 'DisplayMath') {
+          const block = syntax.mathBlocks.get(ref.from)!
+          math.push({ ...block, block: true, display: true })
+        } else if (ref.name === 'InlineDisplayMath' || (ref.name === 'InlineMath' && lineAt(ref.from).to < ref.to)) {
+          math.push(inlineMath(ref.node, read))
+        }
+      }
+    })
+  }
+  return { frontMatter, tables, diagrams, math, syntax }
 }
 
 function buildBlocks(
@@ -374,6 +392,22 @@ function buildBlocks(
       covered.push(diagram)
     }
   }
+  if (state.facet(mathEnabled)) {
+    for (const formula of scan.math) {
+      const editing = !state.readOnly && selectionTouches(selection, formula.from, formula.to)
+      if (editing) {
+        if (formula.display) {
+          const widget = new MathWidget(formula, false)
+          const end = state.doc.lineAt(formula.to).to
+          ranges.push(Decoration.widget({ widget, block: true, side: 1 }).range(end))
+        }
+      } else {
+        const widget = new MathWidget(formula, !state.readOnly)
+        ranges.push(Decoration.replace({ widget, block: formula.block }).range(formula.from, formula.to))
+        if (formula.block) covered.push(formula)
+      }
+    }
+  }
   return { decorations: Decoration.set(ranges, true), covered }
 }
 
@@ -386,12 +420,25 @@ const blockField = StateField.define<BlockState>({
     let focused = value.focused
     for (const e of tr.effects) if (e.is(setFocusEffect)) focused = e.value
     const webImagesChanged = tr.startState.field(webImagesField) !== tr.state.field(webImagesField)
-    if (!tr.docChanged && !tr.selection && focused === value.focused && !webImagesChanged) return value
+    const mathChanged = tr.startState.facet(mathEnabled) !== tr.state.facet(mathEnabled)
+    if (
+      !tr.docChanged &&
+      !tr.selection &&
+      focused === value.focused &&
+      !webImagesChanged &&
+      !mathChanged &&
+      tr.startState.readOnly === tr.state.readOnly
+    )
+      return value
     let scan = value.scan
     if (tr.docChanged) {
       const changes: ChangedRange[] = []
       tr.changes.iterChangedRanges((fromA, toA, fromB, toB) => changes.push({ fromA, toA, fromB, toB }))
-      scan = scanBlocks(tr.state.doc, TreeFragment.applyChanges(scan.syntax.fragments, changes))
+      const previousMath = [...scan.syntax.mathBlocks.values()].map(({ from, to }) => ({
+        from: tr.changes.mapPos(from, 1),
+        to: tr.changes.mapPos(to, -1)
+      }))
+      scan = scanBlocks(tr.state.doc, TreeFragment.applyChanges(scan.syntax.fragments, changes), previousMath)
     }
     return { focused, scan, ...buildBlocks(tr.state, scan, focused) }
   },
@@ -2067,6 +2114,7 @@ interface PreviewBuild {
 export function buildPreview(view: Pick<EditorView, 'state' | 'visibleRanges' | 'hasFocus'>): PreviewBuild {
   const state = view.state
   const webImages = state.field(webImagesField)
+  const math = state.facet(mathEnabled)
   const { covered, scan } = state.field(blockField)
   const { tree, references } = scan.syntax
   const doc = state.doc
@@ -2160,6 +2208,14 @@ export function buildPreview(view: Pick<EditorView, 'state' | 'visibleRanges' | 
         }
 
         switch (name) {
+          case 'InlineMath': {
+            if (math && (state.readOnly || !touches(ref.from, ref.to)) && doc.lineAt(ref.from).to >= ref.to) {
+              const widget = new MathWidget(inlineMath(node, read), !state.readOnly)
+              replaceWith(ref.from, ref.to, Decoration.replace({ widget }), 'math')
+            }
+            return false
+          }
+
           case 'Emphasis':
           case 'StrongEmphasis':
           case 'InlineCode':
@@ -2392,6 +2448,8 @@ class LivePreviewPlugin {
       update.viewportChanged ||
       effectsChanged ||
       this.dirty ||
+      update.startState.readOnly !== update.state.readOnly ||
+      update.startState.facet(mathEnabled) !== update.state.facet(mathEnabled) ||
       syntaxTree(update.startState) !== syntaxTree(update.state)
     )) {
       return
@@ -2462,6 +2520,8 @@ const linkClicks = EditorView.domEventHandlers({
 
 export interface LivePreviewOptions {
   mobile?: boolean
+  /** Render TeX equations in Live mode. Defaults to true. */
+  math?: boolean
   /** Preview `![](http(s)://…)` images. Default false (privacy: a placeholder chip is shown). */
   webImages?: boolean
   /**
@@ -2483,6 +2543,7 @@ export { isAttachmentUrl } from './live-preview-plan.ts'
  */
 export function livePreview(options: LivePreviewOptions = {}): Extension {
   return [
+    mathEnabled.of(options.math !== false),
     webImagesInit.of(options.webImages === true),
     webImagesField,
     attachmentResolverFacet.of(options.resolveAttachment ?? null),
