@@ -10,6 +10,7 @@ import ts from 'typescript'
 import { isNoteInfoEvent } from '../src/components/noteinfo/noteInfoEvents.ts'
 import { attachmentFileName } from '../src/components/noteinfo/attachmentFileName.ts'
 import * as formatToolbar from '../../../packages/shared/src/format-toolbar.ts'
+import * as saveReceipt from '../../../packages/shared/src/note-save-receipt.ts'
 import { compile, component, find, flush, nodes, read, text } from './component-harness.mjs'
 
 import * as markdown from '../../../packages/shared/src/note-info.ts'
@@ -236,7 +237,7 @@ function editorFixture({
       if (params.name === 'broken.png') throw new Error('Storage full')
       return { hash: 'a'.repeat(64) }
     }
-    if (method === 'sync.status') return [{ spaceId: S, state: solo ? 'solo' : 'up-to-date' }]
+    if (method === 'sync.status') return [{ spaceId: S, state: solo ? 'solo' : 'syncing' }]
     if (method === 'notes.update' && rejectNextUpdate) {
       rejectNextUpdate = false
       throw new Error('Storage full')
@@ -344,6 +345,7 @@ function editorFixture({
     'lucide-react-native': new Proxy({}, { get: (_, name) => name }),
     b4a: { from: Buffer.from, toString: (data, encoding) => data.toString(encoding) },
     '@peernotes/shared/format-toolbar': formatToolbar,
+    '@peernotes/shared/note-save-receipt': saveReceipt,
     '../api': { call },
     '../canWrite': { canWrite },
     '../editor/pasteImage': {},
@@ -633,7 +635,12 @@ test('Android Back waits for a blurred title save and shows a rename failure', a
   const editor = editorFixture({ untitled: true })
   const tree = await editor.ready()
   assert.ok(text(tree).includes('Family › Travel › Portugal'))
-  assert.ok(text(tree).includes('Saved here'))
+  assert.ok(text(tree).includes('Saved on this device\nNot synced yet'))
+  assert.equal(
+    find(tree, (node) => node.props.accessibilityLabel === 'Saved on this device. Not synced yet').props
+      .accessibilityLiveRegion,
+    'polite'
+  )
   assert.equal(editor.web().props.textZoom, 130)
   assert.ok(editor.scripts.some((script) => script.includes('"focusTitle":true')))
   editor.receive('noteTitleFocused')
@@ -709,13 +716,13 @@ test('Android Back waits for a blurred title save and shows a rename failure', a
 
 {
   const editor = editorFixture({ solo: true })
-  assert.ok(text(await editor.ready()).includes('Only on this device'))
+  assert.ok(text(await editor.ready()).includes('Saved on this device\nOffline'))
   editor.receive('localUpdate', { updateB64: 'draft' })
   await flush()
-  assert.ok(text(editor.render()).includes('Save failed · Retry'))
-  editor.press('Save failed. Retry saving')
+  assert.ok(text(editor.render()).includes("Couldn't save · Retry"))
+  editor.press("Couldn't save. Retry saving")
   await flush()
-  assert.ok(text(editor.render()).includes('Only on this device'))
+  assert.ok(text(editor.render()).includes('Saved on this device\nOffline'))
   assert.deepEqual(
     editor.calls.filter(([method]) => method === 'notes.update').map(([, params]) => params.update),
     ['draft', 'draft']

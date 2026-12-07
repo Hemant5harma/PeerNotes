@@ -1978,6 +1978,14 @@ button:disabled {
   overflow: hidden;
 }
 
+.status-note-receipt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 35ch;
+  flex: 0 0 auto;
+}
+
 .status-bar .status-dot {
   margin-right: 0;
   flex-shrink: 0;
@@ -1991,7 +1999,8 @@ button:disabled {
   background: var(--ink-2);
 }
 
-.status-dot.offline {
+.status-dot.offline,
+.status-dot.pending {
   background: var(--ink-3);
 }
 
