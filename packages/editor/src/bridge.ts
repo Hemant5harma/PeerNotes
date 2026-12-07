@@ -6,6 +6,7 @@
 // protocol used by the React Native WebView.
 
 import * as Y from 'yjs'
+import type { EmbedAttachment } from './markdown.ts'
 import { createEditor } from './editor.ts'
 import type { EditorHandle, EditorMode } from './editor.ts'
 import { isFormatCommand, runFormatCommand } from './commands.ts'
@@ -42,6 +43,7 @@ export type BridgeMessageType =
   | 'attachmentData'
   | 'attachmentsChanged'
   | 'openImage'
+  | 'openAttachment'
   | 'insertImage'
   | 'insertImageResult'
   | 'imageMenu'
@@ -96,6 +98,7 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'attachmentData',
   'attachmentsChanged',
   'openImage',
+  'openAttachment',
   'insertImage',
   'insertImageResult',
   'imageMenu',
@@ -204,6 +207,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
   resolveAttachment { reqId, hash }            Ask the host to resolve an \`attachment:<hash>\` to a
                                                     displayable \`data:\` URL. The host replies with
                                                     \`attachmentData { reqId, dataUrl | null }\`.
+  openAttachment { hash }                           User opened a file card.
   openImage    { hash }                             User tapped/clicked an inline attachment image;
                                                     the host should open the image viewer.
   imageMenu    { hash, x?, y? }                     User right-clicked/long-pressed an inline
@@ -222,7 +226,8 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
   ---------------------------------------------------------
   attachmentData  { reqId, dataUrl: string? }      Reply to \`resolveAttachment\`; null means the
                                                     attachment is not available yet.
-  attachmentsChanged  {}                            Attachment data may have changed; the editor
+  attachmentsChanged  { attachments? }              Optional space file metadata for wiki embeds.
+                                                    Attachment data may have changed; the editor
                                                     retries any missing references.
   insertImageResult { reqId, hash?: string | null,  Reply to \`insertImage\`.
                       error?: string }
@@ -364,6 +369,7 @@ interface BridgeCoreOptions {
   setToolbar: (visible: boolean) => void
   blurActive: () => void
   setNoteTitles: (titles: string[]) => void
+  setAttachments?: (attachments: EmbedAttachment[]) => void
 }
 
 /**
@@ -664,9 +670,12 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       case 'blur':
         opts.blurActive()
         break
-      case 'attachmentsChanged':
+      case 'attachmentsChanged': {
+        const attachments = msg.payload?.attachments
+        if (Array.isArray(attachments)) opts.setAttachments?.(attachments)
         editor.refreshAttachments()
         break
+      }
       case 'originalImages':
         editor.view.dispatch({ effects: setOriginalImagesEffect.of(readBoolean(msg.payload, 'on')) })
         break
@@ -728,7 +737,7 @@ export function mountEditorBridge(opts: {
   onPresence?: (update: string) => void
 }): BridgeController {
   const ydoc = new Y.Doc()
-  let noteTitles: string[] = []
+  let attachments = new Map<string, EmbedAttachment>()
   let bridgePost: (msg: BridgeMessage) => void = () => {}
 
   const editor = createEditor({
@@ -739,7 +748,8 @@ export function mountEditorBridge(opts: {
       onFindResult: (result) => bridgePost({ type: 'findResult', payload: result }),
       onReadingScroll: (dir) => bridgePost({ type: 'scrollDir', payload: { dir } }),
       onCopyText: nativeWebView()?.postMessage ? opts.onCopyText : undefined,
-      getNoteTitles: () => noteTitles,
+      getNoteTitles: () => [],
+      resolveAttachmentName: (name) => attachments.get(name),
       onContext: opts.onContext,
       resolveAttachment: opts.onResolveAttachment,
       onInsertImage: opts.onInsertImage,
@@ -763,6 +773,12 @@ export function mountEditorBridge(opts: {
   const onOpenImageEvent = (event: Event) => {
     const detail = (event as CustomEvent<{ hash?: string }>).detail
     if (detail && typeof detail.hash === 'string') opts.onOpenImage?.(detail.hash)
+  }
+  const onOpenAttachmentEvent = (event: Event) => {
+    const detail = (event as CustomEvent<{ hash?: string }>).detail
+    if (detail && typeof detail.hash === 'string') {
+      bridgePost({ type: 'openAttachment', payload: { hash: detail.hash } })
+    }
   }
   const onImageMenuEvent = (event: Event) => {
     const detail = (
@@ -793,6 +809,7 @@ export function mountEditorBridge(opts: {
   opts.root.addEventListener('peernotes:open-wikilink', onWikilinkEvent)
   opts.root.addEventListener('peernotes:open-link', onLinkEvent)
   opts.root.addEventListener('peernotes:open-image', onOpenImageEvent)
+  opts.root.addEventListener('peernotes:open-attachment', onOpenAttachmentEvent)
   opts.root.addEventListener('peernotes:image-menu', onImageMenuEvent)
 
   const applyTheme = (tokens: Record<string, unknown>) => {
@@ -825,8 +842,10 @@ export function mountEditorBridge(opts: {
     applyTheme,
     setToolbar,
     blurActive,
-    setNoteTitles: (titles) => {
-      noteTitles = titles
+    setNoteTitles: (titles) => editor.setNoteTitles(() => titles),
+    setAttachments: (list) => {
+      attachments = new Map(list.filter((file) => file && !file.deleted).map((file) => [file.name, file]))
+      editor.refreshEmbeds()
     }
   })
 
@@ -845,6 +864,7 @@ export function mountEditorBridge(opts: {
     opts.root.removeEventListener('peernotes:open-wikilink', onWikilinkEvent)
     opts.root.removeEventListener('peernotes:open-link', onLinkEvent)
     opts.root.removeEventListener('peernotes:open-image', onOpenImageEvent)
+    opts.root.removeEventListener('peernotes:open-attachment', onOpenAttachmentEvent)
     opts.root.removeEventListener('peernotes:image-menu', onImageMenuEvent)
     editor.destroy()
     ydoc.destroy()

@@ -16,6 +16,7 @@ import {
   EditorMode,
   runFormatCommand,
   type EditorContext,
+  type EmbedAttachment,
   type FormatCommand,
   type FormatKind
 } from '@peernotes/editor'
@@ -23,6 +24,7 @@ import { useSetting } from '../settings-runtime'
 import { ApiError, call, onEvent } from '../api'
 import { useToasts } from '../hooks/useToasts'
 import { Preview } from './Preview'
+import { Modal } from './Modal'
 import { imageDownloadName } from './image-file-name'
 
 export interface NoteEditorHandle {
@@ -130,7 +132,8 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
 ) {
   const parentRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<EditorHandle | null>(null)
-  const [openImageHash, setOpenImageHash] = useState<string | null>(null)
+  const attachmentsRef = useRef(new Map<string, EmbedAttachment>())
+  const [openAttachment, setOpenAttachment] = useState<{ hash: string; file?: boolean } | null>(null)
   const [openImageData, setOpenImageData] = useState<{ name: string; mime: string; data: string } | null>(null)
   const [imageMenu, setImageMenu] = useState<{
     hash: string
@@ -242,6 +245,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
         // Read through a ref so the prop can change without recreating the editor.
         getNoteTitles: () => getNoteTitlesRef.current?.() ?? [],
         onContext: (ctx) => onContextRef.current?.(ctx),
+        resolveAttachmentName: (name) => attachmentsRef.current.get(name),
         resolveAttachment: spaceId
           ? async (hash) => {
               try {
@@ -341,11 +345,16 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
         setImageMenu({ hash: detail.hash, x, y, pos: detail.pos, hasSize: detail.hasSize === true })
         return
       }
-      setOpenImageHash(detail.hash)
+      setOpenAttachment({ hash: detail.hash })
+    }
+    const onAttachmentEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ hash?: string }>).detail
+      if (detail && typeof detail.hash === 'string') setOpenAttachment({ hash: detail.hash, file: true })
     }
     parentRef.current.addEventListener('peernotes:open-wikilink', onWikilink)
     parentRef.current.addEventListener('peernotes:open-link', onLink)
     parentRef.current.addEventListener('peernotes:open-image', onImageEvent)
+    parentRef.current.addEventListener('peernotes:open-attachment', onAttachmentEvent)
     parentRef.current.addEventListener('peernotes:image-menu', onImageEvent)
 
     if (disabledRef.current) {
@@ -360,6 +369,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       parentRef.current?.removeEventListener('peernotes:open-wikilink', onWikilink)
       parentRef.current?.removeEventListener('peernotes:open-link', onLink)
       parentRef.current?.removeEventListener('peernotes:open-image', onImageEvent)
+      parentRef.current?.removeEventListener('peernotes:open-attachment', onAttachmentEvent)
       parentRef.current?.removeEventListener('peernotes:image-menu', onImageEvent)
       // Flush, never discard: the last keystrokes must reach the backend.
       // Capture edits typed between the reload request and this effect cleanup.
@@ -393,39 +403,41 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   }, [spellCheck])
 
   useEffect(() => {
-    if (!openImageHash || !spaceId) return
+    if (!openAttachment || !spaceId) return
     let cancelled = false
-    void call<{ name: string; mime: string; data: string }>('attachment.get', { spaceId, hash: openImageHash }).then(
+    const { hash, file } = openAttachment
+    const label = file ? 'file' : 'image'
+    void call<{ name: string; mime: string; data: string }>('attachment.get', { spaceId, hash }).then(
       (a) => {
         if (cancelled) return
-        if (!a.mime.startsWith('image/')) {
-          setOpenImageHash(null)
+        if (!file && !a.mime.startsWith('image/')) {
+          setOpenAttachment(null)
           return
         }
-        setOpenImageData({ name: a.name ?? 'Image', mime: a.mime, data: a.data })
+        setOpenImageData({ name: a.name ?? (file ? 'Attachment' : 'Image'), mime: a.mime, data: a.data })
       },
       (e) => {
         if (cancelled) return
         // Clear the hash so the next click on the same image tries again.
-        setOpenImageHash(null)
+        setOpenAttachment(null)
         setOpenImageData(null)
         if (e instanceof ApiError && e.code === 'NOT_FOUND') {
-          addToast({ message: 'This image is still syncing. Try again in a moment.' })
+          addToast({ message: `This ${label} is still syncing. Try again in a moment.` })
           return
         }
         if (!errorLoggedRef.current) {
           errorLoggedRef.current = true
-          addToast({ message: 'This image could not be loaded.' })
+          addToast({ message: `This ${label} could not be loaded.` })
         }
       }
     )
     return () => {
       cancelled = true
     }
-  }, [openImageHash, spaceId, addToast])
+  }, [openAttachment, spaceId, addToast])
 
   const closeImage = () => {
-    setOpenImageHash(null)
+    setOpenAttachment(null)
     setOpenImageData(null)
   }
 
@@ -460,7 +472,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
 
   // Esc closes the full-screen image viewer.
   useEffect(() => {
-    if (!openImageData) return
+    if (!openImageData || openAttachment?.file) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
       e.preventDefault()
@@ -469,7 +481,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [openImageData])
+  }, [openImageData, openAttachment?.file])
 
   const loadImageData = async (hash: string): Promise<{ name: string; mime: string; data: string } | null> => {
     if (!spaceId) return null
@@ -557,11 +569,33 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
 
   useEffect(() => {
     if (!spaceId) return
-    return onEvent((name, data) => {
+    let request = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const loadAttachments = () => {
+      const current = ++request
+      void call<EmbedAttachment[]>('attachments.list', { spaceId })
+        .then((files) => {
+          if (current !== request) return
+          attachmentsRef.current = new Map(files.filter((file) => !file.deleted).map((file) => [file.name, file]))
+          editorRef.current?.refreshEmbeds()
+        })
+        .catch(() => {})
+    }
+    loadAttachments()
+    const off = onEvent((name, data) => {
       if (name === 'space.changed' && (data as { spaceId?: string })?.spaceId === spaceId) {
         editorRef.current?.refreshAttachments()
+        request++
+        clearTimeout(timer)
+        timer = setTimeout(loadAttachments, 250)
       }
     })
+    return () => {
+      off()
+      clearTimeout(timer)
+      request++
+      attachmentsRef.current.clear()
+    }
   }, [spaceId])
 
   useEffect(() => {
@@ -732,7 +766,24 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   return (
     <>
       <div ref={parentRef} className="note-editor-cm" />
-      {openImageData ? (
+      {openImageData && openAttachment?.file ? (
+        <Modal
+          title={openImageData.name}
+          onClose={closeImage}
+          wide={openImageData.mime === 'application/pdf'}
+          actions={
+            <a
+              className="button-primary"
+              href={`data:application/octet-stream;base64,${openImageData.data}`}
+              download={openImageData.name}
+            >
+              Save file
+            </a>
+          }
+        >
+          <Preview attachment={openImageData} />
+        </Modal>
+      ) : openImageData ? (
         <div
           style={{
             position: 'fixed',

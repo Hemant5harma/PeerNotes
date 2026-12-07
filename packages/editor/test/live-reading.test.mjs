@@ -6,6 +6,7 @@ import { EditorView } from '@codemirror/view'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import {
   buildPreview,
+  AttachmentResolverPlugin,
   calloutFolds,
   CheckboxWidget,
   ImageWidget,
@@ -18,6 +19,60 @@ import { scanDecorations, livePreviewClasses } from '../src/live-preview-scan.ts
 import { linkAtOffset, wikilinkMarkers } from '../src/live-preview-plan.ts'
 import { scanMermaidBlocks, renderCellHtml } from '../src/live-preview-blocks.ts'
 import { fakeDocument, install, uninstall } from './fake-dom.mjs'
+
+const embedAttachment = (name) =>
+  ({
+    'photo.png': { hash: 'a'.repeat(64), name: 'photo.png', mime: 'image/png' },
+    'Report.pdf': { hash: 'b'.repeat(64), name: 'Report.pdf', mime: 'application/pdf', size: 2048 }
+  })[name]
+const embedTitle = (name) => (name === 'Note' ? 'Note' : undefined)
+
+test('Reading renders wiki embed images, file cards, note actions and missing targets', () => {
+  const { html } = renderMarkdown(
+    '![[photo.png|240]] ![[photo.png|80x40]] ![[Report.pdf]] ![[Note]] ![[Note#Roadmap]] ![[<missing>]]',
+    { resolveAttachmentName: embedAttachment, resolveNoteTitle: embedTitle }
+  )
+  assert.match(html, /data-peernotes-attachment="a{64}" data-w="240"/)
+  assert.match(html, /data-peernotes-attachment="a{64}" data-w="80" data-h="40"/)
+  assert.match(html, /<button[^>]+data-pn-open-attachment="b{64}"[^>]*>.*Report\.pdf.*2\.0 KB/)
+  assert.match(html, /<button[^>]+data-wikilink="Note"[^>]*>.*Open/)
+  assert.match(html, /<button[^>]+data-wikilink="Note#Roadmap"[^>]*>.*Roadmap.*Open/)
+  assert.match(html, /Not found: &lt;missing&gt;/)
+  const image = renderMarkdown('![[photo.png|240]]', {
+    resolveAttachmentName: embedAttachment,
+    imageUrl: () => 'data:image/png;base64,AAAA'
+  }).html
+  assert.match(image, /<img src="data:image\/png;base64,AAAA" alt="photo\.png"[^>]+width:240px/)
+  assert.match(
+    renderCellHtml('![[Note#Roadmap]]', false, undefined, undefined, { resolveNoteTitle: embedTitle }),
+    /data-wikilink="Note#Roadmap"/
+  )
+})
+
+test('Live replaces wiki embeds with the Reading widgets when the caret leaves', () => {
+  const doc = '![[photo.png|80x40]] ![[Report.pdf]] ![[Note#Roadmap]] ![[missing]]'
+  const state = EditorState.create({
+    doc,
+    selection: { anchor: doc.indexOf('photo') },
+    extensions: [
+      markdown({ base: markdownLanguage }),
+      livePreview({ resolveAttachmentName: embedAttachment, resolveNoteTitle: embedTitle })
+    ]
+  })
+  const widgets = (hasFocus) => {
+    const { decorations } = buildPreview({ state, visibleRanges: [{ from: 0, to: doc.length }], hasFocus })
+    const found = []
+    decorations.between(0, doc.length, (_from, _to, decoration) => {
+      if (decoration.spec.widget?.markup) found.push(decoration.spec.widget.markup)
+    })
+    return found.join('')
+  }
+  assert.doesNotMatch(widgets(true), /data-peernotes-attachment/)
+  assert.match(widgets(false), /data-peernotes-attachment="a{64}" data-w="80" data-h="40"/)
+  assert.match(widgets(true), /data-pn-open-attachment="b{64}"/)
+  assert.match(widgets(true), /data-wikilink="Note#Roadmap"/)
+  assert.match(widgets(true), /Not found: missing/)
+})
 
 test('parsed link destinations and references agree with Reading', () => {
   const text =
@@ -570,6 +625,82 @@ test('Live footnotes in table cells use the same numbering as the note body', ()
       .map((d) => d.widget?.number)
       .filter(Boolean),
     [1]
+  )
+})
+
+test('Live table cells keep numbered footnotes when a wiki image finishes loading', async () => {
+  const doc = '| Heading |\n| --- |\n| Cell[^note] ![[photo.png\\|80x40]] |\n\n[^note]: Definition'
+  const url = 'data:image/png;base64,AAAA'
+  let state = EditorState.create({
+    doc,
+    extensions: [livePreview({ resolveAttachmentName: embedAttachment, resolveAttachment: async () => url })]
+  })
+  const cell = () => {
+    const widget = blockDecorations(state).find((d) => d.widget?.table).widget
+    return widget.cellHtml(widget.table.rows[0][0].text)
+  }
+  assert.match(cell(), /data-pn-live-footnote="note"[^>]*>1<\/button>/)
+  assert.match(cell(), /data-peernotes-attachment="a{64}" data-w="80" data-h="40"/)
+
+  const view = {
+    visibleRanges: [{ from: 0, to: doc.length }],
+    get state() {
+      return state
+    },
+    dispatch(spec) {
+      state = state.update(spec).state
+    }
+  }
+  new AttachmentResolverPlugin().update({ state, view })
+  await Promise.resolve()
+  assert.match(cell(), /data-pn-live-footnote="note"[^>]*>1<\/button>/)
+  assert.match(cell(), /<img src="data:image\/png;base64,AAAA"[^>]*width:80px/)
+})
+
+test('Wiki embeds render next to math in a folded callout and its footnote definition', () => {
+  const text = [
+    'Reference[^note] and $y$![[Note]].',
+    '',
+    '> [!tip]- Details',
+    '> ![[Report.pdf]]',
+    '> [^note]: $x$![[Note#Roadmap]] and `![[literal]]`.',
+    '>     Continued with ![[photo.png|80x40]].'
+  ].join('\n')
+  const options = { resolveAttachmentName: embedAttachment, resolveNoteTitle: embedTitle }
+  const html = renderMarkdown(text, options).html
+  assert.match(html, /<\/span><button[^>]+data-wikilink="Note"/)
+  assert.match(html, /<details[^>]*>[\s\S]*data-pn-open-attachment="b{64}"[\s\S]*<\/details>/)
+  assert.match(html, /class="pn-footnote-body"[\s\S]*<\/span><button[^>]+data-wikilink="Note#Roadmap"/)
+  assert.match(html, /class="pn-footnote-body"[\s\S]*data-peernotes-attachment="a{64}" data-w="80" data-h="40"/)
+  assert.match(html, /<code>!\[\[literal\]\]<\/code>/)
+
+  let state = EditorState.create({ doc: text, extensions: [livePreview(options)] })
+  const embeds = () =>
+    ranges(inlineDecorations(state).atomic, state)
+      .filter((d) => d.widget?.markup)
+      .map((d) => state.sliceDoc(d.from, d.to))
+  assert.deepEqual(embeds(), ['![[Note]]'])
+  assert.deepEqual(
+    mathWidgets(state).map((d) => d.widget.formula.source),
+    ['y']
+  )
+
+  const reference = ranges(inlineDecorations(state).atomic, state).find((d) => d.widget?.number === 1)
+  const button = reference.widget.toDOM({
+    dom: { ownerDocument: fakeDocument },
+    get state() {
+      return state
+    },
+    dispatch(spec) {
+      state = state.update(spec).state
+    },
+    focus() {}
+  })
+  button.listeners.click[0]({ detail: 0 })
+  assert.deepEqual(embeds(), ['![[Note]]', '![[Report.pdf]]', '![[Note#Roadmap]]', '![[photo.png|80x40]]'])
+  assert.deepEqual(
+    mathWidgets(state).map((d) => d.widget.formula.source),
+    ['y', 'x']
   )
 })
 

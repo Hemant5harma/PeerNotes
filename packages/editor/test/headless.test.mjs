@@ -327,7 +327,7 @@ assert.equal(sizedWidget.eq(new AttachmentImageWidget(h64, 'pic|200', null)), tr
   assert.equal(
     html,
     '<p>A[^1] and <a class="wikilink" data-wikilink="Note#Part" data-wikilink-heading="Part">alias</a> and ' +
-      '<span class="embed embed-image" data-embed="pic.png">pic.png</span> [^ x] ' +
+      '<span class="pn-embed-card">Not found: pic.png</span> [^ x] ' +
       '<a class="wikilink" data-wikilink="a">a</a> [^]</p>\n',
     'unresolved footnotes stay literal alongside wikilinks'
   )

@@ -100,6 +100,7 @@ import {
 } from '@peernotes/shared/note-save-receipt'
 import editorHtml from '../generated/editorHtml'
 import { deleteEmptyDraftAndClearPlace } from '../confirm'
+import { shareAttachment, type AttachmentInfo } from '../components/noteinfo/useNoteInfo'
 import { useBackendEvent } from '../hooks/useBackendEvent'
 import { clearKeptPlace, getKeptPlace, keepPlace, loadKeptPlace, subscribeKeptPlace } from '../keptPlace'
 import { registerFlush } from '../lifecycle'
@@ -1093,6 +1094,8 @@ export default function Editor() {
         )
       } else if (msg.type === 'attachmentData' && typeof msg.payload?.reqId === 'number') {
         // Host→editor replies are handled by the WebView shell; this screen is not the requester.
+      } else if (msg.type === 'openAttachment' && typeof msg.payload?.hash === 'string') {
+        if (/^[a-f0-9]{64}$/i.test(msg.payload.hash)) void shareAttachment(spaceId, msg.payload.hash)
       } else if (msg.type === 'openImage' && typeof msg.payload?.hash === 'string') {
         const hash = msg.payload.hash
         void proposeLeave(() => nav.push('imageViewer', { spaceId, hash }), true)
@@ -1414,9 +1417,35 @@ export default function Editor() {
     }
   }, [spaceId])
 
+  const attachmentRequests = useRef({ sequence: 0 }).current
+  const sendAttachments = useCallback(async () => {
+    if (!spaceId) return
+    const request = ++attachmentRequests.sequence
+    try {
+      const list = await call<(AttachmentInfo & { deleted?: boolean })[]>('attachments.list', { spaceId })
+      if (request !== attachmentRequests.sequence) return
+      const attachments = list
+        .filter((file) => !file.deleted)
+        .map(({ hash, name, mime, size }) => ({
+          hash,
+          name,
+          mime,
+          size
+        }))
+      postToWebRef.current('attachmentsChanged', { attachments })
+    } catch {
+      // Keep the last known attachment names while the space is unavailable.
+    }
+  }, [spaceId, attachmentRequests])
+
   useEffect(() => {
-    if (webReady) void sendTitles()
-  }, [webReady, sendTitles])
+    if (!webReady) return
+    void sendTitles()
+    void sendAttachments()
+    return () => {
+      attachmentRequests.sequence++
+    }
+  }, [webReady, sendTitles, sendAttachments, attachmentRequests])
 
   const titlesTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const onSpaceChanged = useCallback(
@@ -1427,18 +1456,19 @@ export default function Editor() {
       if (titlesTimer.current !== null) clearTimeout(titlesTimer.current)
       titlesTimer.current = setTimeout(() => {
         void sendTitles()
+        void sendAttachments()
         void refreshFolders()
       }, TITLES_DEBOUNCE_MS)
       postToWebRef.current('attachmentsChanged', {})
     },
-    [spaceId, destinationOpen, sendTitles, refreshFolders, refreshSpace]
+    [spaceId, destinationOpen, sendTitles, sendAttachments, refreshFolders, refreshSpace]
   )
   useBackendEvent('space.changed', onSpaceChanged)
   useEffect(
     () => () => {
       if (titlesTimer.current !== null) clearTimeout(titlesTimer.current)
     },
-    []
+    [spaceId]
   )
 
   const goBack = useCallback(() => {

@@ -35,15 +35,29 @@ import {
   type TableMeta
 } from './live-preview-blocks.ts'
 import { isAttachmentUrl } from './live-preview-plan.ts'
-import { parseImageAlt } from './image-size.ts'
+import { parseImageAlt, type ImageSize } from './image-size.ts'
 import { INTERRUPTED_UPLOAD_TEXT, UPLOAD_ERROR_TEXT, UPLOAD_OVERSIZED_TEXT } from './paste.ts'
 
 // ---------------------------------------------------------------------------
 // Public types
 // ---------------------------------------------------------------------------
 
+export interface EmbedAttachment {
+  hash: string
+  name: string
+  mime: string
+  size?: number
+  deleted?: boolean
+}
+
+export interface EmbedResolvers {
+  resolveAttachmentName?: (name: string) => EmbedAttachment | undefined
+  resolveNoteTitle?: (name: string) => string | undefined
+  imageUrl?: (hash: string) => string | null | undefined
+}
+
 /** Options for {@link renderMarkdown}. All flags default to `true`. */
-export interface RenderOptions {
+export interface RenderOptions extends EmbedResolvers {
   /**
    * Render `$…$` / `$$…$$` TeX with KaTeX. When `false`, math is left as
    * literal `<code>` showing the source.
@@ -183,8 +197,6 @@ const TAG_RE = /^#([\p{L}\p{N}_/-]+)/u
 // lookahead is zero-width so the space stays in the output after the checkbox.
 const TASK_ITEM_RE = /^\[([ xX])\](?=[ \t\n])/
 
-const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'avif', 'ico'])
-
 /** Splits `Name#heading` (also `#heading`, `Name#h1#h2`) into its parts. */
 function splitWikilinkTarget(target: string): { page: string; heading: string } {
   const hash = target.indexOf('#')
@@ -192,13 +204,62 @@ function splitWikilinkTarget(target: string): { page: string; heading: string } 
   return { page: target.slice(0, hash), heading: target.slice(hash + 1) }
 }
 
-function classifyEmbed(target: string): 'image' | 'pdf' | 'note' | 'file' {
-  const page = splitWikilinkTarget(target).page
-  const ext = page.includes('.') ? (page.split('.').pop() ?? '').toLowerCase() : ''
-  if (IMAGE_EXTENSIONS.has(ext)) return 'image'
-  if (ext === 'pdf') return 'pdf'
-  if (ext === '' || ext === 'md' || ext === 'markdown') return 'note'
-  return 'file'
+export function resolveEmbedAttachment(target: string, resolvers: EmbedResolvers): EmbedAttachment | undefined {
+  const attachment = resolvers.resolveAttachmentName?.(target)
+  return attachment && !attachment.deleted && isAttachmentUrl(`attachment:${attachment.hash}`) ? attachment : undefined
+}
+
+function attachmentSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function imageStyle(size: ImageSize | null): string {
+  if (!size) return ''
+  const { width, height } = size
+  return `width:${width}px;height:auto;${height === undefined ? '' : `aspect-ratio:${width}/${height};`}max-width:100%`
+}
+
+function attachmentPlaceholder(hash: string, size: ImageSize | null, alt?: string): string {
+  const dataW = size ? ` data-w="${size.width}"` : ''
+  const dataH = size?.height !== undefined ? ` data-h="${size.height}"` : ''
+  const style = size ? ` style="${imageStyle(size)}"` : ''
+  const dataAlt = alt === undefined ? '' : ` data-pn-embed-image="${escapeHtml(alt)}"`
+  return `<span class="peernotes-attachment-placeholder" data-peernotes-attachment="${escapeHtml(hash)}"${dataW}${dataH}${dataAlt}${style}>Image not available yet</span>`
+}
+
+export function embedTarget(source: string): string {
+  return source.slice(3, -2).split('|', 1)[0].trim()
+}
+
+function renderEmbed(target: string, suffix: string, resolvers: EmbedResolvers): string {
+  const attachment = resolveEmbedAttachment(target, resolvers)
+  if (attachment) {
+    const { hash, mime, size } = attachment
+    const name = escapeHtml(attachment.name)
+    if (mime.startsWith('image/')) {
+      const dimensions = parseImageAlt(`|${suffix}`).size
+      const url = resolvers.imageUrl?.(hash)
+      if (!url) return attachmentPlaceholder(hash, dimensions, attachment.name)
+      const style = dimensions ? ` style="${imageStyle(dimensions)}"` : ''
+      return `<button type="button" class="pn-attachment-open pn-embed-image" data-peernotes-attachment="${hash}" aria-label="Open image: ${name}"><img src="${escapeHtml(url)}" alt="${name}" loading="lazy"${style}></button>`
+    }
+    const bytes =
+      size !== undefined && Number.isFinite(size) && size >= 0 ? ` <small>${attachmentSize(size)}</small>` : ''
+    return `<button type="button" class="pn-embed-card" data-pn-open-attachment="${hash}"><span aria-hidden="true">📎</span> ${name}${bytes}</button>`
+  }
+  const { page, heading } = splitWikilinkTarget(target)
+  const title = resolvers.resolveNoteTitle?.(page)
+  if (title) {
+    const label = escapeHtml(heading ? `${title} › ${heading}` : title)
+    return `<button type="button" class="pn-embed-card" data-wikilink="${escapeHtml(target)}" aria-label="Open ${label}">${label} <span class="pn-embed-action" aria-hidden="true">Open</span></button>`
+  }
+  return `<span class="pn-embed-card">Not found: ${escapeHtml(target)}</span>`
+}
+
+export function renderEmbedSource(source: string, resolvers: EmbedResolvers): string {
+  return renderEmbed(embedTarget(source), source.slice(3, -2).split('|')[1]?.trim() ?? '', resolvers)
 }
 
 /**
@@ -222,8 +283,8 @@ function embedRule(state: StateInline, silent: boolean): boolean {
     return true
   }
   const token = state.push('embed', 'span', 0)
-  token.content = alias || target
-  token.meta = { target, kind: classifyEmbed(target) }
+  token.content = alias
+  token.meta = { target }
   state.pos += 1 + (m[0]?.length ?? 0)
   return true
 }
@@ -655,6 +716,7 @@ function footnotesRule(state: StateCore): void {
             tokens: state.md.parse(definition.content, {
               footnoteBody: true,
               references: env.references,
+              embeds: env.embeds,
               peernotes: env.peernotes
             } satisfies RenderEnv)
           }
@@ -677,6 +739,7 @@ interface RenderEnv extends Env {
   footnoteDefinitions?: Map<string, { content: string; line: number }>
   footnoteBody?: boolean
   liveFootnotes?: ReadonlyMap<string, LiveFootnote>
+  embeds?: EmbedResolvers
   mobileLineOffset?: number
   /** Set when blocks get `data-pn-line` source-line anchors (mobile, or `lineAnchors`). */
   lineAnchorOffset?: number
@@ -915,22 +978,12 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
   }
   const parsed = parseImageAlt(alt)
   token.attrSet('alt', parsed.text)
-  const width = parsed.size?.width
-  const height = parsed.size?.height
-  const style =
-    width === undefined
-      ? ''
-      : height === undefined
-        ? `width:${width}px;height:auto;max-width:100%`
-        : `width:${width}px;height:auto;aspect-ratio:${width}/${height};max-width:100%`
+  const style = imageStyle(parsed.size)
   if (style) token.attrSet('style', style)
   else token.attrs = token.attrs?.filter(([name]) => name !== 'style') ?? null
   if (isAttachmentUrl(src)) {
     const hash = src.slice('attachment:'.length)
-    const dataW = width !== undefined ? ` data-w="${width}"` : ''
-    const dataH = height !== undefined ? ` data-h="${height}"` : ''
-    const styleAttr = style ? ` style="${style}"` : ''
-    return `<span class="peernotes-attachment-placeholder" data-peernotes-attachment="${escapeHtml(hash)}"${dataW}${dataH}${styleAttr}>Image not available yet</span>`
+    return attachmentPlaceholder(hash, parsed.size)
   }
   if (isRemoteImageUrl(src) && !renderFlags(env).webImages) {
     return `<span class="image-blocked peernotes-image-blocked" title="Web images are off (Settings → Privacy)">${escapeHtml(imagePlaceholderText(src))}</span>`
@@ -938,12 +991,12 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
   return `<img${self.renderAttrs(token)}>`
 }
 
-md.renderer.rules.embed = (tokens, idx) => {
-  const token = tokens[idx] as Token
-  const meta = token.meta ?? {}
-  const target = typeof meta.target === 'string' ? meta.target : ''
-  const kind = meta.kind === 'image' || meta.kind === 'pdf' || meta.kind === 'file' ? meta.kind : 'note'
-  return `<span class="embed embed-${kind}" data-embed="${escapeHtml(target)}">${escapeHtml(token.content)}</span>`
+md.renderer.rules.embed = (tokens, idx, _options, env) => {
+  const token = tokens[idx]
+  const target = token.meta?.target
+  return typeof target === 'string'
+    ? renderEmbed(target, token.content, (env as RenderEnv | undefined)?.embeds ?? {})
+    : ''
 }
 
 md.renderer.rules.task_checkbox = (tokens, idx) => {
@@ -972,6 +1025,7 @@ export function renderMarkdown(body: string, options: RenderOptions = {}): Rende
   const clean = body.charCodeAt(0) === 0xfeff ? body.slice(1) : body
   const { frontMatter, markdown, skippedLines } = splitFrontMatter(clean)
   const env: RenderEnv = {
+    embeds: options,
     mobileLineOffset: options.mobileReading ? skippedLines : undefined,
     lineAnchorOffset: options.mobileReading || options.lineAnchors ? skippedLines : undefined,
     editableTasks: options.mobileReading && options.editableTasks,
@@ -1061,12 +1115,14 @@ export function renderPreviewCell(
   source: string,
   webImages: boolean,
   references?: PreviewReferences,
-  liveFootnotes?: ReadonlyMap<string, LiveFootnote>
+  liveFootnotes?: ReadonlyMap<string, LiveFootnote>,
+  embeds?: EmbedResolvers
 ): string {
   const env: RenderEnv = {
     liveCell: true,
     references,
     liveFootnotes,
+    embeds,
     peernotes: { math: false, mermaid: false, webImages }
   }
   return md.renderInline(source, env)

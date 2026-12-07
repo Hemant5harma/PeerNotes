@@ -35,6 +35,23 @@ export type AttachmentInfo = {
   h: number | null
 }
 
+export async function shareAttachment(spaceId: string, hash: string): Promise<void> {
+  try {
+    const a = await call<{ name: string; mime: string; data: string }>(
+      'attachment.get',
+      { spaceId, hash },
+      { timeoutMs: 60000 }
+    )
+    const cache = new Directory(Paths.cache, `attach-${hash}`)
+    cache.create({ idempotent: true })
+    const file = new File(cache, attachmentFileName(a.name, a.mime, hash))
+    await file.write(b4a.from(a.data, 'base64'))
+    await Sharing.shareAsync(file.uri, { mimeType: a.mime, dialogTitle: a.name })
+  } catch (e) {
+    Alert.alert('Couldn\u2019t open file', userMessage(e))
+  }
+}
+
 export type MemberPerson = {
   personId: string
   role: 'admin' | 'editor' | 'viewer'
@@ -294,23 +311,7 @@ export function useNoteInfo({ spaceId, noteId }: UseNoteInfoOptions) {
       if (info.mime.startsWith('image/')) {
         nav.push('imageViewer', { spaceId, hash: info.hash })
       } else {
-        const fetchAndShare = async () => {
-          try {
-            const a = await call<{ name: string; mime: string; data: string }>(
-              'attachment.get',
-              { spaceId, hash: info.hash },
-              { timeoutMs: 60000 }
-            )
-            const cache = new Directory(Paths.cache, `attach-${info.hash}`)
-            cache.create({ idempotent: true })
-            const file = new File(cache, attachmentFileName(a.name, a.mime, info.hash))
-            await file.write(b4a.from(a.data, 'base64'))
-            await Sharing.shareAsync(file.uri, { mimeType: a.mime, dialogTitle: a.name })
-          } catch (e) {
-            Alert.alert('Couldn\u2019t open file', userMessage(e))
-          }
-        }
-        void fetchAndShare()
+        void shareAttachment(spaceId, info.hash)
       }
     },
     [nav, spaceId]

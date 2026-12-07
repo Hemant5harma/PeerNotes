@@ -86,15 +86,15 @@ interface FootnoteLine {
   text: string
 }
 
-function footnoteMath(cx: BlockContext, body: readonly FootnoteLine[]): Element[] {
-  if (!body.some(({ text }) => text.includes('$'))) return []
+function footnoteInlineNodes(cx: BlockContext, body: readonly FootnoteLine[]): Element[] {
+  if (!body.some(({ text }) => text.includes('$') || text.includes('![['))) return []
   const children: Element[] = []
   let index = 0
   let offset = 0
   // Parse the body as Markdown so code and escaped delimiters stay literal.
   cx.parser.parse(body.map(({ text }) => text).join('\n')).iterate({
     enter(ref) {
-      if (ref.name !== 'InlineMath' && ref.name !== 'InlineDisplayMath') return
+      if (ref.name !== 'InlineMath' && ref.name !== 'InlineDisplayMath' && ref.name !== 'Embed') return
       while (ref.from >= offset + body[index].text.length + 1) offset += body[index++].text.length + 1
       const from = body[index].from + ref.from - offset
       const prefixes: Element[] = []
@@ -225,7 +225,7 @@ const previewExtension: MarkdownConfig = {
           body.push({ start: cx.lineStart, from: cx.lineStart + pos, text: line.text.slice(pos) })
           if (!blank) to = cx.lineStart + line.text.length
         }
-        cx.addElement(cx.elt('FootnoteDefinition', from, to, footnoteMath(cx, body)))
+        cx.addElement(cx.elt('FootnoteDefinition', from, to, footnoteInlineNodes(cx, body)))
         return true
       }
     },

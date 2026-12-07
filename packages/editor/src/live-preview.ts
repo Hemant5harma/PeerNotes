@@ -66,7 +66,16 @@ import {
   type DecorationSpec,
   type LiveSyntax
 } from './live-preview-scan.ts'
-import { decodeMarkdownText, previewImage, type LiveFootnote, type PreviewReferences } from './markdown.ts'
+import {
+  decodeMarkdownText,
+  embedTarget,
+  previewImage,
+  renderEmbedSource,
+  resolveEmbedAttachment,
+  type EmbedResolvers,
+  type LiveFootnote,
+  type PreviewReferences
+} from './markdown.ts'
 import { inlineMath, MathWidget, type LiveMath } from './live-preview-math.ts'
 import {
   highlightMarkers,
@@ -144,6 +153,9 @@ const attachmentCacheEffect = StateEffect.define<{ hash: string; url: string | n
 
 /** Effect that tells the resolver to retry any currently-missing entries. */
 export const refreshAttachmentsEffect = StateEffect.define<void>()
+export const refreshEmbedsEffect = StateEffect.define<void>()
+
+const embedResolversFacet = Facet.define<EmbedResolvers, EmbedResolvers>({ combine: (values) => values[0] ?? {} })
 
 /**
  * Bounded automatic retry schedule for an attachment lookup that has failed
@@ -217,17 +229,24 @@ export class AttachmentResolverPlugin {
     if ((view as unknown as { destroyed?: boolean }).destroyed) return
     const { tree, references } = view.state.field(blockField).scan.syntax
     const read = (from: number, to: number) => view.state.sliceDoc(from, to)
+    const embedResolvers = update.state.facet(embedResolversFacet)
     for (const { from, to } of view.visibleRanges) {
       tree.iterate({
         from,
         to,
         enter: (ref) => {
-          if (ref.name !== 'Image') return
-          const image = previewImage(nodeSource(ref.node, read), references)
-          if (!image || !isAttachmentUrl(image.url)) return
-          const url = image.url
-          const hash = url.slice('attachment:'.length)
-          if (cache.has(hash) || this.pending.has(hash)) return
+          let hash: string | undefined
+          if (ref.name === 'Image') {
+            const image = previewImage(nodeSource(ref.node, read), references)
+            if (image && isAttachmentUrl(image.url)) hash = image.url.slice('attachment:'.length)
+          } else if (ref.name === 'Embed') {
+            const attachment = resolveEmbedAttachment(
+              embedTarget(read(ref.from, ref.to).replace(/\\\|/g, '|')),
+              embedResolvers
+            )
+            if (attachment?.mime.startsWith('image/')) hash = attachment.hash
+          }
+          if (!hash || cache.has(hash) || this.pending.has(hash)) return
           this.pending.add(hash)
           this.lookup(view, resolver, hash)
         }
@@ -423,11 +442,18 @@ function buildBlocks(
     ranges.push(Decoration.replace({ widget, block: true }).range(fm.from, fm.to))
     covered.push(fm)
   }
+  const embeds = embedRenderOptions(state)
   for (const table of scan.tables) {
     if (hidden(table.blockFrom)) continue
     // Tables stay drawn while the caret is in them: their cells are edited in
     // place (see TableWidget), so the markdown source never shows here.
-    const widget = new TableWidget(table, state.field(webImagesField), scan.syntax.references, scan.syntax.footnotes)
+    const widget = new TableWidget(
+      table,
+      state.field(webImagesField),
+      scan.syntax.references,
+      scan.syntax.footnotes,
+      embeds
+    )
     ranges.push(Decoration.replace({ widget, block: true }).range(table.blockFrom, table.to))
     covered.push({ from: table.blockFrom, to: table.to })
   }
@@ -474,11 +500,15 @@ const blockField = StateField.define<BlockState>({
     const foldsChanged = tr.startState.field(calloutFolds, false) !== tr.state.field(calloutFolds)
     const mathChanged = tr.startState.facet(mathEnabled) !== tr.state.facet(mathEnabled)
     const readOnlyChanged = tr.startState.readOnly !== tr.state.readOnly
+    const tableEmbedsChanged =
+      tr.effects.some((e) => e.is(refreshEmbedsEffect) || e.is(attachmentCacheEffect)) &&
+      value.scan.tables.some((table) => table.source.includes('![['))
     if (
       !tr.docChanged &&
       !tr.selection &&
       focused === value.focused &&
       !webImagesChanged &&
+      !tableEmbedsChanged &&
       !foldsChanged &&
       !mathChanged &&
       !readOnlyChanged
@@ -1192,6 +1222,40 @@ class FootnoteRefWidget extends WidgetType {
   }
 }
 
+export function openEmbedAction(event: MouseEvent): boolean {
+  if (!(event.target instanceof Element)) return false
+  const button = event.target.closest<HTMLButtonElement>('button.pn-embed-card, button.pn-embed-image')
+  if (!button) return false
+  const { wikilink, pnOpenAttachment, peernotesAttachment } = button.dataset
+  const type = wikilink ? 'open-wikilink' : pnOpenAttachment ? 'open-attachment' : 'open-image'
+  const detail = wikilink ? { target: wikilink } : { hash: pnOpenAttachment ?? peernotesAttachment }
+  event.preventDefault()
+  button.dispatchEvent(new CustomEvent(`peernotes:${type}`, { detail, bubbles: true }))
+  return true
+}
+
+class EmbedWidget extends WidgetType {
+  readonly markup: string
+  constructor(markup: string) {
+    super()
+    this.markup = markup
+  }
+  eq(other: EmbedWidget): boolean {
+    return this.markup === other.markup
+  }
+  toDOM(view: EditorView): HTMLElement {
+    const wrap = view.dom.ownerDocument.createElement('span')
+    wrap.innerHTML = this.markup
+    wrap.addEventListener('click', openEmbedAction)
+    return wrap
+  }
+}
+
+function embedRenderOptions(state: EditorState): EmbedResolvers {
+  const cache = state.field(attachmentCacheField)
+  return { ...state.facet(embedResolversFacet), imageUrl: (hash) => cache.get(hash)?.url }
+}
+
 /**
  * A GFM table drawn as a real `<table>` whose cells are edited in place.
  * Around it: column resize grips, drag handles to move rows and columns (a
@@ -1204,11 +1268,13 @@ class TableWidget extends WidgetType {
   private readonly references: PreviewReferences
   private readonly referenceKey: string
   private readonly footnotes: ReadonlyMap<string, LiveFootnote>
+  private readonly embedCells = new Map<string, string>()
   constructor(
     table: TableBlock,
     webImages: boolean,
     references: PreviewReferences,
-    footnotes: ReadonlyMap<string, LiveFootnote>
+    footnotes: ReadonlyMap<string, LiveFootnote>,
+    embeds: EmbedResolvers
   ) {
     super()
     this.table = table
@@ -1216,13 +1282,27 @@ class TableWidget extends WidgetType {
     this.references = references
     this.footnotes = footnotes
     this.referenceKey = JSON.stringify([references, Array.from(footnotes, ([label, note]) => [label, note.number])])
+    if (table.source.includes('![[')) {
+      for (const row of [table.header, ...table.rows]) {
+        for (const { text } of row) {
+          if (text.includes('![[') && !this.embedCells.has(text)) {
+            this.embedCells.set(text, renderCellHtml(text, webImages, references, footnotes, embeds))
+          }
+        }
+      }
+    }
+  }
+  private cellHtml(text: string): string {
+    return this.embedCells.get(text) ?? renderCellHtml(text, this.webImages, this.references, this.footnotes)
   }
   eq(other: TableWidget): boolean {
     return (
       other.table.source === this.table.source &&
       other.table.editable === this.table.editable &&
       other.webImages === this.webImages &&
-      other.referenceKey === this.referenceKey
+      other.referenceKey === this.referenceKey &&
+      other.embedCells.size === this.embedCells.size &&
+      [...this.embedCells].every(([text, html]) => other.embedCells.get(text) === html)
     )
   }
   get estimatedHeight(): number {
@@ -1242,7 +1322,7 @@ class TableWidget extends WidgetType {
         const cell = document.createElement(tag)
         // Each cell is edited in place; the source is never shown.
         if (t.editable !== false) cell.setAttribute('contenteditable', 'plaintext-only')
-        cell.innerHTML = renderCellHtml(cells[c]?.text ?? '', this.webImages, this.references, this.footnotes)
+        cell.innerHTML = this.cellHtml(cells[c]?.text ?? '')
         const align = t.align[c]
         if (align) cell.style.textAlign = align
         tr.appendChild(cell)
@@ -1264,6 +1344,7 @@ class TableWidget extends WidgetType {
       if (jumpsToFootnote(event, view)) jumpToFootnote(view, label)
       else if (t.editable !== false) (event.target as HTMLElement).closest<HTMLElement>('th,td')?.focus()
     })
+    wrap.addEventListener('click', openEmbedAction)
     if (t.editable === false) return wrap
     const overlay = document.createElement('div')
     overlay.className = 'peernotes-table-overlay'
@@ -1312,7 +1393,8 @@ class TableWidget extends WidgetType {
             placeCaret(el, false)
           }
         } else {
-          el.innerHTML = renderCellHtml(text, this.webImages, this.references, this.footnotes)
+          const html = this.cellHtml(text)
+          if (el.innerHTML !== html) el.innerHTML = html
         }
         el.style.textAlign = t.align[c] ?? ''
       }
@@ -1950,7 +2032,8 @@ function runCellOp(
 function bindTableCells(wrap: HTMLElement, view: EditorView): void {
   const cellOf = (e: Event) => {
     const target = e.target as HTMLElement | null
-    return target?.dataset?.pnLiveFootnote ? null : (target?.closest<HTMLElement>('th,td') ?? null)
+    if (target?.closest('button[data-pn-live-footnote], button.pn-embed-card, button.pn-embed-image')) return null
+    return target?.closest<HTMLElement>('th,td') ?? null
   }
   // Typing in a cell belongs to the cell: keep these events from reaching the
   // editor's own handlers (its keymap, paste and input handling), which would
@@ -1998,7 +2081,8 @@ function bindTableCells(wrap: HTMLElement, view: EditorView): void {
       cellText(t, row, col),
       view.state.field(webImagesField),
       view.state.field(blockField).scan.syntax.references,
-      view.state.field(blockField).scan.syntax.footnotes
+      view.state.field(blockField).scan.syntax.footnotes,
+      embedRenderOptions(view.state)
     )
   })
   wrap.addEventListener('input', (e) => {
@@ -2321,6 +2405,7 @@ export function buildPreview(view: Pick<EditorView, 'state' | 'visibleRanges' | 
     out.push(range)
     if (key.charCodeAt(0) === 104 /* h */ || key.charCodeAt(0) === 114 /* r */) atomic.push(range)
   }
+  const embeds = embedRenderOptions(state)
   const touches = (from: number, to: number) => selectionTouches(selection, from, to)
   const touchesLine = (pos: number) => {
     const line = doc.lineAt(pos)
@@ -2475,15 +2560,22 @@ export function buildPreview(view: Pick<EditorView, 'state' | 'visibleRanges' | 
             return false
           }
 
+          case 'Embed': {
+            if (!touches(ref.from, ref.to)) {
+              const widget = new EmbedWidget(renderEmbedSource(read(ref.from, ref.to), embeds))
+              replaceWith(ref.from, ref.to, Decoration.replace({ widget }), 'embed')
+            }
+            return false
+          }
+
           case 'FootnoteDefinition': {
             const first = doc.lineAt(Math.max(ref.from, visible.from)).number
             const last = doc.lineAt(Math.min(ref.to, visible.to)).number
             for (let n = first; n <= last; n++) lineClass(doc.line(n).from, 'peernotes-footnote-definition')
-            return // The definition can contain math widgets.
+            return // The definition can contain math and embed widgets.
           }
 
           case 'WikiLink':
-          case 'Embed':
           case 'Highlight': {
             if (touches(ref.from, ref.to)) return false
             const markers =
@@ -2653,7 +2745,11 @@ class LivePreviewPlugin {
 
   update(update: ViewUpdate): void {
     const relevantEffect = (e: StateEffect<any>) =>
-      e.is(setWebImagesEffect) || e.is(attachmentCacheEffect) || e.is(refreshAttachmentsEffect) || e.is(setCalloutFold)
+      e.is(setWebImagesEffect) ||
+      e.is(attachmentCacheEffect) ||
+      e.is(refreshAttachmentsEffect) ||
+      e.is(refreshEmbedsEffect) ||
+      e.is(setCalloutFold)
     const effectsChanged = update.transactions.some((tr) => tr.effects.some(relevantEffect))
     if (!(
       update.docChanged ||
@@ -2744,7 +2840,7 @@ const linkClicks = EditorView.domEventHandlers({
   }
 })
 
-export interface LivePreviewOptions {
+export interface LivePreviewOptions extends EmbedResolvers {
   mobile?: boolean
   /** Render TeX equations in Live mode. Defaults to true. */
   math?: boolean
@@ -2773,6 +2869,7 @@ export function livePreview(options: LivePreviewOptions = {}): Extension {
     webImagesInit.of(options.webImages === true),
     webImagesField,
     attachmentResolverFacet.of(options.resolveAttachment ?? null),
+    embedResolversFacet.of(options),
     attachmentCacheField,
     attachmentResolver,
     calloutFolds,

@@ -39,12 +39,9 @@ const editor = read('components/NoteEditor.tsx')
 // A read-only note offers no "Reset size" (it would edit the note).
 assert.match(editor, /imageMenu\?\.hasSize && !disabled/, 'Reset size is hidden for viewers')
 // A failed image load clears the hash, so clicking the same image again retries.
-const viewer = editor.slice(
-  editor.indexOf(
-    "call<{ name: string; mime: string; data: string }>('attachment.get', { spaceId, hash: openImageHash })"
-  )
-)
-assert.match(viewer.slice(0, 1200), /setOpenImageHash\(null\)/, 'failed loads reset the open hash')
+const viewer = editor.slice(editor.indexOf('if (!openAttachment || !spaceId)'), editor.indexOf('const closeImage ='))
+assert.match(viewer, /\(e\) => \{[\s\S]*setOpenAttachment\(null\)/, 'failed loads reset the open request')
+assert.match(editor, /'peernotes:open-attachment', onAttachmentEvent/, 'wiki file cards open the attachment viewer')
 // The image menu and viewer close with Esc.
 assert.match(editor, /onKeyDown=\{onImageMenuKeyDown\}/, 'the image menu handles keys')
 assert.match(editor, /e\.key !== 'Escape'/, 'the image viewer closes on Esc')

@@ -5,7 +5,7 @@
 
 import MarkdownIt, { type StateBlock } from 'markdown-it'
 import type { SyntaxNode } from '@lezer/common'
-import { renderPreviewCell, type LiveFootnote, type PreviewReferences } from './markdown.ts'
+import { renderPreviewCell, type EmbedResolvers, type LiveFootnote, type PreviewReferences } from './markdown.ts'
 import {
   frontMatterEnd,
   FRONT_MATTER_RE,
@@ -35,9 +35,10 @@ export function renderCellHtml(
   text: string,
   webImages = false,
   references?: PreviewReferences,
-  footnotes?: ReadonlyMap<string, LiveFootnote>
+  footnotes?: ReadonlyMap<string, LiveFootnote>,
+  embeds?: EmbedResolvers
 ): string {
-  return renderPreviewCell(text.replace(/\\\|/g, '|'), webImages, references, footnotes)
+  return renderPreviewCell(text.replace(/\\\|/g, '|'), webImages, references, footnotes, embeds)
 }
 
 // ---------------------------------------------------------------------------

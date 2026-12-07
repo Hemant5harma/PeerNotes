@@ -14,7 +14,7 @@ export type { DecorationSpec, DecorationSpecType } from './live-preview'
 
 // Reading view renderer.
 export { renderMarkdown } from './markdown'
-export type { FrontMatter, RenderMarkdownResult, RenderOptions } from './markdown'
+export type { EmbedAttachment, FrontMatter, RenderMarkdownResult, RenderOptions } from './markdown'
 
 // Android WebView bridge + single-file bundle.
 export { bridgeProtocol, createBridge, mountEditorBridge } from './bridge'
