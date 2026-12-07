@@ -33,6 +33,8 @@ All notable changes to PeerNotes are recorded here. The format follows
 - Live tables stop before headings and other blocks and keep rows with no pipes.
 - Concurrent cell edits and row insertions keep changes in the intended cells.
 - Clearing the first cell keeps the other cells in their columns.
+- Notes that start with a horizontal rule keep their text in Live, Reading, previews, and Markdown imports.
+- Reading opens notes with deeply nested properties and shows those values as text.
 
 ## [0.1.1] - 2026-12-06
 

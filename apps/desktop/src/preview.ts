@@ -1,6 +1,8 @@
 // Note-list preview text: the first text of the body with
 // Markdown stripped, never repeating the title.
 
+import { findFrontMatter } from '@peernotes/core/lib/front-matter.mjs'
+
 /** Strip common Markdown syntax from one line of text. */
 export function stripMarkdownLine(line: string): string {
   return line
@@ -31,18 +33,10 @@ export function notePreview(body: string, title: string, maxChars = 160): string
   }
   const wanted = title.trim().toLowerCase()
   let inFence = false
-  let inFront = false
-  const lines = body.split(/\r?\n/)
+  const block = findFrontMatter(body)
+  const lines = (block ? body.slice(block.to + 1) : body).split(/\r?\n/)
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]
-    if (i === 0 && raw.trim() === '---') {
-      inFront = true
-      continue
-    }
-    if (inFront) {
-      if (raw.trim() === '---') inFront = false
-      continue
-    }
     if (/^\s*(```|~~~)/.test(raw)) {
       inFence = !inFence
       continue

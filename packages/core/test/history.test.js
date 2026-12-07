@@ -412,6 +412,10 @@ test('excerpt: stripping rules', function (t) {
   t.absent(/[\ud800-\udbff]$/.test(excerptOf('😀'.repeat(100), 'n')), 'no split surrogate')
 })
 
+test('excerpt keeps the body between horizontal rules', function (t) {
+  t.is(excerptOf('---\n# Title\n\nKeep this.\n\n---\nTail', 'Title'), 'Keep this. Tail')
+})
+
 test('excerpt: stored on write, returned by notes.list and refreshed by raw updates', async function (t) {
   t.timeout(60000)
   const { core, spaceId, folderId, space } = await makeClockCore(t)

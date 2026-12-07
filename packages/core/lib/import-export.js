@@ -1,6 +1,7 @@
 const Y = require('yjs')
 const b4a = require('b4a')
 const path = require('#path')
+const { findFrontMatter, FRONT_MATTER_KEY_RE } = require('./front-matter.mjs')
 const reader = require('./reader')
 const { cleanName } = require('./schema')
 const { hex } = require('./ids')
@@ -61,16 +62,16 @@ function stringifyFrontMatter(attrs) {
 }
 
 function parseFrontMatter(text) {
-  const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/)
-  if (!m) return { attrs: {}, body: text }
-  const raw = m[1]
-  const body = text.slice(m[0].length)
+  const block = findFrontMatter(text)
+  if (!block) return { attrs: {}, body: text }
+  const raw = text.slice(block.start, block.close)
+  const body = text.slice(block.to + 1)
   const attrs = {}
   for (const line of raw.split(/\r?\n/)) {
-    const idx = line.indexOf(':')
-    if (idx === -1) continue
-    const k = line.slice(0, idx).trim()
-    let v = line.slice(idx + 1).trim()
+    const m = FRONT_MATTER_KEY_RE.exec(line)
+    if (!m) continue
+    const k = m[1].trim()
+    let v = m[2].trim()
     if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
       v = v.slice(1, -1)
     }

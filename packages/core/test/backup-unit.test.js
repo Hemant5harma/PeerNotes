@@ -121,6 +121,14 @@ test('restore of a file without PeerNotes front-matter keeps it untouched', func
   t.is(r.noteId, null)
 })
 
+test('backup keeps Markdown between horizontal rules below its properties', function (t) {
+  const body = '---\n# Title\n\nKeep this.\n\n---\nTail'
+  const file = roundTrip(t, body)
+  t.ok(file.endsWith('\n---\n' + body))
+  const legacy = body.replace('---\n', '---\npeernotes_id: abc\n')
+  t.alike(md.restoreNoteText(legacy), { text: body, noteId: 'abc' }, 'older backups still restore the full note')
+})
+
 // ---------------------------------------------------------------- manifest (GB1)
 
 test('manifest round-trip and no secret fields', function (t) {

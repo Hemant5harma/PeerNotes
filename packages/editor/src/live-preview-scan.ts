@@ -33,6 +33,10 @@
 //     than MAX_INLINE_LINE, and closers are searched at most
 //     INLINE_SCAN_WINDOW characters past an opener.
 
+import { findFrontMatter, FRONT_MATTER_RE } from '../../core/lib/front-matter.mjs'
+
+export { FRONT_MATTER_RE }
+
 /**
  * CSS class names the live preview paints onto CodeMirror. The host (desktop
  * renderer / editor.html) owns the actual styles; this map is the contract.
@@ -86,8 +90,6 @@ export interface DecorationSpec {
 // input — CodeMirror itself always uses \n).
 // ---------------------------------------------------------------------------
 
-// Same delimiter markdown.ts requires for YAML front matter.
-export const FRONT_MATTER_RE = /^-{3}[ \t]*\r?$/
 // Opening fence: up to 3 spaces then ``` or ~~~.
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/
 // A closing fence line is only the fence marker plus whitespace.
@@ -144,21 +146,12 @@ interface Fence {
 }
 
 /**
- * Position just past a closed `--- … ---` front-matter block (starting the
- * line-scan at `from`), or -1 when there is no closing delimiter (an unclosed
- * leading `---` is a thematic break, not front matter — same call as
- * markdown.ts, which then renders the body untouched).
+ * Position after the closing front-matter line, or -1 if there is no block.
+ * At EOF this is one past the text length, as if the line ended with a newline.
  */
 export function frontMatterEnd(text: string, from: number): number {
-  const len = text.length
-  let pos = from
-  while (pos <= len) {
-    let nl = text.indexOf('\n', pos)
-    if (nl === -1) nl = len
-    if (FRONT_MATTER_RE.test(text.slice(pos, nl))) return nl + 1
-    pos = nl + 1
-  }
-  return -1
+  const block = findFrontMatter(text)
+  return block?.start === from ? block.to + 1 : -1
 }
 
 function isClosingFence(match: RegExpExecArray, line: string, fence: Fence): boolean {
