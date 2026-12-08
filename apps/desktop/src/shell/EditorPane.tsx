@@ -3,7 +3,7 @@
 
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import React from 'react'
-import { ArrowLeft, BookOpen, MoreHorizontal, PanelRight, Pencil, Check } from 'lucide-react'
+import { ArrowLeft, BookOpen, MoreHorizontal, PanelRight, Pencil, Check, Search } from 'lucide-react'
 import { run } from '../commands'
 import { commandIcon } from '../command-icons'
 import { NoteEditor, type NoteEditorHandle, type NoteWritingStats } from '../components/NoteEditor'
@@ -116,7 +116,7 @@ export function EditorPane({
               onChange={onTitleChange}
               onBlur={onTitleBlur}
               onKeyDown={onTitleKeyDown}
-              disabled={!writable}
+              readOnly={!writable}
             />
             <button
               className="button-ghost toolbar-button editor-mode-toggle"
@@ -159,6 +159,12 @@ export function EditorPane({
                       <DropdownMenu.Separator className="menu-separator" />
                     </>
                   ) : null}
+                  <DropdownMenu.Item
+                    className="menu-item"
+                    onSelect={() => requestAnimationFrame(() => editorRef.current?.openFind())}
+                  >
+                    <Search size={14} /> Find in note
+                  </DropdownMenu.Item>
                   <DropdownMenu.Item className="menu-item" onSelect={() => run('note.pin')} disabled={!writable}>
                     <PinIcon size={14} /> {pinned ? 'Unpin' : 'Pin'}
                   </DropdownMenu.Item>
@@ -191,6 +197,8 @@ export function EditorPane({
               key={`${spaceId}:${note.noteId}`}
               noteId={note.noteId}
               ref={editorRef}
+              title={title}
+              titleInputRef={titleInputRef}
               initialText={note.body}
               initialState={note.ydoc}
               onChange={onBodyUpdate}

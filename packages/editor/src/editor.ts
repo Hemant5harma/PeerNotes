@@ -93,7 +93,7 @@ import {
   type Typography,
   type WritingFocus
 } from './mobile-typography.ts'
-import { findMarks, NoteFind, type FindDirection, type FindResult } from './note-find.ts'
+import { findMarks, NoteFind, type FindDirection, type FindOptions, type FindResult } from './note-find.ts'
 import { bindReadingFootnotes } from './reading-footnotes.ts'
 import { readingLineAtTop, watchReadingScroll, type ScrollDirection } from './reading-scroll.ts'
 
@@ -162,6 +162,7 @@ export interface EditorOptions {
   /** Installs the mobile WebView presentation and its host-driven controls. */
   mobile?: boolean
   onFindResult?: (result: FindResult) => void
+  findTitleElement?: () => HTMLElement | null
   onReadingScroll?: (direction: ScrollDirection) => void
   onCopyText?: (text: string) => Promise<boolean>
   /** Initial mode. Defaults to 'live'. */
@@ -251,8 +252,9 @@ export interface EditorHandle {
   setMode(mode: EditorMode): void
   setTypography(typography: Typography): void
   setWritingModes(focus: WritingFocus | null, typewriter: boolean): void
-  find(query: string, direction: FindDirection): void
-  closeFind(): void
+  find(query: string, direction: FindDirection, options?: FindOptions, title?: string): void
+  replaceFind(replacement: string, all: boolean): void
+  closeFind(restoreFocus?: boolean): void
   /** Focus the editor (or the reading pane in reading mode). */
   focus(): void
   /** Tear the editor down. Destroys the internal Y.Doc if it owns one. */
@@ -370,7 +372,12 @@ function baseExtensions(hooks: {
     rectangularSelection(),
     crosshairCursor(),
     highlightSelectionMatches(),
-    keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, indentWithTab]),
+    keymap.of([
+      ...closeBracketsKeymap,
+      ...defaultKeymap,
+      ...searchKeymap.filter(({ scope }) => scope !== 'editor search-panel'),
+      indentWithTab
+    ]),
     EditorView.lineWrapping
   ]
 }
@@ -930,7 +937,7 @@ export class Editor implements EditorHandle {
           this.readOnlyCompartment.of(EditorState.readOnly.of(false)),
           this.typographyCompartment.of([]),
           EditorView.contentAttributes.of({ 'aria-label': 'Note body' }),
-          ...(this.mobile
+          ...(options.onFindResult
             ? [
                 findMarks,
                 EditorView.updateListener.of((update) => {
@@ -956,16 +963,18 @@ export class Editor implements EditorHandle {
     this.readingEl.style.overflow = 'auto'
     // Focusable via focus() only, not in the tab order.
     this.readingEl.tabIndex = -1
-    if (this.mobile) {
+    if (options.onFindResult) {
       this.noteFind = new NoteFind(
         this.view,
         this.readingEl,
         () => this.mode === 'reading',
-        options.onFindResult ?? (() => {})
+        options.onFindResult,
+        options.findTitleElement,
+        this.undoManager
       )
-      if (options.onReadingScroll) {
-        this.readingScroll = watchReadingScroll(this.readingEl, options.onReadingScroll)
-      }
+    }
+    if (this.mobile && options.onReadingScroll) {
+      this.readingScroll = watchReadingScroll(this.readingEl, options.onReadingScroll)
     }
 
     this.readingFootnotes = bindReadingFootnotes(this.readingEl, this.mobile)
@@ -1092,14 +1101,14 @@ export class Editor implements EditorHandle {
         effects: this.modeCompartment.reconfigure(modeExtensions(mode, this.liveOptions()))
       })
     }
-    if ((this.writingFocus || this.typewriter) && (prev === 'reading') !== (mode === 'reading')) {
+    if (this.mobile || ((this.writingFocus || this.typewriter) && (prev === 'reading') !== (mode === 'reading'))) {
       this.updateTypographyExtensions()
     }
-    if (prev === 'reading') this.noteFind?.refresh()
     if (position) {
-      if (mode === 'reading') this.restorePosition(position)
+      if (mode === 'reading') this.restorePosition(position, this.noteFind ? { revealFind: true } : undefined)
       else this.restorePosition(position, { keepSelectionInView: true })
     }
+    if (prev === 'reading') this.noteFind?.refresh(true)
   }
 
   setTypography(typography: Typography): void {
@@ -1116,12 +1125,16 @@ export class Editor implements EditorHandle {
     this.updateTypographyExtensions()
   }
 
-  find(query: string, direction: FindDirection): void {
-    if (!this.destroyed) this.noteFind?.search(query, direction)
+  find(query: string, direction: FindDirection, options?: FindOptions, title?: string): void {
+    if (!this.destroyed) this.noteFind?.search(query, direction, options, title)
   }
 
-  closeFind(): void {
-    if (!this.destroyed) this.noteFind?.close()
+  replaceFind(replacement: string, all: boolean): void {
+    if (!this.destroyed) this.noteFind?.replace(replacement, all)
+  }
+
+  closeFind(restoreFocus?: boolean): void {
+    if (!this.destroyed) this.noteFind?.close(restoreFocus)
   }
 
   private updateTypographyExtensions(): void {
@@ -1275,6 +1288,7 @@ export class Editor implements EditorHandle {
     this.ytext.unobserve(this.observer)
     this.stopReadingDiagramTheme?.()
     this.readingEl.removeEventListener('click', this.onReadingClick)
+    this.noteFind?.destroy()
     this.readingScroll?.destroy()
     this.readingEl.remove()
     this.view.destroy()
@@ -1494,7 +1508,7 @@ export class Editor implements EditorHandle {
     return { line: this.topVisibleLine(), anchor, head }
   }
 
-  restorePosition(position: EditorPosition, options?: { keepSelectionInView: boolean }): void {
+  restorePosition(position: EditorPosition, options?: { keepSelectionInView?: boolean; revealFind?: boolean }): void {
     if (this.destroyed) return
     const restore = ++this.positionRestore
     const { doc } = this.view.state
@@ -1508,6 +1522,8 @@ export class Editor implements EditorHandle {
         if (this.destroyed || restore !== this.positionRestore) return
         if (line === 1) this.readingEl.scrollTop = 0
         else this.scrollReadingToLine(line)
+        // Reveal an active match after restoring the viewport, including on Android's next frame.
+        if (options?.revealFind) this.noteFind?.refresh(true)
         this.readingScroll?.reset()
       }
       // Android moves the title into the new scroll surface after changing modes.

@@ -539,6 +539,28 @@ test('Android heading completion looks up the linked note and replies with its h
   )
 })
 
+test('Android opens Find while editing and routes Replace all', async () => {
+  const editor = editorFixture()
+  await editor.ready()
+  assert.ok(editor.control('Find in note'), 'Find is available while editing')
+  editor.press('Find in note')
+  editor.control('Find in note').props.onChangeText('ferry')
+  editor.render()
+  editor.press('Match case')
+  assert.equal(editor.messages.at(-1).payload.caseSensitive, true)
+  editor.receive('findResult', { count: 2, index: 1 })
+  editor.render()
+  editor.control('Replace with').props.onChangeText('boat')
+  editor.render()
+  editor.press('Replace all')
+  assert.deepEqual(editor.messages.at(-1), {
+    type: 'findReplace',
+    payload: { replacement: 'boat', all: true }
+  })
+  editor.press('Close find')
+  assert.deepEqual(editor.messages.at(-1), { type: 'findClose', payload: { restoreFocus: true } })
+})
+
 test('Android Reading copies exact code to the native clipboard and acknowledges it', async () => {
   const editor = editorFixture({ defaultView: 'reading' })
   await editor.ready()
@@ -771,7 +793,19 @@ test('Android Back waits for a blurred title save and shows a rename failure', a
   assert.equal(editor.control('More note actions'), undefined)
   editor.control('Find in note').props.onChangeText('ferry')
   editor.render()
-  assert.deepEqual(editor.messages.at(-1), { type: 'find', payload: { query: 'ferry', direction: 'none' } })
+  assert.deepEqual(editor.messages.at(-1), {
+    type: 'find',
+    payload: {
+      query: 'ferry',
+      direction: 'none',
+      title: 'Lisbon itinerary',
+      caseSensitive: false,
+      wholeWord: false,
+      regex: false
+    }
+  })
+  assert.ok(editor.control('Edit to replace'))
+  assert.equal(editor.control('Replace all'), undefined)
   editor.receive('findResult', { count: 5, index: 2 })
   assert.ok(text(editor.render()).includes('2 of 5'))
   editor.press('Next match')

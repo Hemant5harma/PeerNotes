@@ -1,11 +1,31 @@
-import { SearchCursor } from '@codemirror/search'
-import { StateEffect, StateField, Text, type Range } from '@codemirror/state'
-import { Decoration, EditorView, type DecorationSet } from '@codemirror/view'
+import { isolateHistory } from '@codemirror/commands'
+import { StateEffect, StateField, type Range, type Text } from '@codemirror/state'
+import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
+import type { UndoManager } from 'yjs'
 
-type Match = { from: number; to: number }
+type Match = { from: number; to: number; value: RegExpMatchArray }
 export type FindDirection = 'next' | 'prev' | 'none'
-export type FindResult = { count: number; index: number }
+export type FindOptions = { caseSensitive?: boolean; wholeWord?: boolean; regex?: boolean }
+export type FindResult = { count: number; index: number; invalid?: boolean; inTitle?: boolean; bodyCount?: number }
 
+class FindPoint extends WidgetType {
+  readonly active: boolean
+
+  constructor(active: boolean) {
+    super()
+    this.active = active
+  }
+
+  toDOM(view: EditorView) {
+    const mark = view.dom.ownerDocument.createElement('span')
+    mark.className = this.active ? 'pn-find-match pn-find-point pn-find-current' : 'pn-find-match pn-find-point'
+    mark.setAttribute('aria-hidden', 'true')
+    return mark
+  }
+}
+
+const findPoint = Decoration.widget({ widget: new FindPoint(false) })
+const activeFindPoint = Decoration.widget({ widget: new FindPoint(true) })
 const findMark = Decoration.mark({ class: 'pn-find-match' })
 const activeFindMark = Decoration.mark({ class: 'pn-find-match pn-find-current' })
 const setFindMarks = StateEffect.define<DecorationSet>()
@@ -20,15 +40,49 @@ export const findMarks = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field)
 })
 
-function matchesIn(text: Text, query: string): Match[] {
-  const cursor = new SearchCursor(text, query, 0, text.length, (value) => value.toLowerCase())
+function findPattern(query: string, options: FindOptions): RegExp {
+  let source = options.regex
+    ? query
+    : query
+        .split(/(\s+)/u)
+        .map((part) => (/^\s/u.test(part) ? '\\s+' : part.replace(/[.*+?^{}()|[\]\\$]/g, '\\$&')))
+        .join('')
+  if (options.wholeWord) {
+    const word = '[\\p{L}\\p{M}\\p{N}\\p{Pc}]'
+    const boundary = '(?:(?<!' + word + ')|(?!' + word + '))'
+    source = boundary + '(?:' + source + ')' + boundary
+  }
+  return new RegExp(source, options.caseSensitive ? 'gmu' : 'gimu')
+}
+
+function matchesIn(text: string, pattern: RegExp | undefined): Match[] {
+  if (!pattern) return []
   const matches: Match[] = []
-  for (const { from, to } of cursor) matches.push({ from, to })
+  for (const value of text.matchAll(pattern)) {
+    const from = value.index
+    const to = from + value[0].length
+    // JavaScript's multiline anchors can match between the two halves of a CRLF.
+    if (from === to && text[from - 1] === '\r' && text[from] === '\n') continue
+    matches.push({ from, to, value })
+  }
   return matches
 }
 
+function expandReplacement(replacement: string, match: RegExpMatchArray): string {
+  return replacement.replace(/\$(\$|&|<[^>]+>|\d{1,2})/g, (token, code: string) => {
+    if (code === '$') return '$'
+    if (code === '&') return match[0]
+    if (code.startsWith('<')) return match.groups ? (match.groups[code.slice(1, -1)] ?? '') : token
+    const group = Number(code)
+    if (group > 0 && group < match.length) return match[group] ?? ''
+    const first = Number(code[0])
+    if (code.length === 2 && first > 0 && first < match.length) return (match[first] ?? '') + code[1]
+    return token
+  })
+}
+
 /** Index rendered prose, preserving offsets across inline emphasis and links. */
-function markReadingMatches(root: HTMLElement, query: string): HTMLElement[][] {
+function markReadingMatches(root: HTMLElement, pattern: RegExp): HTMLElement[][] {
   const doc = root.ownerDocument
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   const nodes: { node: TextNode; from: number; to: number }[] = []
@@ -60,13 +114,24 @@ function markReadingMatches(root: HTMLElement, query: string): HTMLElement[][] {
     offset += text.length
   }
 
-  const matches = matchesIn(Text.of(chunks.join('').split('\n')), query)
+  if (!nodes.length) return []
+  const matches = matchesIn(chunks.join(''), pattern)
   const marks: HTMLElement[][] = []
   let nodeIndex = nodes.length - 1
   // Work backwards so splitting a node leaves all earlier offsets intact.
   for (let i = matches.length - 1; i >= 0; i--) {
     const { from, to } = matches[i]
     const fragments: HTMLElement[] = []
+    if (from === to) {
+      while (nodeIndex >= 0 && nodes[nodeIndex].from > from) nodeIndex--
+      const { node, from: start } = nodes[Math.max(nodeIndex, 0)]
+      const mark = doc.createElement('mark')
+      mark.className = 'pn-find-match pn-find-point'
+      mark.setAttribute('aria-hidden', 'true')
+      node.splitText(Math.max(0, Math.min(node.length, from - start))).before(mark)
+      marks[i] = [mark]
+      continue
+    }
     while (nodeIndex >= 0 && nodes[nodeIndex].from >= to) nodeIndex--
     for (let j = nodeIndex; j >= 0 && nodes[j].to > from; j--) {
       const entry = nodes[j]
@@ -91,57 +156,147 @@ type TextNode = globalThis.Text
 
 export class NoteFind {
   private query = ''
+  private title = ''
+  private options: FindOptions = {}
+  private pattern?: RegExp
   private index = -1
   private live: Match[] = []
   private reading: HTMLElement[][] = []
+  private titleMatches: Match[] = []
+  private markedTitle?: HTMLElement
+  private indexedDoc?: Text
   private selected: Match | undefined
   private readonly view: EditorView
   private readonly pane: HTMLElement
   private readonly isReading: () => boolean
   private readonly report: (result: FindResult) => void
+  private readonly findTitleElement?: () => HTMLElement | null
+  private readonly undoManager?: UndoManager
 
-  constructor(view: EditorView, pane: HTMLElement, isReading: () => boolean, report: (result: FindResult) => void) {
+  constructor(
+    view: EditorView,
+    pane: HTMLElement,
+    isReading: () => boolean,
+    report: (result: FindResult) => void,
+    findTitleElement?: () => HTMLElement | null,
+    undoManager?: UndoManager
+  ) {
     this.view = view
     this.pane = pane
     this.isReading = isReading
     this.report = report
+    this.findTitleElement = findTitleElement
+    this.undoManager = undoManager
   }
 
-  search(query: string, direction: FindDirection) {
+  search(query: string, direction: FindDirection, options: FindOptions = {}, title = '') {
     if (!query) return this.close()
-    const changed = this.query !== query
+    const changed =
+      this.query !== query ||
+      !!this.options.caseSensitive !== !!options.caseSensitive ||
+      !!this.options.wholeWord !== !!options.wholeWord ||
+      !!this.options.regex !== !!options.regex
+    const titleChanged = this.title !== title
+    this.title = title
     if (changed) {
       this.query = query
-      this.reindex()
+      this.options = options
+      try {
+        this.pattern = findPattern(query, options)
+      } catch {
+        this.pattern = undefined
+      }
     }
+    if (changed || titleChanged || this.indexedDoc !== this.view.state.doc) this.reindex()
     const count = this.count
     if (!count) this.index = -1
     else if (changed || this.index < 0) this.index = direction === 'prev' ? count - 1 : 0
-    else if (direction !== 'none') this.index = (this.index + (direction === 'next' ? 1 : -1) + count) % count
-    this.paint(true)
+    else {
+      this.index = Math.min(this.index, count - 1)
+      if (direction !== 'none') this.index = (this.index + (direction === 'next' ? 1 : -1) + count) % count
+    }
+    this.paint(true, direction !== 'none')
   }
 
-  refresh() {
+  refresh(reveal = false) {
     if (!this.query) return
     this.reindex()
     this.index = Math.min(Math.max(0, this.index), this.count - 1)
-    this.paint(false)
+    this.paint(reveal)
   }
 
-  close() {
+  replace(replacement: string, all: boolean) {
+    if (!this.pattern || this.isReading() || this.view.state.readOnly || this.view.composing) return
+    if (this.indexedDoc !== this.view.state.doc) {
+      this.refresh()
+      if (!all) return
+    }
+    const current = this.live[this.index - this.titleMatches.length]
+    const hits = all ? this.live : current ? [current] : []
+    if (!hits.length) return
+    const changes = hits
+      .map(({ from, to, value }) => ({
+        from,
+        to,
+        insert: this.options.regex ? expandReplacement(replacement, value) : replacement
+      }))
+      .filter(({ from, to, insert }) => insert !== this.view.state.sliceDoc(from, to))
+    if (!changes.length) {
+      if (!all) this.search(this.query, 'next', this.options, this.title)
+      return
+    }
+    const end = changes[0].from + changes[0].insert.length
+    this.undoManager?.stopCapturing()
+    this.view.dispatch({ changes, selection: { anchor: end }, annotations: isolateHistory.of('full') })
+    this.undoManager?.stopCapturing()
+    this.reindex()
+    const next = all
+      ? 0
+      : this.live.findIndex((hit) => hit.from > end || (hit.from === end && current?.from !== current?.to))
+    this.index = !this.count ? -1 : next < 0 ? 0 : Math.min(this.count - 1, this.titleMatches.length + next)
+    this.paint(true)
+  }
+
+  close(restoreFocus = false) {
+    const titleHit = this.titleMatches[this.index]
+    const bodyHit =
+      this.indexedDoc === this.view.state.doc && !this.isReading()
+        ? this.live[this.index - this.titleMatches.length]
+        : undefined
+    const focusedTitle = restoreFocus && titleHit && this.revealTitle(titleHit, true)
+    if (restoreFocus && this.isReading()) {
+      this.reading[this.index - this.titleMatches.length]?.[0]?.scrollIntoView({ block: 'nearest' })
+    }
     this.query = ''
+    this.pattern = undefined
     this.index = -1
     this.clearReading()
     this.live = []
+    this.titleMatches = []
+    this.updateTitleMark(false)
+    const selection = this.clearLiveSelection()
     this.view.dispatch({
       effects: setFindMarks.of(Decoration.none),
-      selection: this.clearLiveSelection()
+      selection: restoreFocus && bodyHit ? { anchor: bodyHit.to } : selection
     })
+    if (restoreFocus && !focusedTitle) {
+      if (this.isReading()) this.pane.focus({ preventScroll: true })
+      else this.view.focus()
+    }
     this.report({ count: 0, index: 0 })
   }
 
-  private get count() {
+  destroy() {
+    this.titleMatches = []
+    this.updateTitleMark(false)
+  }
+
+  private get bodyCount() {
     return this.isReading() ? this.reading.length : this.live.length
+  }
+
+  private get count() {
+    return this.titleMatches.length + this.bodyCount
   }
 
   private clearLiveSelection() {
@@ -167,24 +322,50 @@ export class NoteFind {
 
   private reindex() {
     this.clearReading()
+    this.indexedDoc = this.view.state.doc
+    this.titleMatches = this.title ? matchesIn(this.title, this.pattern) : []
     if (this.isReading()) {
-      this.reading = markReadingMatches(this.pane, this.query)
+      this.live = []
+      if (this.pattern) this.reading = markReadingMatches(this.pane, this.pattern)
     } else {
-      this.live = matchesIn(this.view.state.doc, this.query)
+      this.live = matchesIn(this.indexedDoc.toString(), this.pattern)
     }
   }
 
-  private paint(reveal: boolean) {
+  private updateTitleMark(active: boolean) {
+    const title = this.titleMatches.length ? (this.findTitleElement?.() ?? undefined) : undefined
+    if (this.markedTitle !== title) this.markedTitle?.classList.remove('pn-find-match', 'pn-find-current')
+    this.markedTitle = title
+    title?.classList.add('pn-find-match')
+    title?.classList.toggle('pn-find-current', active)
+  }
+
+  private revealTitle(hit: Match, focus: boolean) {
+    const title = this.findTitleElement?.()
+    if (!title) return false
+    title.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    if (focus) {
+      title.focus({ preventScroll: true })
+      if (title.tagName === 'INPUT') (title as HTMLInputElement).setSelectionRange(hit.from, hit.to)
+    }
+    return true
+  }
+
+  private paint(reveal: boolean, focusTitle = false) {
+    const titleHit = this.titleMatches[this.index]
+    const bodyIndex = this.index - this.titleMatches.length
+    this.updateTitleMark(!!titleHit)
     if (this.isReading()) {
       for (let i = 0; i < this.reading.length; i++) {
-        for (const mark of this.reading[i]) mark.classList.toggle('pn-find-current', i === this.index)
+        for (const mark of this.reading[i]) mark.classList.toggle('pn-find-current', i === bodyIndex)
       }
-      if (reveal) this.reading[this.index]?.[0]?.scrollIntoView({ block: 'center', inline: 'nearest' })
+      if (reveal) this.reading[bodyIndex]?.[0]?.scrollIntoView({ block: 'center', inline: 'nearest' })
     } else {
-      const ranges: Range<Decoration>[] = this.live.map(({ from, to }, i) =>
-        (i === this.index ? activeFindMark : findMark).range(from, to)
-      )
-      const hit = reveal ? this.live[this.index] : undefined
+      const ranges: Range<Decoration>[] = this.live.map(({ from, to }, i) => {
+        if (from === to) return (i === bodyIndex ? activeFindPoint : findPoint).range(from)
+        return (i === bodyIndex ? activeFindMark : findMark).range(from, to)
+      })
+      const hit = reveal ? this.live[bodyIndex] : undefined
       if (hit) this.selected = hit
       const selection = hit ? { anchor: hit.from, head: hit.to } : reveal ? this.clearLiveSelection() : undefined
       this.view.dispatch({
@@ -194,6 +375,13 @@ export class NoteFind {
         selection
       })
     }
-    this.report({ count: this.count, index: this.index + 1 })
+    if (reveal && titleHit) this.revealTitle(titleHit, focusTitle)
+    this.report({
+      count: this.count,
+      index: this.index + 1,
+      ...(!this.pattern ? { invalid: true } : {}),
+      ...(titleHit ? { inTitle: true } : {}),
+      ...(this.titleMatches.length ? { bodyCount: this.bodyCount } : {})
+    })
   }
 }

@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -7,6 +8,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent
 } from 'react'
+import { ChevronDown, ChevronUp, X } from 'lucide-react'
 import * as Y from 'yjs'
 import * as b4a from 'b4a'
 import {
@@ -20,10 +22,14 @@ import {
   type EmbedAttachment,
   type FormatCommand,
   type FormatKind,
+  type FindDirection,
+  type FindOptions,
+  type FindResult,
   type WritingFocus,
   type WritingStatistics
 } from '@peernotes/editor'
 import { extractHeadings } from '@peernotes/shared/note-info'
+import { isMacPlatform } from '../commands'
 import { loadNotePosition, saveNotePosition } from '../note-position'
 import { useSetting } from '../settings-runtime'
 import type { Note, NoteSummary } from '../types'
@@ -54,6 +60,7 @@ export interface NoteEditorHandle {
   flush(): void
   /** Focus the editor. */
   focus(): void
+  openFind(): void
   /** True when keyboard focus is inside the editor. */
   hasFocus(): boolean
   /** Toggle a Markdown format (bold, heading, task, ...) on the selection. */
@@ -72,6 +79,8 @@ export interface NoteWritingStats extends WritingStatistics {
 }
 
 interface NoteEditorProps {
+  title: string
+  titleInputRef: React.RefObject<HTMLInputElement | null>
   initialText: string
   /**
    * Base64 Yjs state of the note from the backend (`notes.get` → `ydoc`). The
@@ -131,6 +140,8 @@ function loadDoc(state: string, pending: Uint8Array[] = []): Y.Doc {
 export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function NoteEditor(
   {
     noteId,
+    title,
+    titleInputRef,
     initialText,
     initialState,
     onChange,
@@ -215,6 +226,33 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   const reloadPositionRef = useRef<{ anchor: number; head: number; scrollTop: number; focused: boolean } | null>(null)
   const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [documentVersion, setDocumentVersion] = useState(0)
+  const [findOpen, setFindOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [replacement, setReplacement] = useState('')
+  const [showReplace, setShowReplace] = useState(false)
+  const [findOptions, setFindOptions] = useState<FindOptions>({})
+  const [findResult, setFindResult] = useState<FindResult>({ count: 0, index: 0 })
+  const queryInput = useRef<HTMLInputElement>(null)
+
+  const openFind = useCallback((replace = false) => {
+    setFindOpen(true)
+    if (replace) setShowReplace(true)
+    queryInput.current?.focus()
+    queryInput.current?.select()
+  }, [])
+
+  const closeFind = useCallback(() => {
+    setFindOpen(false)
+    editorRef.current?.closeFind(true)
+  }, [])
+
+  const moveFind = useCallback(
+    (direction: FindDirection) => {
+      if (document.activeElement === titleInputRef.current) queryInput.current?.focus()
+      editorRef.current?.find(query, direction, findOptions, title)
+    },
+    [query, findOptions, title, titleInputRef]
+  )
 
   useLayoutEffect(() => {
     const { spaceId, noteId } = boundRef.current
@@ -310,6 +348,8 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       initialText,
       options: {
         mode: modeRef.current,
+        onFindResult: (result) => setFindResult(result),
+        findTitleElement: () => titleInputRef.current,
         webImages: webImagesRef.current,
         originalImages: originalImagesRef.current,
         spellCheck: spellCheckRef.current,
@@ -489,6 +529,51 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   useEffect(() => {
     editorRef.current?.setWritingModes(focusMode ? focusUnit : null, typewriter)
   }, [documentVersion, focusMode, focusUnit, typewriter])
+
+  useEffect(() => {
+    if (!findOpen) return
+    queryInput.current?.focus()
+    queryInput.current?.select()
+  }, [findOpen])
+
+  useEffect(() => {
+    if (findOpen) editorRef.current?.find(query, 'none', findOptions, title)
+  }, [findOpen, query, findOptions, title, documentVersion])
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.isComposing || document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+      const mac = isMacPlatform()
+      const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+      const key = event.key.toLowerCase()
+      const find = mod && key === 'f' && !event.shiftKey && !event.altKey
+      const replace =
+        mod &&
+        !event.shiftKey &&
+        (mac ? event.altKey && (key === 'f' || event.code === 'KeyF') : key === 'h' && !event.altKey)
+      if (find || replace) openFind(replace && !disabled)
+      else if (
+        (key === 'f3' && !event.ctrlKey && !event.metaKey && !event.altKey) ||
+        (mod && key === 'g' && !event.altKey)
+      ) {
+        if (findOpen) moveFind(event.shiftKey ? 'prev' : 'next')
+        else openFind()
+      } else if (findOpen && key === 'escape') {
+        if (document.querySelector('[role="menu"]')) return
+        closeFind()
+      } else if (
+        findOpen &&
+        key === 'enter' &&
+        (event.target === queryInput.current || (event.target === titleInputRef.current && findResult.inTitle))
+      )
+        moveFind(event.shiftKey ? 'prev' : 'next')
+      else return
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [findOpen, disabled, openFind, closeFind, moveFind, findResult.inTitle, titleInputRef])
 
   useEffect(() => {
     editorRef.current?.setSpellCheck(spellCheck === true)
@@ -799,6 +884,8 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
         editorRef.current?.focus()
       },
 
+      openFind: () => openFind(),
+
       hasFocus() {
         const parent = parentRef.current
         return !!parent && parent.contains(document.activeElement)
@@ -828,7 +915,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
         editorRef.current?.scrollToLine(line)
       }
     }),
-    []
+    [openFind]
   )
 
   /** Merge pending local updates into one delta and send it. */
@@ -857,6 +944,114 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
 
   return (
     <>
+      {findOpen && (
+        <section className="note-find" aria-label="Find in note">
+          <div className="note-find-row">
+            <input
+              ref={queryInput}
+              type="search"
+              aria-label="Find in note"
+              placeholder="Find in note"
+              spellCheck={false}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            <span role="status">
+              {findResult.invalid
+                ? 'Invalid regex'
+                : query && findResult.index + ' of ' + findResult.count + (findResult.inTitle ? ' · Title' : '')}
+            </span>
+            <button
+              type="button"
+              className="button-ghost toolbar-button"
+              aria-label="Previous match"
+              title="Previous match (Shift+F3)"
+              disabled={!findResult.count}
+              onClick={() => moveFind('prev')}
+            >
+              <ChevronUp size={16} />
+            </button>
+            <button
+              type="button"
+              className="button-ghost toolbar-button"
+              aria-label="Next match"
+              title="Next match (F3)"
+              disabled={!findResult.count}
+              onClick={() => moveFind('next')}
+            >
+              <ChevronDown size={16} />
+            </button>
+            <button type="button" className="button-ghost toolbar-button" aria-label="Close find" onClick={closeFind}>
+              <X size={16} />
+            </button>
+          </div>
+          <div className="note-find-row">
+            {(
+              [
+                ['caseSensitive', 'Aa', 'Match case'],
+                ['wholeWord', 'Word', 'Whole word'],
+                ['regex', '.*', 'Regular expression']
+              ] as const
+            ).map(([option, glyph, label]) => (
+              <button
+                key={option}
+                type="button"
+                className="button-ghost"
+                title={label}
+                aria-label={label}
+                aria-pressed={!!findOptions[option]}
+                onClick={() => setFindOptions((old) => ({ ...old, [option]: !old[option] }))}
+              >
+                {glyph}
+              </button>
+            ))}
+            {!disabled && (
+              <button
+                type="button"
+                className="button-ghost"
+                aria-expanded={showReplace}
+                onClick={() => setShowReplace(!showReplace)}
+              >
+                Replace
+              </button>
+            )}
+          </div>
+          {!disabled && showReplace && (
+            <>
+              <div className="note-find-row">
+                <input
+                  aria-label="Replace with"
+                  placeholder="Replace with"
+                  value={replacement}
+                  disabled={mode === 'reading'}
+                  onChange={(event) => setReplacement(event.target.value)}
+                />
+                <button
+                  type="button"
+                  className="button-secondary"
+                  disabled={mode === 'reading' || !findResult.count || findResult.inTitle}
+                  onClick={() => editorRef.current?.replaceFind(replacement, false)}
+                >
+                  Replace
+                </button>
+                <button
+                  type="button"
+                  className="button-secondary"
+                  disabled={mode === 'reading' || !(findResult.bodyCount ?? findResult.count)}
+                  onClick={() => editorRef.current?.replaceFind(replacement, true)}
+                >
+                  Replace all
+                </button>
+              </div>
+              {mode === 'reading' ? (
+                <span>Switch to Edit to replace text.</span>
+              ) : findResult.bodyCount !== undefined ? (
+                <span>Change title matches in the title field.</span>
+              ) : null}
+            </>
+          )}
+        </section>
+      )}
       <div ref={parentRef} className={`note-editor-cm${typewriter && mode !== 'reading' ? ' pn-typewriter' : ''}`} />
       {openImageData && openAttachment?.file ? (
         <Modal

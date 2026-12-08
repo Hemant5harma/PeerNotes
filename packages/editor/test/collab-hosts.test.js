@@ -352,6 +352,7 @@ async function desktopReloadHarness(t) {
     clearTimeout() {},
     rebuilds: 0,
     setDocumentVersion: () => context.rebuilds++,
+    openFind() {},
     useImperativeHandle: (ref, create) => (ref.current = create())
   }
   const origin = runFragment(noteEditor, 'const SAVE_DEBOUNCE_MS', 'export const NoteEditor', context, 'REMOTE_ORIGIN')

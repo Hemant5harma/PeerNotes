@@ -129,7 +129,7 @@ test('WebView context preserves formatting and body focus', () => {
     editor: {
       getYDoc: () => ydoc,
       setTypography: (typography) => applyTypography(root, typography),
-      find: (query, direction) => find.search(query, direction),
+      find: (query, direction, options) => find.search(query, direction, options),
       closeFind: () => find.close()
     },
     postToHost: (message) => messages.push(message)
@@ -172,6 +172,19 @@ test('WebView context preserves formatting and body focus', () => {
   assert.deepEqual(messages.at(-1), { type: 'findResult', payload: { count: 0, index: 0 } })
   assert.equal(view.state.field(findMarks).size, 0)
   assert.equal(view.state.selection.main.empty, true)
+
+  console.log('Find counts case-sensitive, whole-word and regex matches')
+  send('find', { query: 'Ferry', direction: 'none', caseSensitive: true })
+  assert.deepEqual(messages.at(-1).payload, { count: 1, index: 1 })
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'Ferry ferryboat ferry Alpha   Beta' } })
+  send('find', { query: 'ferry', direction: 'none', wholeWord: true })
+  assert.deepEqual(messages.at(-1).payload, { count: 2, index: 1 })
+  send('find', { query: 'Alpha Beta', direction: 'none' })
+  assert.deepEqual(messages.at(-1).payload, { count: 1, index: 1 })
+  send('find', { query: 'Alpha Beta', direction: 'none', regex: true })
+  assert.deepEqual(messages.at(-1).payload, { count: 0, index: 0 })
+  send('find', { query: '[', direction: 'none', regex: true })
+  assert.deepEqual(messages.at(-1).payload, { count: 0, index: 0, invalid: true })
 
   messages.length = 0
   let now = 0

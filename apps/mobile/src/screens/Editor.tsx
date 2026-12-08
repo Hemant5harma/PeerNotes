@@ -176,6 +176,8 @@ const DOCUMENT_TITLE_SCRIPT = `
     input.type = 'text';
     input.setAttribute('aria-label', 'Note title');
     input.placeholder = 'Untitled';
+    heading.tabIndex = -1;
+    let findOpen = false;
     let revision = 0;
     input.addEventListener('input', () => post('noteTitleInput', { title: input.value, revision: ++revision }));
     input.addEventListener('blur', () => post('noteTitleBlur'));
@@ -230,7 +232,24 @@ const DOCUMENT_TITLE_SCRIPT = `
     document.addEventListener('click', (event) => {
       if (event.target.closest?.('#editor-root') && document.querySelector('.peernotes-reading')) post('readingTap');
     }, true);
+    document.addEventListener('keydown', (event) => {
+      if (event.isComposing) return;
+      let action;
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+        action = 'open';
+      } else if (findOpen && event.key === 'Escape') {
+        action = 'close';
+      } else if (findOpen && event.key === 'Enter' && event.target.matches?.('.pn-document-title > .pn-find-current')) {
+        action = event.shiftKey ? 'prev' : 'next';
+      }
+      if (action) {
+        event.preventDefault();
+        event.stopPropagation();
+        post('findShortcut', { action });
+      }
+    }, true);
     window.__pnDocumentTitle = (state) => {
+      findOpen = !!state.findOpen;
       const reading = state.mode === 'reading';
       const body = document.querySelector('.cm-content');
       body?.setAttribute('aria-label', state.mode === 'source' ? 'Markdown source' : 'Note body');
@@ -349,7 +368,17 @@ export default function Editor() {
   const [typographyOpen, setTypographyOpen] = useState(false)
   const [readingBarVisible, setReadingBarVisible] = useState(true)
   const [findQuery, setFindQuery] = useState<string | null>(null)
-  const [findResult, setFindResult] = useState({ count: 0, index: 0 })
+  const [findResult, setFindResult] = useState<{
+    count: number
+    index: number
+    invalid?: boolean
+    inTitle?: boolean
+    bodyCount?: number
+  }>({ count: 0, index: 0 })
+  const [findOptions, setFindOptions] = useState({ caseSensitive: false, wholeWord: false, regex: false })
+  const [replacement, setReplacement] = useState('')
+  const findOpen = findQuery !== null
+  const findInput = useRef<React.ComponentRef<typeof TextInput>>(null)
   const [recents, setRecents] = useState<PlusItemId[]>([])
   const lastKeyboardHeightRef = useRef(DEFAULT_PANEL_HEIGHT)
   const focusedNewRef = useRef(focusBody && editorRouteViews.has(route))
@@ -727,6 +756,33 @@ export default function Editor() {
   }, [])
   postToWebRef.current = postToWeb
 
+  const openFind = useCallback(() => {
+    if (findOpen) {
+      findInput.current?.focus()
+      return
+    }
+    setPlusOpen(false)
+    setFindResult({ count: 0, index: 0 })
+    setFindQuery('')
+    setReplacement('')
+    setFindOptions({ caseSensitive: false, wholeWord: false, regex: false })
+  }, [findOpen])
+
+  const closeFind = useCallback(() => {
+    setFindQuery(null)
+    setFindResult({ count: 0, index: 0 })
+    setReadingBarVisible(true)
+    Keyboard.dismiss()
+    postToWeb('findClose', { restoreFocus: true })
+  }, [postToWeb])
+
+  const findMatch = useCallback(
+    (direction: 'next' | 'prev') => {
+      if (findQuery !== null) postToWeb('find', { query: findQuery, direction, title, ...findOptions })
+    },
+    [findQuery, findOptions, postToWeb, title]
+  )
+
   const RECENTS_FILE = 'plus-recents.json'
   const loadRecents = useCallback(async () => {
     try {
@@ -989,6 +1045,10 @@ export default function Editor() {
           error?: string
           count?: number
           index?: number
+          invalid?: boolean
+          inTitle?: boolean
+          bodyCount?: number
+          action?: string
           dir?: string
           title?: string
           revision?: number
@@ -1017,8 +1077,15 @@ export default function Editor() {
           () => postToWebRef.current('copyTextResult', { reqId, ok: false })
         )
       } else if (msg.type === 'findResult') {
-        const { count, index } = msg.payload ?? {}
-        if (typeof count === 'number' && typeof index === 'number') setFindResult({ count, index })
+        const { count, index, invalid, inTitle, bodyCount } = msg.payload ?? {}
+        if (findOpen && typeof count === 'number' && typeof index === 'number') {
+          setFindResult({ count, index, invalid, inTitle, bodyCount })
+        }
+      } else if (msg.type === 'findShortcut') {
+        const action = msg.payload?.action
+        if (action === 'open') openFind()
+        else if (findOpen && action === 'close') closeFind()
+        else if (action === 'next' || action === 'prev') findMatch(action)
       } else if (msg.type === 'scrollDir' && mode === 'reading') {
         const dir = msg.payload?.dir
         if (dir === 'down' || dir === 'up') setReadingBarVisible(dir === 'up')
@@ -1193,7 +1260,11 @@ export default function Editor() {
       writable,
       onTitleChange,
       flushTitle,
-      route
+      route,
+      findOpen,
+      openFind,
+      closeFind,
+      findMatch
     ]
   )
 
@@ -1370,18 +1441,6 @@ export default function Editor() {
   useEffect(() => {
     if (webReady) postToWeb('typography', { font, sizeSp, lineHeight, marginsDp, typewriter, focus })
   }, [webReady, postToWeb, font, sizeSp, lineHeight, marginsDp, typewriter, focus])
-
-  useEffect(() => {
-    if (webReady && findQuery !== null) postToWeb('find', { query: findQuery, direction: 'none' })
-  }, [webReady, findQuery, postToWeb])
-
-  const closeFind = useCallback(() => {
-    setFindQuery(null)
-    setFindResult({ count: 0, index: 0 })
-    setReadingBarVisible(true)
-    Keyboard.dismiss()
-    postToWeb('findClose')
-  }, [postToWeb])
 
   useEffect(() => {
     const show = Keyboard.addListener('keyboardDidShow', (e) => {
@@ -1652,7 +1711,9 @@ export default function Editor() {
       marginsDp,
       title,
       revision,
+      findOpen,
       focusTitle:
+        !findOpen &&
         mode !== 'reading' &&
         !focusBody &&
         !focusedNewRef.current &&
@@ -1668,7 +1729,26 @@ export default function Editor() {
       focusedNewRef.current = true
       postToWeb('focus')
     }
-  }, [webReady, note, mode, editable, spellCheck, marginsDp, title, revision, scrollToLine, focusBody, postToWeb])
+  }, [
+    webReady,
+    note,
+    mode,
+    editable,
+    spellCheck,
+    marginsDp,
+    title,
+    revision,
+    findOpen,
+    scrollToLine,
+    focusBody,
+    postToWeb
+  ])
+
+  useEffect(() => {
+    if (webReady && findQuery !== null) {
+      postToWeb('find', { query: findQuery, direction: 'none', title, ...findOptions })
+    }
+  }, [webReady, mode, findQuery, findOptions, title, postToWeb])
 
   useEffect(() => {
     if (webReady && note) editorRouteViews.set(route, mode)
@@ -1723,10 +1803,7 @@ export default function Editor() {
   const showDestination = draft && !draftHasText && title === 'Untitled' && writable && !reading
   const receipt = noteSaveReceipt(status, showSaving, sync?.spaceId === spaceId ? sync.status : null)
   const receiptColor = receipt.state === 'error' ? theme.colors.danger : theme.colors.textMuted
-  const openFind = () => setFindQuery('')
-  const findMatch = (direction: 'next' | 'prev') => {
-    if (findQuery !== null) postToWeb('find', { query: findQuery, direction })
-  }
+  const findField = [styles.findInput, { color: theme.colors.text, borderColor: theme.colors.borderStrong }]
   const chooseInsert = (id: PlusItemId) => {
     recordRecent(id)
     const item = INSERT_TOOLS[id]
@@ -1771,41 +1848,108 @@ export default function Editor() {
         accessibilityElementsHidden={menuVisible}
       >
         {findQuery !== null ? (
-          <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-            <ChromeButton label="Close find" icon={ArrowLeft} onPress={closeFind} />
-            <TextInput
-              style={[styles.findInput, { color: theme.colors.text, borderColor: theme.colors.borderStrong }]}
-              accessibilityRole="search"
-              accessibilityLabel="Find in note"
-              placeholder="Find in note"
-              placeholderTextColor={theme.colors.textMuted}
-              value={findQuery}
-              onChangeText={(query) => {
-                setFindResult({ count: 0, index: 0 })
-                setFindQuery(query)
-              }}
-              onSubmitEditing={() => findMatch('next')}
-              submitBehavior="submit"
-              autoFocus
-              autoCapitalize="none"
-              autoCorrect={false}
-              returnKeyType="search"
-            />
-            <Text accessibilityLiveRegion="polite" style={[styles.matchCount, { color: theme.colors.textMuted }]}>
-              {findQuery !== '' ? (findResult.count > 0 ? findResult.index + ' of ' + findResult.count : '0 of 0') : ''}
-            </Text>
-            <ChromeButton
-              label="Previous match"
-              icon={ChevronUp}
-              onPress={() => findMatch('prev')}
-              disabled={findResult.count === 0}
-            />
-            <ChromeButton
-              label="Next match"
-              icon={ChevronDown}
-              onPress={() => findMatch('next')}
-              disabled={findResult.count === 0}
-            />
+          <View style={{ borderBottomColor: theme.colors.border, borderBottomWidth: StyleSheet.hairlineWidth }}>
+            <View style={styles.findRow}>
+              <ChromeButton label="Close find" icon={ArrowLeft} onPress={closeFind} />
+              <TextInput
+                ref={findInput}
+                style={findField}
+                accessibilityRole="search"
+                accessibilityLabel="Find in note"
+                placeholder="Find in note"
+                placeholderTextColor={theme.colors.textMuted}
+                value={findQuery}
+                onChangeText={(query) => {
+                  setFindResult({ count: 0, index: 0 })
+                  setFindQuery(query)
+                }}
+                onKeyPress={(event) => {
+                  if (event.nativeEvent.key === 'Escape') closeFind()
+                }}
+                onSubmitEditing={() => findMatch('next')}
+                submitBehavior="submit"
+                autoFocus
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="search"
+              />
+              <Text accessibilityLiveRegion="polite" style={[styles.matchCount, { color: theme.colors.textMuted }]}>
+                {findResult.invalid
+                  ? 'Invalid regex'
+                  : findQuery !== '' &&
+                    findResult.index + ' of ' + findResult.count + (findResult.inTitle ? ' · Title' : '')}
+              </Text>
+              <ChromeButton
+                label="Previous match"
+                icon={ChevronUp}
+                onPress={() => findMatch('prev')}
+                disabled={findResult.count === 0}
+              />
+              <ChromeButton
+                label="Next match"
+                icon={ChevronDown}
+                onPress={() => findMatch('next')}
+                disabled={findResult.count === 0}
+              />
+            </View>
+            <View style={[styles.findRow, styles.findActions]}>
+              {(
+                [
+                  ['caseSensitive', 'Aa', 'Match case'],
+                  ['wholeWord', 'Word', 'Whole word'],
+                  ['regex', '.*', 'Regular expression']
+                ] as const
+              ).map(([option, glyph, label]) => (
+                <ChromeButton
+                  key={option}
+                  label={label}
+                  glyph={glyph}
+                  selected={findOptions[option]}
+                  onPress={() => setFindOptions((old) => ({ ...old, [option]: !old[option] }))}
+                />
+              ))}
+              {writable && reading && (
+                <ChromeButton
+                  label="Edit to replace"
+                  showLabel
+                  style={styles.replaceButton}
+                  onPress={() => selectMode('live')}
+                />
+              )}
+              {writable && !reading && findResult.bodyCount !== undefined && (
+                <Text style={[styles.matchCount, { color: theme.colors.textMuted }]}>
+                  Change title matches in the title field.
+                </Text>
+              )}
+            </View>
+            {writable && !reading && (
+              <View style={[styles.findRow, styles.findActions]}>
+                <TextInput
+                  style={findField}
+                  accessibilityLabel="Replace with"
+                  placeholder="Replace with"
+                  placeholderTextColor={theme.colors.textMuted}
+                  value={replacement}
+                  onChangeText={setReplacement}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <ChromeButton
+                  label="Replace"
+                  showLabel
+                  style={styles.replaceButton}
+                  disabled={findResult.count === 0 || findResult.inTitle}
+                  onPress={() => postToWeb('findReplace', { replacement, all: false })}
+                />
+                <ChromeButton
+                  label="Replace all"
+                  showLabel
+                  style={styles.replaceButton}
+                  disabled={!(findResult.bodyCount ?? findResult.count)}
+                  onPress={() => postToWeb('findReplace', { replacement, all: true })}
+                />
+              </View>
+            )}
           </View>
         ) : (
           <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
@@ -1845,12 +1989,15 @@ export default function Editor() {
                 ))}
             </View>
             {!reading && (
-              <ChromeButton
-                label="Read"
-                icon={BookOpen}
-                onPress={() => selectMode('reading')}
-                disabled={note === null}
-              />
+              <>
+                <ChromeButton label="Find in note" icon={Search} onPress={openFind} disabled={note === null} />
+                <ChromeButton
+                  label="Read"
+                  icon={BookOpen}
+                  onPress={() => selectMode('reading')}
+                  disabled={note === null}
+                />
+              </>
             )}
             <ChromeButton label="Typography" glyph="Aa" onPress={openTypography} disabled={note === null} />
             <ChromeButton
@@ -1945,7 +2092,7 @@ export default function Editor() {
               textZoom={Math.round(windowSize.fontScale * 100)}
             />
 
-            {writable && !reading && (keyboardUp || plusOpen) && (
+            {writable && !reading && !findOpen && (keyboardUp || plusOpen) && (
               <ScrollView
                 horizontal
                 keyboardShouldPersistTaps="always"
@@ -1978,7 +2125,7 @@ export default function Editor() {
               </ScrollView>
             )}
 
-            {writable && !reading && plusOpen && !keyboardUp && (
+            {writable && !reading && !findOpen && plusOpen && !keyboardUp && (
               <ScrollView
                 style={[
                   styles.insertPanel,
@@ -2244,7 +2391,11 @@ function ChromeButton({
   const color = disabled ? theme.colors.textHint : accent ? theme.colors.accent : theme.colors.text
   return (
     <Pressable
-      style={({ pressed }) => [styles.button, style, (pressed || active) && { backgroundColor: theme.colors.selected }]}
+      style={({ pressed }) => [
+        styles.button,
+        style,
+        (pressed || active || selected) && { backgroundColor: theme.colors.selected }
+      ]}
       onPress={onPress}
       onLongPress={onLongPress}
       disabled={disabled}
@@ -2308,6 +2459,9 @@ const styles = StyleSheet.create({
   destinationLabel: { fontSize: textSize.ui, flexShrink: 1 },
   receipt: { minHeight: spacing.xxxl, justifyContent: 'center' },
   receiptText: { fontSize: textSize.small, lineHeight: 16 },
+  findRow: { flexDirection: 'row', alignItems: 'center' },
+  findActions: { paddingHorizontal: spacing.sm, gap: spacing.xs },
+  replaceButton: { paddingHorizontal: spacing.sm },
   findInput: {
     flex: 1,
     minWidth: 0,

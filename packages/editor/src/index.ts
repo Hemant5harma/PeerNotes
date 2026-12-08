@@ -9,6 +9,7 @@
 export { createEditor } from './editor'
 export type { CreateEditorParams, EditorHandle, EditorMode, EditorOptions } from './editor'
 export type { EditorPosition } from '../position'
+export type { FindDirection, FindOptions, FindResult } from './note-find'
 export { livePreview, nextRetryDelay } from './live-preview'
 export { calloutTypeClass, livePreviewClasses, scanDecorations } from './live-preview'
 export type { DecorationSpec, DecorationSpecType } from './live-preview'
