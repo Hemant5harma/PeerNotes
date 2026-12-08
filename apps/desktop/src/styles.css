@@ -946,6 +946,43 @@ button:disabled {
   opacity: 1;
 }
 
+.pn-wikilink-preview,
+.pn-link-hint {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+}
+
+.pn-wikilink-preview {
+  box-sizing: border-box;
+  width: min(360px, calc(100vw - 16px));
+  max-height: min(320px, calc(100vh - 16px));
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--paper-2);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+}
+
+.note-editor-cm .pn-wikilink-preview-body {
+  overflow: visible;
+  padding: 0;
+  margin-block: 8px;
+}
+
+.pn-wikilink-preview-body img {
+  max-width: 100%;
+}
+
+.pn-link-hint {
+  max-width: calc(100vw - 16px);
+  border: 0;
+  pointer-events: none;
+}
+
 /* Segmented control: segments size to their label inside one bordered track. */
 .segmented {
   display: inline-flex;

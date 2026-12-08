@@ -218,6 +218,7 @@ function AppInner() {
   const [dragPayload, setDragPayload] = useState<DragPayload>(null)
   const [dropTarget, setDropTarget] = useState<DropTarget>(null)
   const [pendingLink, setPendingLink] = useState<string | null>(null)
+  const [pendingWikilink, setPendingWikilink] = useState<{ target: string; name: string; spaceId: string } | null>(null)
 
   const titleRef = useRef(title)
   titleRef.current = title
@@ -689,6 +690,7 @@ function AppInner() {
       await flush()
       navRef.current = { entries: [], index: -1, suppress: false }
       spaceIdRef.current = spaceId
+      setPendingWikilink(null)
       ++folderRequest.current
       ++noteRequest.current
       ++spaceNoteRequest.current
@@ -1671,9 +1673,9 @@ function AppInner() {
 
   /**
    * Open the note named `target` (a `[[wikilink]]`, optionally `Note#Heading`
-   * or `#Heading`), creating it if missing and the space is writable.
+   * or `#Heading`), asking before creating a missing note.
    */
-  async function openWikilink(target: string) {
+  async function openWikilink(target: string, confirmed = false) {
     if (!selectedSpaceId) return
     const { page, heading } = splitWikilinkTarget(target)
     const name = page.trim()
@@ -1683,6 +1685,7 @@ function AppInner() {
     }
     try {
       const all = await call<NoteSummary[]>('notes.list', { spaceId: selectedSpaceId })
+      if (spaceIdRef.current !== selectedSpaceId) return
       const match = all.find((n) => !n.deleted && (n.name || '').toLowerCase() === name.toLowerCase())
       if (match) {
         if (match.noteId === noteIdRef.current) {
@@ -1697,14 +1700,19 @@ function AppInner() {
         addToast({ message: `There’s no note called “${name}”.` })
         return
       }
+      if (!confirmed) {
+        setPendingWikilink({ target, name, spaceId: selectedSpaceId })
+        return
+      }
       const folderId = await resolveWriteFolder()
-      if (!folderId) return
+      if (!folderId || spaceIdRef.current !== selectedSpaceId) return
       const { noteId } = await call<{ noteId: string }>('notes.createText', {
         spaceId: selectedSpaceId,
         folderId,
         name,
         text: ''
       })
+      if (spaceIdRef.current !== selectedSpaceId) return
       await selectFolder(folderId)
       await loadNotes(selectedSpaceId, folderId)
       void loadSpaceNotes(selectedSpaceId)
@@ -2843,6 +2851,23 @@ function AppInner() {
         confirmLabel={spaceConfirm?.action === 'leave' ? 'Leave' : 'Delete'}
         onConfirm={performSpaceConfirm}
         onCancel={() => setSpaceConfirm(null)}
+      />
+
+      <ConfirmDialog
+        open={pendingWikilink?.spaceId === selectedSpaceId}
+        title={pendingWikilink ? `Create note “${pendingWikilink.name}”?` : 'Create note'}
+        message={null}
+        confirmLabel="Create"
+        tone="primary"
+        onConfirm={() => {
+          const pending = pendingWikilink
+          setPendingWikilink(null)
+          if (pending && pending.spaceId === selectedSpaceId) void openWikilink(pending.target, true)
+        }}
+        onCancel={() => {
+          setPendingWikilink(null)
+          editorRef.current?.focus()
+        }}
       />
 
       <ConfirmDialog

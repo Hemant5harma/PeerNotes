@@ -315,7 +315,7 @@ function editorFixture({
     },
     'react-native': {
       ActivityIndicator: 'ActivityIndicator',
-      Alert: { alert: (...args) => alerts.push(args) },
+      Alert,
       Keyboard: {
         dismiss() {},
         addListener: (name, listener) => {
@@ -559,6 +559,41 @@ test('Android opens Find while editing and routes Replace all', async () => {
   })
   editor.press('Close find')
   assert.deepEqual(editor.messages.at(-1), { type: 'findClose', payload: { restoreFocus: true } })
+})
+
+test('Android asks before creating a missing wikilink and shows a toast for viewers', async () => {
+  const editor = editorFixture()
+  await editor.ready()
+  const follow = () => editor.receive('openWikilink', { target: 'Typo#Heading' })
+  const writes = () => editor.calls.filter(([method]) => method === 'notes.createText')
+  follow()
+  await flush()
+  const [title, , buttons] = editor.alerts.at(-1)
+  assert.equal(title, 'Create note “Typo”?')
+  assert.deepEqual(
+    buttons.map((button) => button.text),
+    ['Cancel', 'Create']
+  )
+  assert.deepEqual(writes(), [])
+  buttons[0].onPress()
+  await flush()
+  assert.deepEqual(writes(), [])
+  assert.deepEqual(editor.routes, [])
+
+  follow()
+  await flush()
+  editor.alerts.at(-1)[2][1].onPress()
+  await flush()
+  assert.deepEqual(writes(), [['notes.createText', { spaceId: S, folderId: 'child', name: 'Typo', text: '' }]])
+  assert.deepEqual(editor.routes.at(-1), ['editor', { spaceId: S, noteId: 'replacement' }])
+
+  const viewer = editorFixture({ writable: false })
+  await viewer.ready()
+  viewer.receive('openWikilink', { target: 'Typo' })
+  await flush()
+  assert.deepEqual(viewer.toasts, ['There’s no note called “Typo”.'])
+  assert.deepEqual(viewer.alerts, [])
+  assert.ok(!viewer.calls.some(([method]) => method === 'notes.createText'))
 })
 
 test('Android Reading copies exact code to the native clipboard and acknowledges it', async () => {

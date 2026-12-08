@@ -15,7 +15,7 @@ export { calloutTypeClass, livePreviewClasses, scanDecorations } from './live-pr
 export type { DecorationSpec, DecorationSpecType } from './live-preview'
 
 // Reading view renderer.
-export { renderMarkdown } from './markdown'
+export { renderMarkdown, splitWikilinkTarget } from './markdown'
 export type { EmbedAttachment, FrontMatter, RenderMarkdownResult, RenderOptions } from './markdown'
 
 // Android WebView bridge + single-file bundle.

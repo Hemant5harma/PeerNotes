@@ -18,6 +18,7 @@ import {
   EditorHandle,
   EditorMode,
   runFormatCommand,
+  splitWikilinkTarget,
   type EditorContext,
   type EmbedAttachment,
   type FormatCommand,
@@ -342,7 +343,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       input.click()
     }
 
-    const editor = createEditor({
+    const editor: EditorHandle = createEditor({
       parent: parentRef.current,
       doc: hostDoc,
       initialText,
@@ -369,6 +370,23 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
           : undefined,
         onPickImage: spaceId ? () => pickFile(true) : undefined,
         onPickAttachment: spaceId ? () => pickFile(false) : undefined,
+        loadWikilinkPreview: spaceId
+          ? async (target) => {
+              const page = splitWikilinkTarget(target).page.trim().toLowerCase()
+              let destination = noteId
+              if (page) {
+                const notes = await call<NoteSummary[]>('notes.list', { spaceId })
+                const match = notes.find((note) => !note.deleted && note.name?.toLowerCase() === page)
+                if (!match) return null
+                destination = match.noteId
+              }
+              const note = await call<Note>('notes.get', { spaceId, noteId: destination })
+              return {
+                title: note.name || 'Untitled',
+                body: destination === noteId ? editor.getText() : note.body
+              }
+            }
+          : undefined,
         onContext: (ctx) => onContextRef.current?.(ctx),
         onWritingStats: (stats) => onWritingStatsRef.current?.({ ...stats, ...boundRef.current }),
         resolveAttachmentName: (name) => attachmentsRef.current.get(name),

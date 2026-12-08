@@ -14,12 +14,93 @@ import {
   setFocusEffect
 } from '../src/live-preview.ts'
 import { computeContext } from '../src/context.ts'
-import { renderMarkdown } from '../src/markdown.ts'
+import { renderMarkdown, splitWikilinkTarget } from '../src/markdown.ts'
 import { bindReadingFootnotes } from '../src/reading-footnotes.ts'
 import { highlightSyntax, parseLiveMarkdown, scanDecorations, livePreviewClasses } from '../src/live-preview-scan.ts'
 import { linkAtOffset, wikilinkMarkers } from '../src/live-preview-plan.ts'
 import { scanMermaidBlocks, renderCellHtml } from '../src/live-preview-blocks.ts'
 import { fakeDocument, install, uninstall } from './fake-dom.mjs'
+
+test('Wikilink preview renders only the selected heading section and at most twelve lines', async () => {
+  const { buildWikilinkPreview } = await import('../src/wikilink-hover.ts')
+  const body = [
+    '---',
+    'private: front matter',
+    '---',
+    '# Before',
+    'Earlier text',
+    '```md',
+    '## Roadmap',
+    'Fake heading',
+    '```',
+    '## Roadmap',
+    '**First** item',
+    '### Details',
+    'More details',
+    '## Later',
+    'Later text'
+  ].join('\n')
+  const preview = buildWikilinkPreview({ title: 'Project', body }, 'roadmap')
+  assert.equal(preview.title, 'Project')
+  assert.match(preview.html, /<h2>Roadmap<\/h2>/)
+  assert.match(preview.html, /<strong>First<\/strong>/)
+  assert.match(preview.html, /More details/)
+  assert.doesNotMatch(preview.html, /private|Earlier text|Fake heading|Later text/)
+  const long = Array.from({ length: 13 }, (_, index) => `Line ${index + 1}.`).join('\n')
+  assert.match(buildWikilinkPreview({ title: 'Long', body: long }, '').html, /Line 12\./)
+  assert.doesNotMatch(buildWikilinkPreview({ title: 'Long', body: long }, '').html, /Line 13\./)
+})
+
+test('Wikilink previews use the same escaped targets in Reading and Live', async () => {
+  const { buildWikilinkPreview } = await import('../src/wikilink-hover.ts')
+  const source = String.raw`[[Project\#2#Week \#1|Status]]`
+  const readingTarget = /data-wikilink="([^"]+)"/.exec(renderMarkdown(source).html)?.[1]
+  const live = linkAtOffset(source, source.indexOf('Status'))
+  assert.equal(live?.kind, 'wikilink')
+  assert.equal(live.target, readingTarget)
+
+  const { page, heading } = splitWikilinkTarget(live.target)
+  assert.equal(page, 'Project#2')
+  const preview = buildWikilinkPreview({ title: page, body: '# Before\nSkip\n# Week #1\nKeep\n# Next\nSkip' }, heading)
+  assert.match(preview.html, /<h1>Week #1<\/h1>/)
+  assert.match(preview.html, /Keep/)
+  assert.doesNotMatch(preview.html, /Skip/)
+})
+
+test('Wikilink preview renders only already-resolved attachment images and escapes raw HTML', async () => {
+  const { buildWikilinkPreview } = await import('../src/wikilink-hover.ts')
+  const hash = 'a'.repeat(64)
+  const body = [
+    '<script>alert(1)</script>',
+    '![Web](https://example.com/web.png) ![Relative](file.png) ![Data](data:image/png;base64,AAAA)',
+    `![Resolved](attachment:${hash}) ![Pending](attachment:${'b'.repeat(64)}) ![[photo.png]]`
+  ].join('\n\n')
+  const { html } = buildWikilinkPreview({ title: 'Images', body }, '', {
+    imageUrl: (id) => (id === hash ? 'data:image/png;base64,BBBB' : undefined),
+    resolveAttachmentName: (name) => (name === 'photo.png' ? { hash, name, mime: 'image/png' } : undefined)
+  })
+  assert.match(html, /&lt;script&gt;/)
+  assert.doesNotMatch(html, /<script|https:\/\/example|src="file.png"|AAAA/)
+  assert.equal(html.match(/<img /g)?.length, 2)
+  assert.equal(html.match(/src="data:image\/png;base64,BBBB"/g)?.length, 2)
+})
+
+test('Live link hint is shown at most three times across editor sessions', async () => {
+  const { takeLiveLinkHint } = await import('../src/wikilink-hover.ts')
+  const values = new Map()
+  const storage = () => ({
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value)
+  })
+  assert.deepEqual(
+    Array.from({ length: 5 }, () => takeLiveLinkHint(storage())),
+    [true, true, true, false, false]
+  )
+  const key = values.keys().next().value
+  values.set(key, 'invalid')
+  assert.equal(takeLiveLinkHint(storage()), true)
+  assert.equal(values.get(key), '1')
+})
 
 const embedAttachment = (name) =>
   ({
