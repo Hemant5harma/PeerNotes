@@ -12,6 +12,10 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Android shows a thumbnail and upload progress for each picked photo, with Retry and Remove when an upload fails.
+- Android opens file attachment links from Reading and Live.
+- Android keeps peer edits that arrive while the editor reloads.
+
 - Desktop and Android: Reading and Live show numbered footnotes and let you jump to their definitions.
 - Desktop and Android: foldable callouts open and close independently in Reading and Live.
 - Desktop and Android show images, file cards, and note links for wiki embeds in Reading and Live.

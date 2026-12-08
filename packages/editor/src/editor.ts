@@ -54,6 +54,7 @@ import {
   calloutFolds,
   livePreview,
   nextRetryDelay,
+  openAttachmentLink,
   openEmbedAction,
   refreshAttachmentsEffect,
   refreshEmbedsEffect,
@@ -72,6 +73,7 @@ import {
   insertImageFile,
   pendingStatuses,
   plainPasteKeymap,
+  readingPhotoCard,
   removePendingImage,
   retryPendingImage,
   setOriginalImagesEffect,
@@ -972,7 +974,7 @@ export class Editor implements EditorHandle {
     )
     this.onReadingClick = (event: MouseEvent) => {
       if (this.readingFootnotes.click(event)) return
-      if (openEmbedAction(event)) return
+      if (openEmbedAction(event) || (this.mobile && openAttachmentLink(event))) return
       const target = event.target
       const copy = target instanceof Element ? target.closest<HTMLButtonElement>('button[data-pn-copy-code]') : null
       if (copy) {
@@ -1308,6 +1310,12 @@ export class Editor implements EditorHandle {
       editablePendingImages: !this.view.state.readOnly,
       pendingImageStatuses: pendingStatuses(this.view.state)
     }).html
+    for (const placeholder of Array.from(content.content.querySelectorAll<HTMLElement>('[data-pn-active-upload]'))) {
+      const card = readingPhotoCard(this.view, placeholder.dataset.pnActiveUpload!, () =>
+        this.readingEl.focus({ preventScroll: true })
+      )
+      if (card) placeholder.replaceWith(card)
+    }
     mountReadingDiagrams(this.readingEl, content.content)
     this.readingTaskDoc = doc
     if (activeTask) {

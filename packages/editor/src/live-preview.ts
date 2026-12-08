@@ -126,6 +126,7 @@ function decorationFor(spec: Pick<DecorationSpec, 'type' | 'class'>): Decoration
 /** Effect that switches remote (http/https) image previews on or off. */
 export const setWebImagesEffect = StateEffect.define<boolean>()
 
+const mobileLinks = Facet.define<boolean, boolean>({ combine: (values) => values[0] ?? false })
 const mathEnabled = Facet.define<boolean, boolean>({ combine: (values) => values[0] ?? true })
 
 const webImagesInit = Facet.define<boolean, boolean>({ combine: (v) => (v.length ? v[0] : false) })
@@ -1226,6 +1227,20 @@ class FootnoteRefWidget extends WidgetType {
   }
 }
 
+export function openAttachmentLink(event: MouseEvent): boolean {
+  const link = (event.target as Element | null)?.closest?.('a')
+  const href = link?.getAttribute('href')
+  if (!link || !href || !isAttachmentUrl(href)) return false
+  event.preventDefault()
+  link.dispatchEvent(
+    new CustomEvent('peernotes:open-attachment', {
+      detail: { hash: href.slice('attachment:'.length) },
+      bubbles: true
+    })
+  )
+  return true
+}
+
 export function openEmbedAction(event: MouseEvent): boolean {
   if (!(event.target instanceof Element)) return false
   const button = event.target.closest<HTMLButtonElement>('button.pn-embed-card, button.pn-embed-image')
@@ -1251,6 +1266,7 @@ class EmbedWidget extends WidgetType {
     const wrap = view.dom.ownerDocument.createElement('span')
     wrap.innerHTML = this.markup
     wrap.addEventListener('click', openEmbedAction)
+    wrap.addEventListener('click', openAttachmentLink)
     return wrap
   }
 }
@@ -1349,6 +1365,7 @@ class TableWidget extends WidgetType {
       else if (t.editable !== false) (event.target as HTMLElement).closest<HTMLElement>('th,td')?.focus()
     })
     wrap.addEventListener('click', openEmbedAction)
+    if (wrap.classList.contains('pn-mobile-table')) wrap.addEventListener('click', openAttachmentLink)
     if (t.editable === false) return wrap
     const overlay = document.createElement('div')
     overlay.className = 'peernotes-table-overlay'
@@ -2509,7 +2526,18 @@ export function buildPreview(view: Pick<EditorView, 'state' | 'visibleRanges' | 
 
           case 'Link': {
             const marks = node.getChildren('LinkMark')
-            if (marks.length < 2 || !parsedLink(node, read, references)) return
+            const link = parsedLink(node, read, references)
+            if (marks.length < 2 || !link) return
+            if (
+              state.facet(mobileLinks) &&
+              link.kind === 'external' &&
+              isAttachmentUrl(link.href) &&
+              !touches(ref.from, ref.to)
+            ) {
+              const widget = new EmbedWidget(renderCellHtml(read(ref.from, ref.to), webImages, references))
+              replaceWith(ref.from, ref.to, Decoration.replace({ widget }), 'attachment-link')
+              return false
+            }
             if (marks[1].from > marks[0].to) add(`k${ref.from}`, linkDeco.range(marks[0].to, marks[1].from))
             if (!touches(ref.from, ref.to)) {
               hide(marks[0].from, marks[0].to)
@@ -2869,6 +2897,7 @@ export { isAttachmentUrl } from './live-preview-plan.ts'
  */
 export function livePreview(options: LivePreviewOptions = {}): Extension {
   return [
+    mobileLinks.of(options.mobile === true),
     mathEnabled.of(options.math !== false),
     webImagesInit.of(options.webImages === true),
     webImagesField,

@@ -519,77 +519,110 @@ test('Android ignores an initial read that races a reload or unmount', async (t)
 })
 
 for (const code of [null, 'NOT_READY']) {
-  test('Android reload uses cached state: ' + (code ?? 'ok'), async (t) => {
-    const messages = []
-    const calls = []
-    const errors = []
-    const context = {
-      useCallback: (fn) => fn,
-      spaceId: 'space',
-      noteId: 'note',
-      writable: true,
-      ApiError,
-      reloadingRef: { current: false },
-      reloadAgainRef: { current: false },
-      pendingUpdatesRef: { current: ['waiting'] },
-      inflightUpdateRef: { current: 'inflight' },
-      reloadReadyRef: { current: null },
-      reloadPendingRef: { current: [] },
-      openedRef: { current: true },
-      mountedRef: { current: true },
-      queuedRemoteRef: { current: ['rejected-live-state'] },
-      noteRef: { current: { ydoc: 'stale', name: 'N' } },
-      postToWebRef: {
-        current: (type, payload) => {
-          messages.push({ type, payload })
-        }
-      },
-      call: async (method, params) => {
-        calls.push({ method, ...params })
-        if (method === 'notes.diff' && code) throw new ApiError(code)
-        return method === 'notes.diff' ? { update: 'fresh', ydoc: 'stale' } : { ydoc: 'unused', name: 'N' }
-      },
-      setWebReady: (ready) => {
-        context.ready = ready
-      },
-      setWebVersion: (fn) => {
-        context.version = fn(0)
-      },
-      setNote: (note) => {
-        context.note = note
-      },
-      applyError: (err) => errors.push(err),
-      userMessage: (err) => err.code,
-      sendPending: () => {}
+  test(
+    code
+      ? 'Android reload reports an unavailable snapshot'
+      : 'Android reload replays peer deltas after opening the snapshot',
+    async (t) => {
+      const messages = []
+      const calls = []
+      const errors = []
+      const context = {
+        useCallback: (fn) => fn,
+        spaceId: 'space',
+        noteId: 'note',
+        writable: true,
+        ApiError,
+        reloadingRef: { current: false },
+        reloadAgainRef: { current: false },
+        pendingUpdatesRef: { current: ['waiting'] },
+        inflightUpdateRef: { current: 'inflight' },
+        reloadReadyRef: { current: null },
+        reloadPendingRef: { current: [] },
+        openedRef: { current: true },
+        mountedRef: { current: true },
+        queuedRemoteRef: { current: ['rejected-live-state'] },
+        noteRef: { current: { ydoc: 'stale', name: 'N' } },
+        postToWebRef: {
+          current: (type, payload) => {
+            messages.push({ type, payload })
+          }
+        },
+        call: async (method, params) => {
+          calls.push({ method, ...params })
+          if (method === 'notes.diff' && code) throw new ApiError(code)
+          return method === 'notes.diff' ? { update: 'fresh', ydoc: 'stale' } : { ydoc: 'unused', name: 'N' }
+        },
+        setWebReady: (ready) => {
+          context.ready = ready
+        },
+        setWebVersion: (fn) => {
+          context.version = fn(0)
+        },
+        setNote: (note) => {
+          context.note = note
+        },
+        applyError: (err) => errors.push(err),
+        userMessage: (err) => err.code,
+        sendPending: () => {}
+      }
+      const reload = runFragment(
+        mobile,
+        '  const reloadNote = useCallback',
+        '  useEffect(() => {\n    if (webReady && openedRef.current',
+        context,
+        'reloadNote'
+      )
+      const receivePeerUpdate = runFragment(
+        mobile,
+        '  const onRemoteUpdate = useCallback',
+        "  useBackendEvent('note.remoteUpdate'",
+        { ...context, postToWeb: context.postToWebRef.current },
+        'onRemoteUpdate'
+      )
+      const peerEdit = (update, noteId = 'note') => receivePeerUpdate({ spaceId: 'space', noteId, update })
+      const loading = reload()
+      t.is(messages[0].payload.name, 'prepareReload')
+      peerEdit('during-prepare')
+      peerEdit('unrelated', 'other')
+      context.pendingUpdatesRef.current.push('webview-batch')
+      context.inflightUpdateRef.current = null
+      context.reloadReadyRef.current()
+      await Promise.resolve()
+      peerEdit('during-snapshot')
+      await loading
+      t.alike(plain(calls), [{ method: 'notes.diff', spaceId: 'space', noteId: 'note', stateVector: 'AA==' }])
+      if (code === 'NOT_READY') {
+        t.alike(errors, [code])
+        t.is(context.reloadingRef.current, false)
+        t.is(context.noteRef.current.ydoc, 'stale')
+        return
+      }
+      t.alike(errors, [])
+      t.alike(plain(context.reloadPendingRef.current), ['waiting', 'inflight', 'webview-batch'])
+      t.is(context.ready, false)
+      t.is(context.version, 1)
+      peerEdit('during-remount')
+      t.is(messages.length, 1, 'peer updates wait for the new WebView')
+      runFragment(mobile, '  // Open the note in the editor', '  const reloadNote =', {
+        ...context,
+        webReady: true,
+        draft: false,
+        postToWeb: context.postToWebRef.current,
+        useEffect: (fn) => fn()
+      })
+      t.alike(plain(messages.slice(1)), [
+        { type: 'open', payload: { stateB64: 'fresh', pendingUpdates: ['waiting', 'inflight', 'webview-batch'] } },
+        ...['during-prepare', 'during-snapshot', 'during-remount'].map((updateB64) => ({
+          type: 'applyRemote',
+          payload: { updateB64 }
+        }))
+      ])
+      t.is(context.queuedRemoteRef.current.length, 0)
+      t.is(context.note.ydoc, 'fresh')
+      t.is(context.note.name, 'N', 'reload retains note metadata')
     }
-    const reload = runFragment(
-      mobile,
-      '  const reloadNote = useCallback',
-      '  useEffect(() => {\n    if (webReady && openedRef.current',
-      context,
-      'reloadNote'
-    )
-    const loading = reload()
-    t.is(messages[0].payload.name, 'prepareReload')
-    context.pendingUpdatesRef.current.push('webview-batch')
-    context.inflightUpdateRef.current = null
-    context.reloadReadyRef.current()
-    await loading
-    t.alike(plain(calls), [{ method: 'notes.diff', spaceId: 'space', noteId: 'note', stateVector: 'AA==' }])
-    if (code === 'NOT_READY') {
-      t.alike(errors, [code])
-      t.is(context.reloadingRef.current, false)
-      t.is(context.noteRef.current.ydoc, 'stale')
-      return
-    }
-    t.alike(errors, [])
-    t.alike(plain(context.reloadPendingRef.current), ['waiting', 'inflight', 'webview-batch'])
-    t.is(context.ready, false)
-    t.is(context.version, 1)
-    t.is(context.queuedRemoteRef.current.length, 0)
-    t.is(context.note.ydoc, 'fresh')
-    t.is(context.note.name, 'N', 'reload retains note metadata')
-  })
+  )
 }
 
 function fakeBridge(createBridgeCore, Y) {
