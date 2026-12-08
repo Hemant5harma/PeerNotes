@@ -3,7 +3,7 @@
   min-height: 0;
   overflow: hidden;
   --pn-editor-ink-3: var(--pn-text-hint, var(--pn-muted));
-  --pn-task-start-padding: min(14px, var(--pn-editor-gutter, 16px));
+  --pn-task-start-padding: min(13px, var(--pn-editor-gutter, 16px));
 }
 
 .pn-mobile-editor .cm-editor .cm-scroller {
@@ -101,12 +101,35 @@
 
 .pn-mobile-editor .peernotes-reading .pn-code-block pre {
   margin: 0;
-  padding-block-start: 52px;
+  padding-block-start: 0.8em;
 }
 
+.pn-mobile-editor .peernotes-reading .pn-code-block:has(> .pn-code-toolbar) pre {
+  padding-block-start: 56px;
+}
+
+.pn-mobile-editor .peernotes-reading .pn-code-toolbar {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 4px;
+  display: flex;
+  gap: 4px;
+}
+
+.pn-mobile-editor .peernotes-reading .pn-code-wrap,
 .pn-mobile-editor .peernotes-reading .pn-code-copy {
+  position: static;
   min-width: 48px;
   min-height: 48px;
+}
+
+.pn-mobile-editor .peernotes-reading .pn-code-wrap[aria-pressed='true'] {
+  background: var(--pn-selection);
+}
+
+.pn-mobile-editor .peernotes-reading .pn-code-wrapped pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .pn-mobile-editor .peernotes-reading a:not(.tag) {
@@ -238,9 +261,8 @@
   margin-bottom: 0;
 }
 
-.pn-mobile-editor
-  .peernotes-reading
-  .task-list-item:has(> .pn-reading-task-target > input:checked, > p > .pn-reading-task-target > input:checked) {
+.pn-mobile-editor .peernotes-reading .pn-reading-task-target:has(> input:checked) + .pn-reading-task-text,
+.pn-mobile-editor .cm-editor .cm-line:has(> .peernotes-checkbox-target .peernotes-checkbox-checked) {
   color: var(--pn-muted);
   text-decoration: line-through;
 }
@@ -248,21 +270,23 @@
 .pn-mobile-editor :is(.pn-reading-task-target, .peernotes-checkbox-target) {
   box-sizing: border-box;
   display: inline-block;
-  padding: 14px calc(28px - var(--pn-task-start-padding)) 14px var(--pn-task-start-padding);
-  margin: -14px 0 -14px calc(-1 * var(--pn-task-start-padding));
+  min-width: 48px;
+  min-height: 48px;
+  padding: 13px calc(26px - var(--pn-task-start-padding)) 13px var(--pn-task-start-padding);
+  margin: -13px 0 -13px calc(-1 * var(--pn-task-start-padding));
   line-height: 0;
 }
 
 .pn-mobile-editor .pn-reading-task-target {
   position: absolute;
   inset-inline-start: 0;
-  top: 14px;
+  top: 13px;
   margin-block-end: 0;
 }
 
 .pn-mobile-editor .peernotes-reading .task-list-item-checkbox {
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   margin: 0;
   border-radius: 6px;
 }
@@ -288,8 +312,8 @@
   position: relative;
   display: inline-grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   margin: 0;
   border: 1px solid var(--pn-border-strong, var(--pn-border));
   border-radius: 6px;
@@ -308,10 +332,94 @@
   color: var(--pn-on-accent);
 }
 
-.pn-mobile-editor .cm-editor .peernotes-table :is(th, td) {
+.pn-mobile-editor .cm-editor .peernotes-table-wrap.pn-mobile-table {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: clip;
+  padding: 0;
+}
+
+.pn-mobile-editor .pn-table-scroll {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.pn-mobile-editor .pn-mobile-table > .pn-table-scroll {
+  position: relative;
+  grid-area: 2 / 1;
+}
+
+.pn-mobile-editor .pn-table-active[data-table-chrome] > .pn-table-scroll {
+  /* Keep the two 48 px strips for move and resize targets off the editable cells. */
+  padding: 96px 0 0 48px;
+}
+
+.pn-mobile-editor .pn-mobile-table > .peernotes-table-actions,
+.pn-mobile-editor .pn-mobile-table .peernotes-table-overlay {
+  display: none;
+}
+
+.pn-mobile-editor .pn-table-active[data-table-chrome] > .peernotes-table-actions {
+  display: flex;
+  grid-area: 1 / 1;
+  justify-content: flex-end;
+  opacity: 1;
+  margin: 0 0 4px;
+}
+
+.pn-mobile-editor .pn-table-active[data-table-chrome] .peernotes-table-overlay {
+  display: block;
+}
+
+.pn-mobile-editor .pn-mobile-table > .peernotes-table-actions .peernotes-table-action {
+  font-size: 1.25em;
+}
+
+.pn-mobile-editor .peernotes-table-action:focus-visible {
+  outline: 2px solid var(--pn-accent);
+  outline-offset: -2px;
+}
+
+.pn-mobile-editor .pn-mobile-table.pn-table-scroll-left::before,
+.pn-mobile-editor .pn-mobile-table.pn-table-scroll-right::after {
+  grid-area: 2 / 1;
+  width: 8px;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.pn-mobile-editor .pn-mobile-table.pn-table-scroll-left::before {
+  content: '';
+  justify-self: left;
+  background: linear-gradient(to right, color-mix(in srgb, var(--pn-foreground) 16%, transparent), transparent);
+}
+
+.pn-mobile-editor .pn-mobile-table.pn-table-scroll-right::after {
+  content: '';
+  justify-self: right;
+  background: linear-gradient(to left, color-mix(in srgb, var(--pn-foreground) 16%, transparent), transparent);
+}
+
+.pn-mobile-editor .pn-table-scroll table {
+  /* Keep the table at its preferred width so emergency breaks only affect long words. */
+  min-width: max-content;
+}
+
+.pn-mobile-editor :is(.peernotes-table, .pn-table-scroll table) :is(th, td) {
   box-sizing: border-box;
+  min-width: max(48px, 6ch);
+  max-width: 24ch;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.pn-mobile-editor .cm-editor .peernotes-table :is(th, td) {
   height: 48px;
-  min-width: 48px;
+  white-space: pre-wrap;
 }
 
 .pn-mobile-editor
@@ -356,12 +464,14 @@
   min-width: 48px;
 }
 
-.pn-mobile-editor .peernotes-reading .pn-table-scroll {
-  min-height: 48px;
+.pn-mobile-editor .cm-editor .peernotes-table-menu {
+  box-sizing: border-box;
+  max-height: calc(100dvh - 8px);
+  overflow-y: auto;
 }
 
-.pn-mobile-editor .peernotes-reading table:not(:has(> colgroup)) :is(th, td) {
-  white-space: nowrap;
+.pn-mobile-editor .peernotes-reading .pn-table-scroll {
+  min-height: 48px;
 }
 
 .pn-mobile-editor .cm-focused .pn-focus-dimmed,

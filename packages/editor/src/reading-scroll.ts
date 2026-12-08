@@ -77,11 +77,14 @@ export function watchReadingScroll(pane: HTMLElement, report: (direction: Scroll
   }
 
   pane.addEventListener('scroll', onScroll, { passive: true })
+  // A tap shows the host toolbar even if the next scroll stays in the same direction.
+  pane.addEventListener('click', reset, true)
   return {
     reset,
     destroy() {
       reset()
       pane.removeEventListener('scroll', onScroll)
+      pane.removeEventListener('click', reset, true)
     }
   }
 }

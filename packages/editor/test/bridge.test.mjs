@@ -63,6 +63,57 @@ test('Reading styles the same callout types and aliases as Live', () => {
   }
 })
 
+test('Android Reading code controls restore wrapping per block and keep Copy inside the block', () => {
+  const markdown = '```js\nlet first = 1\n```\n\n```\nsecond\n```'
+  const mobile = renderMarkdown(markdown, { mobileReading: true, wrappedCodeLines: new Set([5]) }).html
+  assert.match(mobile, /data-pn-wrap-code="1" aria-pressed="false">Wrap<\/button>/)
+  assert.match(mobile, /data-pn-wrap-code="5" aria-pressed="true">Wrap<\/button>/)
+  assert.match(mobile, /class="pn-code-block pn-code-wrapped"/)
+  assert.match(mobile, /Copy<\/button><span class="pn-code-copy-status" role="status"><\/span><\/div>/)
+  assert.doesNotMatch(renderMarkdown(markdown).html, /pn-code-toolbar|pn-code-wrap/)
+  const css = readFileSync(new URL('../src/mobile-editor.css', import.meta.url), 'utf8')
+  assert.match(css, /\.pn-code-toolbar\s*\{[^}]*inset-block-start: 4px;[^}]*inset-inline-end: 4px/)
+  assert.match(css, /:has\(> \.pn-code-toolbar\) pre\s*\{[^}]*padding-block-start: 56px/)
+  assert.match(css, /\.pn-code-wrapped pre\s*\{[^}]*white-space: pre-wrap;[^}]*overflow-wrap: anywhere/)
+})
+
+test('Android task controls have 48 px targets with 22 px visuals and style completed text', () => {
+  const html = renderMarkdown('- [x] Parent\n  - [ ] Child', { mobileReading: true }).html
+  assert.match(html, /<\/label><span class="pn-reading-task-text"> Parent<\/span>/)
+  const css = readFileSync(new URL('../src/mobile-editor.css', import.meta.url), 'utf8')
+  assert.match(css, /\.peernotes-checkbox-target\)\s*\{[^}]*min-width: 48px;[^}]*min-height: 48px/)
+  for (const box of ['task-list-item-checkbox', 'peernotes-checkbox']) {
+    assert.match(css, new RegExp('\\.' + box + '\\s*\\{[^}]*width: 22px;[^}]*height: 22px'))
+  }
+  assert.match(css, /\.peernotes-checkbox-checked\)\s*\{[^}]*text-decoration: line-through/)
+  assert.match(css, /input:checked\) \+ \.pn-reading-task-text,?\s*\n/)
+})
+
+test('a tap that shows the Reading toolbar allows the next scroll in the same direction to hide it', (t) => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const pane = Object.assign(new EventTarget(), { scrollTop: 0, clientHeight: 600 })
+  const directions = []
+  const watcher = watchReadingScroll(pane, (dir) => directions.push(dir))
+  const scrollTo = (top) => {
+    pane.scrollTop = top
+    pane.dispatchEvent(new Event('scroll'))
+  }
+  try {
+    scrollTo(80)
+    scrollTo(70)
+    pane.dispatchEvent(new Event('click'))
+    now = 150
+    t.mock.timers.tick(150)
+    assert.deepEqual(directions, ['down'])
+    scrollTo(90)
+    assert.deepEqual(directions, ['down', 'down'])
+  } finally {
+    watcher.destroy()
+  }
+})
+
 test('Android Reading wraps sized table cells and gives Copy a visible 48 px target', () => {
   const html = renderMarkdown('<!-- table cols=48,48 -->\n| A | B |\n| --- | ---: |\n| alongword | 42 |', {
     mobileReading: true
@@ -607,8 +658,7 @@ test('returning to editing keeps the selection in view or puts the caret at the 
   assert.equal(view.state.selection.main.head, view.state.doc.line(4).from, 'an explicit jump wins')
 })
 
-// --- flush command acknowledges with 'flushed', even with no pending edits ---
-{
+test('WebView reports plain draft titles and handles flush and reading position commands', () => {
   const ydoc = new Y.Doc()
   const posted = []
   const local = []
@@ -661,12 +711,28 @@ test('returning to editing keeps the selection in view or puts the caret at the 
   assert.deepEqual(posted.at(-1), { type: 'draftState', payload: { hasText: false, firstLine: '' } })
   ydoc.getText('md').insert(0, '\n  \n  First ferry\nA later line')
   assert.deepEqual(posted.at(-1), { type: 'draftState', payload: { hasText: true, firstLine: 'First ferry' } })
+  const draftText = ydoc.getText('md')
+  for (const [line, title] of [
+    ['# Weekend plans', 'Weekend plans'],
+    ['**Weekend plans**', 'Weekend plans'],
+    ['[[Weekend plans|Plans]]', 'Plans'],
+    ['[Weekend plans](https://example.org/a_(b))', 'Weekend plans'],
+    ['1. [X] **Weekend plans**', 'Weekend plans'],
+    ['+ [ ] [[Weekend plans]]', 'Weekend plans'],
+    ['# **' + 'a'.repeat(65) + '**', 'a'.repeat(60)]
+  ]) {
+    ydoc.transact(() => {
+      draftText.delete(0, draftText.length)
+      draftText.insert(0, line + '\nLater line')
+    })
+    assert.deepEqual(posted.at(-1), { type: 'draftState', payload: { hasText: true, firstLine: title } }, line)
+  }
   const lastDraft = posted.at(-1)
   ydoc.getText('md').insert(ydoc.getText('md').length, '\nOne more line')
   assert.equal(posted.at(-1), lastDraft, 'edits below the first nonblank line need no new draft state')
   controller.destroy()
   ydoc.destroy()
-}
+})
 
 test('Flush commits the IME text and sends its localUpdate before flushed', (t) => {
   const ydoc = new Y.Doc()
@@ -768,3 +834,111 @@ for (const [size, android] of [
 console.log('PASS')
 
 await import('./collab-hosts.test.js')
+
+test('Android keyboard shortcuts match their labels and ignore unrelated chords', async () => {
+  const { mobileShortcut } = await import('../../shared/src/format-toolbar.ts')
+  for (const [key, command] of Object.entries({ B: 'bold', i: 'italic', k: 'link', f: 'find', z: 'undo', y: 'redo' })) {
+    assert.equal(mobileShortcut({ key, ctrlKey: true }), command)
+  }
+  for (const [key, code, command] of [
+    ['&', 'Digit7', 'numbered'],
+    ['*', '', 'list'],
+    ['9', '', 'checklist'],
+    ['?', 'Digit9', 'checklist']
+  ]) {
+    assert.equal(mobileShortcut({ key, code, ctrlKey: true, shiftKey: true }), command)
+  }
+  for (const flags of [
+    { ctrlKey: false },
+    { altKey: true },
+    { metaKey: true },
+    { shiftKey: true },
+    { isComposing: true }
+  ]) {
+    assert.equal(mobileShortcut({ key: 'b', ctrlKey: true, ...flags }), undefined)
+  }
+  assert.equal(mobileShortcut({ key: '7', ctrlKey: true }), undefined)
+})
+
+test('Android keyboard moves between the title end and body start without editing either field', async () => {
+  const { bindMobileEditorKeys } = await import('../src/mobile-keyboard.ts')
+  const root = new EventTarget()
+  const body = {}
+  const title = {
+    value: 'Title',
+    selectionStart: 5,
+    selectionEnd: 5,
+    focus: () => focused.push('title'),
+    setSelectionRange: (...range) => moves.push(range)
+  }
+  root.querySelector = () => title
+  const focused = []
+  const moves = []
+  const selection = { ranges: [{ from: 0, to: 0 }], main: { from: 0, to: 0 } }
+  const view = {
+    contentDOM: body,
+    hasFocus: true,
+    state: { selection, readOnly: false },
+    dispatch: ({ selection }) => moves.push(selection.anchor)
+  }
+  const dispose = bindMobileEditorKeys(root, { view, focus: () => focused.push('body') }, () => focused.push('find'))
+  const keydown = (target, key, modifiers = {}) => {
+    const event = new Event('keydown', { cancelable: true })
+    Object.defineProperty(event, 'target', { value: target })
+    Object.assign(event, { key, ...modifiers })
+    return !root.dispatchEvent(event)
+  }
+  for (const key of ['ArrowDown', 'Enter']) assert.ok(keydown(title, key))
+  title.selectionStart = 0
+  assert.ok(!keydown(title, 'ArrowDown'))
+  title.selectionStart = title.selectionEnd = 2
+  assert.ok(!keydown(title, 'ArrowDown'))
+  for (const key of ['ArrowUp', 'Backspace']) assert.ok(keydown(body, key))
+  selection.main.to = 1
+  assert.ok(!keydown(body, 'Backspace'))
+  selection.main.from = 1
+  assert.ok(!keydown(body, 'ArrowUp'))
+  selection.main.from = selection.main.to = 0
+  assert.ok(!keydown(body, 'ArrowUp', { shiftKey: true }))
+  assert.ok(!keydown(body, 'Backspace', { isComposing: true }))
+  view.state.readOnly = true
+  assert.ok(!keydown(body, 'ArrowUp'))
+  assert.ok(keydown(body, 'f', { ctrlKey: true }))
+  assert.deepEqual(focused, ['body', 'body', 'title', 'title', 'find'])
+  assert.deepEqual(moves, [0, 0, [5, 5], [5, 5]])
+  dispose()
+  assert.ok(!keydown(body, 'f', { ctrlKey: true }))
+})
+
+test('Insert sheet adds Math and Diagram blocks at the current selection', () => {
+  const view = {
+    state: EditorState.create(),
+    dispatch(spec) {
+      this.state = this.state.update(spec).state
+    }
+  }
+  const ydoc = new Y.Doc()
+  let focused = 0
+  const core = createBridgeCore({
+    editor: { view, getYDoc: () => ydoc, focus: () => focused++ },
+    postToHost: () => {}
+  })
+  const send = (arg) => core.handle({ type: 'command', payload: { name: 'insertBlock', arg } })
+
+  view.state = EditorState.create({ doc: 'Before after', selection: { anchor: 6, head: 7 } })
+  send('math')
+  assert.equal(view.state.doc.toString(), 'Before\n$$\n\n$$\nafter')
+  assert.equal(view.state.selection.main.anchor, 10)
+
+  view.state = EditorState.create()
+  send('mermaid')
+  assert.match(view.state.doc.toString(), /^```mermaid\nflowchart TD\n.+\n```$/)
+  assert.equal(view.state.selection.main.anchor, view.state.doc.length)
+  assert.equal(focused, 2)
+
+  view.state = EditorState.create({ extensions: [EditorState.readOnly.of(true)] })
+  send('math')
+  assert.equal(view.state.doc.length, 0)
+  core.destroy()
+  ydoc.destroy()
+})

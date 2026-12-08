@@ -18,6 +18,7 @@ import { radii } from '../theme/tokens'
 
 export interface NoteSheetProps {
   open: boolean
+  docked?: boolean
   spaceId: string
   noteId: string
   onClose: () => void
@@ -31,7 +32,7 @@ export function NoteSheet({ open, ...props }: NoteSheetProps) {
   return <OpenDetails key={`${props.spaceId}:${props.noteId}`} {...props} />
 }
 
-function OpenDetails({ spaceId, noteId, onClose, onJumpToLine }: Omit<NoteSheetProps, 'open'>) {
+function OpenDetails({ spaceId, noteId, onClose, onJumpToLine, docked }: Omit<NoteSheetProps, 'open'>) {
   const theme = useTheme()
   const insets = useSafeAreaInsets()
   const window = useWindowDimensions()
@@ -149,7 +150,7 @@ function OpenDetails({ spaceId, noteId, onClose, onJumpToLine }: Omit<NoteSheetP
 
   return (
     <View
-      style={[StyleSheet.absoluteFill, styles.overlay]}
+      style={[docked ? [styles.dock, { right: insets.right }] : StyleSheet.absoluteFill, styles.overlay]}
       pointerEvents="box-none"
       onLayout={(event) => setHostHeight(event.nativeEvent.layout.height)}
     >
@@ -176,7 +177,7 @@ function OpenDetails({ spaceId, noteId, onClose, onJumpToLine }: Omit<NoteSheetP
         <NoteInfoPanel
           spaceId={spaceId}
           noteId={noteId}
-          edges={pane ? ['right'] : ['left', 'right']}
+          edges={pane ? (docked ? [] : ['right']) : ['left', 'right']}
           pane={pane}
           onClose={close}
           onJumpToLine={jumpToLine}
@@ -193,6 +194,14 @@ const styles = StyleSheet.create({
   overlay: {
     zIndex: 50,
     elevation: 50
+  },
+  dock: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    width: DETAILS_PANE_WIDTH,
+    overflow: 'hidden'
   },
   panel: {
     position: 'absolute',

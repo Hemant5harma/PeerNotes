@@ -39,6 +39,7 @@ import {
   Copy,
   Download,
   FileSymlink,
+  GitFork,
   Folder as FolderIcon,
   Heading,
   Heading1,
@@ -66,10 +67,12 @@ import {
   Pilcrow,
   Plus,
   Quote,
+  Redo2,
   RotateCcw,
   Scan,
   Search,
   Share2,
+  Sigma,
   SquareCode,
   SquarePen,
   Strikethrough,
@@ -82,7 +85,6 @@ import {
 import { call } from '../api'
 import { canWrite } from '../canWrite'
 import { insertImageFromClipboard } from '../editor/pasteImage'
-import { type PlusItemId } from '../editor/PlusPanel'
 import {
   ActionPanel,
   ActionRow,
@@ -96,6 +98,8 @@ import { TypographySheet, type NoteView } from '../components/TypographySheet'
 import {
   barFor,
   formatPressed,
+  keyboardOverflow,
+  MOBILE_EDITOR_SHORTCUTS,
   readFormatState,
   textBlockStyle,
   type BarItemId,
@@ -122,8 +126,16 @@ import { userMessage } from '../labels'
 import { useBackHandler, useBeforePop, useNav } from '../nav'
 import { createNewNote } from '../newNote'
 import { performImageAction, resolveNoteLink, type ImageAction, type ImageAttachment } from '../noteActions'
-import { editorChromeLayer } from '../sheetState'
-import { getEditorMode, getEditorPosition, markScrollApplied, setEditorMode, setEditorPosition } from '../screenMemory'
+import { detailsPaneWidth, editorChromeLayer } from '../sheetState'
+import {
+  getEditorMode,
+  getEditorPosition,
+  getWrappedCodeLines,
+  markScrollApplied,
+  setCodeWrap,
+  setEditorMode,
+  setEditorPosition
+} from '../screenMemory'
 import { useSetting } from '../settings'
 import { useAccountStatus } from '../account'
 import { useTheme } from '../theme'
@@ -147,10 +159,8 @@ type EditorParams = {
 // can take longer than 400 ms to acknowledge.
 const FLUSH_ACK_TIMEOUT_MS = 1000
 
-// Height of the smart keyboard bar above the keyboard / plus panel.
-const TOOLBAR_HEIGHT = 48
+const TOOLBAR_HEIGHT = 49
 const BAR_HEIGHT = 56
-const DEFAULT_PANEL_HEIGHT = 304
 // Breathing room the editor keeps around the caret when it scrolls.
 const INSET_TOP = 8
 const INSET_BOTTOM = 16
@@ -183,7 +193,7 @@ const DOCUMENT_TITLE_SCRIPT = `
     input.addEventListener('blur', () => post('noteTitleBlur'));
     input.addEventListener('focus', () => post('noteTitleFocused'));
     input.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && !event.isComposing) input.blur();
+      if (event.key === 'Enter' && !event.defaultPrevented && !event.isComposing) input.blur();
     });
     const style = document.createElement('style');
     style.textContent = \`
@@ -353,8 +363,11 @@ export default function Editor() {
   const [status, setStatus] = useState<SaveStatus>('clean')
   const [showSaving, setShowSaving] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [plusOpen, setPlusOpen] = useState(false)
+  const [toolSheet, setToolSheet] = useState<'insert' | 'formatting' | 'shortcuts' | null>(null)
+  const restoreAccessoryFocus = useRef(false)
+  const sheetItems = useRef<BarItemId[]>([])
   const [sheetOpen, setSheetOpen] = useState(false)
+  const detailsWidth = sheetOpen ? detailsPaneWidth(windowSize.width) : 0
   const [menuOpen, setMenuOpen] = useState(false)
   const [destinationOpen, setDestinationOpen] = useState(false)
   const [draftHasText, setDraftHasText] = useState(false)
@@ -380,7 +393,6 @@ export default function Editor() {
   const findOpen = findQuery !== null
   const findInput = useRef<React.ComponentRef<typeof TextInput>>(null)
   const [recents, setRecents] = useState<PlusItemId[]>([])
-  const lastKeyboardHeightRef = useRef(DEFAULT_PANEL_HEIGHT)
   const focusedNewRef = useRef(focusBody && editorRouteViews.has(route))
   const autoTitleRef = useRef(false)
   const movingDestinationRef = useRef(false)
@@ -761,7 +773,8 @@ export default function Editor() {
       findInput.current?.focus()
       return
     }
-    setPlusOpen(false)
+    restoreAccessoryFocus.current = false
+    setToolSheet(null)
     setFindResult({ count: 0, index: 0 })
     setFindQuery('')
     setReplacement('')
@@ -831,22 +844,20 @@ export default function Editor() {
     [postToWeb]
   )
 
-  // The note body lives in a WebView, which keeps input focus (and the
-  // keyboard) after Keyboard.dismiss(); blur it so the insert panel can take
-  // the keyboard's place. Closing the panel hands focus back to the note.
-  const togglePlus = useCallback(() => {
-    if (plusOpen) {
-      setPlusOpen(false)
-      postToWeb('command', { name: 'focus' })
-      return
-    }
-    setPlusOpen(true)
+  const openToolSheet = (sheet: 'insert' | 'formatting' | 'shortcuts', fromAccessory = false) => {
+    restoreAccessoryFocus.current = fromAccessory
+    setToolSheet(sheet)
     Keyboard.dismiss()
     postToWeb('command', { name: 'blur' })
-  }, [plusOpen, postToWeb])
+  }
+
+  const closeToolSheet = useCallback(() => {
+    setToolSheet(null)
+    if (restoreAccessoryFocus.current) postToWeb('command', { name: 'focus' })
+    restoreAccessoryFocus.current = false
+  }, [postToWeb])
 
   const hideKeyboard = useCallback(() => {
-    setPlusOpen(false)
     Keyboard.dismiss()
     postToWeb('command', { name: 'blur' })
   }, [postToWeb])
@@ -955,12 +966,9 @@ export default function Editor() {
   }, [spaceId])
 
   const onPasteImage = useCallback(async () => {
-    const ok = await insertImageFromClipboard(postToWebRef.current, (message) => {
-      Alert.alert(message)
-    })
-    if (!ok) {
-      Alert.alert('No image on clipboard', 'Copy a photo first, then tap Paste image.')
-    }
+    const result = await insertImageFromClipboard(postToWebRef.current)
+    if (result === 'failed') Alert.alert("Couldn't read the clipboard")
+    else if (result === 'empty') Alert.alert('No image on the clipboard', 'Copy a photo first, then tap Paste image.')
   }, [])
 
   const openWikilink = useCallback(
@@ -1072,6 +1080,7 @@ export default function Editor() {
           hasText?: boolean
           firstLine?: string
           position?: EditorPosition
+          wrapped?: boolean
         }
       }
       try {
@@ -1106,6 +1115,11 @@ export default function Editor() {
         if (dir === 'down' || dir === 'up') setReadingBarVisible(dir === 'up')
       } else if (msg.type === 'readingTap' && mode === 'reading') {
         setReadingBarVisible(true)
+      } else if (msg.type === 'codeWrap') {
+        const { line, wrapped } = msg.payload ?? {}
+        if (typeof line === 'number' && Number.isSafeInteger(line) && line > 0 && typeof wrapped === 'boolean') {
+          setCodeWrap(spaceId, noteId, line, wrapped)
+        }
       } else if (msg.type === 'keptPosition' && keepRequestedRef.current) {
         keepRequestedRef.current = false
         const { line, excerpt } = msg.payload ?? {}
@@ -1132,10 +1146,11 @@ export default function Editor() {
         setTitleFocused(false)
         setBodyFocused(false)
         void flushTitle()
+      } else if (msg.type === 'openFind') {
+        openFind()
       } else if (msg.type === 'noteTitleFocused') {
         setTitleFocused(true)
         setBodyFocused(false)
-        setPlusOpen(false)
         focusedNewRef.current = true
       } else if (msg.type === 'reloadReady') {
         reloadReadyRef.current?.()
@@ -1288,19 +1303,21 @@ export default function Editor() {
     if (!webReady || note === null || openedRef.current) return
     openedRef.current = true
     const n = noteRef.current ?? note
+    const wrappedCodeLines = getWrappedCodeLines(spaceId, noteId)
+    const viewState = { ...(wrappedCodeLines.length && { wrappedCodeLines }), ...(draft && { draft }) }
     if (n.ydoc) {
       // Build the editor's Y.Doc from the backend's Yjs state so local edits
       // merge with the stored history instead of duplicating the text.
-      postToWeb('open', { stateB64: n.ydoc, pendingUpdates: reloadPendingRef.current, ...(draft && { draft }) })
+      postToWeb('open', { stateB64: n.ydoc, pendingUpdates: reloadPendingRef.current, ...viewState })
     } else {
-      postToWeb('open', { textB64: b4a.toString(b4a.from(n.body, 'utf8'), 'base64'), ...(draft && { draft }) })
+      postToWeb('open', { textB64: b4a.toString(b4a.from(n.body, 'utf8'), 'base64'), ...viewState })
     }
     for (const u of queuedRemoteRef.current) postToWeb('applyRemote', { updateB64: u })
     queuedRemoteRef.current = []
     reloadPendingRef.current = []
     reloadingRef.current = false
     void sendPending()
-  }, [webReady, note, draft, postToWeb, sendPending])
+  }, [webReady, note, draft, spaceId, noteId, postToWeb, sendPending])
 
   const reloadNote = useCallback(async () => {
     if (reloadingRef.current) {
@@ -1458,11 +1475,7 @@ export default function Editor() {
   }, [webReady, postToWeb, font, sizeSp, lineHeight, marginsDp, typewriter, focus])
 
   useEffect(() => {
-    const show = Keyboard.addListener('keyboardDidShow', (e) => {
-      setKeyboardUp(true)
-      setPlusOpen(false)
-      if (e.endCoordinates?.height) lastKeyboardHeightRef.current = e.endCoordinates.height
-    })
+    const show = Keyboard.addListener('keyboardDidShow', () => setKeyboardUp(true))
     const hide = Keyboard.addListener('keyboardDidHide', () => {
       setKeyboardUp(false)
     })
@@ -1474,7 +1487,7 @@ export default function Editor() {
 
   useEffect(() => {
     if (!webReady) return
-    // The keyboard, accessory and insert panel already reduce the WebView's visible height.
+    // The keyboard and accessory already reduce the WebView's visible height.
     postToWeb('insets', { top: INSET_TOP, bottom: mode === 'reading' ? INSET_BOTTOM : WRITING_INSET_BOTTOM })
   }, [webReady, mode, postToWeb])
 
@@ -1801,15 +1814,14 @@ export default function Editor() {
     webRef.current?.injectJavaScript('window.__pnFocusNoteTitle?.();true;')
   }, [])
 
-  const menuVisible = menuOpen || imageMenu !== null || destinationOpen
+  const menuVisible = menuOpen || imageMenu !== null || destinationOpen || toolSheet !== null
   const layer = editorChromeLayer({ sheetOpen, menuOpen: menuVisible })
   const onHardwareBack = useCallback(() => {
     if (layer === 'sheet' || layer === 'menu' || typographyOpen) return false
     if (findQuery !== null) closeFind()
-    else if (plusOpen) setPlusOpen(false)
     else goBack()
     return true
-  }, [layer, typographyOpen, findQuery, closeFind, plusOpen, goBack])
+  }, [layer, typographyOpen, findQuery, closeFind, goBack])
   useBackHandler(onHardwareBack)
 
   const folderNames = useMemo(() => new Map(folders.map((folder) => [folder.folderId, folder])), [folders])
@@ -1820,34 +1832,35 @@ export default function Editor() {
   const receiptColor = receipt.state === 'error' ? theme.colors.danger : theme.colors.textMuted
   const findField = [styles.findInput, { color: theme.colors.text, borderColor: theme.colors.borderStrong }]
   const chooseInsert = (id: PlusItemId) => {
-    recordRecent(id)
-    const item = INSERT_TOOLS[id]
+    setToolSheet(null)
+    restoreAccessoryFocus.current = false
+    if (INSERT_ITEM_IDS.includes(id)) recordRecent(id)
+    const item: Tool = INSERT_TOOLS[id]
     if (id === 'photo') void onPickPhoto()
     else if (id === 'camera') void onCamera()
     else if (id === 'file') void onPickFile()
     else if (id === 'pasteImage') void onPasteImage()
-    else if (item.command) {
-      sendCommand(item.command, item.arg)
-      // Back to typing where the insert landed.
-      setPlusOpen(false)
-      postToWeb('command', { name: 'focus' })
-    }
+    else if (item.command) sendCommand(item.command, item.arg)
   }
   const bodyToolsVisible = webReady && bodyFocused && !titleFocused
-  const keyboardItems: BarItemId[] =
-    plusOpen && !titleFocused && !bodyToolsVisible
-      ? ['plus', 'hide']
-      : barFor(bodyToolsVisible ? context : null, keyboardTools)
+  const toolbarWidth = windowSize.width - (insets.left ?? 0) - (insets.right ?? 0)
+  const keyboardItems = barFor(bodyToolsVisible ? context : null, keyboardTools, Math.floor(toolbarWidth / 48))
   const textBlock = textBlockStyle(context.formatting)
   const chooseKeyboardTool = (id: BarItemId) => {
-    if (id === 'plus') togglePlus()
-    else if (id === 'photo') void onPickPhoto()
+    if (id === 'plus') openToolSheet('insert', true)
+    else if (id === 'more') {
+      sheetItems.current = keyboardOverflow(keyboardItems, context)
+      openToolSheet('formatting', true)
+    } else if (id === 'photo') void onPickPhoto()
     else if (id === 'hide') hideKeyboard()
+    else if (id === 'redo') redo()
     else {
       const command = KEYBOARD_TOOLS[id].command
       if (command) sendCommand(command)
     }
   }
+  const toolDisabled = (id: BarItemId) =>
+    (id === 'undo' && !context.canUndo && !context.canRedo) || (id === 'redo' && !context.canRedo)
   const redo = () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {})
     sendCommand('redo')
@@ -1857,7 +1870,7 @@ export default function Editor() {
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.paper }]}>
       <KeyboardAvoidingView
-        style={[styles.container, { paddingBottom: keyboardUp ? 0 : insets.bottom }]}
+        style={[styles.container, { paddingBottom: keyboardUp ? 0 : insets.bottom, marginRight: detailsWidth }]}
         behavior="padding"
         importantForAccessibility={menuVisible ? 'no-hide-descendants' : 'auto'}
         accessibilityElementsHidden={menuVisible}
@@ -2107,7 +2120,7 @@ export default function Editor() {
               textZoom={Math.round(windowSize.fontScale * 100)}
             />
 
-            {writable && !reading && !findOpen && (keyboardUp || plusOpen) && (
+            {writable && !reading && !findOpen && keyboardUp && !toolSheet && (
               <ScrollView
                 horizontal
                 keyboardShouldPersistTaps="always"
@@ -2128,66 +2141,15 @@ export default function Editor() {
                       iconSize={22}
                       onPress={() => chooseKeyboardTool(id)}
                       onLongPress={id === 'undo' && context.canRedo ? redo : undefined}
-                      disabled={id === 'undo' && !context.canUndo && !context.canRedo}
-                      active={pressed === true || (id === 'plus' && plusOpen)}
+                      disabled={toolDisabled(id)}
+                      active={pressed === true}
                       accent={pressed === 'mixed'}
-                      expanded={id === 'plus' ? plusOpen : undefined}
+                      expanded={id === 'plus' || id === 'more' ? false : undefined}
                       selected={pressed === undefined ? undefined : pressed === true}
                       style={styles.accessoryButton}
                     />
                   )
                 })}
-              </ScrollView>
-            )}
-
-            {writable && !reading && !findOpen && plusOpen && !keyboardUp && (
-              <ScrollView
-                style={[
-                  styles.insertPanel,
-                  { height: lastKeyboardHeightRef.current, backgroundColor: theme.colors.paper2 }
-                ]}
-                keyboardShouldPersistTaps="always"
-              >
-                {recents.length > 0 && (
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    keyboardShouldPersistTaps="always"
-                    contentContainerStyle={[styles.recents, { borderBottomColor: theme.colors.border }]}
-                  >
-                    <Text style={[styles.receiptText, { color: theme.colors.textMuted }]}>Recent</Text>
-                    {recents.map((id) => (
-                      <Pressable
-                        key={id}
-                        style={styles.recentButton}
-                        onPress={() => chooseInsert(id)}
-                        accessibilityRole="button"
-                        accessibilityLabel={INSERT_TOOLS[id].label}
-                      >
-                        <Text
-                          style={[
-                            styles.recentLabel,
-                            { color: theme.colors.text, borderColor: theme.colors.borderStrong }
-                          ]}
-                        >
-                          {INSERT_TOOLS[id].label}
-                        </Text>
-                      </Pressable>
-                    ))}
-                  </ScrollView>
-                )}
-                <View style={styles.insertGrid}>
-                  {INSERT_ITEM_IDS.map((id) => (
-                    <ChromeButton
-                      key={id}
-                      label={INSERT_TOOLS[id].label}
-                      icon={INSERT_TOOLS[id].icon}
-                      showLabel
-                      onPress={() => chooseInsert(id)}
-                      style={styles.insertCell}
-                    />
-                  ))}
-                </View>
               </ScrollView>
             )}
 
@@ -2229,6 +2191,87 @@ export default function Editor() {
         )}
       </KeyboardAvoidingView>
 
+      {toolSheet === 'insert' && writable && (
+        <ActionPanel title="Insert" closeLabel="Close Insert" onClose={closeToolSheet}>
+          {recents.length > 0 && (
+            <ScrollView
+              horizontal
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={[styles.recents, { borderBottomColor: theme.colors.border }]}
+            >
+              <Text style={[styles.receiptText, { color: theme.colors.textMuted }]}>Recent</Text>
+              {recents.map((id) => (
+                <Pressable
+                  key={id}
+                  style={styles.recentButton}
+                  onPress={() => chooseInsert(id)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Recent: ${INSERT_TOOLS[id].label}`}
+                >
+                  <Text
+                    style={[styles.recentLabel, { color: theme.colors.text, borderColor: theme.colors.borderStrong }]}
+                  >
+                    {INSERT_TOOLS[id].label}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          )}
+          <View style={styles.insertGrid}>
+            {INSERT_ITEM_IDS.map((id) => (
+              <ChromeButton
+                key={id}
+                label={INSERT_TOOLS[id].label}
+                icon={INSERT_TOOLS[id].icon}
+                showLabel
+                onPress={() => chooseInsert(id)}
+                style={styles.insertCell}
+              />
+            ))}
+          </View>
+        </ActionPanel>
+      )}
+      {toolSheet === 'formatting' && writable && (
+        <ActionPanel title="More editor actions" closeLabel="Close editor actions" onClose={closeToolSheet}>
+          {sheetItems.current.map((id) => {
+            const { label, icon } = KEYBOARD_TOOLS[id]
+            const pressed = formatPressed(id, context.formatting)
+            return (
+              <ActionRow
+                key={id}
+                label={label}
+                accessibilityLabel={pressed === 'mixed' ? `${label} (partially applied)` : label}
+                icon={icon}
+                disabled={toolDisabled(id)}
+                selected={pressed === true}
+                onPress={() => {
+                  restoreAccessoryFocus.current = false
+                  setToolSheet(null)
+                  chooseKeyboardTool(id)
+                }}
+              />
+            )
+          })}
+          {EXTRA_INSERTS.map((id) => (
+            <ActionRow
+              key={id}
+              label={INSERT_TOOLS[id].label}
+              icon={INSERT_TOOLS[id].icon}
+              onPress={() => chooseInsert(id)}
+            />
+          ))}
+        </ActionPanel>
+      )}
+      {toolSheet === 'shortcuts' && (
+        <ActionPanel title="Keyboard shortcuts" closeLabel="Close keyboard shortcuts" onClose={closeToolSheet}>
+          {MOBILE_EDITOR_SHORTCUTS.map(({ label, keys }) => (
+            <View key={keys} accessible accessibilityLabel={`${label}, ${keys}`} style={styles.shortcutRow}>
+              <Text style={[styles.buttonLabel, { color: theme.colors.text }]}>{label}</Text>
+              <Text style={[styles.buttonLabel, { color: theme.colors.textMuted }]}>{keys}</Text>
+            </View>
+          ))}
+        </ActionPanel>
+      )}
       <NoteActionsSheet
         spaceId={spaceId}
         note={menuOpen && note ? { ...note, name: title } : null}
@@ -2237,6 +2280,8 @@ export default function Editor() {
         onChanged={applyNoteChanges}
         onDetails={openSheet}
         onRename={focusTitle}
+        onInsert={editable && webReady && !reading ? () => openToolSheet('insert') : undefined}
+        onKeyboardShortcuts={() => openToolSheet('shortcuts')}
         kept={isKept}
         onToggleKeep={webReady ? toggleKeep : undefined}
         beforeRead={flushForNoteAction}
@@ -2305,7 +2350,14 @@ export default function Editor() {
         </ActionPanel>
       )}
       {sheetOpen && (
-        <NoteSheet open={sheetOpen} spaceId={spaceId} noteId={noteId} onClose={closeSheet} onJumpToLine={jumpToLine} />
+        <NoteSheet
+          open={sheetOpen}
+          docked={detailsWidth > 0}
+          spaceId={spaceId}
+          noteId={noteId}
+          onClose={closeSheet}
+          onJumpToLine={jumpToLine}
+        />
       )}
       <TypographySheet open={typographyOpen} onClose={closeTypography} view={mode} onViewChange={selectMode} />
     </SafeAreaView>
@@ -2318,12 +2370,14 @@ type Tool = { label: string; icon: EditorIcon; command?: string; arg?: string }
 const TEXT_BLOCK_ICONS = [Pilcrow, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6]
 
 const KEYBOARD_TOOLS: Record<BarItemId, Tool> = {
-  plus: { label: 'More options', icon: Plus },
+  plus: { label: 'Insert', icon: Plus },
+  more: { label: 'More editor actions', icon: MoreVertical },
   checklist: { label: 'Checklist', icon: ListChecks, command: 'checklist' },
   bullet: { label: 'Bullet list', icon: List, command: 'list' },
   heading: { label: 'Heading', icon: Heading, command: 'heading' },
   photo: { label: 'Photo', icon: Image },
-  undo: { label: 'Undo (long-press for redo)', icon: Undo2, command: 'undo' },
+  undo: { label: 'Undo', icon: Undo2, command: 'undo' },
+  redo: { label: 'Redo', icon: Redo2, command: 'redo' },
   hide: { label: 'Hide keyboard', icon: KeyboardOff },
   outdent: { label: 'Outdent', icon: Outdent, command: 'outdent' },
   indent: { label: 'Indent', icon: Indent, command: 'indent' },
@@ -2338,24 +2392,36 @@ const KEYBOARD_TOOLS: Record<BarItemId, Tool> = {
   codeblock: { label: 'Code block', icon: SquareCode, command: 'codeblock' }
 }
 
-const INSERT_TOOLS: Record<PlusItemId, Tool> = {
+const INSERT_TOOLS = {
   h1: { label: 'Heading 1', icon: Heading1, command: 'heading', arg: '1' },
   h2: { label: 'Heading 2', icon: Heading2, command: 'heading', arg: '2' },
   h3: { label: 'Heading 3', icon: Heading3, command: 'heading', arg: '3' },
-  numbered: KEYBOARD_TOOLS.numbered,
-  quote: { label: 'Quote', icon: Quote, command: 'quote' },
   table: { label: 'Table', icon: Table, command: 'table' },
   divider: { label: 'Divider', icon: Minus, command: 'divider' },
   codeblock: { label: 'Code block', icon: SquareCode, command: 'codeblock' },
   callout: { label: 'Callout', icon: MessageSquareText, command: 'callout' },
   date: { label: 'Today', icon: CalendarDays, command: 'date' },
-  linkNote: { label: 'Link note', icon: FileSymlink, command: 'linkNote' },
-  photo: { label: 'Photo', icon: Image },
+  linkNote: { label: 'Link to note', icon: FileSymlink, command: 'linkNote' },
+  math: { label: 'Math', icon: Sigma, command: 'insertBlock', arg: 'math' },
+  diagram: { label: 'Diagram', icon: GitFork, command: 'insertBlock', arg: 'mermaid' },
+  photo: { label: 'Photos', icon: Image },
   camera: { label: 'Camera', icon: Camera },
   file: { label: 'File', icon: Paperclip },
   pasteImage: { label: 'Paste image', icon: ClipboardPaste }
-}
-const INSERT_ITEM_IDS = Object.keys(INSERT_TOOLS) as PlusItemId[]
+} as const satisfies Record<string, Tool>
+type PlusItemId = keyof typeof INSERT_TOOLS
+const INSERT_ITEM_IDS: readonly PlusItemId[] = [
+  'camera',
+  'photo',
+  'file',
+  'pasteImage',
+  'table',
+  'linkNote',
+  'codeblock',
+  'math',
+  'diagram'
+]
+const EXTRA_INSERTS = ['h1', 'h2', 'h3', 'divider', 'callout', 'date'] as const
 const ICON_STROKE = 1.75
 const EDITOR_SOURCE = { html: editorHtml }
 
@@ -2521,8 +2587,7 @@ const styles = StyleSheet.create({
   emphasis: { fontWeight: textWeight.semibold },
   accessory: { height: TOOLBAR_HEIGHT, flexGrow: 0, flexShrink: 0, borderTopWidth: StyleSheet.hairlineWidth },
   accessoryCells: { flexGrow: 1, justifyContent: 'space-evenly' },
-  accessoryButton: { flexGrow: 1, borderRadius: corner.control },
-  insertPanel: { flexGrow: 0, maxHeight: '55%' },
+  accessoryButton: { flexGrow: 1, minHeight: 48, minWidth: 48, borderRadius: corner.control },
   recents: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2531,7 +2596,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     gap: spacing.sm
   },
-  recentButton: { minHeight: spacing.xxxl, minWidth: spacing.xxxl, justifyContent: 'center' },
+  recentButton: { minHeight: 48, minWidth: 48, justifyContent: 'center' },
   recentLabel: {
     fontSize: textSize.ui,
     paddingHorizontal: spacing.sm,
@@ -2540,5 +2605,12 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth
   },
   insertGrid: { flexDirection: 'row', flexWrap: 'wrap' },
-  insertCell: { width: '25%', minHeight: 64, gap: spacing.xs, padding: spacing.xs }
+  insertCell: { width: '33.333%', minHeight: 64, gap: spacing.xs, padding: spacing.xs },
+  shortcutRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    minHeight: 48,
+    paddingHorizontal: spacing.lg
+  }
 })

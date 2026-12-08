@@ -169,6 +169,7 @@ export interface EditorOptions {
   onReadingScroll?: (direction: ScrollDirection) => void
   /** Caret line in edit modes or the visible heading in Reading. */
   onOutlinePositionChange?: (line: number) => void
+  onCodeWrap?: (line: number, wrapped: boolean) => void
   onCopyText?: (text: string) => Promise<boolean>
   /** Initial mode. Defaults to 'live'. */
   mode?: EditorMode
@@ -256,6 +257,7 @@ export interface EditorHandle {
   setText(text: string): void
   /** The current note text. */
   getText(): string
+  setWrappedCodeLines(lines: number[]): void
   /** Switch between 'live', 'source' and 'reading'. */
   setMode(mode: EditorMode): void
   setTypography(typography: Typography): void
@@ -817,6 +819,7 @@ export class Editor implements EditorHandle {
   private readonly ytext: Y.Text
   private readonly undoManager: Y.UndoManager
   private readonly readingEl: HTMLDivElement
+  private wrappedCodeLines = new Set<number>()
   private readonly mobile: boolean
   private readonly noteFind?: NoteFind
   private readonly readingScroll?: ReturnType<typeof watchReadingScroll>
@@ -1032,6 +1035,17 @@ export class Editor implements EditorHandle {
       if (this.readingFootnotes.click(event)) return
       if (openEmbedAction(event)) return
       const target = event.target
+      const wrap = target instanceof Element ? target.closest<HTMLButtonElement>('button[data-pn-wrap-code]') : null
+      if (wrap) {
+        const line = Number(wrap.dataset.pnWrapCode)
+        const wrapped = !this.wrappedCodeLines.has(line)
+        if (wrapped) this.wrappedCodeLines.add(line)
+        else this.wrappedCodeLines.delete(line)
+        wrap.closest('.pn-code-block')?.classList.toggle('pn-code-wrapped', wrapped)
+        wrap.setAttribute('aria-pressed', String(wrapped))
+        options.onCodeWrap?.(line, wrapped)
+        return
+      }
       const copy = target instanceof Element ? target.closest<HTMLButtonElement>('button[data-pn-copy-code]') : null
       if (copy) {
         void copyReadingCode(copy, options.onCopyText)
@@ -1371,6 +1385,11 @@ export class Editor implements EditorHandle {
     this.view.requestMeasure()
   }
 
+  setWrappedCodeLines(lines: number[]): void {
+    this.wrappedCodeLines = new Set(lines)
+    if (this.mode === 'reading') this.renderReading()
+  }
+
   private renderReading(): void {
     this.readingFootnotes.clear()
     this.wikilinkHover?.clear()
@@ -1385,6 +1404,7 @@ export class Editor implements EditorHandle {
       ...this.embedResolvers,
       webImages: this.webImages,
       mobileReading: this.mobile,
+      wrappedCodeLines: this.wrappedCodeLines,
       // Line anchors let scrollToLine / topVisibleLine work in Reading mode.
       lineAnchors: true,
       editableTasks: this.mobile && !this.view.state.readOnly,

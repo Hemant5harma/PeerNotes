@@ -6,10 +6,14 @@ export type NoteInfoTab = 'outline' | 'links' | 'history' | 'info'
 export const DETAILS_INITIAL_TAB: NoteInfoTab = 'outline'
 export const DETAILS_PANE_WIDTH = 320
 
+export function detailsPaneWidth(width: number): number {
+  return width >= 600 ? DETAILS_PANE_WIDTH : 0
+}
+
 export function detailsLayout(width: number, availableHeight: number) {
   const expandedHeight = Math.round(Math.max(0, availableHeight) * 0.92)
   return {
-    pane: width >= 600,
+    pane: detailsPaneWidth(width) > 0,
     compactHeight: Math.min(400, expandedHeight),
     expandedHeight
   }

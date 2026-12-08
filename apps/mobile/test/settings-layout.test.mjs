@@ -346,60 +346,66 @@ const toolRows = () =>
     return node.type === 'SettingsRow' || label?.startsWith('Show ') ? [label.replace(/^Show /, '')] : []
   })
 assert.deepEqual(toolRows(), [
-  'More options',
+  'Insert',
+  'Undo',
+  'Redo',
+  'Bold',
+  'Italic',
   'Checklist',
   'Bullet list',
   'Heading',
-  'Photo',
-  'Undo',
   'Hide keyboard',
-  'Hidden tools',
+  'Overflow only',
   'Numbered list',
-  'Bold',
-  'Italic',
+  'Outdent',
+  'Indent',
   'Highlight',
   'Link',
-  'Strike'
+  'Strike',
+  'Inline code',
+  'Quote',
+  'Code block',
+  'Photo'
 ])
-assert.match(text(toolbar.render()), /More options stays first and Hide keyboard stays last/)
-assert.equal(row(toolbar.render(), 'More options').props.icon.type, 'Plus')
+assert.match(text(toolbar.render()), /Insert stays first/)
+assert.equal(row(toolbar.render(), 'Insert').props.icon.type, 'Plus')
 assert.equal(row(toolbar.render(), 'Hide keyboard').props.icon.type, 'KeyboardOff')
-assert.equal(row(toolbar.render(), 'More options').props.onPress, undefined)
+assert.equal(row(toolbar.render(), 'Insert').props.onPress, undefined)
 assert.equal(row(toolbar.render(), 'Hide keyboard').props.onPress, undefined)
 
 const move = (direction, label) => labelled(toolbar.render(), 'Move ' + direction + ' for ' + label)
-assert.equal(move('up', 'Checklist').props.disabled, true)
-assert.equal(move('down', 'Undo').props.disabled, true)
-move('up', 'Checklist').props.onPress()
+assert.equal(move('up', 'Undo').props.disabled, true)
+assert.equal(move('down', 'Heading').props.disabled, true)
+move('up', 'Undo').props.onPress()
 assert.deepEqual(assignments, [])
-const down = move('down', 'Checklist')
+const down = move('down', 'Undo')
 assert.equal(down.props.accessibilityRole, 'button')
 assert.ok(styleOf(down).minHeight >= 48 && styleOf(down).minWidth >= 48)
 down.props.onPress()
-assert.deepEqual(assignments.pop(), [toolbarKey, ['bullet', 'checklist', 'heading', 'photo', 'undo']])
-const checklist = pressSwitch('Checklist')
-assert.equal(checklist.props.accessibilityRole, 'switch')
-assert.ok(styleOf(checklist).minHeight >= 48 && styleOf(checklist).minWidth >= 48)
+assert.deepEqual(assignments.pop(), [toolbarKey, ['redo', 'undo', 'bold', 'italic', 'checklist', 'bullet', 'heading']])
+const undo = pressSwitch('Undo')
+assert.equal(undo.props.accessibilityRole, 'switch')
+assert.ok(styleOf(undo).minHeight >= 48 && styleOf(undo).minWidth >= 48)
 assert.deepEqual(
-  checklist.props.accessibilityActions.map(({ name }) => name),
+  undo.props.accessibilityActions.map(({ name }) => name),
   ['moveUp', 'moveDown']
 )
-checklist.props.onAccessibilityAction({ nativeEvent: { actionName: 'moveUp' } })
+undo.props.onAccessibilityAction({ nativeEvent: { actionName: 'moveUp' } })
 assert.deepEqual(assignments.pop(), [toolbarKey, formatToolbar.DEFAULT_KEYBOARD_TOOLS])
 
-pressSwitch('Checklist').props.onPress()
-assert.deepEqual(assignments.pop(), [toolbarKey, ['bullet', 'heading', 'photo', 'undo']])
-assert.equal(toolRows().indexOf('Checklist'), toolRows().indexOf('Hidden tools') + 1)
-assert.equal(pressSwitch('Checklist').props.accessibilityState.checked, false)
-assert.ok(!has(toolbar.render(), (node) => node.props?.accessibilityLabel === 'Move up for Checklist'))
-pressSwitch('Checklist').props.onPress()
-assert.deepEqual(assignments.pop(), [toolbarKey, ['bullet', 'heading', 'photo', 'undo', 'checklist']])
+pressSwitch('Undo').props.onPress()
+assert.deepEqual(assignments.pop(), [toolbarKey, ['redo', 'bold', 'italic', 'checklist', 'bullet', 'heading']])
+assert.equal(toolRows().indexOf('Undo'), toolRows().indexOf('Overflow only') + 1)
+assert.equal(pressSwitch('Undo').props.accessibilityState.checked, false)
+assert.ok(!has(toolbar.render(), (node) => node.props?.accessibilityLabel === 'Move up for Undo'))
+pressSwitch('Undo').props.onPress()
+assert.deepEqual(assignments.pop(), [toolbarKey, ['redo', 'bold', 'italic', 'checklist', 'bullet', 'heading', 'undo']])
 
 values.set(toolbarKey, ['hide', 'photo', 'photo', 'missing'])
-assert.deepEqual(toolRows().slice(0, 4), ['More options', 'Photo', 'Hide keyboard', 'Hidden tools'])
+assert.deepEqual(toolRows().slice(0, 4), ['Insert', 'Photo', 'Hide keyboard', 'Overflow only'])
 pressSwitch('Photo').props.onPress()
 assert.deepEqual(assignments.pop(), [toolbarKey, []])
-assert.deepEqual(toolRows().slice(0, 3), ['More options', 'Hide keyboard', 'Hidden tools'])
+assert.deepEqual(toolRows().slice(0, 3), ['Insert', 'Hide keyboard', 'Overflow only'])
 const resetToolbar = labelled(toolbar.render(), 'Reset to default')
 assert.ok(styleOf(resetToolbar).minHeight >= 48 && styleOf(resetToolbar).minWidth >= 48)
 resetToolbar.props.onPress()

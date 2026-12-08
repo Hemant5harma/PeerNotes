@@ -150,7 +150,7 @@ function tableChromeRules(mobile: boolean) {
     [selector + ' .peernotes-table-actions']: { display: 'flex' }
   })
   return {
-    ...show(active + '[data-table-chrome]'),
+    ...show(active + '[data-table-chrome]' + (mobile ? ':not(.pn-mobile-table)' : '')),
     ...(mobile
       ? {}
       : {

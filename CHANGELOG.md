@@ -10,6 +10,10 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 - Desktop shows live word and selection counts, character counts, and reading time in the status bar.
 - Desktop adds line spacing, margins, sentence and paragraph focus, and typewriter scrolling for writing notes.
+- Android shows common editing actions in a short keyboard toolbar with reorder and hide controls in Settings.
+- Android opens the same Insert sheet from the keyboard toolbar and the note menu.
+- Android supports hardware shortcuts for formatting, lists, Find, Undo and Redo, with a shortcut list in the note menu.
+- Android lets you move between the title and body with the keyboard.
 
 ### Changed
 
@@ -37,6 +41,13 @@ All notable changes to PeerNotes are recorded here. The format follows
 - The desktop outline follows the current section while editing or reading and keeps the active heading in view.
 - The desktop note info panel updates when the note changes instead of rereading it twice a second.
 - Desktop supports dropping or pasting files into notes and opens their attachment cards in Live and Reading.
+- Android tables wrap at word boundaries and scroll sideways in Live and Reading. Live shows table controls while editing a cell and keeps that cell in view.
+- Android shows one message when Paste image cannot read the clipboard or finds no image.
+- Android checklists have larger checkbox targets and dim completed items in Live and Reading.
+- Android Reading code blocks keep Copy inside the block and remember which blocks you wrap.
+- The Android Reading toolbar hides again when you scroll down after tapping to show it.
+- Android draft titles leave out Markdown formatting.
+- On Android tablets, Details opens beside the editor.
 - Desktop and Android: Reading and Live show numbered footnotes and let you jump to their definitions.
 - Desktop and Android: foldable callouts open and close independently in Reading and Live.
 - Desktop and Android show images, file cards, and note links for wiki embeds in Reading and Live.
