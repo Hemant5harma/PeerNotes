@@ -18,7 +18,9 @@ import {
   type EditorContext,
   type EmbedAttachment,
   type FormatCommand,
-  type FormatKind
+  type FormatKind,
+  type WritingFocus,
+  type WritingStatistics
 } from '@peernotes/editor'
 import { extractHeadings } from '@peernotes/shared/note-info'
 import { useSetting } from '../settings-runtime'
@@ -62,6 +64,11 @@ export interface NoteEditorHandle {
   scrollToLine(line: number): void
 }
 
+export interface NoteWritingStats extends WritingStatistics {
+  noteId: string
+  spaceId?: string
+}
+
 interface NoteEditorProps {
   initialText: string
   /**
@@ -101,6 +108,7 @@ interface NoteEditorProps {
   spaceId?: string
   /** Called when the editor's cursor context (list, heading, code, selection, undo/redo) changes. */
   onContext?: (ctx: EditorContext) => void
+  onWritingStats?: (stats: NoteWritingStats) => void
   /** Account display name for remote cursor labels. */
   displayName?: string
   /** Stable person id used to pick the cursor colour and identify this user. */
@@ -131,6 +139,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     getNoteTitles,
     spaceId,
     onContext,
+    onWritingStats,
     displayName,
     personId
   },
@@ -152,6 +161,9 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   const errorLoggedRef = useRef(false)
   const { add: addToast } = useToasts()
   const [spellCheck] = useSetting<boolean>('editor.spellCheck')
+  const [focusMode] = useSetting<boolean>('editor.focusMode')
+  const [focusUnit] = useSetting<WritingFocus>('editor.focusUnit')
+  const [typewriter] = useSetting<boolean>('editor.typewriterScrolling')
   const [originalImages] = useSetting<boolean>('editor.originalImages')
   const [showCursors] = useSetting<boolean>('editor.showCursors')
   // Settings -> Privacy -> "Show images from web links" (off by default).
@@ -182,6 +194,8 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   // Keep the context callback fresh without recreating the editor.
   const onContextRef = useRef(onContext)
   onContextRef.current = onContext
+  const onWritingStatsRef = useRef(onWritingStats)
+  onWritingStatsRef.current = onWritingStats
   const showCursorsRef = useRef(showCursors !== false)
   showCursorsRef.current = showCursors !== false
   const displayNameRef = useRef(displayName)
@@ -299,6 +313,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
         onPickImage: spaceId ? () => pickFile(true) : undefined,
         onPickAttachment: spaceId ? () => pickFile(false) : undefined,
         onContext: (ctx) => onContextRef.current?.(ctx),
+        onWritingStats: (stats) => onWritingStatsRef.current?.({ ...stats, ...boundRef.current }),
         resolveAttachmentName: (name) => attachmentsRef.current.get(name),
         resolveAttachment: spaceId
           ? async (hash) => {
@@ -451,6 +466,10 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   useEffect(() => {
     editorRef.current?.setMode(mode)
   }, [mode])
+
+  useEffect(() => {
+    editorRef.current?.setWritingModes(focusMode ? focusUnit : null, typewriter)
+  }, [documentVersion, focusMode, focusUnit, typewriter])
 
   useEffect(() => {
     editorRef.current?.setSpellCheck(spellCheck === true)
@@ -819,7 +838,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
 
   return (
     <>
-      <div ref={parentRef} className="note-editor-cm" />
+      <div ref={parentRef} className={`note-editor-cm${typewriter && mode !== 'reading' ? ' pn-typewriter' : ''}`} />
       {openImageData && openAttachment?.file ? (
         <Modal
           title={openImageData.name}

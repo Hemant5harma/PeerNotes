@@ -1,6 +1,6 @@
 import { syntaxTree } from '@codemirror/language'
 import { Decoration, EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view'
-import type { Extension, Range } from '@codemirror/state'
+import type { EditorState, Extension, Range } from '@codemirror/state'
 
 const faces = {
   serif: '"Source Serif 4 Variable", "Noto Serif Devanagari Variable", Georgia, serif',
@@ -39,51 +39,76 @@ export function applyTypography(root: HTMLElement, options: Typography) {
   root.classList.toggle('pn-typewriter', options.typewriter)
 }
 
-const dimmed = Decoration.line({ class: 'pn-focus-dimmed' })
+export type WritingFocus = 'paragraph' | 'sentence'
 
-function focusLines(view: EditorView) {
-  const { state } = view
-  const tree = syntaxTree(state)
+let sentences: Intl.Segmenter | undefined
+const dimmedLine = Decoration.line({ class: 'pn-focus-dimmed' })
+const dimmedText = Decoration.mark({ class: 'pn-focus-dimmed' })
+
+export function writingFocusRange(state: EditorState, unit: WritingFocus): { from: number; to: number } {
   const head = state.selection.main.head
   const line = state.doc.lineAt(head)
-  let paragraph = tree.resolveInner(head, head === line.from ? 1 : -1)
+  let paragraph = syntaxTree(state).resolveInner(head, head === line.from ? 1 : -1)
   while (paragraph.parent && paragraph.name !== 'Paragraph') paragraph = paragraph.parent
-  const first = paragraph.name === 'Paragraph' ? state.doc.lineAt(paragraph.from).from : line.from
-  const last = paragraph.name === 'Paragraph' ? state.doc.lineAt(paragraph.to).from : line.from
+  const from = paragraph.name === 'Paragraph' ? state.doc.lineAt(paragraph.from).from : line.from
+  const to = paragraph.name === 'Paragraph' ? state.doc.lineAt(paragraph.to).to : line.to
+  if (unit === 'sentence' && from < to) {
+    // A Markdown soft break continues the sentence on the next source line.
+    const text = state.sliceDoc(from, to).replace(/[\r\n]/g, ' ')
+    sentences ??= new Intl.Segmenter(undefined, { granularity: 'sentence' })
+    const sentence = sentences.segment(text).containing(Math.min(head, to - 1) - from)
+    if (sentence) return { from: from + sentence.index, to: from + sentence.index + sentence.segment.length }
+  }
+  return { from, to }
+}
+
+function focusDecorations(view: EditorView, unit: WritingFocus) {
+  const { state } = view
+  const focus = writingFocusRange(state, unit)
   const ranges: Range<Decoration>[] = []
   let previous = -1
   for (const { from, to } of view.visibleRanges) {
     for (let pos = from; pos <= to;) {
-      const visible = state.doc.lineAt(pos)
-      if (visible.from > previous && (visible.from < first || visible.from > last)) {
-        ranges.push(dimmed.range(visible.from))
+      const line = state.doc.lineAt(pos)
+      if (line.from > previous) {
+        if (line.to < focus.from || line.from > focus.to) {
+          ranges.push(dimmedLine.range(line.from))
+        } else {
+          if (line.from < focus.from) ranges.push(dimmedText.range(line.from, focus.from))
+          if (line.to > focus.to) ranges.push(dimmedText.range(focus.to, line.to))
+        }
       }
-      previous = visible.from
-      pos = visible.to + 1
+      previous = line.from
+      pos = line.to + 1
     }
   }
   return Decoration.set(ranges)
 }
 
-export const focusParagraph = ViewPlugin.fromClass(
-  class {
-    decorations
-    constructor(view: EditorView) {
-      this.decorations = focusLines(view)
-    }
-    update(update: ViewUpdate) {
-      if (
-        update.docChanged ||
-        update.selectionSet ||
-        update.viewportChanged ||
-        syntaxTree(update.startState) !== syntaxTree(update.state)
-      ) {
-        this.decorations = focusLines(update.view)
+function writingFocus(unit: WritingFocus) {
+  return ViewPlugin.fromClass(
+    class {
+      decorations
+      constructor(view: EditorView) {
+        this.decorations = focusDecorations(view, unit)
       }
-    }
-  },
-  { decorations: (plugin) => plugin.decorations }
-)
+      update(update: ViewUpdate) {
+        if (
+          update.docChanged ||
+          update.selectionSet ||
+          update.viewportChanged ||
+          syntaxTree(update.startState) !== syntaxTree(update.state)
+        ) {
+          this.decorations = focusDecorations(update.view, unit)
+        }
+      }
+    },
+    { decorations: (plugin) => plugin.decorations }
+  )
+}
+
+export const focusParagraph = writingFocus('paragraph')
+export const focusSentence = writingFocus('sentence')
 
 export const typewriterScrolling: Extension = ViewPlugin.fromClass(
   class {

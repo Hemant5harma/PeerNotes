@@ -6,7 +6,7 @@ import React from 'react'
 import { ArrowLeft, BookOpen, MoreHorizontal, PanelRight, Pencil, Check } from 'lucide-react'
 import { run } from '../commands'
 import { commandIcon } from '../command-icons'
-import { NoteEditor, type NoteEditorHandle } from '../components/NoteEditor'
+import { NoteEditor, type NoteEditorHandle, type NoteWritingStats } from '../components/NoteEditor'
 import { EmptyState } from './EmptyState'
 import { FormatToolbar } from './FormatToolbar'
 import type { EditorContext } from '@peernotes/editor'
@@ -48,6 +48,7 @@ export interface EditorPaneProps {
   infoActive?: boolean
   onToggleInfo: () => void
   onContext?: (ctx: EditorContext) => void
+  onWritingStats?: (stats: NoteWritingStats) => void
   onRunCommand?: (command: string, arg?: string) => void
   onInsertImage?: (file: File) => void
   showToolbar: boolean
@@ -82,6 +83,7 @@ export function EditorPane({
   infoActive,
   onToggleInfo,
   onContext,
+  onWritingStats,
   onRunCommand,
   onInsertImage,
   showToolbar,
@@ -186,7 +188,7 @@ export function EditorPane({
           ) : null}
           <div className="editor-body">
             <NoteEditor
-              key={note.noteId}
+              key={`${spaceId}:${note.noteId}`}
               noteId={note.noteId}
               ref={editorRef}
               initialText={note.body}
@@ -199,6 +201,7 @@ export function EditorPane({
               getNoteTitles={getNoteTitles}
               spaceId={spaceId ?? undefined}
               onContext={onContext}
+              onWritingStats={onWritingStats}
               displayName={displayName}
               personId={personId}
             />

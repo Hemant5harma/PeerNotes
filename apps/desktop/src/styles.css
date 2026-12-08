@@ -825,6 +825,10 @@ button:disabled {
 }
 
 /* Appearance settings: the editor theme hard-codes these, so override them here. */
+.note-editor-cm .cm-editor .cm-scroller {
+  line-height: var(--editor-line-spacing, 1.6);
+}
+
 .note-editor-cm .cm-editor.peernotes-live .cm-scroller {
   font-size: var(--editor-font-size, 16px);
 }
@@ -837,8 +841,14 @@ button:disabled {
 }
 
 /* The editor's readable column is always centred inside the card. */
-.note-editor-cm .cm-content {
+.note-editor-cm .cm-editor .cm-content {
   margin: 0 auto !important;
+  padding-inline: var(--editor-margins, 16px);
+}
+
+.note-editor-cm .cm-focused .pn-focus-dimmed,
+.note-editor-cm .cm-focused .pn-focus-dimmed :is(span, a) {
+  color: var(--ink-3);
 }
 
 /* Only show the editor scrollbar when content really overflows. */
@@ -849,8 +859,9 @@ button:disabled {
 .note-editor-cm .peernotes-reading {
   flex: 1;
   overflow: hidden auto;
-  padding: 14px 16px;
+  padding: 14px var(--editor-margins, 16px);
   font-family: var(--pn-font, var(--font));
+  line-height: calc(var(--editor-line-spacing, 1.6) + 0.1);
 }
 
 .note-editor-cm .peernotes-reading .peernotes-mermaid {
@@ -2075,6 +2086,22 @@ button:disabled {
   align-items: center;
 }
 
+.status-writing-stats {
+  padding: 2px 4px;
+  color: var(--ink-2);
+  font: inherit;
+  border-radius: var(--radius);
+  font-variant-numeric: tabular-nums;
+}
+
+.status-writing-stats:hover {
+  background: var(--paper-hover);
+}
+
+.status-writing-stats:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
 .status-mode {
   font-weight: 500;
 }
@@ -2094,7 +2121,8 @@ button:disabled {
     max-width: 180px;
   }
 
-  .status-right {
+  .status-mode,
+  .status-command-hint {
     display: none;
   }
 }
@@ -3503,6 +3531,22 @@ button:disabled {
   overflow: hidden;
 }
 
+.settings-stepper {
+  display: flex;
+  align-items: center;
+}
+
+.settings-stepper output {
+  min-width: 4ch;
+  padding-inline: 8px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-stepper button:last-child {
+  border-left: 1px solid var(--border);
+}
+
 .settings-segment {
   border-radius: 0;
   padding: 6px 16px;
@@ -4319,6 +4363,14 @@ button:disabled {
    a 40vh scroll-past-end pad that made short notes scroll. */
 .note-editor-cm .cm-editor .cm-content {
   padding-bottom: 24px !important;
+}
+
+.note-editor-cm.pn-typewriter {
+  container-type: size;
+}
+
+.note-editor-cm.pn-typewriter .cm-editor .cm-content {
+  padding-block: max(24px, calc(50cqh - 0.5lh)) !important;
 }
 
 .note-editor-cm .cm-scroller,

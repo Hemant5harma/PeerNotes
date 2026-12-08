@@ -3,10 +3,10 @@
 // in packages/editor/test; these check the desktop wiring around it.
 //   cd apps/desktop && npm test
 import assert from 'node:assert/strict'
+import { test } from 'node:test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { test } from 'node:test'
 import ts from 'typescript'
 import * as formatToolbar from '../../../packages/shared/src/format-toolbar.ts'
 
@@ -89,6 +89,24 @@ test('desktop toolbar renders mixed formatting, block style and shortcut labels'
   assert.ok(shortcuts.includes('fmt.bold'))
   const bold = view.children[0].find((tooltip) => tooltip.props.key === 'bold')
   assert.equal(bold.children[1].children[1].children[0], 'Cmd+B')
+})
+
+test('the desktop editor reports note statistics to the status bar', () => {
+  assert.match(editor, /onWritingStats:/)
+  assert.match(read('shell/EditorPane.tsx'), /onWritingStats=\{onWritingStats\}/)
+  assert.match(app, /onWritingStats=\{setWritingStats\}/)
+  assert.match(read('shell/StatusBar.tsx'), /<button[\s\S]*?className="status-writing-stats"/)
+})
+
+test('desktop writing focus and typewriter settings reach the open editor', () => {
+  assert.match(editor, /setWritingModes\(focusMode \? focusUnit : null, typewriter\)/)
+  assert.match(editor, /pn-typewriter/)
+  assert.match(read('components/SettingsDialog.tsx'), /entry\.control === 'stepper'/)
+})
+
+test('the shared editor names its textbox for desktop screen readers', () => {
+  const engine = fs.readFileSync(path.join(here, '../../../packages/editor/src/editor.ts'), 'utf8')
+  assert.match(engine, /EditorView\.contentAttributes\.of\(\{ 'aria-label': 'Note body' \}\),\s*\.\.\.\(this\.mobile/)
 })
 
 console.log('PASS editor-papercuts.test.mjs')

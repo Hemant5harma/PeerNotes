@@ -50,6 +50,7 @@ import { autoformat } from './autoformat.ts'
 import { computeContext, type EditorContext, type ReportedContext } from './context.ts'
 import { highlightSyntax } from './live-preview-scan.ts'
 import { frontMatterExtension } from './front-matter-parser.ts'
+import { writingStatisticsReporting, type WritingStatistics } from './writing-statistics.ts'
 import {
   calloutFolds,
   livePreview,
@@ -86,8 +87,10 @@ import {
   applyTypography,
   defaultTypography,
   focusParagraph,
+  focusSentence,
   typewriterScrolling,
-  type Typography
+  type Typography,
+  type WritingFocus
 } from './mobile-typography.ts'
 import { findMarks, NoteFind, type FindDirection, type FindResult } from './note-find.ts'
 import { bindReadingFootnotes } from './reading-footnotes.ts'
@@ -191,6 +194,7 @@ export interface EditorOptions {
    * (shallow compare).
    */
   onContext?: (ctx: ReportedContext) => void
+  onWritingStats?: (stats: WritingStatistics) => void
   /**
    * Called with a base64 awareness update whenever the local cursor/selection
    * changes. Hosts forward it through the core presence channel.
@@ -245,6 +249,7 @@ export interface EditorHandle {
   /** Switch between 'live', 'source' and 'reading'. */
   setMode(mode: EditorMode): void
   setTypography(typography: Typography): void
+  setWritingModes(focus: WritingFocus | null, typewriter: boolean): void
   find(query: string, direction: FindDirection): void
   closeFind(): void
   /** Focus the editor (or the reading pane in reading mode). */
@@ -789,7 +794,8 @@ export class Editor implements EditorHandle {
   private readonly noteFind?: NoteFind
   private readonly readingScroll?: ReturnType<typeof watchReadingScroll>
   private readonly typographyCompartment = new Compartment()
-  private typography = defaultTypography
+  private writingFocus: WritingFocus | null = null
+  private typewriter = false
   private findRefreshQueued = false
   private readonly modeCompartment = new Compartment()
   private readonly spellCheckCompartment = new Compartment()
@@ -845,7 +851,7 @@ export class Editor implements EditorHandle {
     if (this.mobile) {
       this.parent.classList.add('pn-mobile-editor')
       this.parent.classList.toggle('pn-source', this.mode === 'source')
-      applyTypography(this.parent, this.typography)
+      applyTypography(this.parent, defaultTypography)
     }
 
     // --- Yjs side ------------------------------------------------------
@@ -920,17 +926,18 @@ export class Editor implements EditorHandle {
           this.modeCompartment.of(modeExtensions(this.mode, this.liveOptions())),
           this.spellCheckCompartment.of(spellCheckExtension(spellCheckOn)),
           this.readOnlyCompartment.of(EditorState.readOnly.of(false)),
+          this.typographyCompartment.of([]),
+          EditorView.contentAttributes.of({ 'aria-label': 'Note body' }),
           ...(this.mobile
             ? [
                 findMarks,
-                this.typographyCompartment.of([]),
-                EditorView.contentAttributes.of({ 'aria-label': 'Note body' }),
                 EditorView.updateListener.of((update) => {
                   if (update.docChanged && this.mode !== 'reading') this.scheduleFindRefresh()
                 })
               ]
             : []),
-          contextReporting(this.undoManager, this.onContext)
+          contextReporting(this.undoManager, this.onContext),
+          options.onWritingStats ? writingStatisticsReporting(options.onWritingStats) : []
         ]
       })
     })
@@ -1082,19 +1089,24 @@ export class Editor implements EditorHandle {
         effects: this.modeCompartment.reconfigure(modeExtensions(mode, this.liveOptions()))
       })
     }
-    if (this.mobile) {
+    if ((this.writingFocus || this.typewriter) && (prev === 'reading') !== (mode === 'reading')) {
       this.updateTypographyExtensions()
-      if (prev === 'reading') this.noteFind?.refresh()
     }
+    if (prev === 'reading') this.noteFind?.refresh()
   }
 
   setTypography(typography: Typography): void {
     if (this.destroyed || !this.mobile) return
-    const { focus, typewriter } = this.typography
-    this.typography = typography
     applyTypography(this.parent, typography)
-    if (focus !== typography.focus || typewriter !== typography.typewriter) this.updateTypographyExtensions()
+    this.setWritingModes(typography.focus ? 'paragraph' : null, typography.typewriter)
     this.view.requestMeasure()
+  }
+
+  setWritingModes(focus: WritingFocus | null, typewriter: boolean): void {
+    if (this.destroyed || (focus === this.writingFocus && typewriter === this.typewriter)) return
+    this.writingFocus = focus
+    this.typewriter = typewriter
+    this.updateTypographyExtensions()
   }
 
   find(query: string, direction: FindDirection): void {
@@ -1107,8 +1119,10 @@ export class Editor implements EditorHandle {
 
   private updateTypographyExtensions(): void {
     const extensions: Extension[] = []
-    if (this.mode !== 'reading' && this.typography.typewriter) extensions.push(typewriterScrolling)
-    if (this.mode !== 'reading' && this.typography.focus) extensions.push(focusParagraph)
+    if (this.mode !== 'reading') {
+      if (this.typewriter) extensions.push(typewriterScrolling)
+      if (this.writingFocus) extensions.push(this.writingFocus === 'sentence' ? focusSentence : focusParagraph)
+    }
     this.view.dispatch({ effects: this.typographyCompartment.reconfigure(extensions) })
   }
 

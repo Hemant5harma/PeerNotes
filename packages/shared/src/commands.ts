@@ -45,6 +45,8 @@ export type CommandId =
   | 'profile.open'
   | 'mode.live'
   | 'mode.source'
+  | 'editor.toggleFocus'
+  | 'editor.toggleTypewriter'
   | 'mode.reading'
   | 'sidebar.toggle'
   | 'layout.three'
@@ -183,6 +185,24 @@ export const COMMANDS: Command[] = [
     icon: 'book-open',
     shortcut: 'Ctrl+E',
     category: 'Editor',
+    when: 'note'
+  },
+  {
+    id: 'editor.toggleFocus',
+    title: 'Toggle writing focus mode',
+    icon: 'pen-line',
+    shortcut: 'Ctrl+Alt+F',
+    category: 'Editor',
+    platforms: DESKTOP,
+    when: 'note'
+  },
+  {
+    id: 'editor.toggleTypewriter',
+    title: 'Toggle typewriter scrolling',
+    icon: 'pen-line',
+    shortcut: 'Ctrl+Alt+T',
+    category: 'Editor',
+    platforms: DESKTOP,
     when: 'note'
   },
   { id: 'sidebar.toggle', title: 'Toggle sidebar', icon: 'panel-left', shortcut: 'Ctrl+\\', category: 'Layout' },
