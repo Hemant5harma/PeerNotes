@@ -43,8 +43,15 @@ export { rankTitles, normalizeTitle } from './wikilink-complete'
 export type { HeadingProvider, TitleProvider } from './wikilink-complete'
 
 // Image paste, drop, and upload.
-export { fileToImageFile, imagePasteAndDrop, insertImageFile, setOriginalImagesEffect, scalePlan } from './paste'
-export type { ImageFile, InsertImageCallback, PasteOptions } from './paste'
+export {
+  fileToImageFile,
+  imagePasteAndDrop,
+  insertImageFile,
+  MAX_ATTACHMENT_BYTES,
+  setOriginalImagesEffect,
+  scalePlan
+} from './paste'
+export type { ImageFile, InsertAttachmentCallback, InsertImageCallback, PasteOptions } from './paste'
 
 export type { WritingFocus } from './mobile-typography'
 export type { WritingStatistics } from './writing-statistics'

@@ -15,6 +15,21 @@ export function readingLineAtTop(pane: HTMLElement): number {
   return visible ? Number(visible.dataset.pnLine) : lastLine
 }
 
+export function readingOutlineLine(pane: HTMLElement): number {
+  const { top, bottom } = pane.getBoundingClientRect()
+  let previous = 0
+  const headings = pane.querySelectorAll<HTMLElement>(':is(h1,h2,h3,h4,h5,h6)[data-pn-line]')
+  for (const heading of Array.from(headings)) {
+    const bounds = heading.getBoundingClientRect()
+    if (bounds.bottom <= bounds.top) continue
+    if (bounds.top >= bottom) break
+    const line = Number(heading.dataset.pnLine)
+    if (bounds.bottom > top) return line
+    previous = line
+  }
+  return previous
+}
+
 /** Coalesce reversals during the interval and report the latest direction. */
 export function watchReadingScroll(pane: HTMLElement, report: (direction: ScrollDirection) => void) {
   let top = Math.max(0, pane.scrollTop)

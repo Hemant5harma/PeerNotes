@@ -234,6 +234,10 @@ function matchEmbed(source: string, from: number): RegExpExecArray | null {
   return WIKILINK_RE.exec(source)
 }
 
+function attachmentCardOpen(hash: string): string {
+  return `<button type="button" class="pn-embed-card" data-pn-open-attachment="${hash}"><span aria-hidden="true">📎</span> `
+}
+
 function renderEmbed(target: string, suffix: string, resolvers: EmbedResolvers): string {
   const attachment = resolveEmbedAttachment(target, resolvers)
   if (attachment) {
@@ -248,7 +252,7 @@ function renderEmbed(target: string, suffix: string, resolvers: EmbedResolvers):
     }
     const bytes =
       size !== undefined && Number.isFinite(size) && size >= 0 ? ` <small>${attachmentSize(size)}</small>` : ''
-    return `<button type="button" class="pn-embed-card" data-pn-open-attachment="${hash}"><span aria-hidden="true">📎</span> ${name}${bytes}</button>`
+    return `${attachmentCardOpen(hash)}${name}${bytes}</button>`
   }
   const { page, heading } = splitWikilinkTarget(target)
   const title = resolvers.resolveNoteTitle?.(page)
@@ -1140,6 +1144,15 @@ md.renderer.rules.wikilink_open = (tokens, idx, options, env, self) =>
 md.renderer.rules.wikilink_close = (tokens, idx, options, env, self) =>
   (env as RenderEnv).liveCell ? '</span>' : self.renderToken(tokens, idx, options)
 md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+  const href = tokens[idx].attrGet('href')
+  if (typeof href === 'string' && isAttachmentUrl(href)) {
+    // Markdown links cannot nest, so the next closing link belongs to this one.
+    for (let i = idx + 1; i < tokens.length; i++) {
+      if (tokens[i].type !== 'link_close') continue
+      tokens[i].tag = 'button'
+      return attachmentCardOpen(href.slice('attachment:'.length))
+    }
+  }
   if ((env as RenderEnv).liveCell) tokens[idx].attrSet('rel', 'noopener noreferrer')
   return self.renderToken(tokens, idx, options)
 }

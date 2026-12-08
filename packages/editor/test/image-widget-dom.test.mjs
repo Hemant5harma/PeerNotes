@@ -285,6 +285,36 @@ try {
     assert.equal(dispatched, false, 'the hidden editor is not moved')
   })
 
+  await check('Restoring a Reading position reports the outline after revealing the active find match', () => {
+    const { editor, pane } = readingEditor(async () => null)
+    const lines = []
+    const heading = fakeDocument.createElement('h2')
+    heading.dataset.pnLine = '3'
+    heading.getBoundingClientRect = () => ({ top: 120 - pane.scrollTop, bottom: 140 - pane.scrollTop })
+    pane.scrollTop = 0
+    pane.getBoundingClientRect = () => ({ top: 0, bottom: 100 })
+    pane.querySelectorAll = () => [heading]
+    Object.assign(editor, {
+      positionRestore: 0,
+      view: {
+        dom: { ownerDocument: { defaultView: null } },
+        state: EditorState.create({ doc: '# Start\n\n## Match' }),
+        dispatch() {}
+      },
+      noteFind: {
+        refresh(reveal) {
+          assert.equal(reveal, true)
+          pane.scrollTop = 110
+        }
+      },
+      onOutlinePositionChange: (line) => lines.push(line)
+    })
+
+    editor.restorePosition({ line: 1, anchor: 0, head: 0 }, { revealFind: true })
+    assert.deepEqual(lines, [3])
+    assert.equal(editor.readingOutlineTop, 110)
+  })
+
   await check('Reading refresh skips already resolved images', async () => {
     let reads = 0
     const { editor, pane, addPlaceholder } = readingEditor(async () => {

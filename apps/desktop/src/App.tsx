@@ -1082,15 +1082,16 @@ function AppInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedNoteId])
 
+  // Wait for the new note's preferred mode so entering Reading doesn't lose the jump.
   useEffect(() => {
     const pending = pendingJumpRef.current
     if (!pending || selectedSpaceId !== pending.spaceId || selectedNote?.noteId !== pending.noteId) return
     const editor = editorRef.current
-    if (editor?.noteId !== pending.noteId) return
+    if (editorMode !== openIn || editor?.spaceId !== pending.spaceId || editor.noteId !== pending.noteId) return
     pendingJumpRef.current = null
     const line = 'heading' in pending ? headingLineFor(selectedNote.body, pending.heading) : pending.line
     if (line !== null) editor.scrollToLine(line)
-  }, [selectedNote, selectedSpaceId])
+  }, [editorMode, openIn, selectedNote, selectedSpaceId])
 
   async function goInHistory(delta: -1 | 1) {
     const nav = navRef.current
