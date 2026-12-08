@@ -4,6 +4,7 @@ import {
   cleanKeyboardTools,
   DESKTOP_TOOLBAR,
   formatPressed,
+  keyboardOverflow,
   readFormatState,
   textBlockStyle
 } from '../src/format-toolbar.ts'
@@ -23,52 +24,20 @@ function ctx(overrides = {}) {
   }
 }
 
-// Bar state: copied from the former mobile keyboard-bar test.
-assert.deepStrictEqual(barFor(ctx()), ['plus', 'checklist', 'bullet', 'heading', 'photo', 'undo', 'hide'])
-assert.deepStrictEqual(barFor(ctx({ hasSelection: true })), [
-  'bold',
-  'italic',
-  'highlight',
-  'link',
-  'strike',
-  'code',
-  'hide'
-])
-assert.deepStrictEqual(barFor(ctx({ list: 'bullet', listDepth: 1 })), [
-  'outdent',
-  'indent',
-  'checklist',
-  'numbered',
-  'undo',
-  'hide'
-])
-assert.deepStrictEqual(barFor(ctx({ list: 'ordered', listDepth: 2 })), [
-  'outdent',
-  'indent',
-  'checklist',
-  'numbered',
-  'undo',
-  'hide'
-])
-assert.deepStrictEqual(barFor(ctx({ list: 'task' })), ['outdent', 'indent', 'checklist', 'numbered', 'undo', 'hide'])
-assert.deepStrictEqual(barFor(ctx({ inCode: true })), ['undo', 'hide'])
-assert.deepStrictEqual(
-  barFor(ctx({ hasSelection: true, inCode: true, formatting: { codeblock: true } })),
-  ['undo', 'codeblock', 'hide'],
-  'a selection wholly inside a code block keeps the code block tools'
+// Eight primary actions, plus the controls for overflow and hiding the keyboard.
+const defaults = ['plus', 'undo', 'redo', 'bold', 'italic', 'checklist', 'bullet', 'heading', 'more', 'hide']
+assert.deepEqual(barFor(ctx()), defaults, 'Android toolbar starts with eight common actions')
+assert.deepEqual(
+  barFor(ctx({ hasSelection: true, list: 'task', inCode: true, formatting: { codeblock: true } })),
+  defaults,
+  'context never pushes preferred actions off the bar'
 )
-assert.deepStrictEqual(
-  barFor(ctx({ hasSelection: true, list: 'bullet' })),
-  ['bold', 'italic', 'highlight', 'link', 'strike', 'code', 'hide'],
-  'selection overrides list'
+assert.deepEqual(
+  barFor(ctx(), ['numbered', 'bold', 'heading', 'nope', 'bold', 'photo'], 4),
+  ['plus', 'numbered', 'bold', 'more'],
+  'a narrow toolbar honors saved order and sends the remaining items to overflow'
 )
-
-// Selection state has ≤ 7 items.
-assert.ok(barFor(ctx({ hasSelection: true })).length <= 7)
-// List state has ≤ 7 items.
-assert.ok(barFor(ctx({ list: 'bullet' })).length <= 7)
-// Typing state has ≤ 7 items.
-assert.ok(barFor(ctx()).length <= 7)
+assert.deepEqual(barFor(ctx(), []), ['plus', 'more', 'hide'], 'hide all optional primary actions')
 
 // Every desktop toolbar command (except the image picker) must be a known editor
 // FormatCommand. The import is deliberately not guarded: if the editor package
@@ -93,11 +62,10 @@ for (const item of DESKTOP_TOOLBAR) {
 }
 
 assert.deepEqual(barFor(null), ['hide'], 'only Hide keyboard is available without body focus')
-assert.deepEqual(
-  barFor(ctx({ list: 'bullet', formatting: { bullet: true } })),
-  ['outdent', 'indent', 'checklist', 'numbered', 'undo', 'bullet', 'hide'],
-  'an active bullet list is visible on the contextual bar'
-)
+const overflow = keyboardOverflow(defaults, ctx({ list: 'bullet', formatting: { quote: true } }))
+assert.deepEqual(overflow.slice(0, 2), ['outdent', 'indent'], 'list tools are first in overflow')
+assert.ok(overflow.includes('quote') && overflow.includes('numbered'))
+assert.ok(!overflow.some((id) => defaults.includes(id)), 'overflow excludes visible actions')
 const formatting = readFormatState({ bold: 'mixed', heading6: true, code: true, link: 'true', undo: true })
 assert.deepEqual(formatting, { bold: 'mixed', heading6: true, code: true })
 assert.equal(textBlockStyle(formatting), 6)
@@ -108,8 +76,4 @@ assert.equal(formatPressed('heading', { paragraph: 'mixed', heading2: 'mixed' })
 
 console.log('PASS format-toolbar.test.mjs')
 
-// Customised plain bar: + first, Hide last, unknown and repeated ids dropped.
-assert.deepStrictEqual(barFor(ctx(), ['bold', 'heading', 'nope', 'bold']), ['plus', 'bold', 'heading', 'hide'])
-assert.deepStrictEqual(barFor(ctx(), []), ['plus', 'hide'])
-assert.deepStrictEqual(barFor(ctx({ hasSelection: true }), ['bold'])[0], 'bold')
-assert.deepStrictEqual(cleanKeyboardTools(['hide', 'plus', 'undo']), ['undo'])
+assert.deepEqual(cleanKeyboardTools(['hide', 'plus', 'undo', 'undo']), ['undo'])

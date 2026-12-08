@@ -1,3 +1,4 @@
+import { DEFAULT_KEYBOARD_TOOLS } from '@peernotes/shared/format-toolbar'
 // @peernotes/shared — settings registry schema.
 //
 // One schema drives everything: the Settings UI is generated from it (search
@@ -294,9 +295,7 @@ export const settingsSchema = {
   'editor.keyboardTools': {
     key: 'editor.keyboardTools',
     type: 'stringList',
-    // More options (+) stays first and Hide keyboard last; this is the order of the tools between them.
-    // Same as DEFAULT_KEYBOARD_TOOLS in format-toolbar.ts.
-    default: ['checklist', 'bullet', 'heading', 'photo', 'undo'],
+    default: [...DEFAULT_KEYBOARD_TOOLS],
     control: 'multiselect',
     platforms: ['mobile'],
     scope: 'device',

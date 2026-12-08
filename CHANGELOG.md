@@ -12,6 +12,11 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Android shows common editing actions in a short keyboard toolbar with reorder and hide controls in Settings.
+- Android opens the same Insert sheet from the keyboard toolbar and the note menu.
+- Android supports hardware shortcuts for formatting, lists, Find, Undo and Redo, with a shortcut list in the note menu.
+- Android lets you move between the title and body with the keyboard.
+- Android shows one message when Paste image cannot read the clipboard or finds no image.
 - Desktop and Android: Reading and Live show numbered footnotes and let you jump to their definitions.
 - Desktop and Android: foldable callouts open and close independently in Reading and Live.
 - Desktop and Android show images, file cards, and note links for wiki embeds in Reading and Live.

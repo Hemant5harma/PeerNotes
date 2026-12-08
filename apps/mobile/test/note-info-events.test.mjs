@@ -351,7 +351,8 @@ function editorFixture({
     'expo-sharing': {},
     'expo-image-picker': {
       requestMediaLibraryPermissionsAsync: async () => ({ status: 'granted' }),
-      launchImageLibraryAsync: async () => {
+      launchImageLibraryAsync: async (options) => {
+        assert.equal(options.allowsMultipleSelection, true)
         picked.push('photo')
         return { canceled: true }
       }
@@ -842,10 +843,10 @@ test('Android Back waits for a blurred title save and shows a rename failure', a
   assert.deepEqual(editor.routes.at(-1), ['back'])
 }
 
-{
+test('Android toolbar and note menu open the same Insert sheet', async () => {
   const editor = editorFixture()
   await editor.ready()
-  editor.keyboard.keyboardDidShow({ endCoordinates: { height: 304 } })
+  editor.keyboard.keyboardDidShow()
   editor.receive('context', { bodyFocused: true })
   editor.render()
   assert.ok(editor.control('Checklist'))
@@ -858,10 +859,6 @@ test('Android Back waits for a blurred title save and shows a rename failure', a
   editor.receive('context', { bodyFocused: false })
   editor.render()
   assert.equal(editor.control('Checklist'), undefined, 'a blurred body has no formatting tools')
-  editor.receive('context', { bodyFocused: true })
-  editor.render()
-  assert.ok(editor.control('Photo'))
-  assert.equal(editor.control('Photo or file'), undefined)
   editor.receive('context', { bodyFocused: true, hasSelection: true, formatting: { bold: true, italic: 'mixed' } })
   editor.render()
   const bold = editor.control('Bold')
@@ -870,40 +867,53 @@ test('Android Back waits for a blurred title save and shows a rename failure', a
   assert.equal(italic.type(italic.props).props.accessibilityState.selected, false)
   editor.press('Bold')
   assert.equal(editor.messages.at(-1).payload.name, 'bold')
-  assert.equal(editor.control('Checklist'), undefined)
+  assert.ok(editor.control('Checklist'), 'a selection keeps the preferred actions')
+  editor.settings.set('editor.keyboardTools', ['heading'])
   editor.receive('context', { bodyFocused: true, formatting: { heading6: true } })
   editor.render()
   assert.equal(editor.control('Heading 6').props.selected, true)
+  editor.settings.delete('editor.keyboardTools')
   editor.receive('context', { bodyFocused: true, canRedo: true })
   editor.render()
-  editor.control('Undo (long-press for redo)').props.onLongPress()
+  editor.press('Redo')
   assert.equal(editor.messages.at(-1).payload.name, 'redo')
-  // + blurs the WebView so the keyboard really closes (Keyboard.dismiss alone
-  // leaves the WebView focused and the panel hidden behind the keyboard).
-  editor.press('More options')
+
+  editor.press('Insert')
   assert.equal(editor.messages.at(-1).payload.name, 'blur')
   editor.keyboard.keyboardDidHide()
-  editor.render()
-  assert.ok(editor.control('Heading 1'))
-  // Choosing an insert runs it and hands focus back to the note.
+  const insertPanel = () =>
+    find(editor.render(), (node) => node.type === 'ActionPanel' && node.props.title === 'Insert')
+  const items = ['Camera', 'Photos', 'File', 'Paste image', 'Table', 'Link to note', 'Code block', 'Math', 'Diagram']
+  const insertItems = () =>
+    nodes(insertPanel())
+      .map((node) => node.props.label)
+      .filter(Boolean)
+  assert.deepEqual(insertItems(), items)
   editor.press('Table')
-  assert.deepEqual(
-    editor.messages.slice(-2).map((m) => m.payload.name),
-    ['table', 'focus']
+  assert.equal(editor.messages.at(-1).payload.name, 'table')
+  assert.equal(editor.control('Photos'), undefined)
+
+  editor.press('More note actions')
+  editor.press('Insert')
+  assert.deepEqual(insertItems(), items)
+  assert.ok(text(insertPanel()).includes('Recent'))
+  editor.press('Photos')
+  await flush()
+  assert.deepEqual(editor.picked, ['photo'])
+  assert.equal(editor.control('Photos'), undefined)
+
+  editor.press('More note actions')
+  editor.press('Keyboard shortcuts')
+  const shortcuts = find(
+    editor.render(),
+    (node) => node.type === 'ActionPanel' && node.props.title === 'Keyboard shortcuts'
   )
-  editor.render()
-  assert.equal(editor.control('Heading 1'), undefined)
-  // The panel remembers recent inserts; Back closes it.
-  editor.keyboard.keyboardDidShow({ endCoordinates: { height: 304 } })
-  editor.render()
-  editor.press('More options')
-  editor.keyboard.keyboardDidHide()
-  editor.render()
-  assert.ok(text(editor.render()).includes('Recent'))
-  assert.equal(editor.back(), true)
-  editor.render()
-  assert.equal(editor.control('Heading 1'), undefined)
-}
+  assert.match(text(shortcuts), /Ctrl\+Shift\+9/)
+  shortcuts.props.onClose()
+  editor.receive('openFind')
+  const search = find(editor.render(), (node) => node.type === 'TextInput' && node.props.accessibilityRole === 'search')
+  assert.equal(search.props.accessibilityLabel, 'Find in note')
+})
 
 {
   const editor = editorFixture({ writable: false })
@@ -1057,18 +1067,18 @@ console.log('editor chrome preserves note actions and sends reading, find, typog
   })
 }
 
-{
+test('Android toolbar honors saved order and offers actions that do not fit in overflow', async () => {
   const editor = editorFixture()
   await editor.ready()
-  editor.keyboard.keyboardDidShow({ endCoordinates: { height: 304 } })
+  editor.keyboard.keyboardDidShow()
   editor.receive('context', { bodyFocused: true })
   const tools = ['numbered', 'bold', 'italic', 'highlight', 'link', 'strike']
   editor.settings.set('editor.keyboardTools', [...tools, 'invalid', 'bold'])
-  const labels = ['Numbered list', 'Bold', 'Italic', 'Highlight', 'Link', 'Strike']
-  const accessory = find(editor.render(), (n) => n.props.horizontal && n.type === 'ScrollView')
+  const labels = ['Numbered list', 'Bold', 'Italic', 'Highlight', 'Link']
+  const accessory = find(editor.render(), (node) => node.props.horizontal && node.type === 'ScrollView')
   assert.deepEqual(
-    accessory.props.children.map((n) => n.props.label),
-    ['More options', ...labels, 'Hide keyboard']
+    accessory.props.children.map((node) => node.props.label),
+    ['Insert', ...labels, 'More editor actions']
   )
   for (const [index, label] of labels.entries()) {
     editor.press(label)
@@ -1076,9 +1086,12 @@ console.log('editor chrome preserves note actions and sends reading, find, typog
   }
   editor.receive('context', { bodyFocused: true, hasSelection: true })
   editor.render()
-  assert.equal(editor.control('Numbered list'), undefined)
-  assert.ok(editor.control('Bold'))
-}
+  assert.ok(editor.control('Numbered list'))
+  assert.equal(editor.control('Strike'), undefined)
+  editor.press('More editor actions')
+  editor.press('Strike')
+  assert.equal(editor.messages.at(-1).payload.name, 'strike')
+})
 
 {
   const editor = editorFixture()
