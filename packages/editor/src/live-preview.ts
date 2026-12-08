@@ -1317,7 +1317,13 @@ class TableWidget extends WidgetType {
     const wrap = document.createElement('div')
     wrap.className = 'peernotes-table-wrap'
     wrap.dataset.editable = String(t.editable !== false)
-    wrap.classList.toggle('pn-mobile-table', view.dom.parentElement?.classList.contains('pn-mobile-editor') === true)
+    const mobile = view.dom.parentElement?.classList.contains('pn-mobile-editor') === true
+    wrap.classList.toggle('pn-mobile-table', mobile)
+    const scroll = mobile ? document.createElement('div') : wrap
+    if (mobile) {
+      scroll.className = 'pn-table-scroll'
+      wrap.appendChild(scroll)
+    }
     const table = document.createElement('table')
     table.className = 'peernotes-table'
     const cols = t.align.length
@@ -1336,7 +1342,7 @@ class TableWidget extends WidgetType {
     fill(thead, t.header, 'th')
     const tbody = table.createTBody()
     for (const row of t.rows) fill(tbody.insertRow(), row, 'td')
-    wrap.appendChild(table)
+    scroll.appendChild(table)
     applyTableSizing(table, t.meta, cols)
     wrap.addEventListener('mousedown', (event) => {
       if ((event.target as HTMLElement | null)?.dataset?.pnLiveFootnote && jumpsToFootnote(event, view))
@@ -1349,28 +1355,44 @@ class TableWidget extends WidgetType {
       else if (t.editable !== false) (event.target as HTMLElement).closest<HTMLElement>('th,td')?.focus()
     })
     wrap.addEventListener('click', openEmbedAction)
-    if (t.editable === false) return wrap
+    if (t.editable === false) {
+      if (mobile) watchTableLayout(wrap, scroll)
+      return wrap
+    }
     const overlay = document.createElement('div')
     overlay.className = 'peernotes-table-overlay'
-    wrap.appendChild(overlay)
+    scroll.appendChild(overlay)
     const actions = document.createElement('div')
     actions.className = 'peernotes-table-actions'
-    for (const [op, label] of [
-      ['addRowEnd', '+ Row'],
-      ['addColumnEnd', '+ Column'],
-      ['toggleFull', t.meta.full ? 'Fit to text' : 'Full width']
-    ] as const) {
-      const btn = document.createElement('button')
-      btn.type = 'button'
-      btn.className = 'peernotes-table-action'
-      btn.dataset.op = op
-      btn.textContent = label
-      actions.appendChild(btn)
-    }
     wrap.appendChild(actions)
     bindTableCells(wrap, view)
     bindTableChrome(wrap, view)
-    watchTableLayout(wrap)
+    if (mobile) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'peernotes-table-action'
+      button.textContent = '⋯'
+      button.setAttribute('aria-label', 'Table options')
+      button.setAttribute('aria-haspopup', 'menu')
+      button.setAttribute('aria-expanded', 'false')
+      button.setAttribute('aria-keyshortcuts', 'Alt+ArrowDown')
+      actions.appendChild(button)
+      bindMobileTable(wrap, scroll, button, view)
+    } else {
+      for (const [op, label] of [
+        ['addRowEnd', '+ Row'],
+        ['addColumnEnd', '+ Column'],
+        ['toggleFull', t.meta.full ? 'Fit to text' : 'Full width']
+      ] as const) {
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = 'peernotes-table-action'
+        btn.dataset.op = op
+        btn.textContent = label
+        actions.appendChild(btn)
+      }
+    }
+    watchTableLayout(wrap, mobile ? scroll : undefined)
     return wrap
   }
   updateDOM(dom: HTMLElement): boolean {
@@ -1412,6 +1434,8 @@ class TableWidget extends WidgetType {
   destroy(dom: HTMLElement): void {
     tableObservers.get(dom)?.disconnect()
     tableObservers.delete(dom)
+    mobileTableCleanup.get(dom)?.()
+    mobileTableCleanup.delete(dom)
   }
   ignoreEvent(): boolean {
     return true
@@ -1427,7 +1451,7 @@ function applyTableSizing(table: HTMLTableElement, meta: TableMeta, cols: number
   }
   while (group.children.length > cols) group.lastElementChild!.remove()
   while (group.children.length < cols) group.appendChild(document.createElement('col'))
-  const mobile = table.parentElement?.classList.contains('pn-mobile-table')
+  const mobile = table.parentElement?.classList.contains('pn-table-scroll')
   const widths = Array.from({ length: cols }, (_, c) => {
     const width = meta.widths[c]
     return width != null && mobile ? Math.max(TABLE_TOUCH_SIZE, width) : (width ?? null)
@@ -1442,19 +1466,85 @@ function applyTableSizing(table: HTMLTableElement, meta: TableMeta, cols: number
 }
 
 const tableObservers = new WeakMap<HTMLElement, ResizeObserver>()
+const mobileTableCleanup = new WeakMap<HTMLElement, () => void>()
 const TABLE_TOUCH_SIZE = 48
 const TABLE_RESIZE_STEP = 8
 
 /** Keep the grips and handles on the column and row borders as the table changes size. */
-function watchTableLayout(wrap: HTMLElement): void {
+function watchTableLayout(wrap: HTMLElement, scroll?: HTMLElement): void {
   const table = wrap.querySelector('table')
   if (!table) return
+  const showOverflow = () => {
+    if (!scroll) return
+    wrap.classList.toggle('pn-table-scroll-left', scroll.scrollLeft > 1)
+    wrap.classList.toggle('pn-table-scroll-right', scroll.scrollLeft + scroll.clientWidth < scroll.scrollWidth - 1)
+  }
+  const layout = () => {
+    layoutTableOverlay(wrap)
+    showOverflow()
+  }
+  scroll?.addEventListener('scroll', showOverflow)
   if (typeof ResizeObserver !== 'undefined') {
-    const ro = new ResizeObserver(() => layoutTableOverlay(wrap))
+    const ro = new ResizeObserver(layout)
     ro.observe(table)
+    if (scroll) ro.observe(scroll)
     tableObservers.set(wrap, ro)
   }
-  requestAnimationFrame(() => layoutTableOverlay(wrap))
+  requestAnimationFrame(layout)
+}
+
+function bindMobileTable(wrap: HTMLElement, scroll: HTMLElement, button: HTMLButtonElement, view: EditorView): void {
+  const viewport = window.visualViewport ?? window
+  let cell: HTMLElement | null = null
+  const revealCell = () => {
+    if (!cell || cell !== wrap.ownerDocument.activeElement) return
+    const bounds = cell.getBoundingClientRect()
+    const left = scroll.getBoundingClientRect().left + scroll.clientLeft
+    const right = left + scroll.clientWidth
+    if (bounds.left < left) scroll.scrollLeft += bounds.left - left
+    else if (bounds.right > right) scroll.scrollLeft += Math.min(bounds.right - right, bounds.left - left)
+  }
+  wrap.addEventListener('focusin', (e) => {
+    const target = e.target as HTMLElement | null
+    const focused = target?.closest<HTMLElement>('th,td')
+    if (!focused || focused !== target || view.state.readOnly) return
+    cell = focused
+    if (!wrap.classList.contains('pn-table-active')) {
+      wrap.classList.add('pn-table-active')
+      layoutTableOverlay(wrap)
+    }
+    revealCell()
+    viewport.addEventListener('resize', revealCell)
+  })
+  wrap.addEventListener('focusout', (e) => {
+    if (e.target === cell) viewport.removeEventListener('resize', revealCell)
+    const next = e.relatedTarget as Node | null
+    if (wrap.contains(next) || (openMenu?.wrap === wrap && openMenu.el.contains(next))) return
+    cell = null
+    wrap.classList.remove('pn-table-active')
+  })
+  const showMenu = () => {
+    if (!cell || !wrap.classList.contains('pn-table-active')) return
+    if (openMenu?.trigger === button) {
+      openMenu.close()
+      button.focus({ preventScroll: true })
+      return
+    }
+    const { row, col } = cellPosition(cell)
+    const rect = button.getBoundingClientRect()
+    openTableMenu(view, wrap, row, col, rect.left, rect.bottom, undefined, button)
+  }
+  button.addEventListener('mousedown', (e) => e.preventDefault())
+  button.addEventListener('click', showMenu)
+  wrap.addEventListener('keydown', (e) => {
+    if (e.target !== cell || !e.altKey || e.key !== 'ArrowDown') return
+    e.preventDefault()
+    showMenu()
+  })
+  mobileTableCleanup.set(wrap, () => {
+    viewport.removeEventListener('resize', revealCell)
+    if (openMenu?.wrap === wrap) openMenu.close()
+  })
 }
 
 /**
@@ -1573,7 +1663,7 @@ export function bindTableChrome(wrap: HTMLElement, view: EditorView): void {
     }
     const action = target?.closest<HTMLElement>('.peernotes-table-action')
     // A click on a cell focuses it for editing (the browser does that).
-    if (!action) return
+    if (!action?.dataset.op) return
     e.preventDefault()
     const t = currentTable(wrap, view)
     if (!t) return
@@ -1760,7 +1850,7 @@ function startHandleDrag(
         height: `${tr.offsetHeight}px`
       })
     }
-    if (!marker.isConnected) wrap.appendChild(marker)
+    if (!marker.isConnected) overlay.parentElement?.appendChild(marker)
   }
   const move = (ev: PointerEvent) => {
     if (!dragging && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return
@@ -1799,7 +1889,7 @@ function startHandleDrag(
   handle.addEventListener('pointercancel', cancel)
 }
 
-let openMenu: { el: HTMLElement; close: () => void } | null = null
+let openMenu: { el: HTMLElement; wrap: HTMLElement; trigger?: HTMLElement; close: () => void } | null = null
 
 function openGripMenu(view: EditorView, wrap: HTMLElement, handle: HTMLElement, kind: 'row' | 'col' | 'resize'): void {
   const rect = handle.getBoundingClientRect()
@@ -1829,9 +1919,11 @@ function openTableMenu(
   if (!t) return
   const cols = t.align.length
   const body = row > 0
+  const mobile = wrap.classList.contains('pn-mobile-table')
   const menu = document.createElement('div')
   menu.className = 'peernotes-table-menu'
   menu.setAttribute('role', 'menu')
+  if (mobile) menu.setAttribute('aria-label', trigger?.getAttribute('aria-label') ?? 'Table options')
   type Item = { label: string; danger?: boolean; checked?: boolean } & (
     { op: TableOp; focus?: { row: number; col: number } } | { resize: number }
   )
@@ -1906,16 +1998,30 @@ function openTableMenu(
   })
 
   view.dom.appendChild(menu)
-  // Keep the menu on screen.
-  const rect = menu.getBoundingClientRect()
-  const left = Math.max(4, Math.min(x, window.innerWidth - rect.width - 4))
-  const top = y + rect.height > window.innerHeight - 4 ? Math.max(4, y - rect.height) : y
-  menu.style.left = `${left}px`
-  menu.style.top = `${top}px`
-  ;(menu.querySelector('button') as HTMLButtonElement | null)?.focus({ preventScroll: true })
+  // The keyboard can leave the visual viewport smaller than the layout viewport.
+  const viewport = mobile ? window.visualViewport : null
+  const positionMenu = () => {
+    const minX = viewport?.offsetLeft ?? 0
+    const minY = viewport?.offsetTop ?? 0
+    const maxX = minX + (viewport?.width ?? window.innerWidth)
+    const maxY = minY + (viewport?.height ?? window.innerHeight)
+    if (viewport?.height) menu.style.maxHeight = `${viewport.height - 8}px`
+    const anchor = trigger?.getBoundingClientRect()
+    const anchorX = anchor ? (focus ? anchor.right : anchor.left) : x
+    const anchorY = anchor?.bottom ?? y
+    const rect = menu.getBoundingClientRect()
+    const left = Math.max(minX + 4, Math.min(anchorX, maxX - rect.width - 4))
+    const top = anchorY + rect.height > maxY - 4 ? Math.max(minY + 4, anchorY - rect.height) : anchorY
+    menu.style.left = `${left}px`
+    menu.style.top = `${mobile ? Math.max(minY + 4, Math.min(top, maxY - rect.height - 4)) : top}px`
+  }
+  positionMenu()
+  const focusFirst = () => menu.querySelector('button')?.focus({ preventScroll: true })
+  if (!mobile) focusFirst()
 
   const onDown = (ev: Event) => {
-    if (!menu.contains(ev.target as Node)) close()
+    const target = ev.target as Node
+    if (!menu.contains(target) && !(mobile && trigger?.contains(target))) close()
   }
   const onKey = (ev: KeyboardEvent) => {
     if (ev.key === 'Escape') {
@@ -1932,19 +2038,45 @@ function openTableMenu(
       items[next]?.focus()
     }
   }
+  const onFocusOut = (e: FocusEvent) => {
+    const next = e.relatedTarget as Node | null
+    if (menu.contains(next)) return
+    close()
+    if (!wrap.contains(next)) wrap.classList.remove('pn-table-active')
+  }
   const close = () => {
+    menu.removeEventListener('focusout', onFocusOut)
     menu.remove()
     document.removeEventListener('pointerdown', onDown, true)
     document.removeEventListener('keydown', onKey, true)
     window.removeEventListener('blur', close)
-    view.scrollDOM.removeEventListener('scroll', close)
+    view.scrollDOM.removeEventListener('scroll', onScroll)
+    viewport?.removeEventListener('resize', positionMenu)
+    viewport?.removeEventListener('scroll', positionMenu)
     if (openMenu?.el === menu) openMenu = null
+    if (mobile) {
+      trigger?.setAttribute('aria-expanded', 'false')
+      // Outside taps can dismiss the menu before their focus change takes effect.
+      queueMicrotask(() => {
+        if (!wrap.contains(wrap.ownerDocument.activeElement) && openMenu?.wrap !== wrap)
+          wrap.classList.remove('pn-table-active')
+      })
+    }
   }
+  // Moving focus to the mobile menu can close the keyboard and scroll the editor.
+  const onScroll = mobile ? positionMenu : close
   document.addEventListener('pointerdown', onDown, true)
   document.addEventListener('keydown', onKey, true)
   window.addEventListener('blur', close)
-  view.scrollDOM.addEventListener('scroll', close)
-  openMenu = { el: menu, close }
+  view.scrollDOM.addEventListener('scroll', onScroll)
+  openMenu = { el: menu, wrap, trigger, close }
+  if (mobile) {
+    trigger?.setAttribute('aria-expanded', 'true')
+    viewport?.addEventListener('resize', positionMenu)
+    viewport?.addEventListener('scroll', positionMenu)
+    menu.addEventListener('focusout', onFocusOut)
+    focusFirst()
+  }
 }
 
 /** Source text of a cell as the user edits it (escaped pipes shown plain). */

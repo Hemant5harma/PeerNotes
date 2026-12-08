@@ -12,6 +12,7 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Android tables wrap at word boundaries and scroll sideways in Live and Reading. Live shows table controls while editing a cell and keeps that cell in view.
 - Desktop and Android: Reading and Live show numbered footnotes and let you jump to their definitions.
 - Desktop and Android: foldable callouts open and close independently in Reading and Live.
 - Desktop and Android show images, file cards, and note links for wiki embeds in Reading and Live.
