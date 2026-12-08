@@ -9,6 +9,7 @@ import {
   MapMode,
   StateEffect,
   StateField,
+  type ChangeDesc,
   type EditorState,
   type Extension,
   type Range,
@@ -31,6 +32,7 @@ import {
   type FrontMatterBlock,
   type MermaidBlock,
   type TableBlock,
+  type TableCell,
   type TableMeta
 } from './live-preview-blocks.ts'
 import { yUndoManagerKeymap } from 'y-codemirror.next'
@@ -425,7 +427,8 @@ function scanBlocks(doc: Text, fragments: readonly TreeFragment[] = [], previous
 function buildBlocks(
   state: EditorState,
   scan: BlockScan,
-  focused: boolean
+  focused: boolean,
+  tableChange?: { changes: ChangeDesc; inverse: ChangeDesc; previous: ReadonlyMap<number, TableBlock> }
 ): Pick<BlockState, 'decorations' | 'covered'> {
   const selection: readonly Span[] = focused ? state.selection.ranges : []
   const ranges: Range<Decoration>[] = []
@@ -451,12 +454,19 @@ function buildBlocks(
     if (hidden(table.blockFrom)) continue
     // Tables stay drawn while the caret is in them: their cells are edited in
     // place (see TableWidget), so the markdown source never shows here.
+    const previous =
+      tableChange &&
+      (tableChange.previous.get(tableChange.inverse.mapPos(table.blockFrom, 1)) ??
+        tableChange.previous.get(tableChange.inverse.mapPos(table.blockFrom, -1)))
     const widget = new TableWidget(
       table,
       state.field(webImagesField),
       scan.syntax.references,
       scan.syntax.footnotes,
-      embeds
+      embeds,
+      previous && tableChange && previous.source !== table.source
+        ? { table: previous, changes: tableChange.changes }
+        : undefined
     )
     ranges.push(Decoration.replace({ widget, block: true }).range(table.blockFrom, table.to))
     covered.push({ from: table.blockFrom, to: table.to })
@@ -529,7 +539,15 @@ const blockField = StateField.define<BlockState>({
       }))
       scan = scanBlocks(tr.state.doc, TreeFragment.applyChanges(scan.syntax.fragments, changes), previousMath)
     }
-    return { focused, scan, ...buildBlocks(tr.state, scan, focused) }
+    const tableChange =
+      tr.docChanged && value.scan.tables.length
+        ? {
+            changes: tr.changes,
+            inverse: tr.changes.invertedDesc,
+            previous: new Map(value.scan.tables.map((table) => [table.blockFrom, table]))
+          }
+        : undefined
+    return { focused, scan, ...buildBlocks(tr.state, scan, focused, tableChange) }
   },
   provide: (field) => [
     EditorView.decorations.from(field, (value) => value.decorations),
@@ -1277,15 +1295,18 @@ class TableWidget extends WidgetType {
   private readonly referenceKey: string
   private readonly footnotes: ReadonlyMap<string, LiveFootnote>
   private readonly embedCells = new Map<string, string>()
+  private readonly previous?: { table: TableBlock; changes: ChangeDesc }
   constructor(
     table: TableBlock,
     webImages: boolean,
     references: PreviewReferences,
     footnotes: ReadonlyMap<string, LiveFootnote>,
-    embeds: EmbedResolvers
+    embeds: EmbedResolvers,
+    previous?: { table: TableBlock; changes: ChangeDesc }
   ) {
     super()
     this.table = table
+    this.previous = previous
     this.webImages = webImages
     this.references = references
     this.footnotes = footnotes
@@ -1377,7 +1398,7 @@ class TableWidget extends WidgetType {
     watchTableLayout(wrap)
     return wrap
   }
-  updateDOM(dom: HTMLElement): boolean {
+  updateDOM(dom: HTMLElement, _view: EditorView, previousWidget: TableWidget): boolean {
     // Same shape: refresh the cells in place so the cell being typed in keeps
     // its focus and caret. A new row or column rebuilds the table.
     const t = this.table
@@ -1389,6 +1410,7 @@ class TableWidget extends WidgetType {
       const tr = table.rows[r]
       if (tr.cells.length !== cols) return false
     }
+    const previous = this.previous?.table.source === previousWidget.table.source ? this.previous : undefined
     for (let r = 0; r < table.rows.length; r++) {
       const cells = r === 0 ? t.header : t.rows[r - 1]
       for (let c = 0; c < cols; c++) {
@@ -1396,9 +1418,24 @@ class TableWidget extends WidgetType {
         const text = cells[c]?.text ?? ''
         if (el.ownerDocument.activeElement === el) {
           // Only an undo or a remote edit gets here with different text.
-          if ((el.textContent ?? '').trim() !== unescapeCell(text).trim()) {
-            el.textContent = unescapeCell(text)
-            placeCaret(el, false)
+          const before = el.textContent ?? ''
+          const after = unescapeCell(text)
+          if (before.trim() !== after.trim()) {
+            const oldCell = (r === 0 ? previous?.table.header : previous?.table.rows[r - 1])?.[c]
+            const newCell = cells[c]
+            const selection = el.ownerDocument.getSelection()
+            const map = (node: Node | null, offset: number) => {
+              const pos = cellSelectionOffset(el, node, offset)
+              if (pos === null) return null
+              return previous && oldCell && newCell && before === unescapeCell(oldCell.text)
+                ? mapCellOffset(previous.changes, oldCell, newCell, pos)
+                : Math.min(pos, after.length)
+            }
+            const anchor = selection && map(selection.anchorNode, selection.anchorOffset)
+            const head = selection && map(selection.focusNode, selection.focusOffset)
+            el.textContent = after
+            const target = el.firstChild ?? el
+            if (anchor !== null && head !== null) selection?.setBaseAndExtent(target, anchor, target, head)
           }
         } else {
           const html = this.cellHtml(text)
@@ -1954,6 +1991,24 @@ function openTableMenu(
 /** Source text of a cell as the user edits it (escaped pipes shown plain). */
 function unescapeCell(text: string): string {
   return text.replace(/\\\|/g, '|')
+}
+
+function cellSelectionOffset(el: HTMLElement, node: Node | null, offset: number): number | null {
+  if (!node || !el.contains(node)) return null
+  const range = el.ownerDocument.createRange()
+  range.selectNodeContents(el)
+  range.setEnd(node, offset)
+  return range.toString().length
+}
+
+function mapCellOffset(changes: ChangeDesc, before: TableCell, after: TableCell, offset: number): number {
+  // Convert between editable cell offsets and Markdown offsets for escaped pipes.
+  for (const match of before.text.matchAll(/\\\|/g)) {
+    if (match.index >= offset) break
+    offset++
+  }
+  const sourceOffset = changes.mapPos(before.from + offset, -1) - after.from
+  return unescapeCell(after.text.slice(0, Math.max(0, sourceOffset))).length
 }
 
 function placeCaret(el: HTMLElement, selectAll: boolean): void {

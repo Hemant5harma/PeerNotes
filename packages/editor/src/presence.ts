@@ -13,8 +13,10 @@ export interface PresenceOptions {
   onPresence?: (update: string) => void
   /** Minimum time between `onPresence` calls (ms). Defaults to 100. */
   throttleMs?: number
-  /** How often to refresh active local state (ms). Defaults to 15000. */
+  /** How often to refresh an active cursor (ms). Defaults to 1000. */
   heartbeatMs?: number
+  /** How long a remote cursor can go without an update (ms). Defaults to 5000. */
+  cursorTimeoutMs?: number
 }
 
 interface PresenceState {
@@ -24,6 +26,7 @@ interface PresenceState {
     colorLight: string
   }
   cursor?: unknown
+  typing?: number
 }
 
 /**
@@ -80,6 +83,8 @@ export interface Presence {
   setEnabled(enabled: boolean): void
   /** Tell presence whether the editor currently has focus. */
   setFocused(focused: boolean): void
+  /** Refresh the typing activity of the local cursor. */
+  markTyping(): void
   /** Tear down timers and remove local state. */
   destroy(): void
   /** Read-only access for tests. */
@@ -88,16 +93,19 @@ export interface Presence {
 
 export function createPresence(ydoc: Y.Doc, options: PresenceOptions = {}): Presence {
   const throttleMs = options.throttleMs ?? 100
-  const heartbeatMs = options.heartbeatMs ?? 15000
+  const heartbeatMs = options.heartbeatMs ?? 1000
+  const cursorTimeoutMs = options.cursorTimeoutMs ?? 5000
   const onPresence = options.onPresence
 
   const awareness = new Awareness(ydoc)
   const clientID = ydoc.clientID
+  awareness.setLocalState({ typing: 0 })
   let enabled = true
-  let focused = false
+  let typing = 0
+  let lastLocalState = awareness.getLocalState()
+  const remoteTimers = new Map<number, ReturnType<typeof setTimeout>>()
   let heartbeatTimer: ReturnType<typeof setTimeout> | null = null
   let throttleTimer: ReturnType<typeof setTimeout> | null = null
-  let pendingEmit = false
   let disposed = false
   let savedState: PresenceState | null = null
 
@@ -108,38 +116,30 @@ export function createPresence(ydoc: Y.Doc, options: PresenceOptions = {}): Pres
     onPresence(encodeBase64(update))
   }
 
-  const flushPending = () => {
-    pendingEmit = false
+  const cancelPending = () => {
     if (throttleTimer !== null) {
       clearTimeout(throttleTimer)
       throttleTimer = null
     }
-    emitLocalUpdate()
   }
 
   const scheduleEmit = () => {
-    pendingEmit = true
     if (throttleTimer !== null) return
     throttleTimer = setTimeout(() => {
       throttleTimer = null
-      if (pendingEmit) {
-        pendingEmit = false
-        emitLocalUpdate()
-      }
+      emitLocalUpdate()
     }, throttleMs)
   }
 
   const startHeartbeat = () => {
-    if (heartbeatTimer !== null) return
+    if (!onPresence || heartbeatTimer !== null) return
     heartbeatTimer = setTimeout(() => {
       heartbeatTimer = null
       if (!enabled || disposed) return
       const state = awareness.getLocalState()
-      if (!focused && state?.cursor == null) return
-      // An equal-clock packet is ignored by y-protocols. Advance the clock,
-      // including while typing without a DOM focus notification.
+      if (state?.cursor == null) return
+      // The awareness protocol requires a newer clock to accept a heartbeat.
       awareness.setLocalState(state)
-      startHeartbeat()
     }, heartbeatMs)
   }
 
@@ -150,18 +150,44 @@ export function createPresence(ydoc: Y.Doc, options: PresenceOptions = {}): Pres
     }
   }
 
-  const updateHandler = (_change: unknown, origin: unknown) => {
-    if (origin === 'remote' || !enabled) return
-    scheduleEmit()
-    if (awareness.getLocalState()?.cursor != null) startHeartbeat()
+  const updateHandler = (
+    { added, updated, removed }: { added: number[]; updated: number[]; removed: number[] },
+    origin: unknown
+  ) => {
+    for (const id of [...added, ...updated, ...removed]) {
+      if (id === clientID) {
+        if (origin === 'remote' || !enabled) continue
+        const state = awareness.getLocalState()
+        if (state !== lastLocalState || state?.cursor != null) scheduleEmit()
+        lastLocalState = state
+        if (state?.cursor != null) startHeartbeat()
+        else stopHeartbeat()
+        continue
+      }
+
+      clearTimeout(remoteTimers.get(id))
+      remoteTimers.delete(id)
+      if (awareness.getStates().get(id)?.cursor == null) continue
+      remoteTimers.set(
+        id,
+        setTimeout(() => {
+          remoteTimers.delete(id)
+          removeAwarenessStates(awareness, [id], 'timeout')
+        }, cursorTimeoutMs)
+      )
+    }
   }
   awareness.on('update', updateHandler)
 
-  const setFocused = (value: boolean) => {
-    if (focused === value) return
-    focused = value
-    if (focused && enabled) startHeartbeat()
-    else if (awareness.getLocalState()?.cursor == null) stopHeartbeat()
+  const setFocused = (focused: boolean) => {
+    if (focused || awareness.getLocalState()?.cursor == null) return
+    awareness.setLocalStateField('cursor', null)
+    cancelPending()
+    emitLocalUpdate()
+  }
+
+  const markTyping = () => {
+    if (awareness.getLocalState()?.cursor != null) awareness.setLocalStateField('typing', ++typing)
   }
 
   const setUser = (name: string, personId: string) => {
@@ -189,29 +215,29 @@ export function createPresence(ydoc: Y.Doc, options: PresenceOptions = {}): Pres
     if (enabled === value) return
     if (value) {
       enabled = true
-      awareness.setLocalState(savedState ?? {})
+      awareness.setLocalState(savedState ?? { typing })
       savedState = null
-      if (focused) startHeartbeat()
+      cancelPending()
       // Re-announce so remote peers see us again.
       emitLocalUpdate()
     } else {
       stopHeartbeat()
-      // Withdraw local state immediately and flush the final update.
-      awareness.off('update', updateHandler)
-      savedState = awareness.getLocalState()
-      removeAwarenessStates(awareness, [clientID], 'local')
+      savedState = { ...awareness.getLocalState(), cursor: null }
+      awareness.setLocalState(null)
+      cancelPending()
       emitLocalUpdate()
       enabled = false
-      awareness.on('update', updateHandler)
     }
   }
 
   const destroy = () => {
     if (disposed) return
     stopHeartbeat()
-    flushPending()
+    cancelPending()
+    for (const timer of remoteTimers.values()) clearTimeout(timer)
+    remoteTimers.clear()
     awareness.off('update', updateHandler)
-    removeAwarenessStates(awareness, [clientID], 'local')
+    awareness.setLocalState(null)
     emitLocalUpdate()
     disposed = true
     awareness.destroy()
@@ -223,6 +249,7 @@ export function createPresence(ydoc: Y.Doc, options: PresenceOptions = {}): Pres
     setUser,
     setEnabled,
     setFocused,
+    markTyping,
     destroy
   }
 }
