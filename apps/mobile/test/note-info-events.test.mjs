@@ -16,7 +16,7 @@ import { compile, component, find, flush, nodes, read, text } from './component-
 import * as markdown from '../../../packages/shared/src/note-info.ts'
 import * as sheetState from '../src/sheetState.ts'
 import * as folderTree from '../src/folderTree.ts'
-import { getEditorScrollPosition, markScrollApplied, setEditorScrollPosition } from '../src/screenMemory.ts'
+import { getEditorPosition, markScrollApplied, setEditorPosition } from '../src/screenMemory.ts'
 import { canWrite } from '../src/canWrite.ts'
 const S = 'sp1'
 const N = 'note1'
@@ -183,7 +183,7 @@ function editorFixture({
   let beforePop
   let rejectNextUpdate = journaledBody === undefined
   let role = 'editor'
-  let scrollTop
+  let position
   const events = new Map()
   const sharedCopies = []
   const nav = {
@@ -415,10 +415,10 @@ function editorFixture({
     },
     '../screenMemory': {
       getEditorMode: (spaceId, noteId) => memory.get(`${spaceId}:${noteId}`) ?? initialMode,
-      getEditorScrollPosition,
+      getEditorPosition,
       markScrollApplied,
       setEditorMode: (spaceId, noteId, mode) => memory.set(`${spaceId}:${noteId}`, mode),
-      setEditorScrollPosition
+      setEditorPosition
     },
     '../settings': { useSetting: (key, fallback) => [settings.get(key) ?? fallback] },
     '../account': { useAccountStatus: () => ({ status: null }) },
@@ -468,7 +468,7 @@ function editorFixture({
         const message = JSON.parse(JSON.parse(match[1]))
         messages.push(message)
         if (acknowledgeFlush && message.payload?.name === 'flush') {
-          queueMicrotask(() => receive('flushed', { reqId: message.payload.reqId, scrollTop }))
+          queueMicrotask(() => receive('flushed', { reqId: message.payload.reqId, position }))
         }
       }
     }
@@ -487,7 +487,7 @@ function editorFixture({
     nav,
     sharedCopies,
     sharedAttachments,
-    setScrollTop: (top) => (scrollTop = top),
+    setPosition: (value) => (position = value),
     setRole: (value) => (role = value),
     event: (name, payload) => events.get(name)(payload),
     imageWrites,
@@ -927,7 +927,7 @@ test('Android Back waits for a blurred title save and shows a rename failure', a
 
   editor.receive('openWikilink', { target: '#Boarding times' })
   const sourceRoute = editor.nav.current
-  editor.setScrollTop(290)
+  editor.setPosition({ line: 8, anchor: 32, head: 24 })
   await flush()
   const [, sameNote] = editor.routes.at(-1)
   assert.deepEqual(sameNote, { spaceId: S, noteId: N, scrollTo: 3, fromWikilink: true })
@@ -936,7 +936,10 @@ test('Android Back waits for a blurred title save and shows a rename failure', a
   assert.deepEqual(editor.messages.at(-1).payload, { name: 'scrollToLine', arg: '3' })
   editor.nav.current = sourceRoute
   editor.render()
-  assert.deepEqual(editor.messages.at(-1).payload, { name: 'restoreScroll', arg: '290' })
+  assert.deepEqual(editor.messages.at(-1).payload, {
+    name: 'restorePosition',
+    arg: JSON.stringify({ line: 8, anchor: 32, head: 24 })
+  })
 
   const imageMenu = { hash: 'image', pos: 12, removePos: 4, hasSize: true }
   editor.receive('imageMenu', imageMenu)
@@ -977,7 +980,7 @@ for (const destination of ['imageViewer', 'history', 'detailsHistory']) {
     reader.press('Details')
     await flush()
   }
-  reader.setScrollTop(450)
+  reader.setPosition({ line: 12, anchor: 32, head: 24 })
   if (destination === 'imageViewer') reader.receive('openImage', { hash: 'image' })
   else if (destination === 'history') {
     reader.press('More note actions')
@@ -990,11 +993,36 @@ for (const destination of ['imageViewer', 'history', 'detailsHistory']) {
   assert.equal(reader.routes.at(-1)[0], destination === 'detailsHistory' ? 'history' : destination)
   const returned = editorFixture({ route: reader.nav.current })
   await returned.ready()
-  assert.deepEqual(returned.messages.find(({ payload }) => payload.name === 'restoreScroll')?.payload, {
-    name: 'restoreScroll',
-    arg: '450'
-  })
+  assert.deepEqual(
+    returned.messages.find(({ payload }) => payload.name === 'restorePosition')?.payload,
+    { name: 'restorePosition', arg: JSON.stringify({ line: 12, anchor: 32, head: 24 }) },
+    `returning from ${destination} restores the route's position`
+  )
   assert.ok(!returned.messages.some(({ payload }) => payload.name === 'scrollToLine'))
+}
+
+{
+  const editor = editorFixture()
+  await editor.ready()
+  const position = { line: 15, anchor: 84, head: 80 }
+  editor.setPosition(position)
+  editor.back()
+  await flush()
+
+  const reopened = editorFixture()
+  await reopened.ready()
+  assert.deepEqual(
+    reopened.messages.find(({ payload }) => payload.name === 'restorePosition')?.payload,
+    { name: 'restorePosition', arg: JSON.stringify(position) },
+    'reopening a note restores the source line and selection'
+  )
+  const search = editorFixture({ scrollTo: 9, fromWikilink: false })
+  await search.ready()
+  assert.deepEqual(search.messages.find(({ payload }) => payload.name === 'scrollToLine')?.payload, {
+    name: 'scrollToLine',
+    arg: '9'
+  })
+  assert.ok(!search.messages.some(({ payload }) => payload.name === 'restorePosition'), 'a search jump wins')
 }
 
 for (const action of ['Share a copy', 'Export Markdown', 'Duplicate', 'Details']) {

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { loadNotePosition, saveNotePosition } from '../src/note-position.ts'
 import {
   TABS_STORAGE_KEY,
   loadTabs,
@@ -24,6 +26,38 @@ const noteB = 'note-b'
 const noteC = 'note-c'
 
 assert.equal(typeof TABS_STORAGE_KEY, 'string')
+
+test('desktop remembers each note position when switching tabs and restarting', async () => {
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const stored = new Map()
+  const setStorage = (storage) =>
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage })
+  const positionA = { line: 20, anchor: 104, head: 99 }
+  const positionB = { line: 8, anchor: 65, head: 65 }
+  try {
+    setStorage({
+      getItem: (key) => stored.get(key) ?? null,
+      setItem: (key, value) => stored.set(key, value)
+    })
+    saveNotePosition(space, noteA, positionA)
+    saveNotePosition(space, noteB, positionB)
+    assert.deepEqual(loadNotePosition(space, noteA), positionA)
+    assert.deepEqual(loadNotePosition(space, noteB), positionB)
+    assert.equal(loadNotePosition('other-space', noteA), undefined)
+    assert.equal(loadNotePosition(space, noteC), undefined)
+
+    const restarted = await import('../src/note-position.ts?restarted')
+    assert.deepEqual(restarted.loadNotePosition(space, noteB), positionB)
+    assert.deepEqual(restarted.loadNotePosition(space, noteA), positionA)
+
+    setStorage(undefined)
+    saveNotePosition(space, noteC, positionB)
+    assert.deepEqual(loadNotePosition(space, noteC), positionB)
+  } finally {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
+    else delete globalThis.localStorage
+  }
+})
 
 // loadTabs parses valid JSON and ignores invalid ids; preview never restores
 {

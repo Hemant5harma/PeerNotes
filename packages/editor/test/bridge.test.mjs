@@ -15,7 +15,7 @@ import { findMarks, NoteFind } from '../src/note-find.ts'
 import { readingLineAtTop, watchReadingScroll } from '../src/reading-scroll.ts'
 import { renderMarkdown } from '../src/markdown.ts'
 import { readFileSync } from 'node:fs'
-import { copyReadingCode, toggleReadingTask } from '../src/editor.ts'
+import { copyReadingCode, Editor, toggleReadingTask } from '../src/editor.ts'
 
 test('Reading Copy writes the original code through the browser or host and resets its feedback', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
@@ -538,12 +538,68 @@ assert.deepEqual(__decodeBase64ForTests(b64), bytes)
   assert.equal(readingLineAtTop(pane), 4, 'the first visible list item has its own Markdown line')
 }
 
+test('switching between Reading and editing transfers the visible source line', () => {
+  const editor = Object.assign(Object.create(Editor.prototype), {
+    mode: 'source',
+    view: { dispatch() {} },
+    modeCompartment: { reconfigure() {} },
+    liveOptions: () => ({}),
+    enterReading() {},
+    exitReading() {},
+    getPosition: () => position,
+    restorePosition: (value, options) => restored.push([value, options])
+  })
+  const restored = []
+  let position = { line: 8, anchor: 72, head: 68 }
+  editor.setMode('reading')
+  position = { ...position, line: 23 }
+  editor.setMode('source')
+  assert.deepEqual(restored, [
+    [{ line: 8, anchor: 72, head: 68 }, undefined],
+    [{ line: 23, anchor: 72, head: 68 }, { keepSelectionInView: true }]
+  ])
+})
+
+test('returning to editing keeps the selection in view or puts the caret at the visible line', () => {
+  const frames = []
+  const view = {
+    state: EditorState.create({ doc: 'one\ntwo\nthree\nfour' }),
+    dom: { ownerDocument: { defaultView: { requestAnimationFrame: (frame) => frames.push(frame) } } },
+    scrollDOM: { clientTop: 0, clientHeight: 100, getBoundingClientRect: () => ({ top: 10 }) },
+    coordsAtPos: () => ({ top: 40, bottom: 60 }),
+    dispatch(spec) {
+      this.state = this.state.update(spec).state
+    }
+  }
+  const editor = Object.assign(Object.create(Editor.prototype), {
+    mode: 'live',
+    positionRestore: 0,
+    view,
+    topVisibleLine: () => 3
+  })
+  const position = { line: 3, anchor: 12, head: 10 }
+  editor.restorePosition(position, { keepSelectionInView: true })
+  frames.shift()()
+  assert.equal(view.state.selection.main.anchor, 12)
+  assert.equal(view.state.selection.main.head, 10)
+
+  view.coordsAtPos = () => ({ top: -20, bottom: 0 })
+  editor.restorePosition(position, { keepSelectionInView: true })
+  frames.shift()()
+  assert.equal(view.state.selection.main.head, view.state.doc.line(3).from)
+
+  editor.restorePosition(position, { keepSelectionInView: true })
+  editor.scrollToLine(4)
+  frames.shift()()
+  assert.equal(view.state.selection.main.head, view.state.doc.line(4).from, 'an explicit jump wins')
+})
+
 // --- flush command acknowledges with 'flushed', even with no pending edits ---
 {
   const ydoc = new Y.Doc()
   const posted = []
   const local = []
-  let scrollTop = 340
+  let position = { line: 3, anchor: 17, head: 13 }
   const fakeEditor = {
     getYDoc: () => ydoc,
     getText: () => ydoc.getText('md').toString(),
@@ -562,8 +618,8 @@ assert.deepEqual(__decodeBase64ForTests(b64), bytes)
     setReadOnly: () => {},
     setOriginalImages: () => {},
     scrollToLine: () => {},
-    getScrollTop: () => scrollTop,
-    restoreScrollTop: (value) => (scrollTop = value),
+    getPosition: () => position,
+    restorePosition: (value) => (position = value),
     topVisibleLine: () => 3,
     view: { state: EditorState.create({ doc: 'First ferry\n\n> Meet at the ticket hall. The boat leaves soon.' }) },
     resetImageSize: () => {},
@@ -582,9 +638,9 @@ assert.deepEqual(__decodeBase64ForTests(b64), bytes)
   assert.equal(local.length, 0, 'flush with no pending edits emits no localUpdate')
   assert.equal(posted.length, 1, 'flush posts a flushed ack')
   assert.equal(posted[0].type, 'flushed')
-  assert.equal(posted[0].payload.scrollTop, 340)
-  controller.handle({ type: 'command', payload: { name: 'restoreScroll', arg: '520' } })
-  assert.equal(scrollTop, 520, 'the WebView restores the route’s scroll offset')
+  assert.deepEqual(posted[0].payload.position, { line: 3, anchor: 17, head: 13 })
+  controller.handle({ type: 'command', payload: { name: 'restorePosition', arg: '{"line":5,"anchor":23,"head":30}' } })
+  assert.deepEqual(position, { line: 5, anchor: 23, head: 30 }, 'the WebView restores the source line and selection')
   controller.handle({ type: 'command', payload: { name: 'getKeptPosition' } })
   assert.deepEqual(posted.at(-1), { type: 'keptPosition', payload: { line: 3, excerpt: 'Meet at the ticket hall.' } })
 

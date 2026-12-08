@@ -246,8 +246,10 @@ function AppInner() {
   const titleSelectPendingRef = useRef(false)
   // Quick capture (global hotkey): focus the editor body instead of the title.
   const editorFocusPendingRef = useRef(false)
-  // Heading to scroll to once a note opened from `[[Note#Heading]]` is loaded.
-  const pendingHeadingRef = useRef<{ noteId: string; heading: string } | null>(null)
+  // Explicit navigation runs after the destination editor restores its position.
+  const pendingJumpRef = useRef<
+    ({ spaceId: string; noteId: string } & ({ heading: string } | { line: number })) | null
+  >(null)
   const quickNoteRef = useRef<() => void>(() => {})
 
   const editorRef = useRef<NoteEditorHandle | null>(null)
@@ -1078,15 +1080,15 @@ function AppInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedNoteId])
 
-  // A `[[Note#Heading]]` link opened another note: jump to the heading once its
-  // editor is mounted (child effects run before this one).
   useEffect(() => {
-    const pending = pendingHeadingRef.current
-    if (!pending || selectedNote?.noteId !== pending.noteId) return
-    pendingHeadingRef.current = null
-    const line = headingLineFor(selectedNote.body, pending.heading)
-    if (line !== null) editorRef.current?.scrollToLine(line)
-  }, [selectedNote])
+    const pending = pendingJumpRef.current
+    if (!pending || selectedSpaceId !== pending.spaceId || selectedNote?.noteId !== pending.noteId) return
+    const editor = editorRef.current
+    if (editor?.noteId !== pending.noteId) return
+    pendingJumpRef.current = null
+    const line = 'heading' in pending ? headingLineFor(selectedNote.body, pending.heading) : pending.line
+    if (line !== null) editor.scrollToLine(line)
+  }, [selectedNote, selectedSpaceId])
 
   async function goInHistory(delta: -1 | 1) {
     const nav = navRef.current
@@ -1687,7 +1689,7 @@ function AppInner() {
           if (heading) jumpToHeading(heading)
           return
         }
-        pendingHeadingRef.current = heading ? { noteId: match.noteId, heading } : null
+        pendingJumpRef.current = heading ? { spaceId: selectedSpaceId, noteId: match.noteId, heading } : null
         await openNoteInTabs(match.noteId)
         return
       }
@@ -2253,7 +2255,18 @@ function AppInner() {
   )
 
   const handleSelectNoteFromPalette = useCallback(
-    async (noteId: string) => {
+    async (noteId: string, query?: string) => {
+      const spaceId = spaceIdRef.current
+      if (spaceId && query) {
+        const hit = await call<{ matchLine?: number }>('notes.get', { spaceId, noteId, query }).catch(() => null)
+        if (spaceIdRef.current !== spaceId) return
+        const line = hit?.matchLine
+        if (line !== undefined) {
+          const editor = editorRef.current
+          if (editor?.spaceId === spaceId && editor.noteId === noteId) editor.scrollToLine(line)
+          else pendingJumpRef.current = { spaceId, noteId, line }
+        }
+      }
       await openNoteInTabs(noteId)
     },
     [openNoteInTabs]

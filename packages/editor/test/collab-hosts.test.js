@@ -271,6 +271,8 @@ test('desktop rebuild replaces the doc, preserves pending edits and keeps the 50
     initialState: '',
     initialText: 'stale text',
     spaceId: 'space',
+    noteId: 'note',
+    loadNotePosition: () => undefined,
     modeRef: ref('live'),
     webImagesRef: ref(false),
     originalImagesRef: ref(false),

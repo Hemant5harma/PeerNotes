@@ -46,6 +46,7 @@ import {
 import type { SyntaxNode } from '@lezer/common'
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next'
 import * as Y from 'yjs'
+import type { EditorPosition } from '../position.ts'
 import { autoformat } from './autoformat.ts'
 import { computeContext, type EditorContext, type ReportedContext } from './context.ts'
 import { highlightSyntax } from './live-preview-scan.ts'
@@ -312,8 +313,8 @@ export interface EditorHandle {
   setReadOnly(value: boolean): void
   /** Move the selection to the start of `line` (1-based) and scroll it into view. */
   scrollToLine(line: number): void
-  getScrollTop(): number
-  restoreScrollTop(top: number): void
+  getPosition(): EditorPosition
+  restorePosition(position: EditorPosition): void
   topVisibleLine(): number
   /** Remove a stored `|W` / `|WxH` size suffix from the image at `pos`. */
   resetImageSize(pos: number): void
@@ -783,6 +784,7 @@ function contextReporting(undo: Y.UndoManager, onContext?: (ctx: ReportedContext
 }
 
 export class Editor implements EditorHandle {
+  private positionRestore = 0
   readonly view: EditorView
   private readonly parent: HTMLElement
   private readonly ydoc: Y.Doc
@@ -1079,6 +1081,7 @@ export class Editor implements EditorHandle {
   setMode(mode: EditorMode): void {
     if (this.mode === mode) return
     const prev = this.mode
+    const position = prev === 'reading' || mode === 'reading' ? this.getPosition() : undefined
     this.mode = mode
     if (this.mobile) this.parent.classList.toggle('pn-source', mode === 'source')
     if (prev === 'reading') this.exitReading()
@@ -1093,6 +1096,10 @@ export class Editor implements EditorHandle {
       this.updateTypographyExtensions()
     }
     if (prev === 'reading') this.noteFind?.refresh()
+    if (position) {
+      if (mode === 'reading') this.restorePosition(position)
+      else this.restorePosition(position, { keepSelectionInView: true })
+    }
   }
 
   setTypography(typography: Typography): void {
@@ -1243,7 +1250,7 @@ export class Editor implements EditorHandle {
   }
 
   focus(): void {
-    if (this.mode === 'reading') this.readingEl.focus()
+    if (this.mode === 'reading') this.readingEl.focus({ preventScroll: true })
     else this.view.focus()
   }
 
@@ -1467,26 +1474,63 @@ export class Editor implements EditorHandle {
 
   scrollToLine(line: number): void {
     if (this.destroyed) return
+    this.positionRestore++
+    if (this.mode === 'reading') this.scrollReadingToLine(line)
+    else runFormatCommand(this.view, 'scrollToLine', String(Math.max(1, line)))
+  }
+
+  private scrollReadingToLine(line: number): void {
+    const blocks = this.readingEl.querySelectorAll<HTMLElement>('[data-pn-line]')
+    let target = blocks[0]
+    for (const block of Array.from(blocks)) {
+      if (Number(block.dataset.pnLine) > line) break
+      target = block
+    }
+    target?.scrollIntoView({ block: 'start', inline: 'nearest' })
+  }
+
+  getPosition(): EditorPosition {
+    const { anchor, head } = this.view.state.selection.main
+    return { line: this.topVisibleLine(), anchor, head }
+  }
+
+  restorePosition(position: EditorPosition, options?: { keepSelectionInView: boolean }): void {
+    if (this.destroyed) return
+    const restore = ++this.positionRestore
+    const { doc } = this.view.state
+    const line = Math.min(position.line, doc.lines)
+    const anchor = Math.min(position.anchor, doc.length)
+    const head = Math.min(position.head, doc.length)
+    const win = this.view.dom.ownerDocument.defaultView
     if (this.mode === 'reading') {
-      const blocks = this.readingEl.querySelectorAll<HTMLElement>('[data-pn-line]')
-      let target = blocks[0]
-      for (const block of Array.from(blocks)) {
-        if (Number(block.dataset.pnLine) > line) break
-        target = block
+      this.view.dispatch({ selection: { anchor, head } })
+      const scroll = () => {
+        if (this.destroyed || restore !== this.positionRestore) return
+        if (line === 1) this.readingEl.scrollTop = 0
+        else this.scrollReadingToLine(line)
+        this.readingScroll?.reset()
       }
-      target?.scrollIntoView({ block: 'start', inline: 'nearest' })
+      // Android moves the title into the new scroll surface after changing modes.
+      if (this.mobile && win) win.requestAnimationFrame(scroll)
+      else scroll()
       return
     }
-    runFormatCommand(this.view, 'scrollToLine', String(Math.max(1, line)))
-  }
-
-  getScrollTop(): number {
-    return (this.mode === 'reading' ? this.readingEl : this.view.scrollDOM).scrollTop
-  }
-
-  restoreScrollTop(top: number): void {
-    const scroller = this.mode === 'reading' ? this.readingEl : this.view.scrollDOM
-    scroller.scrollTop = top
+    this.view.dispatch({
+      selection: { anchor, head },
+      effects: EditorView.scrollIntoView(doc.line(line).from, { y: 'start', yMargin: 0 })
+    })
+    if (!options?.keepSelectionInView) return
+    const selection = this.view.state.selection
+    // CodeMirror measures and scrolls the newly visible editor on its next frame.
+    win?.requestAnimationFrame(() => {
+      const { view } = this
+      if (this.destroyed || restore !== this.positionRestore || view.state.selection !== selection) return
+      const caret = view.coordsAtPos(head)
+      const scroller = view.scrollDOM
+      const top = scroller.getBoundingClientRect().top + scroller.clientTop
+      if (caret && caret.bottom > top && caret.top < top + scroller.clientHeight) return
+      view.dispatch({ selection: { anchor: view.state.doc.line(this.topVisibleLine()).from } })
+    })
   }
 
   topVisibleLine(): number {

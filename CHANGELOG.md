@@ -18,6 +18,7 @@ All notable changes to PeerNotes are recorded here. The format follows
 ### Fixed
 
 - Desktop screen readers announce the note editor by name.
+- Desktop and Android remember your place in each note and keep it when switching between Reading and editing.
 - Desktop and Android: Reading and Live show numbered footnotes and let you jump to their definitions.
 - Desktop and Android: foldable callouts open and close independently in Reading and Live.
 - Desktop and Android show images, file cards, and note links for wiki embeds in Reading and Live.

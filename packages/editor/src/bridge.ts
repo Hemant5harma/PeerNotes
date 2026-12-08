@@ -7,6 +7,7 @@
 
 import * as Y from 'yjs'
 import type { EmbedAttachment } from './markdown.ts'
+import { parseEditorPosition } from '../position.ts'
 import { createEditor } from './editor.ts'
 import type { EditorHandle, EditorMode } from './editor.ts'
 import { isFormatCommand, runFormatCommand } from './commands.ts'
@@ -159,6 +160,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
                                              - removeImage { arg: hash, pos: Markdown offset }
                                              - insertImage { arg: JSON ImageFile }
                                               - scrollToLine { arg: line } (1-based)
+                                              - restorePosition { arg: JSON }
                                               - getKeptPosition (sample the visible Markdown line)
                                               - resetImageSize { arg: pos }
                                               - startImageResize { arg: pos }
@@ -224,7 +226,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
   insertImage  { reqId, name, mime, base64,          Ask the host to persist a pasted/dropped image
                  width, height }                     and return its attachment hash. The host
                                                      replies with \`insertImageResult\`.
-   flushed      { reqId?, scrollTop? }                Acknowledges a \`flush\` command, sent after any
+   flushed      { reqId?, position? }                Acknowledges a \`flush\` command, sent after any
                                                       \`localUpdate\` that the flush produced. Echoes the
                                                       command's reqId when supplied.
    presence     { update: string }                   Local awareness update for the core presence channel.
@@ -465,10 +467,10 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       const reply = () => {
         if (destroyed) return
         flushPending()
-        const scrollTop = editor.getScrollTop?.()
+        const position = editor.getPosition?.()
         opts.postToHost({
           type: 'flushed',
-          payload: { ...(reqId !== undefined && { reqId }), ...(scrollTop !== undefined && { scrollTop }) }
+          payload: { ...(reqId !== undefined && { reqId }), ...(position && { position }) }
         })
       }
       const view = editor.view
@@ -523,9 +525,9 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       if (Number.isFinite(line)) editor.scrollToLine(line)
       return
     }
-    if (name === 'restoreScroll') {
-      const top = Number(arg)
-      if (Number.isFinite(top) && top >= 0) editor.restoreScrollTop(top)
+    if (name === 'restorePosition') {
+      const position = parseEditorPosition(arg ?? '')
+      if (position) editor.restorePosition(position)
       return
     }
     if (name === 'getKeptPosition') {
