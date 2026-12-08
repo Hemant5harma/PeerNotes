@@ -255,7 +255,8 @@ button.pn-embed-image {
   white-space: pre;
 }
 
-.peernotes-reading .pn-code-copy {
+.peernotes-reading .pn-code-copy,
+.peernotes-reading .pn-code-wrap {
   position: absolute;
   inset-block-start: 0;
   inset-inline-end: 0;
@@ -269,7 +270,7 @@ button.pn-embed-image {
   cursor: pointer;
 }
 
-.peernotes-reading :is(.pn-code-copy, .pn-code-block pre, .pn-table-scroll):focus-visible {
+.peernotes-reading :is(.pn-code-copy, .pn-code-wrap, .pn-code-block pre, .pn-table-scroll):focus-visible {
   outline: 2px solid var(--pn-reading-accent);
   outline-offset: -2px;
 }

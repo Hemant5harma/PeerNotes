@@ -6,7 +6,7 @@
 // protocol used by the React Native WebView.
 
 import * as Y from 'yjs'
-import type { EmbedAttachment } from './markdown.ts'
+import { draftTitle, type EmbedAttachment } from './markdown.ts'
 import { parseEditorPosition } from '../position.ts'
 import { createEditor } from './editor.ts'
 import type { EditorHandle, EditorMode } from './editor.ts'
@@ -31,6 +31,7 @@ export type BridgeMessageType =
   | 'findShortcut'
   | 'findResult'
   | 'scrollDir'
+  | 'codeWrap'
   | 'keptPosition'
   | 'draftState'
   | 'toolbar'
@@ -93,6 +94,7 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'findShortcut',
   'findResult',
   'scrollDir',
+  'codeWrap',
   'keptPosition',
   'draftState',
   'toolbar',
@@ -140,13 +142,15 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
 
  Direction: RN host → editor (call bridge.receive(data))
  ---------------------------------------------------------
-  open      { stateB64?: string, textB64?: string, pendingUpdates?: string[], draft?: boolean }
+  open      { stateB64?: string, textB64?: string, pendingUpdates?: string[], draft?: boolean, wrappedCodeLines?: number[] }
                                              Open a note. stateB64 is the backend's
                                              Yjs state (preferred: edits then merge
                                              with backend history); textB64 (UTF-8
                                              text) is a legacy fallback.
                                              pendingUpdates are unsaved local
                                              deltas replayed after a reload.
+                                             wrappedCodeLines are the source lines of
+                                             code blocks wrapped in Reading.
   applyRemote { updateB64: string }            Apply a remote Yjs update.
   command   { name: string, arg?: string }     Known names:
                                              - mode:live|source|reading
@@ -215,6 +219,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
                                              Current match is 1-based; index is 0 when there are no matches.
   findShortcut { action: 'open'|'close'|'next'|'prev' } Hardware keyboard action from the WebView.
   scrollDir   { dir: 'up'|'down' }                  Reading scroll changed direction, at most once every 150 ms.
+  codeWrap    { line: number, wrapped: boolean }  A Reading code block's wrap setting changed.
   keptPosition { line: number, excerpt: string }    Top visible Markdown line and its first sentence.
   draftState  { hasText: boolean, firstLine: string } Body metadata for an open draft.
 
@@ -420,7 +425,7 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
   const reportDraft = () => {
     if (!watchDraft) return
     const text = editor.getText()
-    const firstLine = text.match(/\S[^\r\n]{0,59}/u)?.[0].trimEnd() ?? ''
+    const firstLine = draftTitle(text)
     const hasText = text !== ''
     const key = `${hasText}:${firstLine}`
     if (key === lastDraftState) return
@@ -637,6 +642,12 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
     switch (msg.type) {
       case 'open': {
         watchDraft = false
+        const wrappedCodeLines: unknown = msg.payload?.wrappedCodeLines
+        editor.setWrappedCodeLines?.(
+          Array.isArray(wrappedCodeLines)
+            ? wrappedCodeLines.filter((line) => Number.isSafeInteger(line) && line > 0)
+            : []
+        )
         const stateB64 = readString(msg.payload, 'stateB64')
         if (stateB64) {
           Y.applyUpdate(ydoc, decodeBase64(stateB64), REMOTE_ORIGIN)
@@ -806,6 +817,7 @@ export function mountEditorBridge(opts: {
       onFindResult: (result) => bridgePost({ type: 'findResult', payload: result }),
       findTitleElement: () => opts.root.querySelector('.pn-document-title > :is(input, h1)'),
       onReadingScroll: (dir) => bridgePost({ type: 'scrollDir', payload: { dir } }),
+      onCodeWrap: (line, wrapped) => bridgePost({ type: 'codeWrap', payload: { line, wrapped } }),
       onCopyText: nativeWebView()?.postMessage ? opts.onCopyText : undefined,
       getNoteTitles: () => [],
       resolveAttachmentName: (name) => attachments.get(name),

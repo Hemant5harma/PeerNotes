@@ -16,7 +16,7 @@ import { compile, component, find, flush, nodes, read, text } from './component-
 import * as markdown from '../../../packages/shared/src/note-info.ts'
 import * as sheetState from '../src/sheetState.ts'
 import * as folderTree from '../src/folderTree.ts'
-import { getEditorPosition, markScrollApplied, setEditorPosition } from '../src/screenMemory.ts'
+import * as screenMemory from '../src/screenMemory.ts'
 import { canWrite } from '../src/canWrite.ts'
 const S = 'sp1'
 const N = 'note1'
@@ -132,6 +132,7 @@ function makeNoteActions(call, mocks = {}) {
 
 function editorFixture({
   writable = true,
+  windowWidth = 360,
   solo = false,
   untitled = false,
   focus,
@@ -333,7 +334,7 @@ function editorFixture({
       ToastAndroid: { show: (message) => toasts.push(message) },
       View: 'View',
       StyleSheet: { create: (styles) => styles },
-      useWindowDimensions: () => ({ width: 360, height: 800, fontScale: 1.3 })
+      useWindowDimensions: () => ({ width: windowWidth, height: 800, fontScale: 1.3 })
     },
     'react-native-safe-area-context': {
       SafeAreaView: 'SafeAreaView',
@@ -411,15 +412,11 @@ function editorFixture({
       },
       useNav: () => nav
     },
-    '../sheetState': {
-      editorChromeLayer: ({ sheetOpen, menuOpen }) => (sheetOpen ? 'sheet' : menuOpen ? 'menu' : 'none')
-    },
+    '../sheetState': sheetState,
     '../screenMemory': {
+      ...screenMemory,
       getEditorMode: (spaceId, noteId) => memory.get(`${spaceId}:${noteId}`) ?? initialMode,
-      getEditorPosition,
-      markScrollApplied,
-      setEditorMode: (spaceId, noteId, mode) => memory.set(`${spaceId}:${noteId}`, mode),
-      setEditorPosition
+      setEditorMode: (spaceId, noteId, mode) => memory.set(`${spaceId}:${noteId}`, mode)
     },
     '../settings': { useSetting: (key, fallback) => [settings.get(key) ?? fallback] },
     '../account': { useAccountStatus: () => ({ status: null }) },
@@ -1635,3 +1632,44 @@ test('Android toolbar honors saved order and offers actions that do not fit in o
   cleanups.forEach((cleanup) => cleanup())
   assert.equal(receive, undefined)
 }
+
+test('Details reserves editor width starting at 600 dp and releases it on close', async () => {
+  for (const windowWidth of [600, 599]) {
+    const editor = editorFixture({ windowWidth })
+    await editor.ready()
+    editor.press('More note actions')
+    editor.press('Details')
+    await flush()
+    let tree = editor.render()
+    const editorWidthReserved = () =>
+      find(tree, (node) => node.type === 'KeyboardAvoidingView').props.style.find((style) => style?.marginRight)
+        ?.marginRight ?? 0
+    assert.equal(editorWidthReserved(), windowWidth === 600 ? 320 : 0)
+    const details = find(tree, (node) => node.type === 'NoteSheet')
+    assert.equal(details.props.docked, windowWidth === 600)
+    details.props.onClose()
+    tree = editor.render()
+    assert.equal(editorWidthReserved(), 0)
+  }
+})
+
+test('Android reopens a note with its wrapped code blocks', async (t) => {
+  t.after(screenMemory.__resetScreenMemory)
+  const editor = editorFixture()
+  await editor.ready()
+  editor.receive('codeWrap', { line: 5, wrapped: true })
+  editor.receive('codeWrap', { line: 10, wrapped: true })
+  editor.receive('codeWrap', { line: 5, wrapped: false })
+  const position = { line: 10, anchor: 32, head: 24 }
+  editor.setPosition(position)
+  await editor.beforePop()
+
+  const reopened = editorFixture()
+  await reopened.ready()
+  const open = reopened.messages.find(({ type }) => type === 'open')
+  assert.deepEqual(open.payload.wrappedCodeLines, [10])
+  assert.deepEqual(reopened.messages.find(({ payload }) => payload.name === 'restorePosition')?.payload, {
+    name: 'restorePosition',
+    arg: JSON.stringify(position)
+  })
+})

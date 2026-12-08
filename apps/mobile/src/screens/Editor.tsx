@@ -126,8 +126,16 @@ import { userMessage } from '../labels'
 import { useBackHandler, useBeforePop, useNav } from '../nav'
 import { createNewNote } from '../newNote'
 import { performImageAction, resolveNoteLink, type ImageAction, type ImageAttachment } from '../noteActions'
-import { editorChromeLayer } from '../sheetState'
-import { getEditorMode, getEditorPosition, markScrollApplied, setEditorMode, setEditorPosition } from '../screenMemory'
+import { detailsPaneWidth, editorChromeLayer } from '../sheetState'
+import {
+  getEditorMode,
+  getEditorPosition,
+  getWrappedCodeLines,
+  markScrollApplied,
+  setCodeWrap,
+  setEditorMode,
+  setEditorPosition
+} from '../screenMemory'
 import { useSetting } from '../settings'
 import { useAccountStatus } from '../account'
 import { useTheme } from '../theme'
@@ -359,6 +367,7 @@ export default function Editor() {
   const restoreAccessoryFocus = useRef(false)
   const sheetItems = useRef<BarItemId[]>([])
   const [sheetOpen, setSheetOpen] = useState(false)
+  const detailsWidth = sheetOpen ? detailsPaneWidth(windowSize.width) : 0
   const [menuOpen, setMenuOpen] = useState(false)
   const [destinationOpen, setDestinationOpen] = useState(false)
   const [draftHasText, setDraftHasText] = useState(false)
@@ -1071,6 +1080,7 @@ export default function Editor() {
           hasText?: boolean
           firstLine?: string
           position?: EditorPosition
+          wrapped?: boolean
         }
       }
       try {
@@ -1105,6 +1115,11 @@ export default function Editor() {
         if (dir === 'down' || dir === 'up') setReadingBarVisible(dir === 'up')
       } else if (msg.type === 'readingTap' && mode === 'reading') {
         setReadingBarVisible(true)
+      } else if (msg.type === 'codeWrap') {
+        const { line, wrapped } = msg.payload ?? {}
+        if (typeof line === 'number' && Number.isSafeInteger(line) && line > 0 && typeof wrapped === 'boolean') {
+          setCodeWrap(spaceId, noteId, line, wrapped)
+        }
       } else if (msg.type === 'keptPosition' && keepRequestedRef.current) {
         keepRequestedRef.current = false
         const { line, excerpt } = msg.payload ?? {}
@@ -1288,19 +1303,21 @@ export default function Editor() {
     if (!webReady || note === null || openedRef.current) return
     openedRef.current = true
     const n = noteRef.current ?? note
+    const wrappedCodeLines = getWrappedCodeLines(spaceId, noteId)
+    const viewState = { ...(wrappedCodeLines.length && { wrappedCodeLines }), ...(draft && { draft }) }
     if (n.ydoc) {
       // Build the editor's Y.Doc from the backend's Yjs state so local edits
       // merge with the stored history instead of duplicating the text.
-      postToWeb('open', { stateB64: n.ydoc, pendingUpdates: reloadPendingRef.current, ...(draft && { draft }) })
+      postToWeb('open', { stateB64: n.ydoc, pendingUpdates: reloadPendingRef.current, ...viewState })
     } else {
-      postToWeb('open', { textB64: b4a.toString(b4a.from(n.body, 'utf8'), 'base64'), ...(draft && { draft }) })
+      postToWeb('open', { textB64: b4a.toString(b4a.from(n.body, 'utf8'), 'base64'), ...viewState })
     }
     for (const u of queuedRemoteRef.current) postToWeb('applyRemote', { updateB64: u })
     queuedRemoteRef.current = []
     reloadPendingRef.current = []
     reloadingRef.current = false
     void sendPending()
-  }, [webReady, note, draft, postToWeb, sendPending])
+  }, [webReady, note, draft, spaceId, noteId, postToWeb, sendPending])
 
   const reloadNote = useCallback(async () => {
     if (reloadingRef.current) {
@@ -1853,7 +1870,7 @@ export default function Editor() {
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.paper }]}>
       <KeyboardAvoidingView
-        style={[styles.container, { paddingBottom: keyboardUp ? 0 : insets.bottom }]}
+        style={[styles.container, { paddingBottom: keyboardUp ? 0 : insets.bottom, marginRight: detailsWidth }]}
         behavior="padding"
         importantForAccessibility={menuVisible ? 'no-hide-descendants' : 'auto'}
         accessibilityElementsHidden={menuVisible}
@@ -2333,7 +2350,14 @@ export default function Editor() {
         </ActionPanel>
       )}
       {sheetOpen && (
-        <NoteSheet open={sheetOpen} spaceId={spaceId} noteId={noteId} onClose={closeSheet} onJumpToLine={jumpToLine} />
+        <NoteSheet
+          open={sheetOpen}
+          docked={detailsWidth > 0}
+          spaceId={spaceId}
+          noteId={noteId}
+          onClose={closeSheet}
+          onJumpToLine={jumpToLine}
+        />
       )}
       <TypographySheet open={typographyOpen} onClose={closeTypography} view={mode} onViewChange={selectMode} />
     </SafeAreaView>

@@ -198,10 +198,10 @@ assert.match(
 assert.match(mobileStyles, /\.peernotes-img-handle::before\s*\{[^}]*inset:\s*19px;/)
 assert.match(
   mobileStyles,
-  /\.pn-reading-task-target,\s*\.peernotes-checkbox-target\)\s*\{[^}]*padding:\s*14px calc\(28px - var\(--pn-task-start-padding\)\) 14px var\(--pn-task-start-padding\);[^}]*margin:\s*-14px/
+  /\.pn-reading-task-target,\s*\.peernotes-checkbox-target\)\s*\{[^}]*padding:\s*13px calc\(26px - var\(--pn-task-start-padding\)\) 13px var\(--pn-task-start-padding\);[^}]*margin:\s*-13px/
 )
-assert.match(mobileStyles, /\.task-list-item-checkbox\s*\{[^}]*width:\s*20px;[^}]*height:\s*20px;/)
-assert.match(mobileStyles, /\.peernotes-checkbox\s*\{[^}]*width:\s*20px;[^}]*height:\s*20px;/)
+assert.match(mobileStyles, /\.task-list-item-checkbox\s*\{[^}]*width:\s*22px;[^}]*height:\s*22px;/)
+assert.match(mobileStyles, /\.peernotes-checkbox\s*\{[^}]*width:\s*22px;[^}]*height:\s*22px;/)
 
 function bindEditorState(context, doc) {
   // Capture the real Editor's initial state before EditorView needs a browser.
