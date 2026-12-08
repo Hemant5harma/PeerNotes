@@ -13,6 +13,8 @@ import type { EditorHandle, EditorMode } from './editor.ts'
 import { isFormatCommand, runFormatCommand } from './commands.ts'
 import type { ReportedContext } from './context.ts'
 import { setOriginalImagesEffect, type ImageFile, type InsertImageCallback } from './paste.ts'
+import { bindMobileEditorKeys } from './mobile-keyboard.ts'
+import { slashInsertion } from './slash.ts'
 import { defaultTypography, type Typography } from './mobile-typography.ts'
 
 export type BridgeMessageType =
@@ -23,6 +25,7 @@ export type BridgeMessageType =
   | 'theme'
   | 'typography'
   | 'find'
+  | 'openFind'
   | 'findClose'
   | 'findReplace'
   | 'findShortcut'
@@ -84,6 +87,7 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'theme',
   'typography',
   'find',
+  'openFind',
   'findClose',
   'findReplace',
   'findShortcut',
@@ -554,6 +558,24 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       opts.postToHost({ type: 'keptPosition', payload: { line, excerpt } })
       return
     }
+    if (name === 'insertBlock' && (arg === 'math' || arg === 'mermaid')) {
+      const { view } = editor
+      if (view.state.readOnly) return
+      const { from, to } = view.state.selection.main
+      const line = view.state.doc.lineAt(from)
+      const atLineStart = view.state.sliceDoc(line.from, from).trim() === ''
+      const insertion = slashInsertion(arg, { atLineStart, prevBlank: false })
+      if (!insertion) return
+      const suffix = to < view.state.doc.lineAt(to).to ? '\n' : ''
+      view.dispatch({
+        changes: { from, to, insert: insertion.text + suffix },
+        selection: { anchor: from + insertion.cursor },
+        scrollIntoView: true,
+        userEvent: 'input'
+      })
+      editor.focus()
+      return
+    }
     if (isFormatCommand(name)) {
       if (name !== 'removeImage' || (pos !== undefined && !editor.view.state.readOnly)) {
         runFormatCommand(editor.view, name, arg, pos)
@@ -895,12 +917,16 @@ export function mountEditorBridge(opts: {
     }
   })
   bridgePost = bridge.post
+  const unbindKeys = nativeWebView()
+    ? bindMobileEditorKeys(opts.root, editor, () => bridgePost({ type: 'openFind', payload: {} }))
+    : undefined
 
   let destroyed = false
   const destroy = () => {
     if (destroyed) return
     destroyed = true
     core.destroy()
+    unbindKeys?.()
     opts.root.removeEventListener('peernotes:open-wikilink', onWikilinkEvent)
     opts.root.removeEventListener('peernotes:open-link', onLinkEvent)
     opts.root.removeEventListener('peernotes:open-image', onOpenImageEvent)

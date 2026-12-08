@@ -67,6 +67,8 @@ export type BarItemId =
   | 'heading'
   | 'photo'
   | 'undo'
+  | 'redo'
+  | 'more'
   | 'hide'
   | 'outdent'
   | 'indent'
@@ -80,51 +82,81 @@ export type BarItemId =
   | 'quote'
   | 'codeblock'
 
-// Tools a person may put on the plain (no selection, list or code) keyboard
-// bar, in the order the customise screen lists them. More options (+) is always
-// first and Hide keyboard always last, so they are not choices.
+export const DEFAULT_KEYBOARD_TOOLS = ['undo', 'redo', 'bold', 'italic', 'checklist', 'bullet', 'heading'] as const
+
 export const KEYBOARD_TOOL_CHOICES = [
-  'checklist',
-  'bullet',
+  ...DEFAULT_KEYBOARD_TOOLS,
   'numbered',
-  'heading',
-  'photo',
-  'undo',
-  'bold',
-  'italic',
+  'outdent',
+  'indent',
   'highlight',
   'link',
-  'strike'
+  'strike',
+  'code',
+  'quote',
+  'codeblock',
+  'photo'
 ] as const satisfies readonly BarItemId[]
 
 export type KeyboardToolChoice = (typeof KEYBOARD_TOOL_CHOICES)[number]
 
-export const DEFAULT_KEYBOARD_TOOLS: KeyboardToolChoice[] = ['checklist', 'bullet', 'heading', 'photo', 'undo']
-
-// Keeps known tools once each, in the stored order (the setting is free text).
 export function cleanKeyboardTools(tools: readonly string[]): KeyboardToolChoice[] {
   const known = new Set<string>(KEYBOARD_TOOL_CHOICES)
   return [...new Set(tools)].filter((id): id is KeyboardToolChoice => known.has(id))
 }
 
-export function barFor(ctx: EditorContext | null, tools: readonly string[] = DEFAULT_KEYBOARD_TOOLS): BarItemId[] {
+export function barFor(
+  ctx: EditorContext | null,
+  tools: readonly string[] = DEFAULT_KEYBOARD_TOOLS,
+  capacity = 10
+): BarItemId[] {
   if (!ctx) return ['hide']
-  let items: BarItemId[]
-  if (ctx.hasSelection && ctx.formatting.codeblock !== true) {
-    items = ['bold', 'italic', 'highlight', 'link', 'strike', 'code']
-  } else if (ctx.inCode) {
-    items = ['undo']
-  } else if (ctx.list !== null) {
-    items = ['outdent', 'indent', 'checklist', 'numbered', 'undo']
-  } else {
-    items = ['plus', ...cleanKeyboardTools(tools)]
-  }
-  const activeTools = ['heading', 'bullet', 'numbered', 'checklist', 'quote', 'codeblock', ...INLINE_FORMATS] as const
-  for (const id of activeTools) {
-    if (id === 'heading' && ctx.formatting.paragraph === true && items.includes('plus')) continue
-    if (formatPressed(id, ctx.formatting) && !items.includes(id)) items.push(id)
-  }
-  return [...items, 'hide']
+  const preferred = cleanKeyboardTools(tools).slice(0, DEFAULT_KEYBOARD_TOOLS.length)
+  const hideFits = preferred.length + 3 <= capacity
+  const visible = preferred.slice(0, Math.max(0, capacity - (hideFits ? 3 : 2)))
+  return ['plus', ...visible, 'more', ...(hideFits ? ['hide' as const] : [])]
+}
+
+export function keyboardOverflow(visible: readonly BarItemId[], ctx: EditorContext): BarItemId[] {
+  const contextual: BarItemId[] = ctx.list ? ['outdent', 'indent'] : []
+  const active = KEYBOARD_TOOL_CHOICES.filter((id) => id !== 'heading' && formatPressed(id, ctx.formatting))
+  const items: BarItemId[] = [...contextual, ...active, ...KEYBOARD_TOOL_CHOICES, 'hide']
+  return [...new Set(items)].filter((id) => !visible.includes(id))
+}
+
+export const MOBILE_EDITOR_SHORTCUTS = [
+  { key: 'b', label: 'Bold', keys: 'Ctrl+B', command: 'bold' },
+  { key: 'i', label: 'Italic', keys: 'Ctrl+I', command: 'italic' },
+  { key: 'k', label: 'Link', keys: 'Ctrl+K', command: 'link' },
+  { key: '7', shifted: '&', label: 'Numbered list', keys: 'Ctrl+Shift+7', command: 'numbered' },
+  { key: '8', shifted: '*', label: 'Bullet list', keys: 'Ctrl+Shift+8', command: 'list' },
+  { key: '9', shifted: '(', label: 'Checklist', keys: 'Ctrl+Shift+9', command: 'checklist' },
+  { key: 'f', label: 'Find in note', keys: 'Ctrl+F', command: 'find' },
+  { key: 'z', label: 'Undo', keys: 'Ctrl+Z', command: 'undo' },
+  { key: 'y', label: 'Redo', keys: 'Ctrl+Y', command: 'redo' }
+] as const
+
+type ShortcutEvent = {
+  key: string
+  code?: string
+  ctrlKey?: boolean
+  shiftKey?: boolean
+  altKey?: boolean
+  metaKey?: boolean
+  isComposing?: boolean
+}
+
+export function mobileShortcut(event: ShortcutEvent) {
+  if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return
+  const key = event.key.toLowerCase()
+  return MOBILE_EDITOR_SHORTCUTS.find((shortcut) => {
+    if ('shifted' in shortcut) {
+      return (
+        event.shiftKey && (key === shortcut.key || key === shortcut.shifted || event.code === 'Digit' + shortcut.key)
+      )
+    }
+    return !event.shiftKey && key === shortcut.key
+  })?.command
 }
 
 export interface FormatToolbarItem {

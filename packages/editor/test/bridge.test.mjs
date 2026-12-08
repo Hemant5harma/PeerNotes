@@ -768,3 +768,111 @@ for (const [size, android] of [
 console.log('PASS')
 
 await import('./collab-hosts.test.js')
+
+test('Android keyboard shortcuts match their labels and ignore unrelated chords', async () => {
+  const { mobileShortcut } = await import('../../shared/src/format-toolbar.ts')
+  for (const [key, command] of Object.entries({ B: 'bold', i: 'italic', k: 'link', f: 'find', z: 'undo', y: 'redo' })) {
+    assert.equal(mobileShortcut({ key, ctrlKey: true }), command)
+  }
+  for (const [key, code, command] of [
+    ['&', 'Digit7', 'numbered'],
+    ['*', '', 'list'],
+    ['9', '', 'checklist'],
+    ['?', 'Digit9', 'checklist']
+  ]) {
+    assert.equal(mobileShortcut({ key, code, ctrlKey: true, shiftKey: true }), command)
+  }
+  for (const flags of [
+    { ctrlKey: false },
+    { altKey: true },
+    { metaKey: true },
+    { shiftKey: true },
+    { isComposing: true }
+  ]) {
+    assert.equal(mobileShortcut({ key: 'b', ctrlKey: true, ...flags }), undefined)
+  }
+  assert.equal(mobileShortcut({ key: '7', ctrlKey: true }), undefined)
+})
+
+test('Android keyboard moves between the title end and body start without editing either field', async () => {
+  const { bindMobileEditorKeys } = await import('../src/mobile-keyboard.ts')
+  const root = new EventTarget()
+  const body = {}
+  const title = {
+    value: 'Title',
+    selectionStart: 5,
+    selectionEnd: 5,
+    focus: () => focused.push('title'),
+    setSelectionRange: (...range) => moves.push(range)
+  }
+  root.querySelector = () => title
+  const focused = []
+  const moves = []
+  const selection = { ranges: [{ from: 0, to: 0 }], main: { from: 0, to: 0 } }
+  const view = {
+    contentDOM: body,
+    hasFocus: true,
+    state: { selection, readOnly: false },
+    dispatch: ({ selection }) => moves.push(selection.anchor)
+  }
+  const dispose = bindMobileEditorKeys(root, { view, focus: () => focused.push('body') }, () => focused.push('find'))
+  const keydown = (target, key, modifiers = {}) => {
+    const event = new Event('keydown', { cancelable: true })
+    Object.defineProperty(event, 'target', { value: target })
+    Object.assign(event, { key, ...modifiers })
+    return !root.dispatchEvent(event)
+  }
+  for (const key of ['ArrowDown', 'Enter']) assert.ok(keydown(title, key))
+  title.selectionStart = 0
+  assert.ok(!keydown(title, 'ArrowDown'))
+  title.selectionStart = title.selectionEnd = 2
+  assert.ok(!keydown(title, 'ArrowDown'))
+  for (const key of ['ArrowUp', 'Backspace']) assert.ok(keydown(body, key))
+  selection.main.to = 1
+  assert.ok(!keydown(body, 'Backspace'))
+  selection.main.from = 1
+  assert.ok(!keydown(body, 'ArrowUp'))
+  selection.main.from = selection.main.to = 0
+  assert.ok(!keydown(body, 'ArrowUp', { shiftKey: true }))
+  assert.ok(!keydown(body, 'Backspace', { isComposing: true }))
+  view.state.readOnly = true
+  assert.ok(!keydown(body, 'ArrowUp'))
+  assert.ok(keydown(body, 'f', { ctrlKey: true }))
+  assert.deepEqual(focused, ['body', 'body', 'title', 'title', 'find'])
+  assert.deepEqual(moves, [0, 0, [5, 5], [5, 5]])
+  dispose()
+  assert.ok(!keydown(body, 'f', { ctrlKey: true }))
+})
+
+test('Insert sheet adds Math and Diagram blocks at the current selection', () => {
+  const view = {
+    state: EditorState.create(),
+    dispatch(spec) {
+      this.state = this.state.update(spec).state
+    }
+  }
+  const ydoc = new Y.Doc()
+  let focused = 0
+  const core = createBridgeCore({
+    editor: { view, getYDoc: () => ydoc, focus: () => focused++ },
+    postToHost: () => {}
+  })
+  const send = (arg) => core.handle({ type: 'command', payload: { name: 'insertBlock', arg } })
+
+  view.state = EditorState.create({ doc: 'Before after', selection: { anchor: 6, head: 7 } })
+  send('math')
+  assert.equal(view.state.doc.toString(), 'Before\n$$\n\n$$\nafter')
+  assert.equal(view.state.selection.main.anchor, 10)
+
+  view.state = EditorState.create()
+  send('mermaid')
+  assert.match(view.state.doc.toString(), /^```mermaid\nflowchart TD\n.+\n```$/)
+  assert.equal(view.state.selection.main.anchor, view.state.doc.length)
+  assert.equal(focused, 2)
+
+  view.state = EditorState.create({ extensions: [EditorState.readOnly.of(true)] })
+  send('math')
+  assert.equal(view.state.doc.length, 0)
+  core.destroy()
+  ydoc.destroy()
+})

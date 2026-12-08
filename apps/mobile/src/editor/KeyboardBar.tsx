@@ -18,6 +18,8 @@ import {
   Quote,
   SquareCode,
   Strikethrough,
+  MoreVertical,
+  Redo2,
   Undo2
 } from 'lucide-react-native'
 import * as Haptics from 'expo-haptics'
@@ -43,6 +45,8 @@ const ICONS: Record<BarItemId, { icon: React.ComponentType<{ size: number; color
   heading: { icon: Heading, label: 'Heading' },
   photo: { icon: Image, label: 'Photo or file' },
   undo: { icon: Undo2, label: 'Undo (long-press for redo)' },
+  redo: { icon: Redo2, label: 'Redo' },
+  more: { icon: MoreVertical, label: 'More editor actions' },
   hide: { icon: ChevronDown, label: 'Hide keyboard' },
   outdent: { icon: Outdent, label: 'Outdent' },
   indent: { icon: Indent, label: 'Indent' },
