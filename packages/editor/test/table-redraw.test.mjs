@@ -461,6 +461,161 @@ test('Enter continues a CRLF task with LF and leaves mixed-ending tables editabl
   assert.equal(doc.getText('md').toString(), continued.replace('| x |', '| EDIT |'))
 })
 
+test('mobile Live tables scope controls to the active cell and scroll it into view', (context) => {
+  const doc = new Y.Doc()
+  doc.getText('md').insert(0, '| Day | Place |\n| --- | --- |\n| Mon | Kyoto |\n')
+  const view = bindEditorState(context, doc)
+  install()
+  const savedElement = globalThis.Element
+  globalThis.Element = FakeElement
+  const { deco } = editorDecorations(view).find(({ deco }) => deco.spec.widget?.table)
+  const host = fakeDocument.createElement('div')
+  host.className = 'pn-mobile-editor'
+  fakeDocument.body.appendChild(host)
+  host.appendChild(view.dom)
+  view.posAtDOM = () => 0
+  view.scrollDOM = new EventTarget()
+
+  const viewport = new EventTarget()
+  const window = Object.assign(new EventTarget(), { innerWidth: 375, innerHeight: 700, visualViewport: viewport })
+  globalThis.window = window
+  globalThis.requestAnimationFrame = () => 0
+  let wrap
+  context.after(() => {
+    if (wrap) deco.spec.widget.destroy(wrap)
+    host.remove()
+    delete fakeDocument.activeElement
+    delete globalThis.window
+    delete globalThis.requestAnimationFrame
+    globalThis.Element = savedElement
+    uninstall()
+  })
+  wrap = deco.spec.widget.toDOM(view)
+  view.dom.appendChild(wrap)
+  const scroll = wrap.querySelector('.pn-table-scroll')
+  const button = wrap.querySelector('.peernotes-table-action')
+  const table = wrap.querySelector('table')
+  const actions = wrap.querySelector('.peernotes-table-actions')
+  assert.ok(scroll, 'the table has a dedicated horizontal scroller')
+  assert.equal(table.parentElement, scroll)
+  assert.equal(wrap.querySelector('.peernotes-table-overlay').parentElement, scroll)
+  assert.equal(actions.children.length, 1)
+  assert.equal(button.textContent, '⋯')
+  assert.equal(button.getAttribute('aria-label'), 'Table options')
+  assert.equal(button.getAttribute('aria-haspopup'), 'menu')
+  assert.equal(button.getAttribute('aria-expanded'), 'false')
+  assert.equal(wrap.classList.contains('pn-table-active'), false)
+
+  const fire = (el, type, event) => {
+    for (const fn of el.listeners[type] ?? []) fn(event)
+  }
+  const cell = table.rows[1].cells[1]
+  Object.assign(scroll, { clientLeft: 0, clientWidth: 300, scrollLeft: 0, scrollWidth: 470 })
+  scroll.getBoundingClientRect = () => ({ left: 0, right: 300 })
+  cell.getBoundingClientRect = () => ({ left: 340 - scroll.scrollLeft, right: 470 - scroll.scrollLeft })
+  fire(scroll, 'scroll')
+  assert.equal(wrap.classList.contains('pn-table-scroll-right'), true)
+  assert.equal(wrap.classList.contains('pn-table-scroll-left'), false)
+
+  cell.textContent = 'Kyoto'
+  cell.focus()
+  fire(wrap, 'focusin', { target: cell })
+  assert.equal(wrap.classList.contains('pn-table-active'), true)
+  assert.equal(scroll.scrollLeft, 170)
+  fire(scroll, 'scroll')
+  assert.equal(wrap.classList.contains('pn-table-scroll-left'), true)
+  assert.equal(wrap.classList.contains('pn-table-scroll-right'), false)
+
+  scroll.scrollLeft = 30
+  viewport.dispatchEvent(new Event('resize'))
+  assert.equal(scroll.scrollLeft, 170, 'keyboard resize reveals the cell again')
+
+  fire(wrap, 'click', { target: button, detail: 1 })
+  const menu = view.dom.querySelector('.peernotes-table-menu')
+  assert.equal(menu.getAttribute('role'), 'menu')
+  assert.match(menu.getAttribute('aria-label'), /row 2, column 2/i)
+  assert.equal(button.getAttribute('aria-expanded'), 'true')
+  assert.equal(fakeDocument.activeElement, menu.querySelector('button'))
+  button.getBoundingClientRect = () => ({ left: 24, bottom: 120 })
+  view.scrollDOM.dispatchEvent(new Event('scroll'))
+  assert.equal(button.getAttribute('aria-expanded'), 'true', 'keyboard dismissal can scroll the editor')
+  assert.equal(menu.style.left, '24px')
+  assert.equal(menu.style.top, '120px')
+  fire(wrap, 'focusout', { target: cell, relatedTarget: fakeDocument.activeElement })
+  assert.equal(wrap.classList.contains('pn-table-active'), true)
+  const items = menu.querySelectorAll('button')
+  assert.ok(items.some(({ textContent }) => textContent === 'Insert row below'))
+  assert.ok(items.some(({ textContent }) => textContent === 'Insert column right'))
+  assert.ok(items.some(({ textContent }) => textContent === 'Full width'))
+  const removeMenu = menu.remove.bind(menu)
+  menu.remove = () => {
+    removeMenu()
+    fire(menu, 'focusout', { relatedTarget: null })
+  }
+  fire(wrap, 'click', { target: button, detail: 1 })
+  assert.equal(fakeDocument.activeElement, button)
+  assert.equal(button.getAttribute('aria-expanded'), 'false')
+  assert.equal(wrap.classList.contains('pn-table-active'), true, 'dismissing the menu restores the trigger')
+
+  cell.focus()
+  fire(wrap, 'focusin', { target: cell })
+  let shortcutHandled = false
+  fire(wrap, 'keydown', {
+    target: cell,
+    key: 'ArrowDown',
+    altKey: true,
+    preventDefault() {
+      shortcutHandled = true
+    },
+    stopPropagation() {}
+  })
+  assert.equal(shortcutHandled, true)
+  const keyboardMenu = view.dom.querySelector('.peernotes-table-menu')
+  assert.ok(keyboardMenu)
+  fire(wrap, 'focusout', { target: cell, relatedTarget: fakeDocument.activeElement })
+  fire(keyboardMenu, 'focusout', { relatedTarget: view.dom })
+  assert.equal(button.getAttribute('aria-expanded'), 'false')
+  assert.equal(view.dom.querySelector('.peernotes-table-menu'), null)
+  assert.equal(wrap.classList.contains('pn-table-active'), false, 'moving focus outside hides the controls')
+
+  cell.focus()
+  fire(wrap, 'focusin', { target: cell })
+  fire(wrap, 'focusout', { target: cell, relatedTarget: view.dom })
+  assert.equal(wrap.classList.contains('pn-table-active'), false, 'moving the caret to the note hides the controls')
+  scroll.scrollLeft = 30
+  viewport.dispatchEvent(new Event('resize'))
+  assert.equal(scroll.scrollLeft, 30, 'an inactive table stays where the user scrolled it')
+
+  host.className = ''
+  const desktop = deco.spec.widget.toDOM(view)
+  assert.equal(desktop.querySelector('table').parentElement, desktop)
+  assert.deepEqual(
+    desktop
+      .querySelector('.peernotes-table-actions')
+      .children.filter((btn) => !btn.hidden)
+      .map((btn) => btn.textContent),
+    ['+ Row', '+ Column', 'Full width']
+  )
+  deco.spec.widget.destroy(desktop)
+})
+
+test('mobile Live and Reading tables use bounded wrapping and independent overflow', () => {
+  assert.match(
+    mobileStyles,
+    /\.pn-mobile-editor \.pn-table-scroll\s*\{[^}]*overflow-x:\s*auto;[^}]*overscroll-behavior-x:\s*contain;/
+  )
+  assert.match(
+    mobileStyles,
+    /:is\(\.peernotes-table, \.pn-table-scroll table\) :is\(th, td\)\s*\{[^}]*min-width:\s*max\(48px, 6ch\);[^}]*max-width:\s*24ch;[^}]*word-break:\s*normal;[^}]*overflow-wrap:\s*anywhere;/
+  )
+  assert.match(mobileStyles, /\.pn-mobile-editor \.pn-table-scroll table\s*\{[^}]*min-width:\s*max-content;/)
+  assert.match(mobileStyles, /\.pn-table-active[^}]*\{[^}]*display:/)
+  assert.match(
+    mobileStyles,
+    /\.peernotes-table-action, \.peernotes-table-menu-item\)\s*\{[^}]*min-height:\s*48px;[^}]*min-width:\s*48px;/
+  )
+})
+
 console.log('table-redraw tests passed')
 
 function tableFixture(text, { mobile = false, undoManager, extensions = [] } = {}) {
@@ -591,7 +746,10 @@ test('desktop and Android table controls follow cell focus and inactive tables t
       assert.match(css, /\.peernotes-table-wrap\s*\{[^}]*margin:\s*0;[^}]*padding:\s*0;/)
       assert.match(css, /\.peernotes-table-actions\s*\{[^}]*display:\s*none;/)
       assert.doesNotMatch(css, /@media \(hover: none\)/)
-      assert.match(css, /\.peernotes-table-wrap:is\(:focus-within,.*\[data-table-chrome\] \.peernotes-table-actions/)
+      assert.match(
+        css,
+        /\.peernotes-table-wrap:is\(:focus-within,.*\[data-table-chrome\](?::not\(\.pn-mobile-table\))? \.peernotes-table-actions/
+      )
       assert.equal(css.includes('.peernotes-table-wrap[data-table-chrome]:hover'), !mobile)
     } finally {
       fixture.close()
@@ -676,6 +834,16 @@ test('Android long-press opens the focused cell menu without committing an edit'
       fire(menu, 'keydown', menu.querySelector('button'), { key: 'Escape' })
       assert.equal(fakeDocument.activeElement, handle)
     }
+
+    const [options] = handles
+    fire(wrap, 'pointerdown', options, { pointerType: 'touch' })
+    fire(options, 'pointerup', options)
+    fire(wrap, 'click', options, { detail: 1 })
+    assert.ok(view.dom.querySelector('.peernotes-table-menu'))
+    fire(wrap, 'pointerdown', options, { pointerType: 'touch' })
+    fire(options, 'pointerup', options)
+    fire(wrap, 'click', options, { detail: 1 })
+    assert.equal(view.dom.querySelector('.peernotes-table-menu'), null, 'a fresh tap can dismiss the menu')
   } finally {
     fixture.close()
   }

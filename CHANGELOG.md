@@ -34,6 +34,7 @@ All notable changes to PeerNotes are recorded here. The format follows
 - Desktop and Android ask before creating a note from a missing wikilink.
 - Desktop previews linked notes on Ctrl/Cmd-hover or after a short hover in Reading mode.
 - Desktop Live mode shows a Ctrl/Cmd-click hint when you click a link without a modifier.
+- Android tables wrap at word boundaries and scroll sideways in Live and Reading. Live shows table controls while editing a cell and keeps that cell in view.
 - Desktop and Android: Reading and Live show numbered footnotes and let you jump to their definitions.
 - Desktop and Android: foldable callouts open and close independently in Reading and Live.
 - Desktop and Android show images, file cards, and note links for wiki embeds in Reading and Live.
