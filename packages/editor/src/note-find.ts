@@ -42,7 +42,7 @@ function markReadingMatches(root: HTMLElement, query: string): HTMLElement[][] {
       !parent ||
       parent.closest(
         'svg, .katex-mathml, .peernotes-attachment-placeholder, .mermaid, .peernotes-mermaid, .pn-document-title, ' +
-          '.pn-code-copy, .pn-code-copy-status'
+          '.pn-code-copy, .pn-code-wrap, .pn-code-copy-status'
       )
     )
       continue

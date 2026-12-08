@@ -6,7 +6,7 @@
 // protocol used by the React Native WebView.
 
 import * as Y from 'yjs'
-import type { EmbedAttachment } from './markdown.ts'
+import { draftTitle, type EmbedAttachment } from './markdown.ts'
 import { createEditor } from './editor.ts'
 import type { EditorHandle, EditorMode } from './editor.ts'
 import { isFormatCommand, runFormatCommand } from './commands.ts'
@@ -25,6 +25,7 @@ export type BridgeMessageType =
   | 'findClose'
   | 'findResult'
   | 'scrollDir'
+  | 'codeWrap'
   | 'keptPosition'
   | 'draftState'
   | 'toolbar'
@@ -84,6 +85,7 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'findClose',
   'findResult',
   'scrollDir',
+  'codeWrap',
   'keptPosition',
   'draftState',
   'toolbar',
@@ -407,7 +409,7 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
   const reportDraft = () => {
     if (!watchDraft) return
     const text = editor.getText()
-    const firstLine = text.match(/\S[^\r\n]{0,59}/u)?.[0].trimEnd() ?? ''
+    const firstLine = draftTitle(text)
     const hasText = text !== ''
     const key = `${hasText}:${firstLine}`
     if (key === lastDraftState) return
@@ -606,6 +608,12 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
     switch (msg.type) {
       case 'open': {
         watchDraft = false
+        const wrappedCodeLines: unknown = msg.payload?.wrappedCodeLines
+        editor.setWrappedCodeLines?.(
+          Array.isArray(wrappedCodeLines)
+            ? wrappedCodeLines.filter((line) => Number.isSafeInteger(line) && line > 0)
+            : []
+        )
         const stateB64 = readString(msg.payload, 'stateB64')
         if (stateB64) {
           Y.applyUpdate(ydoc, decodeBase64(stateB64), REMOTE_ORIGIN)
@@ -762,6 +770,7 @@ export function mountEditorBridge(opts: {
       mobile: true,
       onFindResult: (result) => bridgePost({ type: 'findResult', payload: result }),
       onReadingScroll: (dir) => bridgePost({ type: 'scrollDir', payload: { dir } }),
+      onCodeWrap: (line, wrapped) => bridgePost({ type: 'codeWrap', payload: { line, wrapped } }),
       onCopyText: nativeWebView()?.postMessage ? opts.onCopyText : undefined,
       getNoteTitles: () => [],
       resolveAttachmentName: (name) => attachments.get(name),

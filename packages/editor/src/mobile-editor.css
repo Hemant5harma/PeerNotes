@@ -3,7 +3,7 @@
   min-height: 0;
   overflow: hidden;
   --pn-editor-ink-3: var(--pn-text-hint, var(--pn-muted));
-  --pn-task-start-padding: min(14px, var(--pn-editor-gutter, 16px));
+  --pn-task-start-padding: min(13px, var(--pn-editor-gutter, 16px));
 }
 
 .pn-mobile-editor .cm-editor .cm-scroller {
@@ -101,12 +101,35 @@
 
 .pn-mobile-editor .peernotes-reading .pn-code-block pre {
   margin: 0;
-  padding-block-start: 52px;
+  padding-block-start: 0.8em;
 }
 
+.pn-mobile-editor .peernotes-reading .pn-code-block:has(> .pn-code-toolbar) pre {
+  padding-block-start: 56px;
+}
+
+.pn-mobile-editor .peernotes-reading .pn-code-toolbar {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 4px;
+  display: flex;
+  gap: 4px;
+}
+
+.pn-mobile-editor .peernotes-reading .pn-code-wrap,
 .pn-mobile-editor .peernotes-reading .pn-code-copy {
+  position: static;
   min-width: 48px;
   min-height: 48px;
+}
+
+.pn-mobile-editor .peernotes-reading .pn-code-wrap[aria-pressed='true'] {
+  background: var(--pn-selection);
+}
+
+.pn-mobile-editor .peernotes-reading .pn-code-wrapped pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .pn-mobile-editor .peernotes-reading a:not(.tag) {
@@ -238,9 +261,8 @@
   margin-bottom: 0;
 }
 
-.pn-mobile-editor
-  .peernotes-reading
-  .task-list-item:has(> .pn-reading-task-target > input:checked, > p > .pn-reading-task-target > input:checked) {
+.pn-mobile-editor .peernotes-reading .pn-reading-task-target:has(> input:checked) + .pn-reading-task-text,
+.pn-mobile-editor .cm-editor .cm-line:has(> .peernotes-checkbox-target .peernotes-checkbox-checked) {
   color: var(--pn-muted);
   text-decoration: line-through;
 }
@@ -248,21 +270,23 @@
 .pn-mobile-editor :is(.pn-reading-task-target, .peernotes-checkbox-target) {
   box-sizing: border-box;
   display: inline-block;
-  padding: 14px calc(28px - var(--pn-task-start-padding)) 14px var(--pn-task-start-padding);
-  margin: -14px 0 -14px calc(-1 * var(--pn-task-start-padding));
+  min-width: 48px;
+  min-height: 48px;
+  padding: 13px calc(26px - var(--pn-task-start-padding)) 13px var(--pn-task-start-padding);
+  margin: -13px 0 -13px calc(-1 * var(--pn-task-start-padding));
   line-height: 0;
 }
 
 .pn-mobile-editor .pn-reading-task-target {
   position: absolute;
   inset-inline-start: 0;
-  top: 14px;
+  top: 13px;
   margin-block-end: 0;
 }
 
 .pn-mobile-editor .peernotes-reading .task-list-item-checkbox {
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   margin: 0;
   border-radius: 6px;
 }
@@ -288,8 +312,8 @@
   position: relative;
   display: inline-grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   margin: 0;
   border: 1px solid var(--pn-border-strong, var(--pn-border));
   border-radius: 6px;

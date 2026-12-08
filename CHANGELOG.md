@@ -12,6 +12,12 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Android checklists have larger checkbox targets and dim completed items in Live and Reading.
+- Android Reading code blocks keep Copy inside the block and remember which blocks you wrap.
+- The Android Reading toolbar hides again when you scroll down after tapping to show it.
+- Android draft titles leave out Markdown formatting.
+- On Android tablets, Details opens beside the editor.
+
 - Desktop and Android: Reading and Live show numbered footnotes and let you jump to their definitions.
 - Desktop and Android: foldable callouts open and close independently in Reading and Live.
 - Desktop and Android show images, file cards, and note links for wiki embeds in Reading and Live.

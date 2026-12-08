@@ -79,6 +79,7 @@ export interface RenderOptions extends EmbedResolvers {
   webImages?: boolean
   /** Render mobile image captions and source line anchors. */
   mobileReading?: boolean
+  wrappedCodeLines?: ReadonlySet<number>
   /** Add source-line anchors and scrollable table regions (implied by `mobileReading`). */
   lineAnchors?: boolean
   /** Enable task toggling in the mobile editor's Reading pane. */
@@ -617,7 +618,13 @@ function taskListRule(state: StateCore): void {
         }
       }
     }
-    inline?.children?.unshift(box)
+    if (mobileLineOffset !== undefined && inline.children) {
+      const open = new state.Token('span_open', 'span', 1)
+      open.attrSet('class', 'pn-reading-task-text')
+      inline.children.unshift(open)
+      inline.children.push(new state.Token('span_close', 'span', -1))
+    }
+    inline.children?.unshift(box)
   }
 }
 
@@ -738,6 +745,7 @@ interface RenderEnv extends Env {
   liveFootnotes?: ReadonlyMap<string, LiveFootnote>
   embeds?: EmbedResolvers
   mobileLineOffset?: number
+  wrappedCodeLines?: RenderOptions['wrappedCodeLines']
   /** Set when blocks get `data-pn-line` source-line anchors (mobile, or `lineAnchors`). */
   lineAnchorOffset?: number
   editableTasks?: boolean
@@ -797,7 +805,10 @@ md.core.ruler.push('peernotes_mobile_reading', ({ env, tokens }) => {
     if (
       lineAnchorOffset !== undefined &&
       token.map &&
-      (token.nesting === 1 || token.type === 'fence' || token.type === 'math_block') &&
+      (token.nesting === 1 ||
+        token.type === 'fence' ||
+        (mobileLineOffset !== undefined && token.type === 'code_block') ||
+        token.type === 'math_block') &&
       !token.hidden
     ) {
       token.attrSet('data-pn-line', String(token.map[0] + lineAnchorOffset + 1))
@@ -910,12 +921,38 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   const langClass = lang ? ` language-${escapeHtml(lang)}` : ''
   const cls = highlighted ? `hljs${langClass}` : lang ? `language-${escapeHtml(lang)}` : ''
   const attr = cls ? ` class="${cls}"` : ''
+  return codeBlock(source, anchor, attr, highlighted || escapeHtml(source), token, env)
+}
+
+const renderIndentedCode = md.renderer.rules.code_block!
+md.renderer.rules.code_block = (tokens, idx, options, env, self) => {
+  if ((env as RenderEnv).mobileLineOffset === undefined) return renderIndentedCode(tokens, idx, options, env, self)
+  const token = tokens[idx]
+  return codeBlock(token.content, self.renderAttrs(token), '', escapeHtml(token.content), token, env)
+}
+
+function codeBlock(
+  source: string,
+  anchor: string,
+  attr: string,
+  html: string,
+  token: Token,
+  env: RenderEnv | undefined
+): string {
+  const mobileOffset = env?.mobileLineOffset
+  const line = mobileOffset !== undefined && token.map ? token.map[0] + mobileOffset + 1 : undefined
+  const wrapped = line !== undefined && env?.wrappedCodeLines?.has(line) === true
   const copyData = escapeHtml(JSON.stringify(source))
   return (
-    `<div class="pn-code-block">` +
-    `<pre${anchor} tabindex="0"><code${attr}>${highlighted || escapeHtml(source)}</code></pre>` +
+    `<div class="pn-code-block${wrapped ? ' pn-code-wrapped' : ''}">` +
+    `<pre${anchor} tabindex="0"><code${attr}>${html}</code></pre>` +
+    (line !== undefined
+      ? `<div class="pn-code-toolbar"><button type="button" class="pn-code-wrap" aria-label="Wrap code" data-pn-wrap-code="${line}" aria-pressed="${wrapped}">Wrap</button>`
+      : '') +
     `<button type="button" class="pn-code-copy" aria-label="Copy code" data-pn-copy-code="${copyData}">Copy</button>` +
-    '<span class="pn-code-copy-status" role="status"></span></div>\n'
+    '<span class="pn-code-copy-status" role="status"></span>' +
+    (line !== undefined ? '</div>' : '') +
+    '</div>\n'
   )
 }
 
@@ -936,6 +973,12 @@ md.renderer.rules.math_block = (tokens, idx, _options, env, self) => {
   if (!renderFlags(env).math)
     return `<pre${attrs}><code class="math-source">${escapeHtml(token.content)}</code></pre>\n`
   return `<div class="math-block"${attrs}>${renderKatex(token.content, true)}</div>\n`
+}
+
+export function draftTitle(text: string): string {
+  const line = text.match(/\S[^\r\n]*/u)?.[0] ?? ''
+  const inline = md.parse(line.replace(/^\[[ xX]\](?:\s+|$)/u, ''), {}).find((token) => token.type === 'inline')
+  return [...renderInlineAsText(inline?.children ?? []).trim()].slice(0, 60).join('').trimEnd()
 }
 
 /** Flatten inline tokens to plain text, mirroring markdown-it's renderInlineAsText. */
@@ -1026,6 +1069,7 @@ export function renderMarkdown(body: string, options: RenderOptions = {}): Rende
     mobileLineOffset: options.mobileReading ? skippedLines : undefined,
     lineAnchorOffset: options.mobileReading || options.lineAnchors ? skippedLines : undefined,
     editableTasks: options.mobileReading && options.editableTasks,
+    wrappedCodeLines: options.wrappedCodeLines,
     editablePendingImages: options.editablePendingImages,
     pendingImageStatuses: options.pendingImageStatuses,
     strippedBom: clean !== body,

@@ -31,8 +31,9 @@ function remember<V>(map: Map<string, V>, key: string, value: V, cap: number): v
   }
 }
 
-const EDITOR_MODE_CAP = 200
+const EDITOR_NOTE_CAP = 200
 const editorModes = new Map<string, string>()
+const editorCodeWrap = new Map<string, Set<number>>()
 
 export function getLastSearchQuery(): string {
   return lastSearchQuery
@@ -49,7 +50,20 @@ export function getEditorMode<M extends string>(spaceId: string, noteId: string)
 }
 
 export function setEditorMode(spaceId: string, noteId: string, mode: string): void {
-  remember(editorModes, `${spaceId}:${noteId}`, mode, EDITOR_MODE_CAP)
+  remember(editorModes, `${spaceId}:${noteId}`, mode, EDITOR_NOTE_CAP)
+}
+
+export function getWrappedCodeLines(spaceId: string, noteId: string): number[] {
+  return Array.from(editorCodeWrap.get(`${spaceId}:${noteId}`) ?? [])
+}
+
+export function setCodeWrap(spaceId: string, noteId: string, line: number, wrapped: boolean): void {
+  const key = `${spaceId}:${noteId}`
+  const lines = editorCodeWrap.get(key) ?? new Set<number>()
+  if (wrapped) lines.add(line)
+  else lines.delete(line)
+  if (lines.size) remember(editorCodeWrap, key, lines, EDITOR_NOTE_CAP)
+  else editorCodeWrap.delete(key)
 }
 
 // A scrollTo from the editor's route params must fire only the first time
@@ -90,6 +104,7 @@ export function __resetScreenMemory(): void {
   lastSearchQuery = ''
   todayDates = new WeakMap()
   editorModes.clear()
+  editorCodeWrap.clear()
   scrollApplied.clear()
   resumeScrolls = new WeakMap()
   editorScrollPositions = new WeakMap()

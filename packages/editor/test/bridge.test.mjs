@@ -63,6 +63,57 @@ test('Reading styles the same callout types and aliases as Live', () => {
   }
 })
 
+test('Android Reading code controls restore wrapping per block and keep Copy inside the block', () => {
+  const markdown = '```js\nlet first = 1\n```\n\n```\nsecond\n```'
+  const mobile = renderMarkdown(markdown, { mobileReading: true, wrappedCodeLines: new Set([5]) }).html
+  assert.match(mobile, /data-pn-wrap-code="1" aria-pressed="false">Wrap<\/button>/)
+  assert.match(mobile, /data-pn-wrap-code="5" aria-pressed="true">Wrap<\/button>/)
+  assert.match(mobile, /class="pn-code-block pn-code-wrapped"/)
+  assert.match(mobile, /Copy<\/button><span class="pn-code-copy-status" role="status"><\/span><\/div>/)
+  assert.doesNotMatch(renderMarkdown(markdown).html, /pn-code-toolbar|pn-code-wrap/)
+  const css = readFileSync(new URL('../src/mobile-editor.css', import.meta.url), 'utf8')
+  assert.match(css, /\.pn-code-toolbar\s*\{[^}]*inset-block-start: 4px;[^}]*inset-inline-end: 4px/)
+  assert.match(css, /:has\(> \.pn-code-toolbar\) pre\s*\{[^}]*padding-block-start: 56px/)
+  assert.match(css, /\.pn-code-wrapped pre\s*\{[^}]*white-space: pre-wrap;[^}]*overflow-wrap: anywhere/)
+})
+
+test('Android task controls have 48 px targets with 22 px visuals and style completed text', () => {
+  const html = renderMarkdown('- [x] Parent\n  - [ ] Child', { mobileReading: true }).html
+  assert.match(html, /<\/label><span class="pn-reading-task-text"> Parent<\/span>/)
+  const css = readFileSync(new URL('../src/mobile-editor.css', import.meta.url), 'utf8')
+  assert.match(css, /\.peernotes-checkbox-target\)\s*\{[^}]*min-width: 48px;[^}]*min-height: 48px/)
+  for (const box of ['task-list-item-checkbox', 'peernotes-checkbox']) {
+    assert.match(css, new RegExp('\\.' + box + '\\s*\\{[^}]*width: 22px;[^}]*height: 22px'))
+  }
+  assert.match(css, /\.peernotes-checkbox-checked\)\s*\{[^}]*text-decoration: line-through/)
+  assert.match(css, /input:checked\) \+ \.pn-reading-task-text,?\s*\n/)
+})
+
+test('a tap that shows the Reading toolbar allows the next scroll in the same direction to hide it', (t) => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const pane = Object.assign(new EventTarget(), { scrollTop: 0, clientHeight: 600 })
+  const directions = []
+  const watcher = watchReadingScroll(pane, (dir) => directions.push(dir))
+  const scrollTo = (top) => {
+    pane.scrollTop = top
+    pane.dispatchEvent(new Event('scroll'))
+  }
+  try {
+    scrollTo(80)
+    scrollTo(70)
+    pane.dispatchEvent(new Event('click'))
+    now = 150
+    t.mock.timers.tick(150)
+    assert.deepEqual(directions, ['down'])
+    scrollTo(90)
+    assert.deepEqual(directions, ['down', 'down'])
+  } finally {
+    watcher.destroy()
+  }
+})
+
 test('Android Reading wraps sized table cells and gives Copy a visible 48 px target', () => {
   const html = renderMarkdown('<!-- table cols=48,48 -->\n| A | B |\n| --- | ---: |\n| alongword | 42 |', {
     mobileReading: true
@@ -538,8 +589,7 @@ assert.deepEqual(__decodeBase64ForTests(b64), bytes)
   assert.equal(readingLineAtTop(pane), 4, 'the first visible list item has its own Markdown line')
 }
 
-// --- flush command acknowledges with 'flushed', even with no pending edits ---
-{
+test('WebView reports plain draft titles and handles flush and reading position commands', () => {
   const ydoc = new Y.Doc()
   const posted = []
   const local = []
@@ -592,12 +642,28 @@ assert.deepEqual(__decodeBase64ForTests(b64), bytes)
   assert.deepEqual(posted.at(-1), { type: 'draftState', payload: { hasText: false, firstLine: '' } })
   ydoc.getText('md').insert(0, '\n  \n  First ferry\nA later line')
   assert.deepEqual(posted.at(-1), { type: 'draftState', payload: { hasText: true, firstLine: 'First ferry' } })
+  const draftText = ydoc.getText('md')
+  for (const [line, title] of [
+    ['# Weekend plans', 'Weekend plans'],
+    ['**Weekend plans**', 'Weekend plans'],
+    ['[[Weekend plans|Plans]]', 'Plans'],
+    ['[Weekend plans](https://example.org/a_(b))', 'Weekend plans'],
+    ['1. [X] **Weekend plans**', 'Weekend plans'],
+    ['+ [ ] [[Weekend plans]]', 'Weekend plans'],
+    ['# **' + 'a'.repeat(65) + '**', 'a'.repeat(60)]
+  ]) {
+    ydoc.transact(() => {
+      draftText.delete(0, draftText.length)
+      draftText.insert(0, line + '\nLater line')
+    })
+    assert.deepEqual(posted.at(-1), { type: 'draftState', payload: { hasText: true, firstLine: title } }, line)
+  }
   const lastDraft = posted.at(-1)
   ydoc.getText('md').insert(ydoc.getText('md').length, '\nOne more line')
   assert.equal(posted.at(-1), lastDraft, 'edits below the first nonblank line need no new draft state')
   controller.destroy()
   ydoc.destroy()
-}
+})
 
 test('Flush commits the IME text and sends its localUpdate before flushed', (t) => {
   const ydoc = new Y.Doc()
