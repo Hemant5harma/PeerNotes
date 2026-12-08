@@ -56,7 +56,7 @@ export interface EmbedResolvers {
   imageUrl?: (hash: string) => string | null | undefined
 }
 
-/** Options for {@link renderMarkdown}. All flags default to `true`. */
+/** Options for {@link renderMarkdown}. */
 export interface RenderOptions extends EmbedResolvers {
   /**
    * Render `$…$` / `$$…$$` TeX with KaTeX. When `false`, math is left as
@@ -76,6 +76,8 @@ export interface RenderOptions extends EmbedResolvers {
    * always render.
    */
   webImages?: boolean
+  /** Preview only attachment images supplied by imageUrl. */
+  attachmentImagesOnly?: boolean
   /** Render mobile image captions and source line anchors. */
   mobileReading?: boolean
   /** Add source-line anchors and scrollable table regions (implied by `mobileReading`). */
@@ -198,7 +200,7 @@ const TAG_RE = /^#([\p{L}\p{N}_/-]+)/u
 const TASK_ITEM_RE = /^\[([ xX])\](?=[ \t\n])/
 
 /** Splits `Name#heading` (also `#heading`, `Name#h1#h2`) into its parts. */
-function splitWikilinkTarget(target: string): { page: string; heading: string } {
+export function splitWikilinkTarget(target: string): { page: string; heading: string } {
   const hash = target.indexOf('#')
   if (hash === -1) return { page: target, heading: '' }
   return { page: target.slice(0, hash), heading: target.slice(hash + 1) }
@@ -740,6 +742,7 @@ interface RenderEnv extends Env {
   footnoteBody?: boolean
   liveFootnotes?: ReadonlyMap<string, LiveFootnote>
   embeds?: EmbedResolvers
+  attachmentImagesOnly?: boolean
   mobileLineOffset?: number
   /** Set when blocks get `data-pn-line` source-line anchors (mobile, or `lineAnchors`). */
   lineAnchorOffset?: number
@@ -956,6 +959,14 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
   const token = tokens[idx] as Token
   const src = String(token.attrGet('src') ?? '')
   const alt = token.children && token.children.length > 0 ? renderInlineAsText(token.children) : token.content
+  const { attachmentImagesOnly, embeds } = env as RenderEnv
+  if (attachmentImagesOnly) {
+    const parsed = parseImageAlt(alt)
+    const url = isAttachmentUrl(src) ? embeds?.imageUrl?.(src.slice('attachment:'.length)) : null
+    if (!url) return escapeHtml(parsed.text)
+    const style = parsed.size ? ` style="${imageStyle(parsed.size)}"` : ''
+    return `<img src="${escapeHtml(url)}" alt="${escapeHtml(parsed.text)}"${style}>`
+  }
   const pending = alt === 'Uploading…' ? /^pending:([\da-f-]+)$/i.exec(src) : null
   if (pending) {
     const id = pending[1]!
@@ -1012,6 +1023,33 @@ md.renderer.rules.task_checkbox = (tokens, idx) => {
 // Entry point
 // ---------------------------------------------------------------------------
 
+/** First twelve lines of the body or the requested heading section. */
+export function markdownPreviewSource(body: string, heading: string): string {
+  const { markdown } = splitFrontMatter(body.replace(/^\uFEFF/, ''))
+  const lines = markdown.split(/\r\n?|\n/)
+  const wanted = heading.trim().toLowerCase()
+  let start = 0
+  let end = 12
+  if (wanted) {
+    const tokens = md.parse(markdown, {})
+    let level = ''
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i]
+      if (token.type !== 'heading_open' || !token.map) continue
+      if (level && token.tag <= level) {
+        end = Math.min(end, token.map[0])
+        break
+      }
+      if (!level && tokens[i + 1]?.content.trim().toLowerCase() === wanted) {
+        level = token.tag
+        start = token.map[0]
+        end = start + 12
+      }
+    }
+  }
+  return lines.slice(start, end).join('\n')
+}
+
 /**
  * Render a note body to sanitized reading-view HTML.
  *
@@ -1026,6 +1064,7 @@ export function renderMarkdown(body: string, options: RenderOptions = {}): Rende
   const { frontMatter, markdown, skippedLines } = splitFrontMatter(clean)
   const env: RenderEnv = {
     embeds: options,
+    attachmentImagesOnly: options.attachmentImagesOnly,
     mobileLineOffset: options.mobileReading ? skippedLines : undefined,
     lineAnchorOffset: options.mobileReading || options.lineAnchors ? skippedLines : undefined,
     editableTasks: options.mobileReading && options.editableTasks,

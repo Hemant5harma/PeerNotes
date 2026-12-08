@@ -51,6 +51,7 @@ import type { EditorContext } from './context.ts'
 import { frontMatterExtension } from './front-matter-parser.ts'
 import {
   calloutFolds,
+  attachmentCacheField,
   livePreview,
   nextRetryDelay,
   openEmbedAction,
@@ -90,6 +91,7 @@ import {
 } from './mobile-typography.ts'
 import { findMarks, NoteFind, type FindDirection, type FindResult } from './note-find.ts'
 import { bindReadingFootnotes } from './reading-footnotes.ts'
+import { bindWikilinkHover, type WikilinkNote } from './wikilink-hover.ts'
 import { readingLineAtTop, watchReadingScroll, type ScrollDirection } from './reading-scroll.ts'
 
 /** The Y.Text field inside the Y.Doc that holds the note body. */
@@ -180,6 +182,8 @@ export interface EditorOptions {
    * return a fresh list. Without it `[[` has no menu.
    */
   getNoteTitles?: TitleProvider
+  /** Load the destination for desktop wikilink previews. */
+  loadWikilinkPreview?: (target: string) => Promise<WikilinkNote | null>
   /**
    * Called when the cursor context (list kind and depth, heading, code,
    * selection, undo/redo availability) changes. Fired from an updateListener
@@ -780,6 +784,7 @@ export class Editor implements EditorHandle {
   private readonly observer: () => void
   private readonly presence: Presence
   private readonly readingFootnotes: ReturnType<typeof bindReadingFootnotes>
+  private readonly wikilinkHover?: ReturnType<typeof bindWikilinkHover>
   private readonly onReadingClick: (event: MouseEvent) => void
   private onChange: ((text: string) => void) | undefined
   private onContext: ((ctx: EditorContext) => void) | undefined
@@ -936,6 +941,14 @@ export class Editor implements EditorHandle {
     }
 
     this.readingFootnotes = bindReadingFootnotes(this.readingEl, this.mobile)
+    if (options.loadWikilinkPreview && !this.mobile) {
+      this.wikilinkHover = bindWikilinkHover(this.parent, this.view, () => this.mode, options.loadWikilinkPreview, {
+        ...this.embedResolvers,
+        imageUrl: (hash) =>
+          this.view.state.field(attachmentCacheField, false)?.get(hash)?.url ??
+          this.readingEl.querySelector<HTMLImageElement>(`img[data-peernotes-attachment="${hash}"]`)?.src
+      })
+    }
     this.readingEl.addEventListener(
       'toggle',
       (event) => {
@@ -1048,6 +1061,7 @@ export class Editor implements EditorHandle {
   setMode(mode: EditorMode): void {
     if (this.mode === mode) return
     const prev = this.mode
+    this.wikilinkHover?.clear()
     this.mode = mode
     if (this.mobile) this.parent.classList.toggle('pn-source', mode === 'source')
     if (prev === 'reading') this.exitReading()
@@ -1231,6 +1245,7 @@ export class Editor implements EditorHandle {
     this.stopReadingDiagramTheme?.()
     this.readingEl.removeEventListener('click', this.onReadingClick)
     this.readingScroll?.destroy()
+    this.wikilinkHover?.destroy()
     this.readingEl.remove()
     this.view.destroy()
     this.undoManager.destroy()
@@ -1267,6 +1282,7 @@ export class Editor implements EditorHandle {
 
   private renderReading(): void {
     this.readingFootnotes.clear()
+    this.wikilinkHover?.clear()
     const doc = this.view.state.doc
     const active = this.readingEl.ownerDocument.activeElement
     const activeTask =
@@ -1284,6 +1300,12 @@ export class Editor implements EditorHandle {
       editablePendingImages: !this.view.state.readOnly,
       pendingImageStatuses: pendingStatuses(this.view.state)
     }).html
+    if (this.wikilinkHover) {
+      content.content.querySelectorAll<HTMLAnchorElement>('a[data-wikilink]').forEach((link) => {
+        link.href = '#'
+        link.setAttribute('aria-keyshortcuts', 'Control+Enter Meta+Enter')
+      })
+    }
     mountReadingDiagrams(this.readingEl, content.content)
     this.readingTaskDoc = doc
     if (activeTask) {

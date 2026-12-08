@@ -2808,12 +2808,17 @@ const livePreviewPlugin = ViewPlugin.fromClass(LivePreviewPlugin, {
 // Layer 3: Ctrl/Cmd+click opens links
 // ---------------------------------------------------------------------------
 
+export function liveLinkAt(view: EditorView, pos: number) {
+  const { tree, references } = view.state.field(blockField).scan.syntax
+  return linkAtPosition(tree, (from, to) => view.state.sliceDoc(from, to), references, pos)
+}
+
 const linkClicks = EditorView.domEventHandlers({
   mousedown(event, view) {
     if (!(event.ctrlKey || event.metaKey) || event.button !== 0) return false
     const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
     if (pos === null) return false
-    const { tree, references, footnotes } = view.state.field(blockField).scan.syntax
+    const { tree, footnotes } = view.state.field(blockField).scan.syntax
     if (footnotes.size) {
       const before = tree.resolveInner(pos, -1)
       const ref = before.name === 'FootnoteReference' ? before : tree.resolveInner(pos, 1)
@@ -2826,7 +2831,7 @@ const linkClicks = EditorView.domEventHandlers({
         }
       }
     }
-    const link = linkAtPosition(tree, (from, to) => view.state.sliceDoc(from, to), references, pos)
+    const link = liveLinkAt(view, pos)
     if (!link) return false
     event.preventDefault()
     const detail = link.kind === 'external' ? { href: link.href } : { target: link.target }

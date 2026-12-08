@@ -48,6 +48,7 @@ export function ConfirmDialog({
       <div
         className="modal"
         role="alertdialog"
+        aria-label={title}
         aria-modal="true"
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
@@ -62,7 +63,7 @@ export function ConfirmDialog({
             ×
           </button>
         </div>
-        <div className="modal-body">{message}</div>
+        {message != null && <div className="modal-body">{message}</div>}
         <div className="modal-actions">
           <button ref={cancelRef} className="button-secondary" onClick={onCancel}>
             {cancelLabel}

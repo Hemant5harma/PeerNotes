@@ -46,15 +46,22 @@ export async function resolveNoteLink(
   spaceId: string,
   source: Pick<NoteSummary, 'noteId' | 'folderId'>,
   target: string,
-  linkedNoteId?: string
+  linkedNoteId?: string,
+  confirmCreate?: (name: string) => Promise<boolean>
 ) {
   const { name, heading } = splitNoteLink(target)
   if (!name && !heading && !linkedNoteId) return null
   let noteId = linkedNoteId
   if (!noteId && !name) noteId = source.noteId
   if (!noteId) {
-    const notes = await call<NoteSummary[]>('notes.list', { spaceId })
-    noteId = notes.find((note) => !note.deleted && note.name?.toLowerCase() === name.toLowerCase())?.noteId
+    const findNoteId = (notes: NoteSummary[]) =>
+      notes.find((note) => !note.deleted && note.name?.toLowerCase() === name.toLowerCase())?.noteId
+    noteId = findNoteId(await call<NoteSummary[]>('notes.list', { spaceId }))
+    if (!noteId && confirmCreate) {
+      if (!(await confirmCreate(name))) return null
+      // The destination may have arrived from another device while the alert was open.
+      noteId = findNoteId(await call<NoteSummary[]>('notes.list', { spaceId }))
+    }
   }
   if (noteId) {
     if (heading) {

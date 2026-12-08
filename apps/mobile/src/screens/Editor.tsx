@@ -902,14 +902,29 @@ export default function Editor() {
         const source = noteRef.current
         if (!source) return
         try {
-          const destination = await resolveNoteLink(spaceId, source, target)
+          const destination = await resolveNoteLink(spaceId, source, target, undefined, async (name) => {
+            if (!mountedRef.current) return false
+            if (!writable) {
+              const message = `There’s no note called “${name}”.`
+              if (Platform.OS === 'android') ToastAndroid.show(message, ToastAndroid.SHORT)
+              else Alert.alert(message)
+              return false
+            }
+            const confirmed = await new Promise<boolean>((resolve) => {
+              Alert.alert(`Create note “${name}”?`, undefined, [
+                { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+                { text: 'Create', onPress: () => resolve(true) }
+              ])
+            })
+            return confirmed && mountedRef.current
+          })
           if (destination) await nav.push('editor', destination)
         } catch (e) {
           Alert.alert('Couldn’t open link', userMessage(e))
         }
       }, true)
     },
-    [spaceId, nav, proposeLeave]
+    [spaceId, nav, proposeLeave, writable]
   )
 
   // External http(s) links leave the app — confirm first, since the WebView

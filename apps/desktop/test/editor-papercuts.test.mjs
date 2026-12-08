@@ -6,6 +6,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { test } from 'node:test'
+import { stripTypeScriptTypes } from 'node:module'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const read = (file) => fs.readFileSync(path.join(here, '..', 'src', file), 'utf8')
@@ -34,6 +36,55 @@ assert.ok(
 // [[Note#Heading]] jumps to the heading.
 assert.match(openWikilink, /pendingHeadingRef\.current = heading/, 'the heading is kept for the opened note')
 assert.match(app, /headingLineFor\(selectedNote\.body, pending\.heading\)/, 'the opened note scrolls to the heading')
+
+test('Desktop asks before creating a missing wikilink and leaves viewers read-only', async () => {
+  const source = openWikilink.slice(0, openWikilink.indexOf('\n  }') + 4)
+  const run = new Function(
+    'deps',
+    stripTypeScriptTypes(`
+    const { selectedSpaceId, spaceIdRef, writable, call, jumpToHeading, noteIdRef, pendingHeadingRef,
+      openNoteInTabs, resolveWriteFolder, selectFolder, loadNotes, loadSpaceNotes,
+      addToast, setError, setPendingWikilink } = deps
+    ${source}
+  `) + '\nreturn openWikilink'
+  )
+  const calls = []
+  const toasts = []
+  let pending
+  const deps = {
+    selectedSpaceId: 'space',
+    spaceIdRef: { current: 'space' },
+    writable: true,
+    call: async (method, params) => {
+      calls.push([method, params])
+      return method === 'notes.list' ? [] : { noteId: 'created' }
+    },
+    resolveWriteFolder: async () => 'folder',
+    selectFolder: async () => {},
+    loadNotes: async () => {},
+    loadSpaceNotes: async () => {},
+    openNoteInTabs: async () => {},
+    addToast: ({ message }) => toasts.push(message),
+    setError: (error) => assert.fail(error),
+    setPendingWikilink: (value) => {
+      pending = value
+    }
+  }
+  await run(deps)('Typo#Heading')
+  assert.deepEqual(
+    calls.map(([method]) => method),
+    ['notes.list']
+  )
+  assert.equal(pending.name, 'Typo')
+  assert.match(app, /onCancel=\{\(\) => \{\s*setPendingWikilink\(null\)/)
+  await run(deps)(pending.target, true)
+  assert.deepEqual(calls.at(-1), ['notes.createText', { spaceId: 'space', folderId: 'folder', name: 'Typo', text: '' }])
+  pending = null
+  await run({ ...deps, writable: false })('Missing')
+  assert.equal(pending, null)
+  assert.equal(toasts.at(-1), 'There’s no note called “Missing”.')
+  assert.equal(calls.filter(([method]) => method === 'notes.createText').length, 1)
+})
 
 const editor = read('components/NoteEditor.tsx')
 // A read-only note offers no "Reset size" (it would edit the note).
