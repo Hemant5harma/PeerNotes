@@ -36,9 +36,10 @@ export function renderCellHtml(
   webImages = false,
   references?: PreviewReferences,
   footnotes?: ReadonlyMap<string, LiveFootnote>,
-  embeds?: EmbedResolvers
+  embeds?: EmbedResolvers,
+  useAttachmentLinks = false
 ): string {
-  return renderPreviewCell(text.replace(/\\\|/g, '|'), webImages, references, footnotes, embeds)
+  return renderPreviewCell(text.replace(/\\\|/g, '|'), webImages, references, footnotes, embeds, useAttachmentLinks)
 }
 
 // ---------------------------------------------------------------------------

@@ -423,7 +423,7 @@ export default function Editor() {
   const reloadPendingRef = useRef<string[]>([])
   const reloadReadyRef = useRef<(() => void) | null>(null)
   const mountedRef = useRef(true)
-  // Remote updates that arrived before the note was opened in the WebView.
+  // Remote updates waiting for the WebView to open its snapshot.
   const queuedRemoteRef = useRef<string[]>([])
   const openedRef = useRef(false)
   const scrollRouteRef = useRef<{ route: typeof route; webVersion: number } | null>(null)
@@ -862,25 +862,30 @@ export default function Editor() {
     postToWeb('command', { name: 'blur' })
   }, [postToWeb])
 
-  const insertImageAsset = useCallback(async (asset: ImagePicker.ImagePickerAsset) => {
-    let base64 = asset.base64
-    if (!base64) {
-      try {
-        base64 = await new File(asset.uri).base64()
-      } catch {
-        return
+  const insertImageAsset = useCallback(
+    async (asset: ImagePicker.ImagePickerAsset, photoIndex: number, photoCount: number) => {
+      let base64 = asset.base64
+      if (!base64) {
+        try {
+          base64 = await new File(asset.uri).base64()
+        } catch {
+          return
+        }
       }
-    }
-    if (!base64) return
-    const file = {
-      name: asset.fileName ?? 'Image.jpg',
-      mime: asset.mimeType ?? 'image/jpeg',
-      base64,
-      width: asset.width ?? 0,
-      height: asset.height ?? 0
-    }
-    postToWebRef.current('command', { name: 'insertImage', arg: JSON.stringify(file) })
-  }, [])
+      if (!base64) return
+      const file = {
+        name: asset.fileName ?? 'Image.jpg',
+        mime: asset.mimeType ?? 'image/jpeg',
+        base64,
+        width: asset.width ?? 0,
+        height: asset.height ?? 0,
+        photoIndex,
+        photoCount
+      }
+      postToWebRef.current('command', { name: 'insertImage', arg: JSON.stringify(file) })
+    },
+    []
+  )
 
   const alertPermission = useCallback((feature: string) => {
     Alert.alert(
@@ -912,8 +917,8 @@ export default function Editor() {
       quality: 1
     })
     if (result.canceled) return
-    for (const asset of result.assets) {
-      await insertImageAsset(asset)
+    for (const [index, asset] of result.assets.entries()) {
+      await insertImageAsset(asset, index + 1, result.assets.length)
     }
   }, [alertPermission, insertImageAsset])
 
@@ -925,8 +930,8 @@ export default function Editor() {
     }
     const result = await ImagePicker.launchCameraAsync({ base64: true })
     if (result.canceled) return
-    for (const asset of result.assets) {
-      await insertImageAsset(asset)
+    for (const [index, asset] of result.assets.entries()) {
+      await insertImageAsset(asset, index + 1, result.assets.length)
     }
   }, [alertPermission, insertImageAsset])
 
@@ -1325,6 +1330,7 @@ export default function Editor() {
       return
     }
     reloadingRef.current = true
+    queuedRemoteRef.current = []
     // Preserve edits even if their journal acknowledgements arrive during reload.
     const retained = [...pendingUpdatesRef.current]
     if (inflightUpdateRef.current) retained.push(inflightUpdateRef.current)
@@ -1345,7 +1351,6 @@ export default function Editor() {
       } while (reloadAgainRef.current)
       // A keyed remount creates a fresh Y.Doc, removing rejected live state.
       reloadPendingRef.current = [...new Set([...retained, ...pendingUpdatesRef.current])]
-      queuedRemoteRef.current = []
       noteRef.current = n
       openedRef.current = false
       setWebReady(false)
@@ -1355,6 +1360,10 @@ export default function Editor() {
       if (!mountedRef.current) return
       reloadingRef.current = false
       postToWebRef.current('command', { name: `readonly:${!writable}` })
+      if (openedRef.current) {
+        for (const updateB64 of queuedRemoteRef.current) postToWebRef.current('applyRemote', { updateB64 })
+        queuedRemoteRef.current = []
+      }
       applyError(userMessage(e))
       void sendPending()
     }
@@ -1383,9 +1392,8 @@ export default function Editor() {
   const onRemoteUpdate = useCallback(
     (data: unknown) => {
       const d = data as { spaceId?: string; noteId?: string; update?: string } | undefined
-      if (!d || d.spaceId !== spaceId || d.noteId !== noteId || typeof d.update !== 'string' || reloadingRef.current)
-        return
-      if (!openedRef.current) queuedRemoteRef.current.push(d.update)
+      if (!d || d.spaceId !== spaceId || d.noteId !== noteId || typeof d.update !== 'string') return
+      if (reloadingRef.current || !openedRef.current) queuedRemoteRef.current.push(d.update)
       else postToWeb('applyRemote', { updateB64: d.update })
     },
     [spaceId, noteId, postToWeb]

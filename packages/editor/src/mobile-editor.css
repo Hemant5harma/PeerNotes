@@ -548,3 +548,54 @@
   min-height: 48px;
   align-content: center;
 }
+
+.pn-photo-upload {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+  margin: 4px;
+  padding: 8px;
+  border: 1px solid var(--pn-border);
+  border-radius: 8px;
+  background: var(--pn-surface);
+  color: var(--pn-foreground);
+  vertical-align: middle;
+}
+
+.pn-photo-upload img {
+  width: 48px;
+  height: 48px;
+  border-radius: 4px;
+  object-fit: cover;
+}
+
+.pn-photo-upload progress {
+  width: 64px;
+  accent-color: var(--pn-accent);
+}
+
+.pn-photo-upload button,
+.pn-mobile-editor a[href^='attachment:' i] {
+  display: inline-flex;
+  align-items: center;
+  min-width: 48px;
+  min-height: 48px;
+  color: var(--pn-accent);
+}
+
+.pn-photo-upload button {
+  justify-content: center;
+  padding: 0 8px;
+  border: 1px solid var(--pn-border);
+  border-radius: 4px;
+  background: var(--pn-background);
+  font: inherit;
+}
+
+.pn-photo-upload button:focus-visible,
+.pn-mobile-editor a[href^='attachment:' i]:focus-visible {
+  outline: 2px solid var(--pn-accent);
+  outline-offset: 2px;
+}

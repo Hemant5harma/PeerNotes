@@ -233,7 +233,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
   resolveAttachment { reqId, hash }            Ask the host to resolve an \`attachment:<hash>\` to a
                                                     displayable \`data:\` URL. The host replies with
                                                     \`attachmentData { reqId, dataUrl | null }\`.
-  openAttachment { hash }                           User opened a file card.
+  openAttachment { hash }                           User opened a file link or card.
   openImage    { hash }                             User tapped/clicked an inline attachment image;
                                                     the host should open the image viewer.
   imageMenu    { hash, x?, y? }                     User right-clicked/long-pressed an inline
@@ -530,6 +530,17 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
           base64: typeof p.base64 === 'string' ? p.base64 : '',
           width: typeof p.width === 'number' && Number.isFinite(p.width) ? p.width : 0,
           height: typeof p.height === 'number' && Number.isFinite(p.height) ? p.height : 0
+        }
+        if (
+          typeof p.photoIndex === 'number' &&
+          typeof p.photoCount === 'number' &&
+          Number.isInteger(p.photoIndex) &&
+          Number.isInteger(p.photoCount) &&
+          p.photoIndex > 0 &&
+          p.photoIndex <= p.photoCount
+        ) {
+          file.photoIndex = p.photoIndex
+          file.photoCount = p.photoCount
         }
         editor.insertImageFile(file)
       }

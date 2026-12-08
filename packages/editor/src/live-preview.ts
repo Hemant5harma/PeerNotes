@@ -140,7 +140,7 @@ function decorationFor(spec: Pick<DecorationSpec, 'type' | 'class'>): Decoration
 export const setWebImagesEffect = StateEffect.define<boolean>()
 
 const tableUndo = Facet.define<Pick<UndoManager, 'stopCapturing'>>()
-
+const mobileLinks = Facet.define<boolean, boolean>({ combine: (values) => values[0] ?? false })
 const mathEnabled = Facet.define<boolean, boolean>({ combine: (values) => values[0] ?? true })
 
 const webImagesInit = Facet.define<boolean, boolean>({ combine: (v) => (v.length ? v[0] : false) })
@@ -477,6 +477,7 @@ function buildBlocks(
       scan.syntax.references,
       scan.syntax.footnotes,
       embeds,
+      state.facet(mobileLinks),
       state.readOnly,
       state.selection.ranges.some(({ from, to }) => from <= table.blockFrom && to >= table.to),
       previous && tableChange && previous.source !== table.source
@@ -528,6 +529,7 @@ const blockField = StateField.define<BlockState>({
     const webImagesChanged = tr.startState.field(webImagesField, false) !== tr.state.field(webImagesField)
     const foldsChanged = tr.startState.field(calloutFolds, false) !== tr.state.field(calloutFolds)
     const mathChanged = tr.startState.facet(mathEnabled) !== tr.state.facet(mathEnabled)
+    const mobileLinksChanged = tr.startState.facet(mobileLinks) !== tr.state.facet(mobileLinks)
     const readOnlyChanged = tr.startState.readOnly !== tr.state.readOnly
     const tableEmbedsChanged =
       tr.effects.some((e) => e.is(refreshEmbedsEffect) || e.is(attachmentCacheEffect)) &&
@@ -540,6 +542,7 @@ const blockField = StateField.define<BlockState>({
       !tableEmbedsChanged &&
       !foldsChanged &&
       !mathChanged &&
+      !mobileLinksChanged &&
       !readOnlyChanged
     ) {
       return value
@@ -1263,6 +1266,26 @@ class FootnoteRefWidget extends WidgetType {
   }
 }
 
+function attachmentAnchor(target: EventTarget | null) {
+  const link = (target as Element | null)?.closest?.('a')
+  const href = link?.getAttribute('href')
+  if (link && href && isAttachmentUrl(href)) return { link, hash: href.slice('attachment:'.length) }
+}
+
+export function openAttachmentLink(event: MouseEvent): boolean {
+  const attachment = attachmentAnchor(event.target)
+  if (!attachment) return false
+  const { link, hash } = attachment
+  event.preventDefault()
+  link.dispatchEvent(
+    new CustomEvent('peernotes:open-attachment', {
+      detail: { hash },
+      bubbles: true
+    })
+  )
+  return true
+}
+
 export function openEmbedAction(event: MouseEvent): boolean {
   if (!(event.target instanceof Element)) return false
   const button = event.target.closest<HTMLButtonElement>('button.pn-embed-card, button.pn-embed-image')
@@ -1288,6 +1311,7 @@ class EmbedWidget extends WidgetType {
     const wrap = view.dom.ownerDocument.createElement('span')
     wrap.innerHTML = this.markup
     wrap.addEventListener('click', openEmbedAction)
+    wrap.addEventListener('click', openAttachmentLink)
     return wrap
   }
 }
@@ -1312,6 +1336,7 @@ class TableWidget extends WidgetType {
   private readonly embedCells = new Map<string, string>()
   private readonly readOnly: boolean
   private readonly selected: boolean
+  private readonly useAttachmentLinks: boolean
   private readonly previous?: { table: TableBlock; changes: ChangeDesc }
   constructor(
     table: TableBlock,
@@ -1319,6 +1344,7 @@ class TableWidget extends WidgetType {
     references: PreviewReferences,
     footnotes: ReadonlyMap<string, LiveFootnote>,
     embeds: EmbedResolvers,
+    useAttachmentLinks: boolean,
     readOnly: boolean,
     selected: boolean,
     previous?: { table: TableBlock; changes: ChangeDesc }
@@ -1327,6 +1353,7 @@ class TableWidget extends WidgetType {
     this.table = table
     this.readOnly = readOnly
     this.selected = selected
+    this.useAttachmentLinks = useAttachmentLinks
     this.previous = previous
     this.webImages = webImages
     this.references = references
@@ -1336,14 +1363,20 @@ class TableWidget extends WidgetType {
       for (const row of [table.header, ...table.rows]) {
         for (const { text } of row) {
           if (text.includes('![[') && !this.embedCells.has(text)) {
-            this.embedCells.set(text, renderCellHtml(text, webImages, references, footnotes, embeds))
+            this.embedCells.set(
+              text,
+              renderCellHtml(text, webImages, references, footnotes, embeds, this.useAttachmentLinks)
+            )
           }
         }
       }
     }
   }
   private cellHtml(text: string): string {
-    return this.embedCells.get(text) ?? renderCellHtml(text, this.webImages, this.references, this.footnotes)
+    return (
+      this.embedCells.get(text) ??
+      renderCellHtml(text, this.webImages, this.references, this.footnotes, undefined, this.useAttachmentLinks)
+    )
   }
   eq(other: TableWidget): boolean {
     return (
@@ -1352,6 +1385,7 @@ class TableWidget extends WidgetType {
       other.readOnly === this.readOnly &&
       other.selected === this.selected &&
       other.webImages === this.webImages &&
+      other.useAttachmentLinks === this.useAttachmentLinks &&
       other.referenceKey === this.referenceKey &&
       other.embedCells.size === this.embedCells.size &&
       [...this.embedCells].every(([text, html]) => other.embedCells.get(text) === html)
@@ -1394,8 +1428,12 @@ class TableWidget extends WidgetType {
     scroll.appendChild(table)
     applyTableSizing(table, t.meta, cols)
     wrap.addEventListener('mousedown', (event) => {
-      if ((event.target as HTMLElement | null)?.dataset?.pnLiveFootnote && jumpsToFootnote(event, view))
+      if (
+        (mobile && attachmentAnchor(event.target)) ||
+        ((event.target as HTMLElement | null)?.dataset?.pnLiveFootnote && jumpsToFootnote(event, view))
+      ) {
         event.preventDefault()
+      }
     })
     wrap.addEventListener('click', (event) => {
       const label = (event.target as HTMLElement | null)?.dataset?.pnLiveFootnote
@@ -1404,6 +1442,7 @@ class TableWidget extends WidgetType {
       else if (t.editable !== false) (event.target as HTMLElement).closest<HTMLElement>('th,td')?.focus()
     })
     wrap.addEventListener('click', openEmbedAction)
+    if (mobile) wrap.addEventListener('click', openAttachmentLink)
     if (t.editable === false) {
       if (mobile) watchTableLayout(wrap, scroll)
       return wrap
@@ -2392,7 +2431,12 @@ function runCellOp(
 function bindTableCells(wrap: HTMLElement, view: EditorView): void {
   const cellOf = (e: Event) => {
     const target = e.target as HTMLElement | null
-    if (target?.closest('button[data-pn-live-footnote], button.pn-embed-card, button.pn-embed-image')) return null
+    if (
+      target?.closest('button[data-pn-live-footnote], button.pn-embed-card, button.pn-embed-image') ||
+      attachmentAnchor(target)
+    ) {
+      return null
+    }
     return target?.closest<HTMLElement>('th,td') ?? null
   }
   // Typing in a cell belongs to the cell: keep these events from reaching the
@@ -2447,7 +2491,8 @@ function bindTableCells(wrap: HTMLElement, view: EditorView): void {
       view.state.field(webImagesField),
       view.state.field(blockField).scan.syntax.references,
       view.state.field(blockField).scan.syntax.footnotes,
-      embedRenderOptions(view.state)
+      embedRenderOptions(view.state),
+      view.state.facet(mobileLinks)
     )
   })
   // Android can send a deletion beforeinput from a cell without a usable keydown.
@@ -2886,6 +2931,7 @@ export function buildPreview(view: Pick<EditorView, 'state' | 'visibleRanges' | 
     const line = doc.lineAt(pos)
     return touches(line.from, line.to)
   }
+  const mobile = state.facet(mobileLinks)
   const hide = (from: number, to: number) => {
     while (from < to) {
       const end = Math.min(to, doc.lineAt(from).to)
@@ -2982,14 +3028,25 @@ export function buildPreview(view: Pick<EditorView, 'state' | 'visibleRanges' | 
             const marks = node.getChildren('LinkMark')
             const link = parsedLink(node, read, references)
             if (marks.length < 2 || !link) return
+            const lineEnd = doc.lineAt(ref.from).to
             if (
               link.kind === 'external' &&
               isAttachmentUrl(link.href) &&
               !touches(ref.from, ref.to) &&
-              doc.lineAt(ref.from).to >= ref.to
+              (mobile || ref.to <= lineEnd)
             ) {
-              const widget = new EmbedWidget(renderPreviewCell(read(ref.from, ref.to), webImages, references))
-              replaceWith(ref.from, ref.to, Decoration.replace({ widget }), 'attachment')
+              const markup = renderPreviewCell(
+                read(ref.from, ref.to),
+                webImages,
+                references,
+                undefined,
+                undefined,
+                mobile
+              )
+              const widget = new EmbedWidget(markup)
+              replaceWith(ref.from, Math.min(ref.to, lineEnd), Decoration.replace({ widget }), 'attachment')
+              // View decorations can replace text only within a line.
+              if (ref.to > lineEnd) hide(lineEnd + 1, ref.to)
               return false
             }
             if (marks[1].from > marks[0].to) add(`k${ref.from}`, linkDeco.range(marks[0].to, marks[1].from))
@@ -3245,6 +3302,7 @@ class LivePreviewPlugin {
       effectsChanged ||
       this.dirty ||
       update.startState.readOnly !== update.state.readOnly ||
+      update.startState.facet(mobileLinks) !== update.state.facet(mobileLinks) ||
       update.startState.facet(mathEnabled) !== update.state.facet(mathEnabled) ||
       syntaxTree(update.startState) !== syntaxTree(update.state)
     )) {
@@ -3357,6 +3415,7 @@ export { isAttachmentUrl } from './live-preview-plan.ts'
  */
 export function livePreview(options: LivePreviewOptions = {}): Extension {
   return [
+    mobileLinks.of(options.mobile === true),
     mathEnabled.of(options.math !== false),
     options.undoManager ? tableUndo.of(options.undoManager) : [],
     Prec.highest(

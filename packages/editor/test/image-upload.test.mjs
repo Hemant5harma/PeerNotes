@@ -15,6 +15,7 @@ import {
   imagePasteAndDrop,
   insertImageFile,
   pendingStatuses,
+  readingPhotoCard,
   UPLOAD_ERROR_TEXT
 } from '../src/paste.ts'
 import { install, uninstall } from './fake-dom.mjs'
@@ -39,6 +40,7 @@ function uploadView(t, { body = '', saved, onInsertImage = async () => hash, rea
   ]
   const plugins = new Map()
   const view = {
+    focus() {},
     state: EditorState.create({ doc: ytext.toString(), extensions }),
     get visibleRanges() {
       return [{ from: 0, to: this.state.doc.length }]
@@ -77,6 +79,12 @@ function uploadView(t, { body = '', saved, onInsertImage = async () => hash, rea
     ydoc,
     undo,
     setReadOnly: (value) => view.dispatch({ effects: editable.reconfigure(EditorState.readOnly.of(value)) }),
+    widgets: () => {
+      const widgets = []
+      for (const cursor = imagePlugin.decorations.iter(); cursor.value; cursor.next())
+        widgets.push(cursor.value.spec.widget)
+      return widgets
+    },
     widget: () => (imagePlugin.decorations ?? Decoration.none).iter().value?.spec.widget
   }
 }
@@ -123,6 +131,48 @@ test('failed upload replaces the uploading widget with a working retry', async (
   retry.listeners.click[0]({ preventDefault() {}, stopPropagation() {} })
   await settle()
   assert.equal(view.state.doc.toString(), attachment())
+})
+
+test('picked photo cards show thumbnails, announce batch progress, and offer Retry and Remove', async (t) => {
+  const attempts = []
+  const { view, ydoc, widgets } = uploadView(t, {
+    onInsertImage: async ({ name }) => {
+      attempts.push(name)
+      if (attempts.filter((attempt) => attempt === name).length === 1) throw new Error('offline')
+      return hash
+    }
+  })
+  install()
+  t.after(uninstall)
+  const sendImage = commandHandler(t, view, ydoc)
+  sendImage({ ...photo(), photoIndex: 1, photoCount: 2 })
+  sendImage({ ...photo('two.png'), photoIndex: 2, photoCount: 2 })
+  const card = widgets()[1].toDOM(view)
+  assert.equal(card.querySelector('img').src, 'data:image/png;base64,AA==')
+  const progress = card.querySelector('progress')
+  assert.equal(progress.getAttribute('aria-label'), 'Uploading photo 2 of 2')
+  assert.equal(progress.getAttribute('value') ?? null, null)
+  const html = renderMarkdown(view.state.doc.toString(), {
+    mobileReading: true,
+    pendingImageStatuses: pendingStatuses(view.state)
+  }).html
+  const secondId = [...html.matchAll(/data-pn-active-upload="([^"]+)"/g)][1][1]
+  assert.equal(readingPhotoCard(view, secondId, () => {}).querySelector('img').src, card.querySelector('img').src)
+  await settle()
+  const click = (button) => button.listeners.click[0]({ preventDefault() {}, stopPropagation() {} })
+  const [first, second] = widgets().map((widget) => widget.toDOM(view))
+  assert.equal(second.querySelector('img').src, 'data:image/png;base64,AA==')
+  const [retry] = first.children.filter((child) => child.tagName === 'BUTTON')
+  const [, remove] = second.children.filter((child) => child.tagName === 'BUTTON')
+  assert.equal(retry.textContent, 'Retry')
+  assert.equal(remove.textContent, 'Remove')
+  assert.equal(retry.getAttribute('aria-label'), 'Retry photo 1 of 2')
+  assert.equal(remove.getAttribute('aria-label'), 'Remove photo 2 of 2')
+  click(remove)
+  click(retry)
+  await settle()
+  assert.equal(view.state.doc.toString(), attachment())
+  assert.deepEqual(attempts, ['one.png', 'two.png', 'one.png'])
 })
 
 test('retry rereads a pasted image when the first decode fails', async (t) => {

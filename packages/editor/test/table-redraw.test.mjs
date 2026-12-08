@@ -461,6 +461,49 @@ test('Enter continues a CRLF task with LF and leaves mixed-ending tables editabl
   assert.equal(doc.getText('md').toString(), continued.replace('| x |', '| EDIT |'))
 })
 
+test('mobile Live opens attachments in a quoted table and still tracks horizontal overflow', (context) => {
+  const hash = 'b'.repeat(64)
+  const doc = ['> | File |', '> | --- |', `> | [Report](attachment:${hash}) |`].join('\n')
+  const view = { state: EditorState.create({ doc, extensions: [livePreview({ mobile: true })] }) }
+  const { deco } = editorDecorations(view).find(({ deco }) => deco.spec.widget?.table)
+  const widget = deco.spec.widget
+  assert.equal(widget.table.editable, false)
+  install()
+  const previousFrame = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = () => 0
+  const previousElement = globalThis.Element
+  globalThis.Element = FakeElement
+  context.after(() => {
+    globalThis.Element = previousElement
+    if (previousFrame) globalThis.requestAnimationFrame = previousFrame
+    else delete globalThis.requestAnimationFrame
+    uninstall()
+  })
+  const host = fakeDocument.createElement('div')
+  host.className = 'pn-mobile-editor'
+  host.appendChild(view.dom)
+  const wrap = widget.toDOM(view)
+  context.after(() => widget.destroy(wrap))
+  const scroll = wrap.querySelector('.pn-table-scroll')
+  Object.assign(scroll, { scrollLeft: 20, clientWidth: 200, scrollWidth: 250 })
+  scroll.listeners.scroll[0]()
+  assert.ok(wrap.classList.contains('pn-table-scroll-left'))
+  assert.ok(wrap.classList.contains('pn-table-scroll-right'))
+
+  const cell = wrap.querySelector('td')
+  assert.match(cell.innerHTML, new RegExp(`<a href="attachment:${hash}"[^>]*>Report</a>`))
+  const anchor = fakeDocument.createElement('a')
+  anchor.setAttribute('href', `attachment:${hash}`)
+  cell.appendChild(anchor)
+  const events = []
+  anchor.dispatchEvent = (event) => events.push(event)
+  const tap = { target: anchor, preventDefault() {} }
+  for (const click of wrap.listeners.click) click(tap)
+  assert.equal(events.length, 1)
+  assert.equal(events[0].type, 'peernotes:open-attachment')
+  assert.deepEqual(events[0].detail, { hash })
+})
+
 test('mobile Live tables scope controls to the active cell and scroll it into view', (context) => {
   const doc = new Y.Doc()
   doc.getText('md').insert(0, '| Day | Place |\n| --- | --- |\n| Mon | Kyoto |\n')

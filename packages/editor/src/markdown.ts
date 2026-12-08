@@ -754,6 +754,7 @@ interface RenderEnv extends Env {
   embeds?: EmbedResolvers
   attachmentImagesOnly?: boolean
   mobileLineOffset?: number
+  useAttachmentLinks?: boolean
   wrappedCodeLines?: RenderOptions['wrappedCodeLines']
   /** Set when blocks get `data-pn-line` source-line anchors (mobile, or `lineAnchors`). */
   lineAnchorOffset?: number
@@ -1016,11 +1017,12 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
   const pending = alt === 'Uploading…' ? /^pending:([\da-f-]+)$/i.exec(src) : null
   if (pending) {
     const id = pending[1]!
-    const { editablePendingImages, pendingImageStatuses } = env as RenderEnv
+    const { editablePendingImages, pendingImageStatuses, mobileLineOffset } = env as RenderEnv
     const status = pendingImageStatuses?.get(id)
-    if (status === 'uploading') return '<span class="peernotes-image-uploading">Uploading…</span>'
+    const active = mobileLineOffset !== undefined && status ? ` data-pn-active-upload="${id}"` : ''
+    if (status === 'uploading') return `<span class="peernotes-image-uploading"${active}>Uploading…</span>`
     if (status === 'error' && editablePendingImages) {
-      return `<button type="button" class="peernotes-image-upload-error" data-pn-retry-image="${id}">${escapeHtml(UPLOAD_ERROR_TEXT)}</button>`
+      return `<button type="button" class="peernotes-image-upload-error" data-pn-retry-image="${id}"${active}>${escapeHtml(UPLOAD_ERROR_TEXT)}</button>`
     }
     const label =
       status === 'oversized'
@@ -1029,9 +1031,9 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
           ? "Couldn't add image"
           : INTERRUPTED_UPLOAD_TEXT
     if (editablePendingImages) {
-      return `<button type="button" class="peernotes-image-upload-error" data-pn-pending-image="${id}">${escapeHtml(label)} · Remove</button>`
+      return `<button type="button" class="peernotes-image-upload-error" data-pn-pending-image="${id}"${active}>${escapeHtml(label)} · Remove</button>`
     }
-    return `<span class="peernotes-image-upload-error">${escapeHtml(label)}</span>`
+    return `<span class="peernotes-image-upload-error"${active}>${escapeHtml(label)}</span>`
   }
   const parsed = parseImageAlt(alt)
   token.attrSet('alt', parsed.text)
@@ -1112,6 +1114,7 @@ export function renderMarkdown(body: string, options: RenderOptions = {}): Rende
     embeds: options,
     attachmentImagesOnly: options.attachmentImagesOnly,
     mobileLineOffset: options.mobileReading ? skippedLines : undefined,
+    useAttachmentLinks: options.mobileReading,
     lineAnchorOffset: options.mobileReading || options.lineAnchors ? skippedLines : undefined,
     editableTasks: options.mobileReading && options.editableTasks,
     wrappedCodeLines: options.wrappedCodeLines,
@@ -1189,7 +1192,7 @@ md.renderer.rules.wikilink_close = (tokens, idx, options, env, self) =>
   (env as RenderEnv).liveCell ? '</span>' : self.renderToken(tokens, idx, options)
 md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
   const href = tokens[idx].attrGet('href')
-  if (typeof href === 'string' && isAttachmentUrl(href)) {
+  if (!(env as RenderEnv).useAttachmentLinks && typeof href === 'string' && isAttachmentUrl(href)) {
     // Markdown links cannot nest, so the next closing link belongs to this one.
     for (let i = idx + 1; i < tokens.length; i++) {
       if (tokens[i].type !== 'link_close') continue
@@ -1211,10 +1214,12 @@ export function renderPreviewCell(
   webImages: boolean,
   references?: PreviewReferences,
   liveFootnotes?: ReadonlyMap<string, LiveFootnote>,
-  embeds?: EmbedResolvers
+  embeds?: EmbedResolvers,
+  useAttachmentLinks = false
 ): string {
   const env: RenderEnv = {
     liveCell: true,
+    useAttachmentLinks,
     references,
     liveFootnotes,
     embeds,

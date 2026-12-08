@@ -11,6 +11,7 @@ import {
   CheckboxWidget,
   ImageWidget,
   livePreview,
+  openAttachmentLink,
   setFocusEffect
 } from '../src/live-preview.ts'
 import { computeContext } from '../src/context.ts'
@@ -154,6 +155,51 @@ test('Live replaces wiki embeds with the Reading widgets when the caret leaves',
   assert.match(widgets(true), /data-pn-open-attachment="b{64}"/)
   assert.match(widgets(true), /data-wikilink="Note#Roadmap"/)
   assert.match(widgets(true), /Not found: missing/)
+})
+
+test('Android Reading and Live send file links to the native attachment bridge', () => {
+  const hash = 'b'.repeat(64)
+  const doc = `[**Report**](attachment:${hash})`
+  const state = EditorState.create({
+    doc,
+    extensions: [markdown({ base: markdownLanguage }), livePreview({ mobile: true })]
+  })
+  const { decorations } = buildPreview({ state, visibleRanges: [{ from: 0, to: doc.length }], hasFocus: false })
+  const widgets = []
+  decorations.between(0, doc.length, (_from, _to, decoration) => widgets.push(decoration.spec.widget?.markup))
+  const link = new RegExp(`<a href="attachment:${hash}"[^>]*><strong>Report</strong></a>`)
+  assert.match(widgets.join(''), link)
+  assert.match(renderMarkdown(doc, { mobileReading: true }).html, link)
+
+  const anchor = fakeDocument.createElement('a')
+  anchor.setAttribute('href', `attachment:${hash}`)
+  anchor.closest = () => anchor
+  let dispatched
+  anchor.dispatchEvent = (event) => (dispatched = event)
+  let prevented = false
+  assert.equal(openAttachmentLink({ target: anchor, preventDefault: () => (prevented = true) }), true)
+  assert.equal(prevented, true)
+  assert.equal(dispatched.type, 'peernotes:open-attachment')
+  assert.equal(dispatched.bubbles, true)
+  assert.deepEqual(dispatched.detail, { hash })
+})
+
+test('Android Live renders a multiline attachment link without replacing a line break', () => {
+  const hash = 'b'.repeat(64)
+  const doc = `[Quarterly\nreport](attachment:${hash})`
+  const state = EditorState.create({
+    doc,
+    extensions: [markdown({ base: markdownLanguage }), livePreview({ mobile: true })]
+  })
+  const { decorations } = buildPreview({ state, visibleRanges: [{ from: 0, to: doc.length }], hasFocus: false })
+  const anchors = []
+  decorations.between(0, doc.length, (from, to, decoration) => {
+    assert.ok(to <= state.doc.lineAt(from).to)
+    const markup = decoration.spec.widget?.markup
+    if (markup) anchors.push(markup)
+  })
+  assert.equal(anchors.length, 1)
+  assert.match(anchors[0], new RegExp(`<a href="attachment:${hash}"[^>]*>Quarterly\\s+report</a>`))
 })
 
 test('parsed link destinations and references agree with Reading', () => {

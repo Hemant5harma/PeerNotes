@@ -32,6 +32,8 @@ export interface ImageFile {
   base64: string
   width: number
   height: number
+  photoIndex?: number
+  photoCount?: number
 }
 
 /** Host callback: receive an image, persist it, return the attachment hash. */
@@ -540,19 +542,27 @@ class PendingImageWidget extends WidgetType {
   readonly uuid: string
   readonly status: PendingUpload['status'] | 'interrupted'
   readonly readOnly: boolean
+  private readonly photo?: ImageFile
 
-  constructor(uuid: string, status: PendingImageWidget['status'], readOnly: boolean) {
+  constructor(uuid: string, status: PendingImageWidget['status'], readOnly: boolean, photo?: ImageFile) {
     super()
     this.uuid = uuid
     this.status = status
     this.readOnly = readOnly
+    this.photo = photo
   }
 
   eq(other: PendingImageWidget): boolean {
-    return other.uuid === this.uuid && other.status === this.status && other.readOnly === this.readOnly
+    return (
+      other.uuid === this.uuid &&
+      other.status === this.status &&
+      other.readOnly === this.readOnly &&
+      other.photo === this.photo
+    )
   }
 
-  toDOM(view: EditorView): HTMLElement {
+  toDOM(view: EditorView, focus = () => view.focus()): HTMLElement {
+    if (this.photo) return this.photoCard(view, this.photo, focus)
     if (this.status === 'interrupted') {
       const el = document.createElement(this.readOnly ? 'span' : 'button')
       el.className = 'peernotes-image-upload-error'
@@ -593,8 +603,58 @@ class PendingImageWidget extends WidgetType {
     return el
   }
 
+  private photoCard(view: EditorView, photo: ImageFile, focus: () => void): HTMLElement {
+    const card = document.createElement('span')
+    card.className = 'pn-photo-upload'
+    const thumbnail = document.createElement('img')
+    thumbnail.alt = ''
+    thumbnail.src = `data:${photo.mime};base64,${photo.base64}`
+    card.appendChild(thumbnail)
+
+    const description = `photo ${photo.photoIndex} of ${photo.photoCount}`
+    const label = document.createElement('span')
+    label.setAttribute('role', 'status')
+    label.textContent =
+      this.status === 'uploading'
+        ? `Uploading ${description}`
+        : this.status === 'oversized'
+          ? UPLOAD_OVERSIZED_TEXT
+          : `Couldn't add ${description}`
+    card.appendChild(label)
+    if (this.status === 'uploading') {
+      const progress = document.createElement('progress')
+      progress.setAttribute('aria-label', `Uploading ${description}`)
+      card.appendChild(progress)
+    } else if (!this.readOnly) {
+      const action = (text: string, run: () => void) => {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.textContent = text
+        button.setAttribute('aria-label', `${text} ${description}`)
+        button.addEventListener('click', (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          focus()
+          run()
+        })
+        card.appendChild(button)
+      }
+      if (this.status === 'error') action('Retry', () => retryPendingImage(view, this.uuid))
+      action('Remove', () => removePendingImage(view, this.uuid))
+    }
+    return card
+  }
+
   ignoreEvent(event: Event): boolean {
     return event.type === 'mousedown' || event.type === 'click' || event.type === 'touchstart'
+  }
+}
+
+export function readingPhotoCard(view: EditorView, uuid: string, focus: () => void): HTMLElement | undefined {
+  const pending = view.state.field(pendingImagesField).get(uuid)
+  const input = pending?.input
+  if (pending && typeof input === 'object' && input.photoIndex !== undefined) {
+    return new PendingImageWidget(uuid, pending.status, view.state.readOnly, input).toDOM(view, focus)
   }
 }
 
@@ -643,8 +703,10 @@ class PendingImagesPlugin {
     const ranges: Range<Decoration>[] = []
     for (const { from, to } of view.visibleRanges) {
       for (const match of findPendingRanges(view.state.doc, from, to)) {
-        const status = pending.get(match.uuid)?.status ?? 'interrupted'
-        const widget = new PendingImageWidget(match.uuid, status, view.state.readOnly)
+        const item = pending.get(match.uuid)
+        const input = item?.input
+        const photo = typeof input === 'object' && input.photoIndex !== undefined ? input : undefined
+        const widget = new PendingImageWidget(match.uuid, item?.status ?? 'interrupted', view.state.readOnly, photo)
         ranges.push(Decoration.replace({ widget }).range(match.from, match.to))
       }
     }
