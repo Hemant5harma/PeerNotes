@@ -1,9 +1,5 @@
-// A minimal fake DOM for building CodeMirror widget DOM in plain Node.
-// It implements only what the live-preview image widgets call: createElement,
-// className / classList, appendChild / childNodes, querySelector for a tag or
-// a single `.class`, setAttribute / getAttribute, dataset, style,
-// addEventListener and textContent. Nothing here does layout.
-// Used by test/image-widget-dom.test.mjs.
+// A minimal fake DOM for constructing and exercising CodeMirror widgets in Node.
+// Geometry is fixed or supplied by the test. There is no browser layout engine.
 
 class FakeClassList {
   constructor(el) {
@@ -131,6 +127,9 @@ export class FakeElement {
   setAttribute(name, value) {
     this.attributes[name] = String(value)
   }
+  hasAttribute(name) {
+    return name in this.attributes
+  }
   getAttribute(name) {
     return name in this.attributes ? this.attributes[name] : null
   }
@@ -173,8 +172,87 @@ export class FakeElement {
   querySelector(selector) {
     return this.querySelectorAll(selector)[0] ?? null
   }
-  closest() {
-    return null
+  closest(selector) {
+    const parent = this.parentElement
+    const matches = selector.split(/,\s*/).some((part) => {
+      const [, tag, className] = /^(\w*)(?:\.([\w-]+))?$/.exec(part) ?? []
+      return (
+        tag !== undefined &&
+        (!tag || this.tagName === tag.toUpperCase()) &&
+        (!className || this.classList.contains(className))
+      )
+    })
+    return matches ? this : (parent?.closest(selector) ?? null)
+  }
+  get lastElementChild() {
+    return this.children.at(-1) ?? null
+  }
+  set offsetLeft(value) {
+    this.offsetLeftOverride = value
+  }
+  get offsetLeft() {
+    if (this.offsetLeftOverride !== undefined) return this.offsetLeftOverride
+    return (this.cellIndex ?? 0) * 80
+  }
+  set offsetTop(value) {
+    this.offsetTopOverride = value
+  }
+  get offsetTop() {
+    if (this.offsetTopOverride !== undefined) return this.offsetTopOverride
+    return (this.rowIndex ?? 0) * 30
+  }
+  get offsetWidth() {
+    return 80
+  }
+  set offsetHeight(value) {
+    this.offsetHeightOverride = value
+  }
+  get offsetHeight() {
+    if (this.offsetHeightOverride !== undefined) return this.offsetHeightOverride
+    return this.tagName === 'TABLE' ? this.rows.length * 30 : 30
+  }
+  getBoundingClientRect() {
+    const width = parseFloat(this.closest('table')?.querySelector('colgroup')?.children[this.cellIndex]?.style.width)
+    return { width: width || 80, height: 30, right: this.offsetLeft + (width || 80), bottom: this.offsetTop + 30 }
+  }
+  set rows(value) {
+    this.rowsOverride = value
+  }
+  get rows() {
+    if (this.rowsOverride !== undefined) return this.rowsOverride
+    return this.querySelectorAll('tr')
+  }
+  get cells() {
+    return this.children
+  }
+  get rowIndex() {
+    return this.tagName === 'TR' ? this.closest('table').rows.indexOf(this) : undefined
+  }
+  get cellIndex() {
+    return /^(TH|TD)$/.test(this.tagName) ? this.parentNode.cells.indexOf(this) : undefined
+  }
+  createTHead() {
+    return this.appendChild(new FakeElement('thead'))
+  }
+  createTBody() {
+    return this.appendChild(new FakeElement('tbody'))
+  }
+  insertRow() {
+    return this.appendChild(new FakeElement('tr'))
+  }
+  insertBefore(child, before) {
+    if (!before) return this.appendChild(child)
+    child.parentNode = this
+    this.childNodes.splice(this.childNodes.indexOf(before), 0, child)
+    return child
+  }
+  setPointerCapture() {}
+  hasPointerCapture() {
+    return false
+  }
+  releasePointerCapture() {}
+  blur() {
+    if (fakeDocument.activeElement === this) fakeDocument.activeElement = null
   }
 }
 
@@ -182,6 +260,31 @@ export const fakeDocument = {
   documentElement: new FakeElement('html'),
   body: new FakeElement('body'),
   createElement: (tag) => new FakeElement(tag),
+  getSelection() {
+    return this.selection
+  },
+  createRange() {
+    return {
+      selectNodeContents(el) {
+        this.el = el
+        this.from = 0
+        this.to = el.textContent.length
+      },
+      setStart(_node, offset) {
+        this.from = offset
+      },
+      setEnd(_node, offset) {
+        this.to = offset
+      },
+      toString() {
+        return this.el.textContent.slice(this.from, this.to)
+      },
+      getClientRects() {
+        return this.el.rects ?? []
+      },
+      collapse() {}
+    }
+  },
   addEventListener() {},
   removeEventListener() {}
 }

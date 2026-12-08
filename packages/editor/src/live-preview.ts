@@ -7,6 +7,7 @@ import { syntaxTree } from '@codemirror/language'
 import {
   Facet,
   MapMode,
+  Prec,
   StateEffect,
   StateField,
   type ChangeDesc,
@@ -16,7 +17,15 @@ import {
   type Text,
   type TransactionSpec
 } from '@codemirror/state'
-import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
+import {
+  Decoration,
+  EditorView,
+  ViewPlugin,
+  WidgetType,
+  keymap,
+  type DecorationSet,
+  type ViewUpdate
+} from '@codemirror/view'
 import { TreeFragment, type ChangedRange, type SyntaxNode } from '@lezer/common'
 import {
   CALLOUT_ICONS,
@@ -36,6 +45,7 @@ import {
   type TableMeta
 } from './live-preview-blocks.ts'
 import { yUndoManagerKeymap } from 'y-codemirror.next'
+import type { UndoManager } from 'yjs'
 import {
   MIN_COLUMN_WIDTH,
   planMoveColumn,
@@ -127,6 +137,8 @@ function decorationFor(spec: Pick<DecorationSpec, 'type' | 'class'>): Decoration
 
 /** Effect that switches remote (http/https) image previews on or off. */
 export const setWebImagesEffect = StateEffect.define<boolean>()
+
+const tableUndo = Facet.define<Pick<UndoManager, 'stopCapturing'>>()
 
 const mathEnabled = Facet.define<boolean, boolean>({ combine: (values) => values[0] ?? true })
 
@@ -464,6 +476,8 @@ function buildBlocks(
       scan.syntax.references,
       scan.syntax.footnotes,
       embeds,
+      state.readOnly,
+      state.selection.ranges.some(({ from, to }) => from <= table.blockFrom && to >= table.to),
       previous && tableChange && previous.source !== table.source
         ? { table: previous, changes: tableChange.changes }
         : undefined
@@ -1295,6 +1309,8 @@ class TableWidget extends WidgetType {
   private readonly referenceKey: string
   private readonly footnotes: ReadonlyMap<string, LiveFootnote>
   private readonly embedCells = new Map<string, string>()
+  private readonly readOnly: boolean
+  private readonly selected: boolean
   private readonly previous?: { table: TableBlock; changes: ChangeDesc }
   constructor(
     table: TableBlock,
@@ -1302,10 +1318,14 @@ class TableWidget extends WidgetType {
     references: PreviewReferences,
     footnotes: ReadonlyMap<string, LiveFootnote>,
     embeds: EmbedResolvers,
+    readOnly: boolean,
+    selected: boolean,
     previous?: { table: TableBlock; changes: ChangeDesc }
   ) {
     super()
     this.table = table
+    this.readOnly = readOnly
+    this.selected = selected
     this.previous = previous
     this.webImages = webImages
     this.references = references
@@ -1328,6 +1348,8 @@ class TableWidget extends WidgetType {
     return (
       other.table.source === this.table.source &&
       other.table.editable === this.table.editable &&
+      other.readOnly === this.readOnly &&
+      other.selected === this.selected &&
       other.webImages === this.webImages &&
       other.referenceKey === this.referenceKey &&
       other.embedCells.size === this.embedCells.size &&
@@ -1335,13 +1357,14 @@ class TableWidget extends WidgetType {
     )
   }
   get estimatedHeight(): number {
-    return (this.table.rows.length + 1) * 32 + 54
+    return (this.table.rows.length + 1) * 32
   }
   toDOM(view: EditorView): HTMLElement {
     const t = this.table
     const wrap = document.createElement('div')
     wrap.className = 'peernotes-table-wrap'
     wrap.dataset.editable = String(t.editable !== false)
+    this.updateChrome(wrap)
     wrap.classList.toggle('pn-mobile-table', view.dom.parentElement?.classList.contains('pn-mobile-editor') === true)
     const table = document.createElement('table')
     table.className = 'peernotes-table'
@@ -1350,7 +1373,7 @@ class TableWidget extends WidgetType {
       for (let c = 0; c < cols; c++) {
         const cell = document.createElement(tag)
         // Each cell is edited in place; the source is never shown.
-        if (t.editable !== false) cell.setAttribute('contenteditable', 'plaintext-only')
+        this.updateCellEditability(cell)
         cell.innerHTML = this.cellHtml(cells[c]?.text ?? '')
         const align = t.align[c]
         if (align) cell.style.textAlign = align
@@ -1380,6 +1403,14 @@ class TableWidget extends WidgetType {
     wrap.appendChild(overlay)
     const actions = document.createElement('div')
     actions.className = 'peernotes-table-actions'
+    const handle = document.createElement('button')
+    handle.type = 'button'
+    handle.className = 'peernotes-table-action peernotes-cell-handle'
+    handle.textContent = 'Cell options'
+    handle.setAttribute('aria-haspopup', 'menu')
+    handle.setAttribute('aria-expanded', 'false')
+    handle.hidden = true
+    actions.appendChild(handle)
     for (const [op, label] of [
       ['addRowEnd', '+ Row'],
       ['addColumnEnd', '+ Column'],
@@ -1410,13 +1441,15 @@ class TableWidget extends WidgetType {
       const tr = table.rows[r]
       if (tr.cells.length !== cols) return false
     }
-    const previous = this.previous?.table.source === previousWidget.table.source ? this.previous : undefined
+    this.updateChrome(dom)
+    const previous = this.previous?.table.source === previousWidget?.table.source ? this.previous : undefined
     for (let r = 0; r < table.rows.length; r++) {
       const cells = r === 0 ? t.header : t.rows[r - 1]
       for (let c = 0; c < cols; c++) {
         const el = table.rows[r].cells[c]
+        this.updateCellEditability(el)
         const text = cells[c]?.text ?? ''
-        if (el.ownerDocument.activeElement === el) {
+        if (!this.readOnly && el.ownerDocument.activeElement === el) {
           // Only an undo or a remote edit gets here with different text.
           const before = el.textContent ?? ''
           const after = unescapeCell(text)
@@ -1444,13 +1477,38 @@ class TableWidget extends WidgetType {
         el.style.textAlign = t.align[c] ?? ''
       }
     }
-    applyTableSizing(table, t.meta, cols)
+    const resize = tableResizes.get(dom)
+    if (resize && (this.readOnly || resize.source !== t.source)) resize.cancel()
+    if (!tableResizes.has(dom)) applyTableSizing(table, t.meta, cols)
     const full = dom.querySelector<HTMLElement>('.peernotes-table-action[data-op="toggleFull"]')
     if (full) full.textContent = t.meta.full ? 'Fit to text' : 'Full width'
     layoutTableOverlay(dom)
     return true
   }
+  private updateCellEditability(cell: HTMLElement): void {
+    if (this.table.editable === false) return
+    if (this.readOnly) {
+      cell.removeAttribute('contenteditable')
+      cell.removeAttribute('aria-keyshortcuts')
+    } else if (!cell.hasAttribute('contenteditable')) {
+      cell.setAttribute('contenteditable', 'plaintext-only')
+      cell.setAttribute('aria-keyshortcuts', 'Shift+F10')
+    }
+  }
+
+  private updateChrome(dom: HTMLElement): void {
+    dom.classList.toggle('peernotes-table-selected', this.selected)
+    if (this.readOnly || this.table.editable === false) {
+      dom.removeAttribute('data-table-chrome')
+      tableLongPresses.get(dom)?.()
+      if (openMenu?.wrap === dom) openMenu.close()
+    } else dom.setAttribute('data-table-chrome', '')
+  }
+
   destroy(dom: HTMLElement): void {
+    tableResizes.get(dom)?.cancel()
+    tableLongPresses.get(dom)?.()
+    if (openMenu?.wrap === dom) openMenu.close()
     tableObservers.get(dom)?.disconnect()
     tableObservers.delete(dom)
   }
@@ -1483,8 +1541,11 @@ function applyTableSizing(table: HTMLTableElement, meta: TableMeta, cols: number
 }
 
 const tableObservers = new WeakMap<HTMLElement, ResizeObserver>()
+const tableResizes = new WeakMap<HTMLElement, { source: string; cancel: () => void }>()
+const tableLongPresses = new WeakMap<HTMLElement, () => void>()
 const TABLE_TOUCH_SIZE = 48
 const TABLE_RESIZE_STEP = 8
+const TABLE_LONG_PRESS_MS = 500
 
 /** Keep the grips and handles on the column and row borders as the table changes size. */
 function watchTableLayout(wrap: HTMLElement): void {
@@ -1493,6 +1554,7 @@ function watchTableLayout(wrap: HTMLElement): void {
   if (typeof ResizeObserver !== 'undefined') {
     const ro = new ResizeObserver(() => layoutTableOverlay(wrap))
     ro.observe(table)
+    ro.observe(wrap)
     tableObservers.set(wrap, ro)
   }
   requestAnimationFrame(() => layoutTableOverlay(wrap))
@@ -1525,20 +1587,19 @@ export function layoutTableOverlay(wrap: HTMLElement): void {
   ) => {
     let el = overlay.children[n] as HTMLElement | undefined
     if (!el || el.className !== className) {
-      const fresh = document.createElement(mobile ? 'button' : 'div')
+      const fresh = document.createElement('button')
+      fresh.type = 'button'
       fresh.className = className
-      if (mobile) {
-        ;(fresh as HTMLButtonElement).type = 'button'
-        fresh.setAttribute('aria-haspopup', 'menu')
-        if (className === 'peernotes-col-resize') fresh.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight')
-      }
+      fresh.setAttribute('aria-haspopup', 'menu')
+      fresh.setAttribute('aria-expanded', 'false')
+      if (className === 'peernotes-col-resize') fresh.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight')
       if (el) overlay.replaceChild(fresh, el)
       else overlay.appendChild(fresh)
       el = fresh
     }
     n++
     el.dataset[key] = String(index)
-    if (mobile) el.setAttribute('aria-label', label)
+    el.setAttribute('aria-label', label)
     el.title = title
     el.style.left = `${left}px`
     el.style.top = `${top}px`
@@ -1554,9 +1615,7 @@ export function layoutTableOverlay(wrap: HTMLElement): void {
       'col',
       c,
       `Resize column ${c + 1}`,
-      mobile
-        ? 'Drag or use arrow keys to resize. Double-click to reset widths. Enter for options.'
-        : 'Drag to resize the column. Double-click to reset widths.',
+      'Drag or use arrow keys to resize. Double-click to reset widths. Enter for options.',
       tx + th.offsetLeft + th.offsetWidth - (mobile ? TABLE_TOUCH_SIZE : last ? 8 : 4),
       mobile ? ty - TABLE_TOUCH_SIZE : ty,
       mobile ? TABLE_TOUCH_SIZE : 8,
@@ -1591,6 +1650,17 @@ export function layoutTableOverlay(wrap: HTMLElement): void {
   while (overlay.children.length > n) overlay.lastElementChild!.remove()
 }
 
+function dispatchTableAction(view: EditorView, spec: TransactionSpec): void {
+  if (view.state.readOnly) return
+  const undo = view.state.facet(tableUndo)[0]
+  undo?.stopCapturing()
+  try {
+    view.dispatch({ ...spec, userEvent: 'input.table' })
+  } finally {
+    undo?.stopCapturing()
+  }
+}
+
 /** Run a table plan from the table chrome; optionally focus a cell after. */
 function dispatchTablePlan(
   view: EditorView,
@@ -1598,60 +1668,94 @@ function dispatchTablePlan(
   plan: FormatPlan | null,
   focus?: { row: number; col: number; select?: boolean }
 ): void {
-  if (!plan) return
-  view.dispatch({ changes: plan.changes, userEvent: 'input.table' })
+  if (!plan || view.state.readOnly) return
+  if (plan.changes.length) dispatchTableAction(view, { changes: plan.changes })
   if (focus) focusTableCell(view, from, focus.row, focus.col, focus.select ?? false)
+}
+
+function targetCellHandle(wrap: HTMLElement, cell: HTMLElement): HTMLButtonElement | null {
+  const handle = wrap.querySelector<HTMLButtonElement>('.peernotes-cell-handle')
+  if (!handle) return null
+  const { row, col } = cellPosition(cell)
+  handle.dataset.row = String(row)
+  handle.dataset.col = String(col)
+  handle.setAttribute('aria-label', `Cell options for row ${row + 1}, column ${col + 1}`)
+  handle.hidden = false
+  return handle
+}
+
+function openCellHandleMenu(view: EditorView, wrap: HTMLElement, handle: HTMLElement, trigger = handle): void {
+  if (handle.hidden || openMenu?.trigger === trigger) return
+  const rect = trigger.getBoundingClientRect()
+  openTableMenu(
+    view,
+    wrap,
+    Number(handle.dataset.row),
+    Number(handle.dataset.col),
+    rect.right,
+    rect.bottom,
+    undefined,
+    trigger
+  )
+}
+
+function startCellLongPress(e: PointerEvent, wrap: HTMLElement, view: EditorView, handle: HTMLElement): void {
+  tableLongPresses.get(wrap)?.()
+  const cancel = () => {
+    clearTimeout(timer)
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) handle.removeEventListener(type, cancel)
+    handle.removeEventListener('pointermove', move)
+    tableLongPresses.delete(wrap)
+  }
+  const move = (event: PointerEvent) => {
+    if (Math.hypot(event.clientX - e.clientX, event.clientY - e.clientY) >= 5) cancel()
+  }
+  const timer = setTimeout(() => {
+    cancel()
+    openCellHandleMenu(view, wrap, handle)
+  }, TABLE_LONG_PRESS_MS)
+  tableLongPresses.set(wrap, cancel)
+  handle.setPointerCapture(e.pointerId)
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) handle.addEventListener(type, cancel)
+  handle.addEventListener('pointermove', move)
 }
 
 /** Resize grips, row/column drag handles, the cell menu and the action buttons. */
 export function bindTableChrome(wrap: HTMLElement, view: EditorView): void {
   wrap.addEventListener('mousedown', (e) => {
     const target = e.target as HTMLElement | null
-    if (target?.closest('a') && (e.ctrlKey || e.metaKey)) return
-    if (view.state.readOnly) {
-      e.preventDefault()
-      return
-    }
-    const action = target?.closest<HTMLElement>('.peernotes-table-action')
-    // A click on a cell focuses it for editing (the browser does that).
-    if (!action) return
-    e.preventDefault()
-    const t = currentTable(wrap, view)
-    if (!t) return
-    const op = action.dataset.op as TableOp
-    const doc = view.state.doc.toString()
-    if (op === 'addRowEnd') {
-      dispatchTablePlan(view, t.blockFrom, planTableOp(doc, t.blockFrom, op, { row: 0, col: 0 }), {
-        row: t.rows.length + 1,
-        col: 0
-      })
-    } else if (op === 'addColumnEnd') {
-      dispatchTablePlan(view, t.blockFrom, planTableOp(doc, t.blockFrom, op, { row: 0, col: 0 }), {
-        row: 0,
-        col: t.align.length,
-        select: true
-      })
-    } else dispatchTablePlan(view, t.blockFrom, planTableOp(doc, t.blockFrom, op, { row: 0, col: 0 }))
+    if (target?.closest('.peernotes-table-action')) e.preventDefault()
   })
 
-  // Pointer gestures are handled below. Native buttons also send a click with
-  // detail 0 for keyboard and assistive technology activation.
   wrap.addEventListener('click', (e) => {
-    if (!wrap.classList.contains('pn-mobile-table') || e.detail !== 0 || view.state.readOnly) return
-    const handle = e.target as HTMLElement
-    if (handle.classList.contains('peernotes-col-resize')) openGripMenu(view, wrap, handle, 'resize')
-    else if (handle.classList.contains('peernotes-col-handle')) openGripMenu(view, wrap, handle, 'col')
-    else if (handle.classList.contains('peernotes-row-handle')) openGripMenu(view, wrap, handle, 'row')
+    if (view.state.readOnly) return
+    const target = e.target as HTMLElement
+    if (target.classList.contains('peernotes-cell-handle')) {
+      openCellHandleMenu(view, wrap, target)
+      return
+    }
+    const action = target.closest<HTMLElement>('.peernotes-table-action')
+    if (action) {
+      const t = currentTable(wrap, view)
+      if (!t) return
+      const op = action.dataset.op as TableOp
+      const plan = planTableOp(view.state.doc.toString(), t.blockFrom, op, { row: 0, col: 0 })
+      if (op === 'addRowEnd') dispatchTablePlan(view, t.blockFrom, plan, { row: t.rows.length + 1, col: 0 })
+      else if (op === 'addColumnEnd') {
+        dispatchTablePlan(view, t.blockFrom, plan, { row: 0, col: t.align.length, select: true })
+      } else dispatchTablePlan(view, t.blockFrom, plan)
+      return
+    }
+    // Pointer drags handle release themselves. Enter, Space and assistive technology use native click.
+    if (e.detail !== 0) return
+    if (target.classList.contains('peernotes-col-resize')) openGripMenu(view, wrap, target, 'resize')
+    else if (target.classList.contains('peernotes-col-handle')) openGripMenu(view, wrap, target, 'col')
+    else if (target.classList.contains('peernotes-row-handle')) openGripMenu(view, wrap, target, 'row')
   })
 
   wrap.addEventListener('keydown', (e) => {
     const handle = e.target as HTMLElement
-    if (
-      !wrap.classList.contains('pn-mobile-table') ||
-      view.state.readOnly ||
-      !handle.classList.contains('peernotes-col-resize')
-    )
-      return
+    if (view.state.readOnly || !handle.classList.contains('peernotes-col-resize')) return
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
     e.preventDefault()
     e.stopPropagation()
@@ -1671,11 +1775,20 @@ export function bindTableChrome(wrap: HTMLElement, view: EditorView): void {
   })
 
   wrap.addEventListener('contextmenu', (e) => {
-    const cell = (e.target as HTMLElement | null)?.closest<HTMLElement>('th,td')
-    if (!cell || view.state.readOnly) return
+    const target = e.target as HTMLElement | null
+    if (view.state.readOnly) return
+    const handle = target?.closest<HTMLElement>('.peernotes-cell-handle')
+    if (handle) {
+      e.preventDefault()
+      openCellHandleMenu(view, wrap, handle)
+      return
+    }
+    if (wrap.classList.contains('pn-mobile-table') && (e as PointerEvent).pointerType === 'touch') return
+    const cell = target?.closest<HTMLElement>('th,td')
+    if (!cell) return
     e.preventDefault()
     const { row, col } = cellPosition(cell)
-    openTableMenu(view, wrap, row, col, e.clientX, e.clientY)
+    openTableMenu(view, wrap, row, col, e.clientX, e.clientY, undefined, cell)
   })
 
   wrap.addEventListener('pointerdown', (e) => {
@@ -1686,6 +1799,8 @@ export function bindTableChrome(wrap: HTMLElement, view: EditorView): void {
       startHandleDrag(e, wrap, view, 'col', Number(target.dataset.col))
     else if (target.classList.contains('peernotes-row-handle'))
       startHandleDrag(e, wrap, view, 'row', Number(target.dataset.row))
+    else if (target.classList.contains('peernotes-cell-handle') && e.pointerType === 'touch')
+      startCellLongPress(e, wrap, view, target)
   })
 }
 
@@ -1702,49 +1817,73 @@ function resizeTableColumn(wrap: HTMLElement, view: EditorView, col: number, dir
 function startColumnResize(e: PointerEvent, wrap: HTMLElement, view: EditorView, col: number): void {
   const table = wrap.querySelector('table')
   const t = currentTable(wrap, view)
-  if (!table || !t) return
+  if (!table || !t || tableResizes.has(wrap)) return
   e.preventDefault()
   const grip = e.target as HTMLElement
   grip.setPointerCapture(e.pointerId)
-  const header = table.rows[0]
-  const start = Array.from(header.cells, (th) => th.getBoundingClientRect().width)
+  const start = Array.from(table.rows[0].cells, (th) => th.getBoundingClientRect().width)
   const startX = e.clientX
   const mobile = wrap.classList.contains('pn-mobile-table')
   const min = mobile ? TABLE_TOUCH_SIZE : MIN_COLUMN_WIDTH
-  let dragging = false
-  let widths = start.slice()
+  let widths: number[] | undefined
   wrap.classList.add('peernotes-table-resizing')
+
+  const cleanup = () => {
+    grip.removeEventListener('pointermove', move)
+    grip.removeEventListener('pointerup', finish)
+    grip.removeEventListener('pointercancel', cancelPointer)
+    grip.removeEventListener('lostpointercapture', cancelPointer)
+    if (grip.hasPointerCapture(e.pointerId)) grip.releasePointerCapture(e.pointerId)
+    wrap.classList.remove('peernotes-table-resizing')
+    tableResizes.delete(wrap)
+  }
+  const restore = () => {
+    applyTableSizing(table, t.meta, start.length)
+    layoutTableOverlay(wrap)
+  }
+  const cancel = () => {
+    cleanup()
+    if (widths) restore()
+  }
+  const cancelPointer = (ev: PointerEvent) => {
+    if (ev.pointerId === e.pointerId) cancel()
+  }
+  const movedWidths = (dx: number) => {
+    const next = start.slice()
+    next[col] = Math.max(min, start[col] + dx)
+    return next
+  }
   const move = (ev: PointerEvent) => {
-    if (mobile && !dragging && Math.abs(ev.clientX - startX) < 5) return
-    dragging = true
-    widths = start.slice()
-    widths[col] = Math.max(min, start[col] + ev.clientX - startX)
+    if (ev.pointerId !== e.pointerId) return
+    if (view.state.readOnly) return cancel()
+    const dx = ev.clientX - startX
+    if (!widths && Math.abs(dx) < 5) return
+    widths = movedWidths(dx)
     applyTableSizing(table, { widths, full: t.meta.full }, start.length)
     layoutTableOverlay(wrap)
   }
   const finish = (ev: PointerEvent) => {
-    grip.removeEventListener('pointermove', move)
-    grip.removeEventListener('pointerup', finish)
-    grip.removeEventListener('pointercancel', finish)
-    wrap.classList.remove('peernotes-table-resizing')
+    if (ev.pointerId !== e.pointerId) return
+    cleanup()
     const now = currentTable(wrap, view)
-    if (!now) return
-    if (mobile && !dragging && ev.type === 'pointerup') {
-      openGripMenu(view, wrap, grip, 'resize')
+    if (!now || now.source !== t.source || view.state.readOnly) {
+      if (widths) restore()
       return
     }
-    if (mobile && (ev.type === 'pointercancel' || view.state.readOnly)) {
-      applyTableSizing(table, now.meta, now.align.length)
-      layoutTableOverlay(wrap)
+    if (!widths) {
+      if (mobile) openGripMenu(view, wrap, grip, 'resize')
       return
     }
-    const plan = planSetWidths(view.state.doc.toString(), now.blockFrom, widths)
-    if (plan) dispatchTablePlan(view, now.blockFrom, plan)
-    else applyTableSizing(table, now.meta, now.align.length)
+    const next = movedWidths(ev.clientX - startX)
+    const plan = next[col] === start[col] ? null : planSetWidths(view.state.doc.toString(), now.blockFrom, next)
+    if (plan?.changes.length) dispatchTablePlan(view, now.blockFrom, plan)
+    else restore()
   }
+  tableResizes.set(wrap, { source: t.source, cancel })
   grip.addEventListener('pointermove', move)
   grip.addEventListener('pointerup', finish)
-  grip.addEventListener('pointercancel', finish)
+  grip.addEventListener('pointercancel', cancelPointer)
+  grip.addEventListener('lostpointercapture', cancelPointer)
 }
 
 /**
@@ -1768,6 +1907,9 @@ function startHandleDrag(
   const startY = e.clientY
   let dragging = false
   let target = index
+  const cellHandle = wrap.querySelector<HTMLElement>('.peernotes-cell-handle')
+  const onFocusedCell = cellHandle && !cellHandle.hidden && Number(cellHandle.dataset[kind]) === index
+  let longPress: ReturnType<typeof setTimeout> | undefined
   const marker = document.createElement('div')
   marker.className = 'peernotes-table-drop'
   // Where the item would land: the row/column under the pointer.
@@ -1805,17 +1947,14 @@ function startHandleDrag(
   }
   const move = (ev: PointerEvent) => {
     if (!dragging && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return
+    clearTimeout(longPress)
     dragging = true
     wrap.classList.add('peernotes-table-dragging')
     target = pick(ev)
     showMarker()
   }
   const up = (ev: PointerEvent) => {
-    handle.removeEventListener('pointermove', move)
-    handle.removeEventListener('pointerup', up)
-    handle.removeEventListener('pointercancel', cancel)
-    wrap.classList.remove('peernotes-table-dragging')
-    marker.remove()
+    cancel()
     if (view.state.readOnly) return
     if (!dragging) {
       openGripMenu(view, wrap, handle, kind)
@@ -1829,25 +1968,36 @@ function startHandleDrag(
     else dispatchTablePlan(view, t.blockFrom, planMoveRow(doc, t.blockFrom, index, target))
   }
   const cancel = () => {
+    clearTimeout(longPress)
+    if (tableLongPresses.get(wrap) === cancel) tableLongPresses.delete(wrap)
     handle.removeEventListener('pointermove', move)
     handle.removeEventListener('pointerup', up)
     handle.removeEventListener('pointercancel', cancel)
+    handle.removeEventListener('lostpointercapture', cancel)
     wrap.classList.remove('peernotes-table-dragging')
     marker.remove()
+  }
+  if (e.pointerType === 'touch' && onFocusedCell) {
+    tableLongPresses.get(wrap)?.()
+    tableLongPresses.set(wrap, cancel)
+    longPress = setTimeout(() => {
+      cancel()
+      openCellHandleMenu(view, wrap, cellHandle, handle)
+    }, TABLE_LONG_PRESS_MS)
   }
   handle.addEventListener('pointermove', move)
   handle.addEventListener('pointerup', up)
   handle.addEventListener('pointercancel', cancel)
+  handle.addEventListener('lostpointercapture', cancel)
 }
 
-let openMenu: { el: HTMLElement; close: () => void } | null = null
+let openMenu: { el: HTMLElement; wrap: HTMLElement; trigger?: HTMLElement; close: () => void } | null = null
 
 function openGripMenu(view: EditorView, wrap: HTMLElement, handle: HTMLElement, kind: 'row' | 'col' | 'resize'): void {
   const rect = handle.getBoundingClientRect()
   const row = kind === 'row' ? Number(handle.dataset.row) : 0
   const col = kind === 'row' ? 0 : Number(handle.dataset.col)
-  const trigger = wrap.classList.contains('pn-mobile-table') ? handle : undefined
-  openTableMenu(view, wrap, row, col, rect.right, rect.bottom, kind, trigger)
+  openTableMenu(view, wrap, row, col, rect.right, rect.bottom, kind, handle)
 }
 
 /**
@@ -1865,14 +2015,15 @@ function openTableMenu(
   trigger?: HTMLElement
 ): void {
   if (view.state.readOnly) return
-  openMenu?.close()
   const t = currentTable(wrap, view)
   if (!t) return
+  openMenu?.close()
   const cols = t.align.length
   const body = row > 0
   const menu = document.createElement('div')
   menu.className = 'peernotes-table-menu'
   menu.setAttribute('role', 'menu')
+  menu.setAttribute('aria-label', 'Table options')
   type Item = { label: string; danger?: boolean; checked?: boolean } & (
     { op: TableOp; focus?: { row: number; col: number } } | { resize: number }
   )
@@ -1910,6 +2061,7 @@ function openTableMenu(
   }
   if (focus !== 'resize') {
     const tableItems: Item[] = [{ label: 'Full width', op: 'toggleFull', checked: t.meta.full }]
+    if (!focus) tableItems.push({ label: 'Format table', op: 'format' })
     if (t.meta.widths.some((w) => w !== null)) tableItems.push({ label: 'Reset column widths', op: 'resetWidths' })
     groups.push(tableItems)
     const deletes: Item[] = []
@@ -1923,34 +2075,45 @@ function openTableMenu(
     for (const item of items) {
       const btn = document.createElement('button')
       btn.type = 'button'
+      btn.tabIndex = -1
       btn.setAttribute('role', item.checked === undefined ? 'menuitem' : 'menuitemcheckbox')
       if (item.checked !== undefined) btn.setAttribute('aria-checked', String(item.checked))
       btn.className = item.danger ? 'peernotes-table-menu-item danger' : 'peernotes-table-menu-item'
       btn.textContent = (item.checked ? '✓ ' : '') + item.label
       btn.addEventListener('mousedown', (ev) => ev.preventDefault())
       btn.addEventListener('click', () => {
+        restoreFocus()
         close()
         if (view.state.readOnly) return
         if ('resize' in item) {
           resizeTableColumn(wrap, view, col, item.resize)
-          trigger?.focus({ preventScroll: true })
           return
         }
         const now = currentTable(wrap, view)
         if (!now) return
         const plan = planTableOp(view.state.doc.toString(), now.blockFrom, item.op, { row, col })
-        dispatchTablePlan(view, now.blockFrom, plan, item.focus)
-        if (!item.focus) trigger?.focus({ preventScroll: true })
+        const next =
+          item.focus ??
+          (focus
+            ? undefined
+            : {
+                row: row + Number(item.op === 'moveRowDown') - Number(item.op === 'moveRowUp'),
+                col: col + Number(item.op === 'moveColumnRight') - Number(item.op === 'moveColumnLeft')
+              })
+        dispatchTablePlan(view, now.blockFrom, plan, next)
+        if (trigger && !trigger.isConnected && !next) focusTableCell(view, now.blockFrom, row, col, false)
       })
       menu.appendChild(btn)
     }
   })
 
+  wrap.classList.add('peernotes-table-menu-open')
+  if (trigger?.getAttribute('aria-haspopup') === 'menu') trigger.setAttribute('aria-expanded', 'true')
   view.dom.appendChild(menu)
   // Keep the menu on screen.
   const rect = menu.getBoundingClientRect()
   const left = Math.max(4, Math.min(x, window.innerWidth - rect.width - 4))
-  const top = y + rect.height > window.innerHeight - 4 ? Math.max(4, y - rect.height) : y
+  const top = Math.max(4, y + rect.height > window.innerHeight - 4 ? y - rect.height : y)
   menu.style.left = `${left}px`
   menu.style.top = `${top}px`
   ;(menu.querySelector('button') as HTMLButtonElement | null)?.focus({ preventScroll: true })
@@ -1958,34 +2121,44 @@ function openTableMenu(
   const onDown = (ev: Event) => {
     if (!menu.contains(ev.target as Node)) close()
   }
+  const restoreFocus = () => {
+    if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+  }
   const onKey = (ev: KeyboardEvent) => {
     if (ev.key === 'Escape') {
       ev.preventDefault()
+      ev.stopPropagation()
+      restoreFocus()
       close()
-      trigger?.focus({ preventScroll: true })
       return
     }
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
       ev.preventDefault()
       const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('button'))
+      ev.stopPropagation()
       const i = items.indexOf(document.activeElement as HTMLButtonElement)
       const next = ev.key === 'ArrowDown' ? (i + 1) % items.length : (i - 1 + items.length) % items.length
       items[next]?.focus()
     }
   }
   const close = () => {
+    if (openMenu?.el !== menu) return
+    openMenu = null
     menu.remove()
+    wrap.classList.remove('peernotes-table-menu-open')
+    if (trigger?.getAttribute('aria-haspopup') === 'menu') trigger.setAttribute('aria-expanded', 'false')
     document.removeEventListener('pointerdown', onDown, true)
-    document.removeEventListener('keydown', onKey, true)
     window.removeEventListener('blur', close)
     view.scrollDOM.removeEventListener('scroll', close)
-    if (openMenu?.el === menu) openMenu = null
   }
+  menu.addEventListener('focusout', (ev) => {
+    if (ev.relatedTarget && !menu.contains(ev.relatedTarget as Node)) close()
+  })
+  menu.addEventListener('keydown', onKey)
   document.addEventListener('pointerdown', onDown, true)
-  document.addEventListener('keydown', onKey, true)
   window.addEventListener('blur', close)
   view.scrollDOM.addEventListener('scroll', close)
-  openMenu = { el: menu, close }
+  openMenu = { el: menu, wrap, trigger, close }
 }
 
 /** Source text of a cell as the user edits it (escaped pipes shown plain). */
@@ -2047,15 +2220,19 @@ function cellText(t: TableBlock | null, row: number, col: number): string {
 }
 
 /** Focus cell (`row`, `col`) of the table widget that starts at `from`. */
-function focusTableCell(view: EditorView, from: number, row: number, col: number, selectAll: boolean): void {
+function focusTableCell(view: EditorView, from: number, row: number, col: number, selectAll: boolean): boolean {
   for (const w of Array.from(view.contentDOM.querySelectorAll<HTMLElement>('.peernotes-table-wrap'))) {
     if (view.posAtDOM(w) !== from) continue
-    const el = w.querySelector('table')?.rows[row]?.cells[col]
-    if (!el) return
+    const table = w.querySelector('table')
+    if (!table) return false
+    const cells = table.rows[Math.min(row, table.rows.length - 1)]?.cells
+    const el = cells?.[Math.min(col, cells.length - 1)]
+    if (!el || !el.hasAttribute('contenteditable')) return false
     el.focus()
     placeCaret(el, selectAll)
-    return
+    return true
   }
+  return false
 }
 
 /** Leave the table: caret just before (`up`) or after it, in the editor. */
@@ -2064,7 +2241,9 @@ function leaveTable(view: EditorView, t: TableBlock, up: boolean): void {
   ;(view.contentDOM.ownerDocument.activeElement as HTMLElement | null)?.blur()
   view.focus()
   // A table at the very start or end of the note gets a line to land on.
-  if (up && t.blockFrom === 0)
+  if (view.state.readOnly) {
+    view.dispatch({ selection: { anchor: up ? Math.max(0, t.blockFrom - 1) : Math.min(doc.length, t.to + 1) } })
+  } else if (up && t.blockFrom === 0)
     view.dispatch({ changes: { from: 0, insert: '\n' }, selection: { anchor: 0 }, scrollIntoView: true })
   else if (!up && t.to >= doc.length)
     view.dispatch({
@@ -2084,11 +2263,9 @@ function runCellOp(
   next: { row: number; col: number; select: boolean }
 ): void {
   const t = currentTable(wrap, view)
-  if (!t) return
+  if (!t || view.state.readOnly) return
   const plan = planTableOp(view.state.doc.toString(), t.blockFrom, op, at)
-  if (!plan) return
-  view.dispatch({ changes: plan.changes, userEvent: 'input.table' })
-  focusTableCell(view, t.blockFrom, next.row, next.col, next.select)
+  dispatchTablePlan(view, t.blockFrom, plan, next)
 }
 
 /** In-place cell editing: typing writes the cell's source; keys move between cells. */
@@ -2126,6 +2303,7 @@ function bindTableCells(wrap: HTMLElement, view: EditorView): void {
       el.blur()
       return
     }
+    targetCellHandle(wrap, el)
     // Show the cell's markdown while it is being edited.
     const { row, col } = cellPosition(el)
     const raw = unescapeCell(cellText(currentTable(wrap, view), row, col))
@@ -2135,6 +2313,10 @@ function bindTableCells(wrap: HTMLElement, view: EditorView): void {
     }
   })
   wrap.addEventListener('focusout', (e) => {
+    if (!wrap.contains(e.relatedTarget as Node | null) && openMenu?.wrap !== wrap) {
+      const handle = wrap.querySelector<HTMLButtonElement>('.peernotes-cell-handle')
+      if (handle) handle.hidden = true
+    }
     const el = cellOf(e)
     if (!el || !el.isConnected) return
     const t = currentTable(wrap, view)
@@ -2147,6 +2329,16 @@ function bindTableCells(wrap: HTMLElement, view: EditorView): void {
       view.state.field(blockField).scan.syntax.footnotes,
       embedRenderOptions(view.state)
     )
+  })
+  // Android can send a deletion beforeinput from a cell without a usable keydown.
+  wrap.addEventListener('beforeinput', (event) => {
+    const e = event as InputEvent
+    if (view.state.readOnly || e.isComposing) return
+    const backward = e.inputType === 'deleteContentBackward'
+    if (!backward && e.inputType !== 'deleteContentForward') return
+    const el = cellOf(e)
+    const t = el && currentTable(wrap, view)
+    if (el && t && selectFromCellEdge(view, t, el, backward)) e.preventDefault()
   })
   wrap.addEventListener('input', (e) => {
     const el = cellOf(e)
@@ -2185,7 +2377,21 @@ function bindTableCells(wrap: HTMLElement, view: EditorView): void {
       return
     }
     if (mod || e.altKey) return
-    if (key === 'Tab') {
+    if (view.state.readOnly) {
+      if (key === 'Enter' || key === 'Tab') handled()
+      return
+    }
+    if (key === 'ContextMenu' || (key === 'F10' && e.shiftKey)) {
+      handled()
+      const handle = targetCellHandle(wrap, el)
+      if (handle) openCellHandleMenu(view, wrap, handle)
+    } else if (
+      !e.shiftKey &&
+      (key === 'Backspace' || key === 'Delete') &&
+      selectFromCellEdge(view, t, el, key === 'Backspace')
+    ) {
+      handled()
+    } else if (key === 'Tab') {
       handled()
       if (e.shiftKey) {
         if (col > 0) focusTableCell(view, t.blockFrom, row, col - 1, false)
@@ -2203,27 +2409,113 @@ function bindTableCells(wrap: HTMLElement, view: EditorView): void {
         if (plan) {
           ;(el.ownerDocument.activeElement as HTMLElement | null)?.blur()
           view.focus()
-          view.dispatch({
+          dispatchTableAction(view, {
             changes: plan.changes,
             selection: plan.selection,
-            scrollIntoView: true,
-            userEvent: 'input.table'
+            scrollIntoView: true
           })
         }
       } else runCellOp(wrap, view, 'addRow', { row, col }, { row: row + 1, col, select: false })
     } else if (key === 'Escape') {
       handled()
       leaveTable(view, t, false)
-    } else if (key === 'ArrowDown' && !e.shiftKey) {
+    } else if (key === 'ArrowDown' && !e.shiftKey && !hasVisualLine(el, false)) {
       handled()
       if (row < last) focusTableCell(view, t.blockFrom, row + 1, col, false)
       else leaveTable(view, t, false)
-    } else if (key === 'ArrowUp' && !e.shiftKey) {
+    } else if (key === 'ArrowUp' && !e.shiftKey && !hasVisualLine(el, true)) {
       handled()
       if (row > 0) focusTableCell(view, t.blockFrom, row - 1, col, false)
       else leaveTable(view, t, true)
     }
   })
+}
+
+function cellCaret(cell: HTMLElement) {
+  const selection = cell.ownerDocument.getSelection()
+  if (!selection?.rangeCount || !selection.isCollapsed) return null
+  const range = selection.getRangeAt(0)
+  return cell.contains(range.startContainer) ? range : null
+}
+
+function hasVisualLine(cell: HTMLElement, up: boolean): boolean {
+  const selection = cell.ownerDocument.getSelection()
+  if (selection?.anchorNode && !selection.isCollapsed && cell.contains(selection.anchorNode)) return true
+  const caret = cellCaret(cell)
+  if (!caret) return false
+  const contents = cell.ownerDocument.createRange()
+  contents.selectNodeContents(cell)
+  const lines = Array.from(contents.getClientRects()).filter((rect) => rect.bottom > rect.top)
+  const current =
+    Array.from(caret.getClientRects()).find((rect) => rect.bottom > rect.top) ??
+    (caret.startOffset === 0 ? lines[0] : lines.at(-1))
+  if (!current) return false
+  const middle = (current.top + current.bottom) / 2
+  return lines.some((rect) => (up ? rect.bottom <= middle : rect.top >= middle))
+}
+
+function atCellEdge(cell: HTMLElement, start: boolean): boolean {
+  const caret = cellCaret(cell)
+  if (!caret) return false
+  const rest = cell.ownerDocument.createRange()
+  rest.selectNodeContents(cell)
+  if (start) rest.setEnd(caret.startContainer, caret.startOffset)
+  else rest.setStart(caret.startContainer, caret.startOffset)
+  return rest.toString() === ''
+}
+
+function selectFromCellEdge(view: EditorView, table: TableBlock, cell: HTMLElement, backward: boolean): boolean {
+  const { row, col } = cellPosition(cell)
+  if (backward ? row !== 0 || col !== 0 : row !== table.rows.length || col !== table.align.length - 1) return false
+  if (!atCellEdge(cell, backward)) return false
+  cell.blur()
+  view.focus()
+  selectTable(view, table)
+  return true
+}
+
+function selectTable(view: EditorView, table: TableBlock): void {
+  view.dispatch({
+    selection: { anchor: table.blockFrom, head: table.to },
+    scrollIntoView: true,
+    effects: EditorView.announce.of(view.state.phrase('Table selected'))
+  })
+}
+
+function deleteAtTableEdge(view: EditorView, backward: boolean): boolean {
+  const { state } = view
+  const { main, ranges } = state.selection
+  if (state.readOnly || ranges.length !== 1) return false
+  let adjacent = main.head
+  if (main.empty) {
+    const { from, to, number } = state.doc.lineAt(main.head)
+    if (backward && main.head === from && number > 1) adjacent = state.doc.line(number - 1).to
+    if (!backward && main.head === to && number < state.doc.lines) adjacent = state.doc.line(number + 1).from
+  }
+  let table: TableBlock | undefined
+  state
+    .field(blockField)
+    .decorations.between(Math.min(main.from, adjacent), Math.max(main.to, adjacent), (_, __, deco) => {
+      const widget = deco.spec.widget
+      if (!(widget instanceof TableWidget)) return
+      const t = widget.table
+      const edge = backward ? t.to : t.blockFrom
+      if (main.empty ? edge === main.head || edge === adjacent : t.blockFrom === main.from && t.to === main.to)
+        table = t
+    })
+  if (!table) return false
+  if (!main.empty) {
+    dispatchTableAction(view, {
+      changes: { from: table.blockFrom, to: table.to },
+      selection: { anchor: table.blockFrom },
+      scrollIntoView: true
+    })
+  } else if (backward && main.head !== table.to) {
+    if (!focusTableCell(view, table.blockFrom, table.rows.length, table.align.length - 1, false)) {
+      view.dispatch({ selection: { anchor: table.to }, scrollIntoView: true })
+    }
+  } else selectTable(view, table)
+  return true
 }
 
 /** A Mermaid fence drawn in place or previewed below its source. */
@@ -2909,6 +3201,7 @@ export interface LivePreviewOptions extends EmbedResolvers {
   math?: boolean
   /** Preview `![](http(s)://…)` images. Default false (privacy: a placeholder chip is shown). */
   webImages?: boolean
+  undoManager?: Pick<UndoManager, 'stopCapturing'>
   /**
    * Resolve `attachment:<hash>` references used in `![alt](attachment:<hash>)`.
    * Returns a displayable `data:` URL, or `null` when the attachment is missing.
@@ -2929,6 +3222,13 @@ export { isAttachmentUrl } from './live-preview-plan.ts'
 export function livePreview(options: LivePreviewOptions = {}): Extension {
   return [
     mathEnabled.of(options.math !== false),
+    options.undoManager ? tableUndo.of(options.undoManager) : [],
+    Prec.highest(
+      keymap.of([
+        { key: 'Delete', run: (view) => deleteAtTableEdge(view, false) },
+        { key: 'Backspace', run: (view) => deleteAtTableEdge(view, true) }
+      ])
+    ),
     webImagesInit.of(options.webImages === true),
     webImagesField,
     attachmentResolverFacet.of(options.resolveAttachment ?? null),

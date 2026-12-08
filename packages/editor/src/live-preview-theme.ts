@@ -141,10 +141,43 @@ function calloutColors(colors: Record<CalloutKind, string>): Record<string, Reco
   return out
 }
 
+function tableChromeRules(mobile: boolean) {
+  const active =
+    '.peernotes-table-wrap:is(:focus-within, .peernotes-table-menu-open, .peernotes-table-resizing, .peernotes-table-dragging)'
+  const show = (selector: string): Parameters<typeof EditorView.theme>[0] => ({
+    [selector]: { padding: mobile ? '96px 0 0 48px' : '12px 0 0 14px' },
+    [selector + ' .peernotes-table-overlay']: { display: 'block' },
+    [selector + ' .peernotes-table-actions']: { display: 'flex' }
+  })
+  return {
+    ...show(active + '[data-table-chrome]'),
+    ...(mobile
+      ? {}
+      : {
+          '@media (hover: hover)': show(
+            '.cm-content:not(:has(' + active + ')) .peernotes-table-wrap[data-table-chrome]:hover'
+          )
+        })
+  }
+}
+
 /** Live-preview mode: proportional font, centred column, rendered markdown. */
 const liveRules = (
   mobile: boolean,
-  { accent, muted, surface, border, popup, onAccent, success, warning, danger, highlight, errorColor } = palette(mobile)
+  {
+    accent,
+    muted,
+    surface,
+    border,
+    popup,
+    onAccent,
+    success,
+    warning,
+    danger,
+    highlight,
+    errorColor,
+    selection
+  } = palette(mobile)
 ): Parameters<typeof EditorView.theme>[0] => ({
   '.cm-scroller': { fontFamily: font, fontSize: '16px', lineHeight: '1.6' },
   '.cm-content': {
@@ -396,56 +429,45 @@ const liveRules = (
     marginTop: '4px'
   },
 
-  // Tables (block widget) and the front-matter chip.
-  // The padding leaves room for the row/column handles above and left of the table.
+  // Inactive tables use the same vertical spacing as other editor lines.
   '.peernotes-table-wrap': {
     position: 'relative',
     overflowX: 'auto',
+    boxSizing: 'border-box',
     maxWidth: '100%',
-    margin: '0.25em 0',
-    padding: '12px 0 0 14px',
+    margin: '0',
+    padding: '0',
     cursor: 'text'
+  },
+  '.peernotes-table-selected': {
+    backgroundColor: selection,
+    outline: `2px solid ${accent}`,
+    outlineOffset: '-2px'
   },
   '.peernotes-table': { borderCollapse: 'collapse', fontSize: '0.95em', lineHeight: '1.45' },
   '.peernotes-table-full': { width: '100%' },
-  '.peernotes-table-overlay': { position: 'absolute', left: '0', top: '0', width: '0', height: '0' },
-  ...(mobile
-    ? {
-        '.peernotes-col-resize, .peernotes-col-handle, .peernotes-row-handle': {
-          appearance: 'none',
-          position: 'absolute',
-          padding: '0',
-          border: '0',
-          touchAction: 'none',
-          zIndex: '2'
-        },
-        '.peernotes-col-resize': { cursor: 'col-resize', borderRadius: '2px', backgroundColor: 'transparent' },
-        '.peernotes-col-resize:focus-visible, .peernotes-col-handle:focus-visible, .peernotes-row-handle:focus-visible':
-          {
-            outline: `2px solid ${accent}`,
-            outlineOffset: '-2px'
-          }
-      }
-    : {
-        '.peernotes-col-resize': { position: 'absolute', cursor: 'col-resize', zIndex: '2', borderRadius: '2px' }
-      }),
+  '.peernotes-table-overlay': { display: 'none', position: 'absolute', left: '0', top: '0', width: '0', height: '0' },
+  ...tableChromeRules(mobile),
+  '.peernotes-col-resize, .peernotes-col-handle, .peernotes-row-handle': {
+    appearance: 'none',
+    position: 'absolute',
+    padding: '0',
+    border: '0',
+    touchAction: 'none',
+    zIndex: '2'
+  },
+  '.peernotes-col-resize': { cursor: 'col-resize', borderRadius: '2px', backgroundColor: 'transparent' },
+  '.peernotes-col-resize:focus-visible, .peernotes-col-handle:focus-visible, .peernotes-row-handle:focus-visible, .peernotes-table-action:focus-visible':
+    { outline: `2px solid ${accent}`, outlineOffset: '-2px' },
   '.peernotes-col-resize:hover, .peernotes-table-resizing .peernotes-col-resize:active': {
     backgroundColor: `color-mix(in srgb, ${accent} 45%, transparent)`
   },
   '.peernotes-table-resizing, .peernotes-table-resizing *': { cursor: 'col-resize !important', userSelect: 'none' },
   '.peernotes-col-handle, .peernotes-row-handle': {
-    ...(mobile ? {} : { position: 'absolute', zIndex: '2' }),
     borderRadius: '4px',
     cursor: 'grab',
-    ...(mobile ? {} : { touchAction: 'none' }),
-    backgroundColor: border,
-    opacity: '0',
-    transition: 'opacity 120ms, background-color 120ms'
+    backgroundColor: border
   },
-  '.peernotes-table-wrap:hover .peernotes-col-handle, .peernotes-table-wrap:hover .peernotes-row-handle, .peernotes-table-wrap:focus-within .peernotes-col-handle, .peernotes-table-wrap:focus-within .peernotes-row-handle':
-    {
-      opacity: '1'
-    },
   '.peernotes-col-handle:hover, .peernotes-row-handle:hover': { backgroundColor: accent },
   '.peernotes-table-dragging, .peernotes-table-dragging *': { cursor: 'grabbing !important', userSelect: 'none' },
   '.peernotes-table-drop': {
@@ -460,6 +482,9 @@ const liveRules = (
     position: 'fixed',
     zIndex: '1000',
     minWidth: '200px',
+    maxHeight: 'calc(100dvh - 8px)',
+    overflowY: 'auto',
+    boxSizing: 'border-box',
     padding: '4px',
     borderRadius: '8px',
     backgroundColor: popup,
@@ -495,19 +520,8 @@ const liveRules = (
   },
   '.peernotes-table th': { backgroundColor: surface, fontWeight: '600' },
   '.peernotes-table th:focus, .peernotes-table td:focus': { outline: `2px solid ${accent}`, outlineOffset: '-2px' },
-  '.peernotes-table-actions': {
-    display: 'flex',
-    gap: '6px',
-    marginTop: '4px',
-    opacity: '0',
-    transition: 'opacity 120ms'
-  },
-  '.peernotes-table-wrap:hover .peernotes-table-actions, .peernotes-table-actions:focus-within': { opacity: '1' },
-  // Touch screens have no hover: keep the buttons and handles visible.
-  '@media (hover: none)': {
-    '.peernotes-table-actions': { opacity: '1' },
-    '.peernotes-col-handle, .peernotes-row-handle': { opacity: '0.7' }
-  },
+  '.peernotes-table-actions': { display: 'none', gap: '6px', flexWrap: 'wrap', marginTop: '4px' },
+  '.peernotes-cell-handle': { touchAction: 'none' },
   '.peernotes-table-action': {
     font: 'inherit',
     fontSize: '0.8em',
