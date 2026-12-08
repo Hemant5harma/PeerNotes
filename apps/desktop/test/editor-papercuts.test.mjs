@@ -7,6 +7,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
+import b4a from 'b4a'
+import { MAX_ATTACHMENT_BYTES } from '../../../packages/editor/src/paste.ts'
 import ts from 'typescript'
 import * as formatToolbar from '../../../packages/shared/src/format-toolbar.ts'
 
@@ -89,6 +92,123 @@ test('desktop toolbar renders mixed formatting, block style and shortcut labels'
   assert.ok(shortcuts.includes('fmt.bold'))
   const bold = view.children[0].find((tooltip) => tooltip.props.key === 'bold')
   assert.equal(bold.children[1].children[1].children[0], 'Cmd+B')
+})
+
+test('a cross-note heading jump waits for the new note’s preferred mode', () => {
+  const effectStart = app.indexOf('  useEffect(() => {\n    const pending = pendingHeadingRef.current')
+  const effectEnd = app.indexOf('  async function goInHistory', effectStart)
+  const effect = app.slice(effectStart, effectEnd)
+  const jumps = []
+  const context = {
+    useEffect: (run) => run(),
+    pendingHeadingRef: { current: { noteId: 'next', heading: 'Details' } },
+    selectedNote: { noteId: 'next', body: '# Details' },
+    editorMode: 'live',
+    openIn: 'reading',
+    headingLineFor: () => 1,
+    editorRef: { current: { scrollToLine: (line) => jumps.push(line) } }
+  }
+  runInNewContext(effect, context)
+  assert.deepEqual(jumps, [])
+  assert.ok(context.pendingHeadingRef.current)
+  context.editorMode = 'reading'
+  runInNewContext(effect, context)
+  assert.deepEqual(jumps, [1])
+  assert.equal(context.pendingHeadingRef.current, null)
+})
+
+test('the outline selects the nearest heading at or before the caret', async () => {
+  const { headingAtLine } = await import('../src/shell/note-outline.ts')
+  const headings = [{ line: 3 }, { line: 8 }, { line: 20 }]
+  assert.equal(headingAtLine([], 3), null)
+  assert.equal(headingAtLine(headings, 2), null)
+  assert.equal(headingAtLine(headings, 3), 3)
+  assert.equal(headingAtLine(headings, 19), 8)
+  assert.equal(headingAtLine(headings, 25), 20)
+})
+
+test('note info reads text on changes only and follows position events immediately', async (t) => {
+  const { watchNoteInfo } = await import('../src/shell/note-outline.ts')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let listener
+  let text = '# First'
+  let line = 1
+  let reads = 0
+  const texts = []
+  const lines = []
+  const stop = watchNoteInfo(
+    {
+      getText: () => {
+        reads++
+        return text
+      },
+      getOutlineLine: () => line,
+      subscribeInfo(callback) {
+        listener = callback
+        return () => {
+          listener = undefined
+        }
+      }
+    },
+    (value) => texts.push(value),
+    (value) => lines.push(value)
+  )
+  line = 8
+  listener('position')
+  t.mock.timers.tick(1000)
+  assert.deepEqual(lines, [1, 8])
+  assert.equal(reads, 1)
+  listener('change')
+  t.mock.timers.tick(200)
+  text = '# Latest'
+  listener('change')
+  t.mock.timers.tick(249)
+  assert.equal(reads, 1)
+  t.mock.timers.tick(1)
+  assert.deepEqual(texts, ['# First', '# Latest'])
+  listener('change')
+  stop()
+  t.mock.timers.tick(250)
+  assert.equal(listener, undefined)
+  assert.equal(reads, 2)
+})
+
+test('desktop stores accepted files and rejects oversized attachments before reading them', async () => {
+  const calls = []
+  const toasts = []
+  const start = editor.indexOf('    async function storeFile(')
+  const end = editor.indexOf('    function pickFile(', start)
+  const { outputText } = ts.transpileModule(editor.slice(start, end), {})
+  const storeFile = runInNewContext(outputText + '\nstoreFile', {
+    MAX_ATTACHMENT_BYTES,
+    b4a,
+    spaceId: 'space',
+    call: async (method, params) => {
+      calls.push({ method, ...params })
+      return { hash: 'hash' }
+    },
+    addToast: ({ message }) => toasts.push(message)
+  })
+  assert.equal(await storeFile(new File(['ZIP'], 'archive.zip')), 'hash')
+  assert.deepEqual(calls, [
+    {
+      method: 'attachment.put',
+      spaceId: 'space',
+      name: 'archive.zip',
+      mime: 'application/octet-stream',
+      data: Buffer.from('ZIP').toString('base64')
+    }
+  ])
+  assert.equal(
+    await storeFile({
+      size: MAX_ATTACHMENT_BYTES + 1,
+      name: 'large.zip',
+      arrayBuffer: () => assert.fail('must reject before reading')
+    }),
+    null
+  )
+  assert.equal(calls.length, 1)
+  assert.deepEqual(toasts, ['large.zip exceeds the 25 MB attachment limit.'])
 })
 
 console.log('PASS editor-papercuts.test.mjs')

@@ -825,6 +825,10 @@ button:disabled {
 }
 
 /* Appearance settings: the editor theme hard-codes these, so override them here. */
+.note-editor-cm .cm-dropCursor {
+  border-left: 2px solid var(--accent);
+}
+
 .note-editor-cm .cm-editor.peernotes-live .cm-scroller {
   font-size: var(--editor-font-size, 16px);
 }
@@ -2445,10 +2449,15 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  max-height: min(45vh, 24rem);
+  overflow-y: auto;
 }
 
 .right-panel-outline-item {
+  flex-shrink: 0;
   padding: 5px 8px;
+  background: transparent;
+  border: 0;
   border-radius: var(--radius);
   color: var(--ink);
   text-align: left;
@@ -2457,6 +2466,11 @@ button:disabled {
 
 .right-panel-outline-item:hover {
   background: var(--paper-hover);
+}
+
+.right-panel-outline-item[aria-current='location'] {
+  background: var(--accent-soft);
+  font-weight: 600;
 }
 
 .right-panel-links {

@@ -37,9 +37,13 @@ export interface ImageFile {
 /** Host callback: receive an image, persist it, return the attachment hash. */
 export type InsertImageCallback = (file: ImageFile) => Promise<string>
 
+/** Host callback for non-image files. Return null when storage fails. */
+export type InsertAttachmentCallback = (file: File) => Promise<string | null>
+
 /** Options for {@link imagePasteAndDrop}. */
 export interface PasteOptions {
   onInsertImage?: InsertImageCallback
+  onInsertAttachment?: InsertAttachmentCallback
   originalImages?: boolean
   undoManager?: UndoManager
   onPendingChange?: () => void
@@ -130,6 +134,10 @@ const pastePositions = StateField.define<Map<symbol, number>>({
     }
     return next
   }
+})
+
+const insertAttachmentCallback = Facet.define<InsertAttachmentCallback, InsertAttachmentCallback | undefined>({
+  combine: (values) => values[0]
 })
 
 const insertImageCallbackFacet = Facet.define<InsertImageCallback | null, InsertImageCallback | null>({
@@ -239,6 +247,18 @@ export function extractImageFiles(source: TransferSource, limit = MAX_UPLOAD_FIL
     }
   }
   return files.slice(0, limit)
+}
+
+function transferFiles(data: DataTransfer | null, attachments: boolean): { type: string }[] {
+  if (!data) return []
+  if (!attachments) return extractImageFiles(data)
+  const files = Array.from(data.files)
+  if (files.length) return files.slice(0, MAX_UPLOAD_FILES)
+  return Array.from(data.items)
+    .filter((item) => item.kind === 'file')
+    .map((item) => item.getAsFile())
+    .filter((file) => file !== null)
+    .slice(0, MAX_UPLOAD_FILES)
 }
 
 function generateUuid(): string {
@@ -357,7 +377,8 @@ async function blobToBase64(blob: Blob): Promise<string> {
 }
 
 const OVERSIZED_MARKER = 'OVERSIZED'
-const MAX_IMAGE_BASE64_LEN = Math.ceil(25 * 1024 * 1024 * (4 / 3))
+export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+const MAX_IMAGE_BASE64_LEN = Math.ceil(MAX_ATTACHMENT_BYTES * (4 / 3))
 
 async function scaleImage(file: ImageFile, keepOriginal: boolean): Promise<ImageFile> {
   const plan = scalePlan(file.width, file.height, file.mime, keepOriginal)
@@ -396,13 +417,18 @@ export function pendingStatuses(state: EditorState): Map<string, PendingUpload['
   return out
 }
 
-function insertPendingImages(view: EditorView, files: ImageInput[], pos?: number): void {
+function insertUploads(view: EditorView, files: (ImageInput | string)[], pos?: number): void {
   if (view.state.readOnly || files.length === 0) return
   const { state } = view
   const insertAt = clampPos(pos ?? state.selection.main.head, state.doc.length)
   let to = insertAt
   const markers: string[] = []
   const effects = files.flatMap((input) => {
+    if (typeof input === 'string') {
+      markers.push(input)
+      to += input.length
+      return []
+    }
     const uuid = generateUuid()
     const marker = pendingPlaceholder(uuid)
     const from = to
@@ -413,7 +439,7 @@ function insertPendingImages(view: EditorView, files: ImageInput[], pos?: number
       ? [add, setPendingStatusEffect.of({ uuid, status: 'error' })]
       : [add]
   })
-  dispatchImageEdit(view, {
+  dispatchUploadEdit(view, {
     changes: { from: insertAt, insert: markers.join('') },
     selection: insertAt === state.selection.main.head ? { anchor: to } : undefined,
     effects,
@@ -421,7 +447,7 @@ function insertPendingImages(view: EditorView, files: ImageInput[], pos?: number
   })
 }
 
-function dispatchImageEdit(view: EditorView, spec: TransactionSpec): void {
+function dispatchUploadEdit(view: EditorView, spec: TransactionSpec): void {
   const undo = view.state.facet(undoManagerFacet)
   undo?.stopCapturing()
   view.dispatch({ ...spec, annotations: isolateHistory.of('full') })
@@ -451,7 +477,7 @@ function replacePlaceholder(view: EditorView, uuid: string, hash: string, pendin
   } finally {
     trackedUndo?.addTrackedOrigin(origin)
   }
-  dispatchImageEdit(view, { changes: { from, insert }, selection })
+  dispatchUploadEdit(view, { changes: { from, insert }, selection })
 }
 
 async function processImageFile(view: EditorView, uuid: string, input: ImageInput): Promise<void> {
@@ -487,7 +513,7 @@ async function processImageFile(view: EditorView, uuid: string, input: ImageInpu
 
 /** Insert a host-provided image through the same pending/scaling/upload path. */
 export function insertImageFile(view: EditorView, file: ImageFile): void {
-  insertPendingImages(view, [file])
+  insertUploads(view, [file])
 }
 
 // ---------------------------------------------------------------------------
@@ -677,12 +703,14 @@ export function smartPaste(undo: UndoManager): Extension {
         const html = data.getData('text/html')
         const url = timer === undefined ? singlePastedUrl(text) : null
         const { state } = view
+        const files = state.facet(insertAttachmentCallback) ? transferFiles(data, true) : undefined
+        if (timer === undefined && files?.some((file) => !file.type.startsWith('image/'))) return false
 
         // Keep CodeMirror's linewise and multi-cursor behavior for plain text.
         if (
           !html &&
           (!url || state.selection.ranges.every((range) => range.empty)) &&
-          (timer === undefined || extractImageFiles(data).length === 0)
+          (timer === undefined || (files ?? extractImageFiles(data)).length === 0)
         ) {
           if (text || data.getData('text/uri-list')) undo.stopCapturing()
           return false
@@ -750,18 +778,29 @@ export async function handlePastedFiles(
   const id = Symbol()
   const start = clampPos(pos ?? view.state.selection.main.head, view.state.doc.length)
   view.dispatch({ effects: startPasteEffect.of({ id, pos: start }) })
-  const imageFiles: ImageInput[] = []
+  const storeAttachment = view.state.facet(insertAttachmentCallback)
+  const uploads: (ImageInput | string)[] = []
   try {
     for (const raw of rawFiles) {
+      if (view.state.readOnly || (view as unknown as { destroyed?: boolean }).destroyed) break
       if (!(raw instanceof File)) continue
-      try {
-        imageFiles.push(await convert(raw))
-      } catch {
-        imageFiles.push(() => convert(raw))
+      if (storeAttachment && !raw.type.startsWith('image/')) {
+        try {
+          const hash = await storeAttachment(raw)
+          if (hash) uploads.push(`[${escapeLinkLabel(raw.name)}](attachment:${hash})`)
+        } catch {
+          // The host reports upload errors. Keep processing the rest of the drop.
+        }
+      } else {
+        try {
+          uploads.push(await convert(raw))
+        } catch {
+          uploads.push(() => convert(raw))
+        }
       }
     }
     if (!(view as unknown as { destroyed?: boolean }).destroyed) {
-      insertPendingImages(view, imageFiles, view.state.field(pastePositions).get(id))
+      insertUploads(view, uploads, view.state.field(pastePositions).get(id))
     }
   } finally {
     if (!(view as unknown as { destroyed?: boolean }).destroyed) view.dispatch({ effects: endPasteEffect.of(id) })
@@ -769,15 +808,15 @@ export async function handlePastedFiles(
 }
 
 /**
- * Enables image paste/drop in the editor and wires it to the host's
- * `onInsertImage` callback. Returns `false` when the clipboard/drop data
- * contains no image files, allowing CodeMirror's default handlers to run.
+ * Handles transferred images and, when the host supports them, other files.
+ * Text transfers fall through to CodeMirror.
  */
 export function imagePasteAndDrop(options: PasteOptions = {}): Extension {
   return [
     originalImagesInit.of(options.originalImages === true),
     originalImagesField,
     insertImageCallbackFacet.of(options.onInsertImage ?? null),
+    ...(options.onInsertAttachment ? [insertAttachmentCallback.of(options.onInsertAttachment)] : []),
     pendingImagesField,
     pastePositions,
     ...(options.undoManager ? [undoManagerFacet.of(options.undoManager)] : []),
@@ -787,17 +826,26 @@ export function imagePasteAndDrop(options: PasteOptions = {}): Extension {
     }),
     EditorView.domEventHandlers({
       paste(event, view) {
-        const files = extractImageFiles(event.clipboardData ?? ({} as TransferSource))
+        const files = transferFiles(event.clipboardData, Boolean(options.onInsertAttachment))
         if (files.length === 0) return false
         event.preventDefault()
         handlePastedFiles(view, files).catch(() => {})
         return true
       },
+      dragover(event, view) {
+        if (!options.onInsertAttachment || view.state.readOnly || !event.dataTransfer?.types.includes('Files')) {
+          return false
+        }
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'copy'
+        return true
+      },
       drop(event, view) {
-        const files = extractImageFiles(event.dataTransfer ?? ({} as TransferSource))
+        const files = transferFiles(event.dataTransfer, Boolean(options.onInsertAttachment))
         if (files.length === 0) return false
         event.preventDefault()
-        const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
+        const coords = { x: event.clientX, y: event.clientY }
+        const pos = view.posAtCoords(coords) ?? (options.onInsertAttachment ? view.posAtCoords(coords, false) : null)
         handlePastedFiles(view, files, pos ?? undefined).catch(() => {})
         return true
       }

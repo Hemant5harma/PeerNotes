@@ -14,6 +14,7 @@ import {
   fileToImageFile,
   EditorHandle,
   EditorMode,
+  MAX_ATTACHMENT_BYTES,
   runFormatCommand,
   type EditorContext,
   type EmbedAttachment,
@@ -33,6 +34,8 @@ async function insertEditorImage(editor: EditorHandle, file: File): Promise<void
   editor.insertImageFile(await fileToImageFile(file))
 }
 
+type NoteInfoEvent = 'change' | 'position'
+
 export interface NoteEditorHandle {
   readonly noteId: string
   readonly spaceId?: string
@@ -46,6 +49,8 @@ export interface NoteEditorHandle {
   setRemoteText(text: string): void
   /** Current editor text. */
   getText(): string
+  getOutlineLine(): number
+  subscribeInfo(listener: (event: NoteInfoEvent) => void): () => void
   /** Flush any pending debounced onChange so the host can save immediately. */
   flush(): void
   /** Focus the editor. */
@@ -138,6 +143,9 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
 ) {
   const parentRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<EditorHandle | null>(null)
+  const initialTextRef = useRef(initialText)
+  const infoListeners = useRef(new Set<(event: NoteInfoEvent) => void>())
+  const outlineLineRef = useRef(0)
   const attachmentsRef = useRef(new Map<string, EmbedAttachment>())
   const [openAttachment, setOpenAttachment] = useState<{ hash: string; file?: boolean } | null>(null)
   const [openImageData, setOpenImageData] = useState<{ name: string; mime: string; data: string } | null>(null)
@@ -239,6 +247,25 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     const hostDoc = state ? loadDoc(state, seed?.pending) : null
     reloadSeedRef.current = null
 
+    async function storeFile(file: File): Promise<string | null> {
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        addToast({ message: `${file.name} exceeds the 25 MB attachment limit.` })
+        return null
+      }
+      try {
+        const { hash } = await call<{ hash: string }>('attachment.put', {
+          spaceId,
+          name: file.name,
+          mime: file.type || 'application/octet-stream',
+          data: b4a.toString(b4a.from(await file.arrayBuffer()), 'base64')
+        })
+        return hash
+      } catch {
+        addToast({ message: 'Couldn’t add the file.' })
+        return null
+      }
+    }
+
     function pickFile(imageOnly: boolean) {
       const input = document.createElement('input')
       input.type = 'file'
@@ -254,13 +281,8 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
                 await insertEditorImage(editor, file)
                 return
               }
-              const { hash } = await call<{ hash: string }>('attachment.put', {
-                spaceId,
-                name: file.name,
-                mime: file.type || 'application/octet-stream',
-                data: b4a.toString(b4a.from(await file.arrayBuffer()), 'base64')
-              })
-              if (editorRef.current !== editor || disabledRef.current || modeRef.current === 'reading') return
+              const hash = await storeFile(file)
+              if (!hash || editorRef.current !== editor || disabledRef.current || modeRef.current === 'reading') return
               const label = file.name.replace(/[\\[\]]/g, '\\$&')
               runFormatCommand(editor.view, 'insertText', '[' + label + '](attachment:' + hash + ')')
             } catch {
@@ -298,7 +320,13 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
           : undefined,
         onPickImage: spaceId ? () => pickFile(true) : undefined,
         onPickAttachment: spaceId ? () => pickFile(false) : undefined,
+        onInsertAttachment: spaceId ? storeFile : undefined,
         onContext: (ctx) => onContextRef.current?.(ctx),
+        onOutlinePositionChange: (line) => {
+          if (outlineLineRef.current === line) return
+          outlineLineRef.current = line
+          for (const listen of infoListeners.current) listen('position')
+        },
         resolveAttachmentName: (name) => attachmentsRef.current.get(name),
         resolveAttachment: spaceId
           ? async (hash) => {
@@ -348,6 +376,11 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       }
     })
     const doc = editor.getYDoc()
+    const text = doc.getText('md')
+    const onTextChange = () => {
+      for (const listen of infoListeners.current) listen('change')
+    }
+    text.observe(onTextChange)
 
     // Collect only local updates; remote ones carry REMOTE_ORIGIN.
     const onDocUpdate = (update: Uint8Array, origin: unknown) => {
@@ -360,6 +393,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     doc.on('update', onDocUpdate)
 
     editorRef.current = editor
+    onTextChange()
     const position = reloadPositionRef.current
     reloadPositionRef.current = null
     if (position) {
@@ -439,6 +473,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       }
       emitPending()
       doc.off('update', onDocUpdate)
+      text.unobserve(onTextChange)
       editor.destroy()
       if (hostDoc) hostDoc.destroy()
       editorRef.current = null
@@ -752,7 +787,19 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       },
 
       getText() {
-        return editorRef.current?.getText() ?? ''
+        return editorRef.current?.getText() ?? initialTextRef.current
+      },
+
+      getOutlineLine() {
+        return outlineLineRef.current
+      },
+
+      subscribeInfo(listener) {
+        const listeners = infoListeners.current
+        listeners.add(listener)
+        return () => {
+          listeners.delete(listener)
+        }
       },
 
       flush: emitPending,

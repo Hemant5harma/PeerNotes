@@ -822,3 +822,38 @@ test('Live footnote navigation restores math widgets inside a folded callout', (
   assert.match(html, /class="math-block"[^>]*>[\s\S]*a\^2/)
   assert.match(html, /class="pn-footnotes"[\s\S]*<annotation encoding="application\/x-tex">x<\/annotation>/)
 })
+
+test('Markdown attachment links reuse the file card in Reading and Live', () => {
+  const doc = '[Report.pdf](attachment:' + 'b'.repeat(64) + ')'
+  const card = /<button[^>]+class="pn-embed-card"[^>]+data-pn-open-attachment="b{64}"[^>]*>.*Report\.pdf<\/button>/
+  assert.match(renderMarkdown(doc).html, card)
+  const state = EditorState.create({ doc, extensions: [markdown({ base: markdownLanguage }), livePreview()] })
+  const { decorations } = buildPreview({ state, visibleRanges: [{ from: 0, to: doc.length }], hasFocus: false })
+  const widgets = []
+  decorations.between(0, doc.length, (_from, _to, decoration) => widgets.push(decoration.spec.widget?.markup ?? ''))
+  assert.match(widgets.join(''), card)
+})
+
+test('Reading outlines use the first visible heading or the section above the viewport', async () => {
+  const { readingOutlineLine } = await import('../src/reading-scroll.ts')
+  let top = 0
+  const headings = [
+    { line: 3, top: 20, bottom: 40 },
+    { line: 8, top: 120, bottom: 140 },
+    { line: 20, top: 300, bottom: 320 }
+  ].map((heading) => ({
+    dataset: { pnLine: String(heading.line) },
+    getBoundingClientRect: () => ({ top: heading.top, bottom: heading.bottom })
+  }))
+  const pane = {
+    getBoundingClientRect: () => ({ top, bottom: top + 100 }),
+    querySelectorAll: () => headings
+  }
+  assert.equal(readingOutlineLine(pane), 3)
+  top = 70
+  assert.equal(readingOutlineLine(pane), 8)
+  top = 160
+  assert.equal(readingOutlineLine(pane), 8)
+  top = 320
+  assert.equal(readingOutlineLine(pane), 20)
+})

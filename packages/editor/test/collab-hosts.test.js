@@ -255,6 +255,7 @@ test('desktop rebuild replaces the doc, preserves pending edits and keeps the 50
   local.getText('md').insert(0, 'pending ')
   const pending = Y.encodeStateAsUpdate(local, vector)
   const ref = (current = null) => ({ current })
+  const infoEvents = []
   const context = {
     Y,
     b4a,
@@ -266,6 +267,7 @@ test('desktop rebuild replaces the doc, preserves pending edits and keeps the 50
     timerRef: ref(),
     pendingRef: ref([]),
     editorRef: ref(),
+    infoListeners: ref(new Set([(event) => infoEvents.push(event)])),
     reloadSeedRef: ref({ state: b4a.toString(Y.encodeStateAsUpdate(saved), 'base64'), pending: [pending] }),
     reloadPositionRef: ref(),
     initialState: '',
@@ -299,7 +301,7 @@ test('desktop rebuild replaces the doc, preserves pending edits and keeps the 50
       view: { state: { selection: { main: { anchor: 0, head: 0 } } }, scrollDOM: { scrollTop: 0 }, hasFocus: false }
     })
   }
-  runFragment(noteEditor, 'const SAVE_DEBOUNCE_MS', 'export const NoteEditor', context)
+  const origin = runFragment(noteEditor, 'const SAVE_DEBOUNCE_MS', 'export const NoteEditor', context, 'REMOTE_ORIGIN')
   runFragment(
     noteEditor,
     '  useEffect(() => {\n    if (!parentRef.current)',
@@ -309,7 +311,11 @@ test('desktop rebuild replaces the doc, preserves pending edits and keeps the 50
   const doc = context.editorRef.current.getYDoc()
   t.is(doc.getText('md').toString(), 'pending saved')
   t.is(context.pendingRef.current.length, 0, 'replaying pending updates does not echo')
+  t.alike(infoEvents, ['change'], 'a rebuilt editor refreshes the note info')
+  doc.transact(() => doc.getText('md').insert(0, 'remote '), origin)
+  t.is(context.pendingRef.current.length, 0, 'remote updates do not echo')
   doc.getText('md').insert(0, 'new ')
+  t.alike(infoEvents, ['change', 'change', 'change'], 'local and remote text changes refresh the note info')
   t.is(context.delay, 50)
   context.reloadSeedRef.current = { state: '', pending: [] }
   context.cleanup()

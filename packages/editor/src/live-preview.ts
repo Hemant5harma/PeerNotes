@@ -71,6 +71,7 @@ import {
   embedTarget,
   previewImage,
   renderEmbedSource,
+  renderPreviewCell,
   resolveEmbedAttachment,
   type EmbedResolvers,
   type LiveFootnote,
@@ -2509,7 +2510,18 @@ export function buildPreview(view: Pick<EditorView, 'state' | 'visibleRanges' | 
 
           case 'Link': {
             const marks = node.getChildren('LinkMark')
-            if (marks.length < 2 || !parsedLink(node, read, references)) return
+            const link = parsedLink(node, read, references)
+            if (marks.length < 2 || !link) return
+            if (
+              link.kind === 'external' &&
+              isAttachmentUrl(link.href) &&
+              !touches(ref.from, ref.to) &&
+              doc.lineAt(ref.from).to >= ref.to
+            ) {
+              const widget = new EmbedWidget(renderPreviewCell(read(ref.from, ref.to), webImages, references))
+              replaceWith(ref.from, ref.to, Decoration.replace({ widget }), 'attachment')
+              return false
+            }
             if (marks[1].from > marks[0].to) add(`k${ref.from}`, linkDeco.range(marks[0].to, marks[1].from))
             if (!touches(ref.from, ref.to)) {
               hide(marks[0].from, marks[0].to)

@@ -1077,15 +1077,14 @@ function AppInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedNoteId])
 
-  // A `[[Note#Heading]]` link opened another note: jump to the heading once its
-  // editor is mounted (child effects run before this one).
+  // Wait for the new note's preferred mode so entering Reading doesn't lose the jump.
   useEffect(() => {
     const pending = pendingHeadingRef.current
-    if (!pending || selectedNote?.noteId !== pending.noteId) return
+    if (!pending || selectedNote?.noteId !== pending.noteId || editorMode !== openIn) return
     pendingHeadingRef.current = null
     const line = headingLineFor(selectedNote.body, pending.heading)
     if (line !== null) editorRef.current?.scrollToLine(line)
-  }, [selectedNote])
+  }, [editorMode, openIn, selectedNote])
 
   async function goInHistory(delta: -1 | 1) {
     const nav = navRef.current

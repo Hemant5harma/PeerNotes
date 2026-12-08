@@ -77,6 +77,7 @@ import {
   setOriginalImagesEffect,
   smartPaste,
   type ImageFile,
+  type InsertAttachmentCallback,
   type InsertImageCallback
 } from './paste.ts'
 import { beginImageResize, runFormatCommand, setImageSize, tableKeymap } from './commands.ts'
@@ -91,7 +92,7 @@ import {
 } from './mobile-typography.ts'
 import { findMarks, NoteFind, type FindDirection, type FindResult } from './note-find.ts'
 import { bindReadingFootnotes } from './reading-footnotes.ts'
-import { readingLineAtTop, watchReadingScroll, type ScrollDirection } from './reading-scroll.ts'
+import { readingLineAtTop, readingOutlineLine, watchReadingScroll, type ScrollDirection } from './reading-scroll.ts'
 
 /** The Y.Text field inside the Y.Doc that holds the note body. */
 const MD_KEY = 'md'
@@ -159,6 +160,8 @@ export interface EditorOptions {
   mobile?: boolean
   onFindResult?: (result: FindResult) => void
   onReadingScroll?: (direction: ScrollDirection) => void
+  /** Caret line in edit modes or the visible heading in Reading. */
+  onOutlinePositionChange?: (line: number) => void
   onCopyText?: (text: string) => Promise<boolean>
   /** Initial mode. Defaults to 'live'. */
   mode?: EditorMode
@@ -209,6 +212,7 @@ export interface EditorOptions {
    * Return the attachment hash that will be written into the document.
    */
   onInsertImage?: InsertImageCallback
+  onInsertAttachment?: InsertAttachmentCallback
   /**
    * Keep pasted/dropped images at original resolution. Default false: large
    * images are scaled to 2560 px on the long side and re-encoded as JPEG/WebP.
@@ -788,6 +792,11 @@ export class Editor implements EditorHandle {
   private readonly mobile: boolean
   private readonly noteFind?: NoteFind
   private readonly readingScroll?: ReturnType<typeof watchReadingScroll>
+  private readonly onOutlinePositionChange?: (line: number) => void
+  private readingOutlineTop = 0
+  private readonly onReadingOutlineScroll = () => {
+    if (this.readingEl.scrollTop !== this.readingOutlineTop) this.reportReadingOutline()
+  }
   private readonly typographyCompartment = new Compartment()
   private typography = defaultTypography
   private findRefreshQueued = false
@@ -830,6 +839,7 @@ export class Editor implements EditorHandle {
 
     const options = params.options ?? {}
     this.onChange = options.onChange
+    this.onOutlinePositionChange = options.onOutlinePositionChange
     this.onContext = options.onContext
     this.resolveAttachment = options.resolveAttachment
     this.embedResolvers = {
@@ -901,6 +911,7 @@ export class Editor implements EditorHandle {
           Prec.high(
             imagePasteAndDrop({
               onInsertImage: options.onInsertImage,
+              onInsertAttachment: options.onInsertAttachment,
               originalImages: options.originalImages,
               undoManager: this.undoManager,
               onPendingChange: () => {
@@ -930,6 +941,13 @@ export class Editor implements EditorHandle {
                 })
               ]
             : []),
+          ...(this.onOutlinePositionChange
+            ? [
+                EditorView.updateListener.of(({ docChanged, selectionSet }) => {
+                  if (this.mode !== 'reading' && (docChanged || selectionSet)) this.reportCaretLine()
+                })
+              ]
+            : []),
           contextReporting(this.undoManager, this.onContext)
         ]
       })
@@ -947,6 +965,9 @@ export class Editor implements EditorHandle {
     this.readingEl.style.overflow = 'auto'
     // Focusable via focus() only, not in the tab order.
     this.readingEl.tabIndex = -1
+    if (this.onOutlinePositionChange) {
+      this.readingEl.addEventListener('scroll', this.onReadingOutlineScroll, { passive: true })
+    }
     if (this.mobile) {
       this.noteFind = new NoteFind(
         this.view,
@@ -1053,6 +1074,7 @@ export class Editor implements EditorHandle {
     this.loadEmbedTitles()
 
     if (this.mode === 'reading') this.enterReading()
+    else this.reportCaretLine()
   }
 
   getText(): string {
@@ -1082,6 +1104,7 @@ export class Editor implements EditorHandle {
         effects: this.modeCompartment.reconfigure(modeExtensions(mode, this.liveOptions()))
       })
     }
+    if (mode !== 'reading') this.reportCaretLine()
     if (this.mobile) {
       this.updateTypographyExtensions()
       if (prev === 'reading') this.noteFind?.refresh()
@@ -1229,7 +1252,7 @@ export class Editor implements EditorHandle {
   }
 
   focus(): void {
-    if (this.mode === 'reading') this.readingEl.focus()
+    if (this.mode === 'reading') this.readingEl.focus({ preventScroll: true })
     else this.view.focus()
   }
 
@@ -1255,6 +1278,7 @@ export class Editor implements EditorHandle {
     this.stopReadingDiagramTheme?.()
     this.readingEl.removeEventListener('click', this.onReadingClick)
     this.readingScroll?.destroy()
+    this.readingEl.removeEventListener('scroll', this.onReadingOutlineScroll)
     this.readingEl.remove()
     this.view.destroy()
     this.undoManager.destroy()
@@ -1267,14 +1291,14 @@ export class Editor implements EditorHandle {
   private enterReading(): void {
     // Attach first: diagrams pick their theme from the pane's background.
     if (!this.readingEl.isConnected) this.parent.appendChild(this.readingEl)
+    // CodeMirror's base theme sets `display: flex !important`, so a plain inline
+    // `display: none` loses; the editor would stay visible above the reading pane.
+    this.view.dom.style.setProperty('display', 'none', 'important')
     this.renderReading()
     this.stopReadingDiagramTheme = observeDiagramTheme(this.readingEl, () => {
       void renderDiagrams(this.readingEl, this.mobile)
     })
     this.readingScroll?.reset()
-    // CodeMirror's base theme sets `display: flex !important`, so a plain inline
-    // `display: none` loses; the editor would stay visible above the reading pane.
-    this.view.dom.style.setProperty('display', 'none', 'important')
   }
 
   private exitReading(): void {
@@ -1317,6 +1341,7 @@ export class Editor implements EditorHandle {
     this.indexReadingPlaceholders()
     this.fillAttachmentPlaceholders()
     void renderDiagrams(this.readingEl, this.mobile)
+    this.reportReadingOutline()
   }
 
   private indexReadingPlaceholders(): void {
@@ -1451,6 +1476,16 @@ export class Editor implements EditorHandle {
     })
   }
 
+  private reportCaretLine(): void {
+    const { state } = this.view
+    this.onOutlinePositionChange?.(state.doc.lineAt(state.selection.main.head).number)
+  }
+
+  private reportReadingOutline(): void {
+    this.readingOutlineTop = this.readingEl.scrollTop
+    this.onOutlinePositionChange?.(readingOutlineLine(this.readingEl))
+  }
+
   scrollToLine(line: number): void {
     if (this.destroyed) return
     if (this.mode === 'reading') {
@@ -1461,6 +1496,9 @@ export class Editor implements EditorHandle {
         target = block
       }
       target?.scrollIntoView({ block: 'start', inline: 'nearest' })
+      // A heading near the end may be unable to align with the top of the pane.
+      this.readingOutlineTop = this.readingEl.scrollTop
+      this.onOutlinePositionChange?.(line)
       return
     }
     runFormatCommand(this.view, 'scrollToLine', String(Math.max(1, line)))
