@@ -3,10 +3,11 @@ import test from 'node:test'
 import { noteSaveReceipt } from '../../../packages/shared/src/note-save-receipt.ts'
 
 test('Android receipt delays Saving and makes a failed save actionable', () => {
-  assert.deepEqual(noteSaveReceipt('dirty', false, 'offline'), noteSaveReceipt('clean', false, 'offline'))
-  assert.equal(noteSaveReceipt('saving', false, 'offline').saveLabel, 'Saved on this device')
+  assert.equal(noteSaveReceipt('dirty', false, 'offline').saveLabel, 'Unsaved changes')
+  assert.equal(noteSaveReceipt('saving', false, 'offline').saveLabel, 'Unsaved changes')
   assert.equal(noteSaveReceipt('clean', false, 'synced').syncLabel, 'Synced')
   assert.equal(noteSaveReceipt('dirty', false, 'synced').syncLabel, 'Not synced yet')
+  assert.equal(noteSaveReceipt('dirty', false, 'offline').syncLabel, 'Offline')
   assert.deepEqual(noteSaveReceipt('saving', true, 'offline'), {
     state: 'saving',
     saveLabel: 'Saving…',

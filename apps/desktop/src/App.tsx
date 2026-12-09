@@ -1110,6 +1110,8 @@ function AppInner() {
     () => ({
       space: !!selectedSpace,
       note: !!selectedNote,
+      writable,
+      reading: editorMode === 'reading',
       editable: !!selectedNote && writable && editorMode !== 'reading',
       navBack: navRef.current.index > 0,
       navForward: navRef.current.index < navRef.current.entries.length - 1,
@@ -1207,7 +1209,7 @@ function AppInner() {
     return () => window.removeEventListener('keydown', onKey, true)
   }, [keymap])
 
-  // F6 cycles focus between the panes: sidebar → note list → editor.
+  // F6 and Shift+F6 cycle focus between visible panes.
   useEffect(() => {
     const PANE_SELECTORS = ['.sidebar', '.notes-column', '.editor-column', '.right-panel']
     function onF6(e: KeyboardEvent) {
@@ -1215,14 +1217,15 @@ function AppInner() {
       if (e.ctrlKey || e.altKey || e.metaKey) return
       // While a dialog or menu is open, its layer owns the keys.
       if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return
-      const panes = PANE_SELECTORS.map((sel) => document.querySelector(sel)).filter(
-        (el): el is HTMLElement => el !== null
+      const panes = PANE_SELECTORS.map((sel) => document.querySelector<HTMLElement>(sel)).filter(
+        (el): el is HTMLElement => el !== null && el.getClientRects().length > 0
       )
       if (panes.length === 0) return
       e.preventDefault()
-      const index = panes.findIndex((p) => p.contains(document.activeElement))
-      const next = panes[(index + 1 + panes.length) % panes.length]
-      next.focus()
+      const direction = e.shiftKey ? -1 : 1
+      let index = panes.findIndex((pane) => pane.contains(document.activeElement))
+      if (index === -1 && e.shiftKey) index = 0
+      panes[(index + direction + panes.length) % panes.length].focus()
     }
     window.addEventListener('keydown', onF6, true)
     return () => window.removeEventListener('keydown', onF6, true)

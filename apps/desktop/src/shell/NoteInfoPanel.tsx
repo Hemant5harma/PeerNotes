@@ -408,7 +408,7 @@ export function NoteInfoPanel({
 
   if (!note) {
     return (
-      <aside className="right-panel" aria-label="About this note">
+      <aside className="right-panel" aria-label="About this note" tabIndex={-1}>
         <div className="right-panel-empty">No note selected.</div>
       </aside>
     )
@@ -416,7 +416,7 @@ export function NoteInfoPanel({
 
   return (
     <>
-      <aside className="right-panel" aria-label="About this note">
+      <aside className="right-panel" aria-label="About this note" tabIndex={-1}>
         {error ? <div className="right-panel-error">{error}</div> : null}
 
         {headings.length > 0 ? (

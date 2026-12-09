@@ -14,3 +14,17 @@ test('desktop receipt separates a local save from peer delivery', () => {
   assert.equal(spaceSyncReceipt({ state: 'solo', activeOthers: 0 }), 'offline')
   assert.equal(spaceSyncReceipt({ state: 'offline', activeOthers: 1 }), 'offline')
 })
+
+test('desktop reports unsaved changes before the Saving indicator appears', () => {
+  for (const status of ['dirty', 'saving']) {
+    const receipt = noteSaveReceipt(status, false, 'synced')
+    assert.equal(receipt.saveLabel, 'Unsaved changes')
+    assert.notEqual(receipt.syncLabel, 'Synced')
+  }
+  assert.equal(noteSaveReceipt('dirty', true, null).state, 'saving')
+})
+
+test('online peers do not acknowledge the current note revision', () => {
+  const receipt = spaceSyncReceipt({ state: 'synced', activeOthers: 2 })
+  assert.equal(noteSaveReceipt('clean', false, receipt).syncLabel, 'Not synced yet')
+})

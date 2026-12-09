@@ -181,7 +181,7 @@ export const COMMANDS: Command[] = [
   { id: 'mode.source', title: 'Source mode', icon: 'code', shortcut: 'Ctrl+Shift+E', category: 'Editor', when: 'note' },
   {
     id: 'mode.reading',
-    title: 'Reading mode',
+    title: 'Toggle Reading mode',
     icon: 'book-open',
     shortcut: 'Ctrl+E',
     category: 'Editor',
@@ -191,7 +191,7 @@ export const COMMANDS: Command[] = [
     id: 'editor.toggleFocus',
     title: 'Toggle writing focus mode',
     icon: 'pen-line',
-    shortcut: 'Ctrl+Alt+F',
+    shortcut: 'Ctrl+Alt+Shift+F',
     category: 'Editor',
     platforms: DESKTOP,
     when: 'note'

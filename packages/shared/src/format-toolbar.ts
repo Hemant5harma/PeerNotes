@@ -165,12 +165,13 @@ export interface FormatToolbarItem {
   icon: string
   command: string
   shortcut?: string
+  macShortcut?: string
   shortcutId?: CommandId
 }
 
 export const DESKTOP_TOOLBAR: FormatToolbarItem[] = [
   { id: 'undo', label: 'Undo', icon: 'undo-2', command: 'undo', shortcut: 'Ctrl+Z' },
-  { id: 'redo', label: 'Redo', icon: 'redo-2', command: 'redo', shortcut: 'Ctrl+Y' },
+  { id: 'redo', label: 'Redo', icon: 'redo-2', command: 'redo', shortcut: 'Ctrl+Y', macShortcut: 'Cmd+Shift+Z' },
   { id: 'heading', label: 'Heading', icon: 'heading', command: 'heading' },
   { id: 'bold', label: 'Bold', icon: 'bold', command: 'bold', shortcutId: 'fmt.bold' },
   { id: 'italic', label: 'Italic', icon: 'italic', command: 'italic', shortcutId: 'fmt.italic' },

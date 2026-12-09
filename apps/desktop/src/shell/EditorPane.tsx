@@ -5,6 +5,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import React from 'react'
 import { ArrowLeft, BookOpen, MoreHorizontal, PanelRight, Pencil, Check, Search } from 'lucide-react'
 import { run } from '../commands'
+import { useSetting } from '../settings-runtime'
 import { commandIcon } from '../command-icons'
 import { NoteEditor, type NoteEditorHandle, type NoteWritingStats } from '../components/NoteEditor'
 import { EmptyState } from './EmptyState'
@@ -91,6 +92,7 @@ export function EditorPane({
   displayName,
   personId
 }: EditorPaneProps) {
+  const [spellCheck] = useSetting<boolean>('editor.spellCheck')
   return (
     <div className="editor-column" role="region" aria-label="Editor" tabIndex={-1}>
       {errorMsg ? <div className="editor-banner error">{errorMsg}</div> : null}
@@ -111,6 +113,7 @@ export function EditorPane({
             <input
               ref={titleInputRef}
               className="editor-title-input"
+              spellCheck={spellCheck === true}
               placeholder="Title"
               value={title}
               onChange={onTitleChange}

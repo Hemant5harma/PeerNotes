@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { call } from '../api'
 import { useToasts } from '../hooks/useToasts'
 import { userMessage } from '../labels'
+import { settingShortcutLabel } from '../commands'
 import { settingsFor, type SettingEntry } from '@peernotes/shared/settings'
 import { themeFamilyIds, themeFamilyLabels } from '@peernotes/shared/palette'
 import type { ThemeFamilyId } from '@peernotes/shared/palette'
@@ -278,6 +279,7 @@ export function SettingsDialog({ open, onOpenChange, spaceId, initialSection }: 
 function SettingRow({ entry }: { entry: SettingEntry }) {
   const id = `setting-${entry.key.replace(/\./g, '-')}`
   const [value, setValue] = useSetting<unknown>(entry.key)
+  const shortcut = settingShortcutLabel(entry.key)
 
   return (
     <div className="settings-row" data-setting-key={entry.key}>
@@ -286,7 +288,10 @@ function SettingRow({ entry }: { entry: SettingEntry }) {
           <div id={`${id}-label`} className="settings-row-label">
             {entry.label}
           </div>
-          <p className="settings-row-desc">{entry.description}</p>
+          <p className="settings-row-desc">
+            {entry.description}
+            {shortcut ? <> ({shortcut})</> : null}
+          </p>
           {entry.scope === 'synced' ? <p className="settings-row-synced">Applies to all your devices</p> : null}
         </div>
         {entry.control === 'toggle' ? (

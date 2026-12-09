@@ -21,6 +21,17 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Writing Focus uses Ctrl+Alt+Shift+F (Cmd+Alt+Shift+F on macOS), leaving Replace on its own shortcut.
+- On macOS, Option+Left and Option+Right move by word, Cmd+Option+Left and Cmd+Option+Right navigate note history, and Control text shortcuts work in the editor. The desktop shortcut recorder also keeps Shift.
+- On desktop, Escape closes editor suggestions and table menus before closing Find.
+- Desktop Find matches keep their highlight colours in Writing Focus.
+- F6 and Shift+F6 move between visible desktop panes in both directions, including Note Info.
+- Desktop note titles honor the saved spellcheck setting when opened.
+- The desktop command palette hides write actions in read-only spaces, labels the Reading toggle, and hides writing controls in Reading.
+- The macOS formatting toolbar shows Cmd+Shift+Z for Redo.
+- The save indicator shows Unsaved changes while edits wait to be saved.
+- Spellcheck stays responsive in notes with many dollar signs and skips numeric math such as `$2+2$`.
+
 - Desktop screen readers announce the note editor by name.
 - Desktop and Android remember your place in each note and keep it when switching between Reading and editing.
 - Desktop and Android can find text in note titles and bodies in every mode, with match counts, search options, and body replacement while editing.

@@ -28,5 +28,6 @@ export function noteSaveReceipt(status: SaveStatus, showSaving: boolean, sync: N
   if (status !== 'clean' && showSaving) return { state: 'saving', saveLabel: 'Saving…', syncLabel: null } as const
 
   const state = sync === null || (status !== 'clean' && sync === 'synced') ? 'pending' : sync
-  return { state, saveLabel: 'Saved on this device', syncLabel: syncLabels[state] }
+  const saveLabel = status === 'clean' ? 'Saved on this device' : 'Unsaved changes'
+  return { state, saveLabel, syncLabel: syncLabels[state] }
 }
