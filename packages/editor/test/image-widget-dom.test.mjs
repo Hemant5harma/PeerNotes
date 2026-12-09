@@ -203,6 +203,25 @@ try {
     assert.equal(handleCount(dom), IMAGE_HANDLE_DIRECTIONS.length)
   })
 
+  await check('Live attachment images expose a named button and send it as the viewer trigger', () => {
+    const events = []
+    const view = { ...emptyView, dom: { dispatchEvent: (event) => events.push(event) } }
+    const button = new AttachmentImageWidget(HASH, 'diagram', URL1).toDOM(view)
+    assert.equal(button.tagName, 'BUTTON')
+    assert.equal(button.getAttribute('type'), 'button')
+    assert.equal(button.getAttribute('aria-label'), 'Open image: diagram')
+    const previousElement = globalThis.Element
+    globalThis.Element = button.constructor
+    try {
+      button.listeners.click[0]({ target: button, preventDefault() {} })
+    } finally {
+      if (previousElement === undefined) delete globalThis.Element
+      else globalThis.Element = previousElement
+    }
+    assert.equal(events[0].type, 'peernotes:open-image')
+    assert.equal(events[0].detail.trigger, button)
+  })
+
   await check('(b) URL only from the attachment cache still renders the <img>', () => {
     const dom = new AttachmentImageWidget(HASH, 'pic', null).toDOM(cachedView)
     const img = dom.querySelector('img')
@@ -327,7 +346,9 @@ try {
     await Promise.resolve()
     const img = pane.querySelector('img')
     assert.equal(img.src, URL1)
-    assert.equal(img.dataset.peernotesAttachment, HASH, 'image clicks still have the hash')
+    assert.equal(img.parentElement.tagName, 'BUTTON')
+    assert.equal(img.parentElement.getAttribute('aria-label'), 'Open image')
+    assert.equal(img.parentElement.dataset.peernotesAttachment, HASH)
 
     editor.refreshAttachments()
     await Promise.resolve()

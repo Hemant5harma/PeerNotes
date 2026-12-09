@@ -25,6 +25,7 @@ export interface EditorPaneProps {
   note: Note | null
   title: string
   titleInputRef: React.RefObject<HTMLInputElement | null>
+  focusTitle: boolean
   onTitleChange: (e: React.ChangeEvent<HTMLInputElement>) => void
   onTitleBlur: () => void
   onTitleKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void
@@ -61,6 +62,7 @@ export function EditorPane({
   note,
   title,
   titleInputRef,
+  focusTitle,
   onTitleChange,
   onTitleBlur,
   onTitleKeyDown,
@@ -199,6 +201,7 @@ export function EditorPane({
               ref={editorRef}
               title={title}
               titleInputRef={titleInputRef}
+              focusOnMount={!focusTitle}
               initialText={note.body}
               initialState={note.ydoc}
               onChange={onBodyUpdate}

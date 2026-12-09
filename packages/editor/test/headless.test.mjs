@@ -4,6 +4,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { EditorState } from '@codemirror/state'
+import { ySyncAnnotation } from 'y-codemirror.next'
+import { bodyClearFilter } from '../src/editor.ts'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { syntaxTree, ensureSyntaxTree } from '@codemirror/language'
 import { frontMatterExtension } from '../src/front-matter-parser.ts'
@@ -18,6 +20,23 @@ import {
   refreshAttachmentsEffect
 } from '../src/live-preview.ts'
 import { isPreviewableImageUrl } from '../src/live-preview-plan.ts'
+
+test('whole-body deletion requires an explicit focused edit or an applied Yjs update', () => {
+  let focused = false
+  const state = EditorState.create({
+    doc: 'Keep this note',
+    selection: { anchor: 0, head: 14 },
+    extensions: bodyClearFilter((transaction) => focused && transaction.isUserEvent('delete'))
+  })
+  const changes = { from: 0, to: state.doc.length }
+  assert.equal(state.update({ changes, userEvent: 'delete.selection' }).newDoc.toString(), 'Keep this note')
+  focused = true
+  assert.equal(state.update({ changes }).newDoc.toString(), 'Keep this note')
+  assert.equal(state.update({ changes, userEvent: 'delete.selection' }).newDoc.length, 0)
+  focused = false
+  assert.equal(state.update({ changes: { from: 0, to: 5 } }).newDoc.toString(), 'this note')
+  assert.equal(state.update({ changes, annotations: ySyncAnnotation.of({}) }).newDoc.length, 0)
+})
 
 function names(doc, extensions) {
   const state = EditorState.create({ doc, extensions: [markdown({ base: markdownLanguage, extensions })] })

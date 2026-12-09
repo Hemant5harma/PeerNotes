@@ -1659,6 +1659,25 @@ button:disabled {
 }
 
 /* Attachment previews */
+.modal:has(.note-image-viewer) {
+  width: max-content;
+  max-width: min(1200px, 100%);
+}
+
+.note-image-viewer {
+  display: block;
+  max-width: 100%;
+  max-height: 75vh;
+  object-fit: contain;
+}
+
+.peernotes-reading button.pn-attachment-open {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+
 .preview-root {
   display: flex;
   flex-direction: column;

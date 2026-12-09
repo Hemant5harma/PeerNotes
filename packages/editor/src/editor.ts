@@ -44,7 +44,7 @@ import {
   type ViewUpdate
 } from '@codemirror/view'
 import type { SyntaxNode } from '@lezer/common'
-import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next'
+import { yCollab, ySyncAnnotation, yUndoManagerKeymap } from 'y-codemirror.next'
 import * as Y from 'yjs'
 import type { EditorPosition } from '../position.ts'
 import { autoformat } from './autoformat.ts'
@@ -175,6 +175,8 @@ export interface EditorOptions {
   onCopyText?: (text: string) => Promise<boolean>
   /** Initial mode. Defaults to 'live'. */
   mode?: EditorMode
+  /** Opt in to checking local transactions that empty a populated body. */
+  allowBodyClear?: (transaction: Transaction) => boolean
   /**
    * Called with the full note text after it changes (typing, setText,
    * remote edits). Fired on a microtask — the Y.Text observer runs inside
@@ -236,6 +238,17 @@ export interface EditorOptions {
    * CodeMirror's built-in `spellcheck="false"` behaviour unchanged.
    */
   spellCheck?: boolean
+}
+
+export function bodyClearFilter(allow: (transaction: Transaction) => boolean): Extension {
+  return EditorState.changeFilter.of(
+    (transaction) =>
+      !transaction.docChanged ||
+      transaction.changes.newLength > 0 ||
+      // This change has already happened in Yjs and must reach CodeMirror.
+      !!transaction.annotation(ySyncAnnotation) ||
+      allow(transaction)
+  )
 }
 
 export interface CreateEditorParams {
@@ -955,6 +968,7 @@ export class Editor implements EditorHandle {
           Prec.high(keymap.of(yUndoManagerKeymap)),
           // Table cell navigation; each binding falls through outside a table.
           Prec.high(keymap.of(tableKeymap)),
+          options.allowBodyClear ? bodyClearFilter(options.allowBodyClear) : [],
           yCollab(this.ytext, this.presence.awareness, { undoManager: this.undoManager }),
           this.presenceClassCompartment.of(EditorView.editorAttributes.of({ class: 'peernotes-show-cursors' })),
           presenceLabels(this.presence.awareness),
@@ -1072,15 +1086,12 @@ export class Editor implements EditorHandle {
       }
       const a = target instanceof Element ? target.closest('a') : null
       if (!a) {
-        const img =
-          target instanceof HTMLElement
-            ? target.closest<HTMLElement>('.pn-attachment-open, img.peernotes-reading-image')
-            : null
+        const img = target instanceof HTMLElement ? target.closest<HTMLElement>('.pn-attachment-open') : null
         if (img?.dataset.peernotesAttachment) {
           event.preventDefault()
           this.readingEl.dispatchEvent(
             new CustomEvent('peernotes:open-image', {
-              detail: { hash: img.dataset.peernotesAttachment },
+              detail: { hash: img.dataset.peernotesAttachment, trigger: img },
               bubbles: true
             })
           )
@@ -1495,18 +1506,14 @@ export class Editor implements EditorHandle {
         img.style.aspectRatio = height === undefined ? '' : `${width} / ${height}`
         img.style.maxWidth = '100%'
       }
-      if (this.mobile || el.dataset.pnEmbedImage !== undefined) {
-        const button = document.createElement('button')
-        button.type = 'button'
-        button.className =
-          el.dataset.pnEmbedImage === undefined ? 'pn-attachment-open' : 'pn-attachment-open pn-embed-image'
-        button.dataset.peernotesAttachment = hash
-        button.setAttribute('aria-label', caption ? `Open image: ${caption}` : 'Open image')
-        button.appendChild(img)
-        el.replaceWith(button)
-      } else {
-        el.replaceWith(img)
-      }
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className =
+        el.dataset.pnEmbedImage === undefined ? 'pn-attachment-open' : 'pn-attachment-open pn-embed-image'
+      button.dataset.peernotesAttachment = hash
+      button.setAttribute('aria-label', caption ? `Open image: ${caption}` : 'Open image')
+      button.appendChild(img)
+      el.replaceWith(button)
     }
   }
 

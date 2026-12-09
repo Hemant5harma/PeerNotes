@@ -6,7 +6,8 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent
 } from 'react'
 import { ChevronDown, ChevronUp, X } from 'lucide-react'
 import * as Y from 'yjs'
@@ -21,6 +22,7 @@ import {
   runFormatCommand,
   splitWikilinkTarget,
   type EditorContext,
+  type EditorPosition,
   type EmbedAttachment,
   type FormatCommand,
   type FormatKind,
@@ -56,8 +58,6 @@ export interface NoteEditorHandle {
   reload(stateB64: string, pendingUpdates: string[]): void
   /** Apply a remote awareness update (base64). */
   applyPresence(update: string): void
-  /** Replace the editor text from a merged / server-provided body. */
-  setRemoteText(text: string): void
   /** Current editor text. */
   getText(): string
   getOutlineLine(): number
@@ -107,6 +107,7 @@ interface NoteEditorProps {
    */
   onChange: (updateB64: string, noteId: string, spaceId?: string) => void | Promise<void>
   mode?: EditorMode
+  focusOnMount?: boolean
   disabled?: boolean
   /** Called when the user Ctrl/Cmd+clicks a `[[wikilink]]`. `target` may include `#heading`. */
   onOpenWikilink?: (target: string) => void
@@ -152,6 +153,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     initialState,
     onChange,
     mode = 'live',
+    focusOnMount = true,
     disabled = false,
     onOpenWikilink,
     onOpenLink,
@@ -165,6 +167,8 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   ref
 ) {
   const parentRef = useRef<HTMLDivElement>(null)
+  const imageTriggerRef = useRef<HTMLElement | null>(null)
+  const explicitBodyEditRef = useRef(false)
   const editorRef = useRef<EditorHandle | null>(null)
   const initialTextRef = useRef(initialText)
   const infoListeners = useRef(new Set<(event: NoteInfoEvent) => void>())
@@ -232,7 +236,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   const boundRef = useRef({ noteId, spaceId })
   const savesRef = useRef(new Set<Promise<unknown>>())
   const reloadSeedRef = useRef<{ state: string; pending: Uint8Array[]; rebuilding: boolean } | null>(null)
-  const reloadPositionRef = useRef<{ anchor: number; head: number; scrollTop: number; focused: boolean } | null>(null)
+  const reloadPositionRef = useRef<{ position: EditorPosition; focused: boolean; fallback?: Uint8Array } | null>(null)
   const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [documentVersion, setDocumentVersion] = useState(0)
   const [findOpen, setFindOpen] = useState(false)
@@ -308,13 +312,27 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
 
   useEffect(() => {
     if (!parentRef.current) return
+    const parent = parentRef.current
     const timer = timerRef
     const pending = pendingRef
 
     // Build the Y.Doc from the backend's Yjs state when available.
     const seed = reloadSeedRef.current
     const state = seed?.state ?? initialState
-    const hostDoc = state ? loadDoc(state, seed?.pending) : null
+    let hostDoc = state ? loadDoc(state, seed?.pending) : null
+    const reloadPosition = reloadPositionRef.current
+    const fallback = reloadPosition?.fallback
+    // A newer snapshot can replace the seed while React is scheduling the rebuild.
+    if (
+      hostDoc &&
+      fallback &&
+      hostDoc.getText('md').length === 0 &&
+      !Y.snapshotContainsUpdate(Y.snapshot(hostDoc), fallback)
+    ) {
+      hostDoc.destroy()
+      hostDoc = new Y.Doc()
+      Y.applyUpdate(hostDoc, fallback, REMOTE_ORIGIN)
+    }
     reloadSeedRef.current = null
 
     async function storeFile(file: File): Promise<string | null> {
@@ -371,6 +389,14 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       initialText,
       options: {
         mode: modeRef.current,
+        allowBodyClear: (transaction) =>
+          explicitBodyEditRef.current ||
+          (!!parentRef.current?.contains(document.activeElement) &&
+            (modeRef.current === 'reading'
+              ? transaction.isUserEvent('delete.upload')
+              : transaction.isUserEvent('delete') ||
+                transaction.isUserEvent('input') ||
+                transaction.isUserEvent('move.drop'))),
         onFindResult: (result) => setFindResult(result),
         findTitleElement: () => titleInputRef.current,
         webImages: webImagesRef.current,
@@ -484,20 +510,12 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
 
     editorRef.current = editor
     onTextChange()
-    const position = reloadPositionRef.current
     reloadPositionRef.current = null
-    if (position) {
-      const length = editor.view.state.doc.length
-      editor.view.dispatch({
-        selection: { anchor: Math.min(position.anchor, length), head: Math.min(position.head, length) }
-      })
-      editor.view.scrollDOM.scrollTop = position.scrollTop
-      if (position.focused) editor.focus()
-    } else {
-      const position = spaceId && loadNotePosition(spaceId, noteId)
-      if (position) editor.restorePosition(position)
-      editor.focus()
-    }
+    const position = reloadPosition?.position ?? (spaceId && loadNotePosition(spaceId, noteId))
+    if (position) editor.restorePosition(position)
+    if (reloadPosition) {
+      if (reloadPosition.focused) editor.focus()
+    } else if (focusOnMount) editor.focus()
 
     // The editor dispatches bubbling CustomEvents on its own DOM for link
     // interactions (Ctrl/Cmd+click in Live mode; plain clicks in Reading mode).
@@ -515,7 +533,15 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     // context menu, plain ones open the full-screen viewer.
     const onImageEvent = (e: Event) => {
       const detail = (
-        e as CustomEvent<{ hash?: string; menu?: boolean; x?: number; y?: number; pos?: number; hasSize?: boolean }>
+        e as CustomEvent<{
+          hash?: string
+          trigger?: HTMLElement
+          menu?: boolean
+          x?: number
+          y?: number
+          pos?: number
+          hasSize?: boolean
+        }>
       ).detail
       if (!detail || typeof detail.hash !== 'string') return
       if (detail.menu === true) {
@@ -525,6 +551,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
         setImageMenu({ hash: detail.hash, x, y, pos: detail.pos, hasSize: detail.hasSize === true })
         return
       }
+      imageTriggerRef.current = detail.trigger ?? (e.target instanceof HTMLButtonElement ? e.target : null)
       setOpenAttachment({ hash: detail.hash })
     }
     const onAttachmentEvent = (e: Event) => {
@@ -552,15 +579,12 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       parentRef.current?.removeEventListener('peernotes:open-attachment', onAttachmentEvent)
       parentRef.current?.removeEventListener('peernotes:image-menu', onImageEvent)
       // Flush, never discard: the last keystrokes must reach the backend.
-      // Capture edits typed between the reload request and this effect cleanup.
-      reloadSeedRef.current?.pending.push(...pending.current)
       if (reloadSeedRef.current) {
-        const { anchor, head } = editor.view.state.selection.main
+        reloadSeedRef.current.pending.push(...pending.current)
         reloadPositionRef.current = {
-          anchor,
-          head,
-          scrollTop: editor.view.scrollDOM.scrollTop,
-          focused: editor.view.hasFocus
+          position: editor.getPosition(),
+          focused: parent.contains(document.activeElement),
+          fallback: text.length > 0 ? Y.encodeStateAsUpdate(doc) : undefined
         }
       }
       emitPending()
@@ -700,19 +724,6 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     items[next].focus()
   }
 
-  // Esc closes the full-screen image viewer.
-  useEffect(() => {
-    if (!openImageData || openAttachment?.file) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      e.preventDefault()
-      closeImage()
-      editorRef.current?.focus()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [openImageData, openAttachment?.file])
-
   const loadImageData = async (hash: string): Promise<{ name: string; mime: string; data: string } | null> => {
     if (!spaceId) return null
     try {
@@ -771,9 +782,21 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     closeImageMenu()
   }
 
-  const removeImage = () => {
+  function editBody(event: ReactMouseEvent<HTMLButtonElement>, action: (editor: EditorHandle) => void) {
+    const editor = editorRef.current
+    if (!editor) return
+    event.currentTarget.focus({ preventScroll: true })
+    explicitBodyEditRef.current = document.activeElement === event.currentTarget
+    try {
+      action(editor)
+    } finally {
+      explicitBodyEditRef.current = false
+    }
+  }
+
+  const removeImage = (event: ReactMouseEvent<HTMLButtonElement>) => {
     if (!imageMenu) return
-    editorRef.current?.removeAttachment(imageMenu.hash)
+    editBody(event, (editor) => editor.removeAttachment(imageMenu.hash))
     closeImageMenu()
   }
 
@@ -894,8 +917,10 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
           if (editor) {
             const refreshed = loadDoc(seed.state, [...seed.pending, ...pendingRef.current])
             const keptEditor = editor.mergeReloadState(refreshed, REMOTE_ORIGIN)
+            // A blank snapshot without compatible history cannot establish a deletion.
+            const incomplete = refreshed.getText('md').length === 0 && editor.getYDoc().getText('md').length > 0
             refreshed.destroy()
-            if (keptEditor) {
+            if (keptEditor || incomplete) {
               reloadSeedRef.current = null
               emitPending()
               return
@@ -916,15 +941,6 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
 
       applyPresence(update) {
         editorRef.current?.applyPresence(update)
-      },
-
-      setRemoteText(text) {
-        const handle = editorRef.current
-        if (!handle) return
-        if (handle.getText() === text) return
-        // Not marked remote: the replacement is a real delta against the
-        // backend's history and must be sent so both sides converge.
-        handle.setText(text)
       },
 
       getText() {
@@ -1095,7 +1111,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
                   type="button"
                   className="button-secondary"
                   disabled={mode === 'reading' || !findResult.count || findResult.inTitle}
-                  onClick={() => editorRef.current?.replaceFind(replacement, false)}
+                  onClick={(event) => editBody(event, (editor) => editor.replaceFind(replacement, false))}
                 >
                   Replace
                 </button>
@@ -1103,7 +1119,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
                   type="button"
                   className="button-secondary"
                   disabled={mode === 'reading' || !(findResult.bodyCount ?? findResult.count)}
-                  onClick={() => editorRef.current?.replaceFind(replacement, true)}
+                  onClick={(event) => editBody(event, (editor) => editor.replaceFind(replacement, true))}
                 >
                   Replace all
                 </button>
@@ -1136,45 +1152,13 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
           <Preview attachment={openImageData} />
         </Modal>
       ) : openImageData ? (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'var(--scrim)',
-            zIndex: 170,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 24
-          }}
-          onClick={closeImage}
-          role="dialog"
-          aria-label="Image viewer"
-        >
-          <button
-            style={{
-              position: 'fixed',
-              top: 16,
-              right: 16,
-              background: 'var(--bg-primary)',
-              color: 'var(--ink)',
-              border: '1px solid var(--border)',
-              borderRadius: 'var(--radius)',
-              width: 40,
-              height: 40,
-              cursor: 'pointer'
-            }}
-            onClick={closeImage}
-            aria-label="Close image viewer"
-          >
-            ✕
-          </button>
-          <Preview
-            attachment={{ name: openImageData.name, mime: openImageData.mime, data: openImageData.data }}
-            defaultOpen
-            onClose={closeImage}
+        <Modal title={openImageData.name} onClose={closeImage} returnFocusTo={imageTriggerRef.current}>
+          <img
+            className="note-image-viewer"
+            src={`data:${openImageData.mime};base64,${openImageData.data}`}
+            alt={openImageData.name}
           />
-        </div>
+        </Modal>
       ) : null}
       {imageMenu ? (
         <>

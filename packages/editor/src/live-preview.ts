@@ -1014,9 +1014,14 @@ export class AttachmentImageWidget extends WidgetType {
     const cache = view.state.field(attachmentCacheField)
     const entry = cache.get(this.hash)
     const url = this.url ?? entry?.url ?? null
+    const mobile = view.dom.parentElement?.classList.contains('pn-mobile-editor')
+    const wrap = document.createElement(mobile ? 'span' : 'button')
+    wrap.className = 'peernotes-img-wrap'
+    if (!mobile) {
+      wrap.setAttribute('type', 'button')
+      wrap.setAttribute('aria-label', this.alt ? `Open image: ${this.alt}` : 'Open image')
+    }
     if (url) {
-      const wrap = document.createElement('span')
-      wrap.className = 'peernotes-img-wrap'
       const img = document.createElement('img')
       img.className = 'peernotes-image peernotes-attachment-image'
       img.src = url
@@ -1036,8 +1041,7 @@ export class AttachmentImageWidget extends WidgetType {
       attachResizeHandlers(wrap, img, view, this.anchor)
       return wrap
     }
-    const wrap = document.createElement('span')
-    wrap.className = 'peernotes-img-wrap peernotes-attachment-placeholder peernotes-image-blocked'
+    wrap.classList.add('peernotes-attachment-placeholder', 'peernotes-image-blocked')
     const inner = document.createElement('span')
     inner.className = 'peernotes-attachment-placeholder-inner'
     inner.textContent = 'Image not available yet'
@@ -1069,12 +1073,15 @@ export class AttachmentImageWidget extends WidgetType {
     ;(dom as HTMLElement & { __pnResizeCleanup?: ResizeCleanup }).__pnResizeCleanup?.()
   }
   ignoreEvent(event: Event): boolean {
-    return isHandleTarget(event)
+    const target = event.target
+    return isHandleTarget(event) || (target instanceof HTMLElement && !!target.closest('button.peernotes-img-wrap'))
   }
   private attachOpenHandlers(wrap: HTMLElement, view: EditorView): void {
     const openImage = (e: Event) => {
       e.preventDefault()
-      view.dom.dispatchEvent(new CustomEvent('peernotes:open-image', { detail: { hash: this.hash }, bubbles: true }))
+      view.dom.dispatchEvent(
+        new CustomEvent('peernotes:open-image', { detail: { hash: this.hash, trigger: wrap }, bubbles: true })
+      )
     }
     wrap.addEventListener('click', (e) => {
       if (isHandleTarget(e)) return
