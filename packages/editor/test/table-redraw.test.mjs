@@ -1072,6 +1072,20 @@ test('Delete and Backspace select a visible whole table before deleting it', () 
   }
 })
 
+test('the table Delete handler leaves a mixed-document Select All to the normal editor keymap', () => {
+  const fixture = tableFixture(aroundTable)
+  try {
+    const { view } = fixture
+    view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } })
+    for (const key of ['Delete', 'Backspace']) {
+      assert.equal(runScopeHandlers(view, { key }, 'editor'), false)
+      assert.equal(view.state.doc.toString(), aroundTable)
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
 test('first-cell Backspace selects the table with desktop keys and Android beforeinput', () => {
   for (const mobile of [false, true]) {
     const fixture = tableFixture(tableText, { mobile })

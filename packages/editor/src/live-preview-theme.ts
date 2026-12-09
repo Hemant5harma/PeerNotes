@@ -308,6 +308,7 @@ const liveRules = (
     lineHeight: '0',
     verticalAlign: 'bottom'
   },
+  'button.peernotes-img-wrap': { border: '0', padding: '0', background: 'transparent', color: 'inherit' },
   '.peernotes-img-wrap .peernotes-image': { margin: '0' },
   '.peernotes-img-handle': {
     position: 'absolute',

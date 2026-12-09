@@ -534,7 +534,7 @@ export function removePendingImage(view: EditorView, uuid: string): boolean {
   if (view.state.readOnly) return false
   const changes = findPendingRanges(view.state.doc, 0, view.state.doc.length).filter((match) => match.uuid === uuid)
   if (!changes.length) return false
-  view.dispatch({ changes, userEvent: 'delete' })
+  view.dispatch({ changes, userEvent: 'delete.upload' })
   return true
 }
 

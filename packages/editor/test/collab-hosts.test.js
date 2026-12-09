@@ -263,7 +263,9 @@ test('desktop rebuild replaces the doc, preserves pending edits and keeps the 50
     useEffect: (fn) => {
       context.cleanup = fn()
     },
-    parentRef: ref({ addEventListener: () => {}, removeEventListener: () => {} }),
+    parentRef: ref({ addEventListener: () => {}, removeEventListener: () => {}, contains: () => false }),
+    document: { activeElement: null },
+    focusOnMount: true,
     timerRef: ref(),
     pendingRef: ref([]),
     editorRef: ref(),
@@ -295,6 +297,7 @@ test('desktop rebuild replaces the doc, preserves pending edits and keeps the 50
     },
     createEditor: ({ doc }) => ({
       getYDoc: () => doc,
+      getPosition: () => ({ line: 1, anchor: 0, head: 0 }),
       focus: () => {},
       destroy: () => {},
       setSpellCheck: () => {},

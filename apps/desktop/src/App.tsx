@@ -1,6 +1,6 @@
 import { isSelfOrDescendant, fallbackSelection, sortSiblings, validateFolderName } from './folderTree'
 import * as Tooltip from '@radix-ui/react-tooltip'
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Group, Panel, Separator } from 'react-resizable-panels'
 import * as Y from 'yjs'
 import * as b4a from 'b4a'
@@ -242,11 +242,7 @@ function AppInner() {
   errorRef.current = errorMsg
   const titleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const titleInputRef = useRef<HTMLInputElement>(null)
-  // Set right before a freshly-created note is opened; loadNote then focuses and
-  // selects the "Untitled" title so typing replaces it instead of appending.
-  const titleSelectPendingRef = useRef(false)
-  // Quick capture (global hotkey): focus the editor body instead of the title.
-  const editorFocusPendingRef = useRef(false)
+  const titleSelectPendingRef = useRef<{ spaceId: string; noteId: string } | null>(null)
   // Explicit navigation runs after the destination editor restores its position.
   const pendingJumpRef = useRef<
     ({ spaceId: string; noteId: string } & ({ heading: string } | { line: number })) | null
@@ -554,7 +550,7 @@ function AppInner() {
         const note = await call<Note>('notes.get', { spaceId, noteId })
         // A late result for a note that is no longer selected must not replace
         // the open note.
-        if (noteIdRef.current !== noteId) return null
+        if (spaceIdRef.current !== spaceId || noteIdRef.current !== noteId) return null
         setSelectedNote(note)
         setTitle(note.name)
         titleNoteIdRef.current = note.noteId
@@ -563,8 +559,8 @@ function AppInner() {
         bodyDirtyRef.current = saveQueue.hasUnsent(noteId)
         setError(null)
         return note
-      } catch (e) {
-        setSelectedNote(null)
+      } catch {
+        if (spaceIdRef.current === spaceId && noteIdRef.current === noteId) setSelectedNote(null)
         return null
       }
     },
@@ -889,22 +885,20 @@ function AppInner() {
     loadNote(selectedSpaceId, selectedNoteId)
   }, [selectedSpaceId, selectedNoteId, loadNote, setError])
 
-  // Focus + select the title of a freshly-created note once it has loaded (the
-  // title input only renders once `selectedNote` is set by loadNote). Selecting
-  // the "Untitled" title means typing replaces it instead of appending.
-  useEffect(() => {
-    if (!titleSelectPendingRef.current || !selectedNote) return
-    titleSelectPendingRef.current = false
-    if (editorFocusPendingRef.current) {
-      editorFocusPendingRef.current = false
-      requestAnimationFrame(() => requestAnimationFrame(() => editorRef.current?.focus()))
-      return
-    }
-    requestAnimationFrame(() => {
-      titleInputRef.current?.focus()
-      titleInputRef.current?.select()
-    })
-  }, [selectedNote])
+  // Focus + select the title as soon as the new note's input is mounted.
+  const pendingTitle = titleSelectPendingRef.current
+  const focusNewNoteTitle =
+    pendingTitle !== null &&
+    pendingTitle.spaceId === selectedSpaceId &&
+    pendingTitle.noteId === selectedNoteId &&
+    pendingTitle.noteId === selectedNote?.noteId
+  useLayoutEffect(() => {
+    const input = titleInputRef.current
+    if (!focusNewNoteTitle || !input) return
+    titleSelectPendingRef.current = null
+    input.focus()
+    input.select()
+  }, [focusNewNoteTitle])
 
   // Catch missed push events without transferring the full document history.
   useEffect(() => {
@@ -1197,8 +1191,16 @@ function AppInner() {
       if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
       // Formatting needs the editor to have focus (not the title box).
       if (getCommand(commandId)?.when === 'editable' && !editorRef.current?.hasFocus()) return
-      // Editing keys must not fire while typing in a text field.
-      if (commandId === 'note.delete' && isEditableTarget()) return
+      if (
+        commandId === 'note.delete' &&
+        (isEditableTarget() || document.activeElement?.closest('button.peernotes-img-wrap, button.pn-attachment-open'))
+      )
+        return
+      if (
+        (commandId === 'note.delete' || commandId === 'note.rename') &&
+        document.activeElement?.closest('.folder-item[role="treeitem"]')
+      )
+        return
       if (!run(commandId)) return
       e.preventDefault()
       e.stopPropagation()
@@ -1562,7 +1564,7 @@ function AppInner() {
     }
   }
 
-  async function createNoteIn(folderId: string, opts: { newTab?: boolean } = {}) {
+  async function createNoteIn(folderId: string, opts: { newTab?: boolean; focusBody?: boolean } = {}) {
     if (!selectedSpaceId || !writable) return
     const spaceId = selectedSpaceId
     await flush()
@@ -1576,7 +1578,7 @@ function AppInner() {
       await selectFolder(folderId)
       await loadNotes(spaceId, folderId)
       void loadSpaceNotes(spaceId)
-      titleSelectPendingRef.current = true
+      if (!opts.focusBody) titleSelectPendingRef.current = { spaceId, noteId }
       await openNoteInTabs(noteId, { newTab: opts.newTab ?? true })
       addToast({
         message: 'New note created.',
@@ -1649,7 +1651,7 @@ function AppInner() {
     }
   }
 
-  async function createNote(opts: { newTab?: boolean } = {}) {
+  async function createNote(opts: { newTab?: boolean; focusBody?: boolean } = {}) {
     if (!selectedSpaceId || !writable) return
     const folderId = await resolveWriteFolder()
     if (!folderId) return
@@ -1658,12 +1660,7 @@ function AppInner() {
 
   // Updated every render so the event listener always sees fresh state.
   quickNoteRef.current = () => {
-    editorFocusPendingRef.current = true
-    run('note.new', { ignoreWhen: true })
-    // If no note was created (no space / read-only), do not leak the flag.
-    window.setTimeout(() => {
-      editorFocusPendingRef.current = false
-    }, 4000)
+    void createNote({ focusBody: true })
   }
 
   /** Scroll the open note to the heading named `heading`, if it has one. */
@@ -2525,6 +2522,7 @@ function AppInner() {
                       note={selectedNote}
                       title={title}
                       titleInputRef={titleInputRef}
+                      focusTitle={focusNewNoteTitle}
                       onTitleChange={onTitleChange}
                       onTitleBlur={flushTitle}
                       onTitleKeyDown={(e) => {

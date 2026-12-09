@@ -5,12 +5,14 @@ export function Modal({
   children,
   actions,
   onClose,
+  returnFocusTo,
   wide = false
 }: {
   title: React.ReactNode
   children: React.ReactNode
   actions?: React.ReactNode
   onClose: () => void
+  returnFocusTo?: HTMLElement | null
   wide?: boolean
 }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -27,13 +29,13 @@ export function Modal({
   useEffect(() => {
     const el = ref.current
     if (!el) return
-    const previous = document.activeElement
+    const previous = returnFocusTo?.isConnected ? returnFocusTo : document.activeElement
     const focusable = el.querySelectorAll<HTMLElement>('button, input, textarea, select, [href]')
     if (focusable.length) focusable[0].focus()
     return () => {
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus()
     }
-  }, [])
+  }, [returnFocusTo])
 
   return (
     <div

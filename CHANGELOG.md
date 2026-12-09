@@ -21,6 +21,10 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Desktop keeps the current editor view on reload and protects note bodies from unexpected clears.
+- Delete and F2 act on the focused folder in the desktop sidebar.
+- New desktop notes put the cursor in the title.
+- The desktop image viewer keeps keyboard focus in the dialog and returns it to the image on close.
 - Desktop screen readers announce the note editor by name.
 - Desktop and Android remember your place in each note and keep it when switching between Reading and editing.
 - Desktop and Android can find text in note titles and bodies in every mode, with match counts, search options, and body replacement while editing.
