@@ -14,7 +14,7 @@ import {
   type ReadSource,
   type SourceLine
 } from './live-preview-scan.ts'
-import { findFrontMatter } from '../../core/lib/front-matter.mjs'
+import { findLiveFrontMatter } from './front-matter-parser.ts'
 import type { Span } from './live-preview-plan.ts'
 
 // ---------------------------------------------------------------------------
@@ -337,7 +337,7 @@ export interface FrontMatterBlock extends Span {
 
 /** The leading `--- … ---` block: `from` = 0, `to` = end of the closing `---` line. */
 export function scanFrontMatter(text: string): FrontMatterBlock | null {
-  const block = findFrontMatter(text)
+  const block = findLiveFrontMatter(text)
   if (!block) return null
   const { start, close, to, keys } = block
   const caret = keys > 0 ? text.indexOf('\n', start) : close

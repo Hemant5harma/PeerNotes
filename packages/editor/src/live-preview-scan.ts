@@ -266,6 +266,7 @@ export interface LiveSyntax {
   references: PreviewReferences
   footnotes: ReadonlyMap<string, LiveFootnote>
   mathBlocks: ReadonlyMap<number, PreviewMathBlock>
+  unclosedMermaidMarks: SyntaxNode[]
 }
 
 const compositeBlocks = new Set(['Document', 'Blockquote', 'BulletList', 'OrderedList', 'ListItem'])
@@ -337,16 +338,17 @@ export function parseLiveMarkdown(
   const read: ReadSource = (from, to) => text.slice(from, to)
   let blocks: SyntaxNode[] = []
   visitLiveBlocks(tree, (node) => blocks.push(node))
-  const openMermaid = blocks.filter(
-    (node) => node.name === 'FencedCode' && isMermaidFence(node, read) && node.getChildren('CodeMark').length < 2
-  )
+  const unclosedMermaidMarks = blocks
+    .filter(
+      (node) => node.name === 'FencedCode' && isMermaidFence(node, read) && node.getChildren('CodeMark').length === 1
+    )
+    .map((node) => node.getChild('CodeMark')!)
 
   // An unfinished diagram is still being typed. Keep the opener visible and
   // let the normal parser recover at the next block using the same offsets.
-  if (openMermaid.length) {
+  if (unclosedMermaidMarks.length) {
     let source = input
-    for (const node of openMermaid) {
-      const mark = node.getChild('CodeMark')!
+    for (const mark of unclosedMermaidMarks) {
       source = source.slice(0, mark.from) + '!'.repeat(mark.to - mark.from) + source.slice(mark.to)
     }
     mathBlocks = previewMathBlocks(source)
@@ -381,7 +383,8 @@ export function parseLiveMarkdown(
     references,
     footnotes,
     mathBlocks,
-    fragments: openMermaid.length ? [] : TreeFragment.addTree(tree, fragments)
+    unclosedMermaidMarks,
+    fragments: unclosedMermaidMarks.length ? [] : TreeFragment.addTree(tree, fragments)
   }
 }
 
@@ -392,7 +395,7 @@ export function taskBox(item: SyntaxNode, read: ReadSource): { from: number; to:
   const from = paragraph.from
   const to = from + 3
   const prefix = read(from, Math.min(to + 2, paragraph.to)).replace(/\r\n/g, '\n')
-  return previewTaskMarker(prefix) && read(to, paragraph.to).trim() ? { from, to } : null
+  return previewTaskMarker(prefix) ? { from, to } : null
 }
 
 export function parsedCallout(node: SyntaxNode, read: ReadSource) {

@@ -68,6 +68,56 @@ button.pn-embed-image {
   --pn-reading-keyword: var(--pn-accent, color-mix(in srgb, var(--device-plum) 70%, var(--ink)));
 }
 
+.peernotes-reading a {
+  color: var(--pn-reading-accent);
+}
+
+.peernotes-reading mark {
+  background-color: var(--pn-warning-soft, var(--warning-soft));
+  color: inherit;
+  border-radius: 2px;
+}
+
+.peernotes-reading :is(h1, h2) {
+  line-height: 1.3;
+}
+
+.peernotes-reading h1 {
+  font-size: 2em;
+}
+
+.peernotes-reading h2 {
+  font-size: 1.6em;
+}
+
+.peernotes-reading h3 {
+  font-size: 1.35em;
+  line-height: 1.35;
+}
+
+.peernotes-reading h4 {
+  font-size: 1.15em;
+}
+
+.peernotes-reading h5 {
+  font-size: 1.05em;
+}
+
+.peernotes-reading h6 {
+  font-size: 1em;
+  color: var(--pn-muted, var(--text-tertiary));
+}
+
+.peernotes-reading :is(h3, h4, h5, h6) {
+  font-weight: 600;
+}
+
+.peernotes-reading .pn-reading-task-target:has(> input:checked) + .pn-reading-task-text,
+.peernotes-reading .task-list-item-checkbox:checked + .pn-reading-task-text {
+  color: var(--pn-muted, var(--text-tertiary));
+  text-decoration: line-through;
+}
+
 .peernotes-reading blockquote {
   margin-inline: 0;
   border-inline-start: 3px solid var(--pn-reading-rule);

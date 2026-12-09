@@ -21,6 +21,13 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Desktop Reading matches Live's heading sizes, link and highlight colours, completed tasks, and line width.
+- Reading keeps headings visible below an unfinished Mermaid fence.
+- Live hides front matter in notes that start with a UTF-8 byte order mark.
+- Empty checklist items show a checkbox in Live and Reading.
+- Mermaid previews fit better in notes, follow light and dark mode, and centre the Edit button in Live.
+- Desktop Reading adds a Copy button to indented code blocks.
+
 - Desktop screen readers announce the note editor by name.
 - Desktop and Android remember your place in each note and keep it when switching between Reading and editing.
 - Desktop and Android can find text in note titles and bodies in every mode, with match counts, search options, and body replacement while editing.

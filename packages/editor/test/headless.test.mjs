@@ -233,6 +233,13 @@ test('Reading attaches the exact fence source to a Copy button and skips diagram
   assert.doesNotMatch(renderMarkdown('```mermaid\ngraph TD\n```').html, /pn-code-copy/)
 })
 
+test('Desktop Reading offers Copy on indented code and preserves the source', () => {
+  const { html } = renderMarkdown('    <example>\n    second line', { lineAnchors: true })
+  assert.match(html, /<pre data-pn-line="1" tabindex="0"><code>&lt;example&gt;\nsecond line/)
+  assert.match(html, /aria-label="Copy code" data-pn-copy-code="&quot;&lt;example&gt;\\nsecond line\\n&quot;"/)
+  assert.doesNotMatch(html, /pn-code-wrap/)
+})
+
 // --- Image size in reading mode --------------------------------------------
 const h64 = 'a'.repeat(64)
 const sizedReading = renderMarkdown(`![diagram|320x180](attachment:${h64})`).html

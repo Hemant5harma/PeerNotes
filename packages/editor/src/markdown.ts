@@ -35,6 +35,8 @@ import {
   type TableMeta
 } from './live-preview-blocks.ts'
 import { isAttachmentUrl } from './live-preview-plan.ts'
+import { parseLiveMarkdown } from './live-preview-scan.ts'
+import { findLiveFrontMatter } from './front-matter-parser.ts'
 import { parseImageAlt, type ImageSize } from './image-size.ts'
 import { splitWikilinkTarget, unescapeWikilinkPart, WIKILINK_RE } from '../../shared/src/note-info.ts'
 import { INTERRUPTED_UPLOAD_TEXT, UPLOAD_ERROR_TEXT, UPLOAD_OVERSIZED_TEXT } from './paste.ts'
@@ -197,9 +199,9 @@ export function renderKatex(tex: string, displayMode: boolean): string {
 // ---------------------------------------------------------------------------
 
 const TAG_RE = /^#([\p{L}\p{N}_/-]+)/u
-// GFM: `[x]`/`[ ]` must be followed by whitespace in the first paragraph. The
+// A literal task marker can end the item or precede whitespace. The
 // lookahead is zero-width so the space stays in the output after the checkbox.
-const TASK_ITEM_RE = /^\[([ xX])\](?=[ \t\n])/
+const TASK_ITEM_RE = /^\[([ xX])\](?=[ \t\n]|$)/
 
 export function resolveEmbedAttachment(target: string, resolvers: EmbedResolvers): EmbedAttachment | undefined {
   const attachment = resolvers.resolveAttachmentName?.(unescapeWikilinkPart(target))
@@ -583,7 +585,7 @@ function mathBlockRule(state: StateBlock, startLine: number, endLine: number, si
 export function previewMathBlocks(source: string): Map<number, PreviewMathBlock> {
   const blocks = new Map<number, PreviewMathBlock>()
   if (!source.includes('$$')) return blocks
-  const frontMatter = findFrontMatter(source)
+  const frontMatter = findLiveFrontMatter(source)
   const offset = frontMatter ? frontMatter.to + 1 : 0
   md.block.parse(source.slice(offset), md, { previewMath: { offset, blocks } }, [])
   return blocks
@@ -610,8 +612,10 @@ function taskListRule(state: StateCore): void {
     box.meta = { checked: m[1] !== ' ' }
     // Everything after `[x]` (including its leading space) stays as text.
     inline.children = state.md.parseInline(inline.content.slice(3), state.env)[0].children
+    if (mobileLineOffset !== undefined || !inline.content.slice(3).trim()) {
+      box.meta.label = renderInlineAsText(inline.children ?? []).trim() || 'Task'
+    }
     if (mobileLineOffset !== undefined) {
-      box.meta.label = renderInlineAsText(inline?.children ?? []).trim() || 'Task'
       const line = inline?.map?.[0]
       if (line !== undefined && editableTasks) {
         // The parsed task can sit behind quote/list markers, or on an indented
@@ -626,7 +630,7 @@ function taskListRule(state: StateCore): void {
         }
       }
     }
-    if (mobileLineOffset !== undefined && inline.children) {
+    if (inline.children) {
       const open = new state.Token('span_open', 'span', 1)
       open.attrSet('class', 'pn-reading-task-text')
       inline.children.unshift(open)
@@ -815,10 +819,7 @@ md.core.ruler.push('peernotes_mobile_reading', ({ env, tokens }) => {
     if (
       lineAnchorOffset !== undefined &&
       token.map &&
-      (token.nesting === 1 ||
-        token.type === 'fence' ||
-        (mobileLineOffset !== undefined && token.type === 'code_block') ||
-        token.type === 'math_block') &&
+      (token.nesting === 1 || token.type === 'fence' || token.type === 'code_block' || token.type === 'math_block') &&
       !token.hidden
     ) {
       token.attrSet('data-pn-line', String(token.map[0] + lineAnchorOffset + 1))
@@ -934,9 +935,7 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   return codeBlock(source, anchor, attr, highlighted || escapeHtml(source), token, env)
 }
 
-const renderIndentedCode = md.renderer.rules.code_block!
-md.renderer.rules.code_block = (tokens, idx, options, env, self) => {
-  if ((env as RenderEnv).mobileLineOffset === undefined) return renderIndentedCode(tokens, idx, options, env, self)
+md.renderer.rules.code_block = (tokens, idx, _options, env, self) => {
   const token = tokens[idx]
   return codeBlock(token.content, self.renderAttrs(token), '', escapeHtml(token.content), token, env)
 }
@@ -1058,13 +1057,15 @@ md.renderer.rules.embed = (tokens, idx, _options, env) => {
     : ''
 }
 
-md.renderer.rules.task_checkbox = (tokens, idx) => {
+md.renderer.rules.task_checkbox = (tokens, idx, _options, env) => {
   const meta = tokens[idx].meta ?? {}
   const checked = meta.checked === true
   const label = typeof meta.label === 'string' ? ` aria-label="${escapeHtml(meta.label)}"` : ''
   const source = typeof meta.location === 'string' ? ` data-pn-task="${meta.location}"` : ' disabled'
   const input = `<input class="task-list-item-checkbox" type="checkbox"${label}${source}${checked ? ' checked' : ''}>`
-  return label ? `<label class="pn-reading-task-target">${input}</label>` : input
+  return (env as RenderEnv).mobileLineOffset !== undefined
+    ? `<label class="pn-reading-task-target">${input}</label>`
+    : input
 }
 
 // ---------------------------------------------------------------------------
@@ -1127,7 +1128,16 @@ export function renderMarkdown(body: string, options: RenderOptions = {}): Rende
       webImages: options.webImages === true
     }
   }
-  const html = md.render(markdown, env)
+  let source = markdown
+  if (env.peernotes?.mermaid && markdown.includes('mermaid')) {
+    // Escape only unfinished openers so the following blocks parse normally.
+    const { unclosedMermaidMarks } = parseLiveMarkdown(markdown)
+    for (const { from, to } of unclosedMermaidMarks.reverse()) {
+      const opener = markdown.slice(from, to).replace(/./g, (marker) => '\\' + marker)
+      source = source.slice(0, from) + opener + source.slice(to)
+    }
+  }
+  const html = md.render(source, env)
   return { html, frontMatter }
 }
 

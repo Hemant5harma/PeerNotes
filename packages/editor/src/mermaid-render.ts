@@ -31,7 +31,7 @@ export function mermaidConfig(theme: DiagramTheme): Record<string, unknown> {
   return {
     startOnLoad: false,
     securityLevel: 'strict',
-    theme,
+    theme: theme === 'dark' ? 'dark' : 'neutral',
     htmlLabels: false,
     flowchart: { htmlLabels: false },
     suppressErrorRendering: true,
@@ -45,6 +45,7 @@ export function mermaidConfig(theme: DiagramTheme): Record<string, unknown> {
       'maxTextSize',
       'maxEdges',
       'suppressErrorRendering',
+      'theme',
       'htmlLabels',
       'flowchart'
     ]
@@ -227,6 +228,7 @@ export function fillDiagram(
       svg.style.width = '100%'
       svg.style.maxWidth = '100%'
       svg.style.height = 'auto'
+      svg.style.maxHeight = '360px'
       svg.removeAttribute('width')
       graphic.appendChild(svg)
       container.appendChild(graphic)

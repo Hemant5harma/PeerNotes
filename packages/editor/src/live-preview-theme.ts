@@ -42,9 +42,7 @@ function palette(mobile: boolean) {
     success: mobile ? `var(--pn-success, var(--success, ${accent}))` : '#2da44e',
     warning: mobile ? warning : '#d29922',
     danger: mobile ? `var(--pn-danger, var(--danger, ${accent}))` : '#f85149',
-    highlight: mobile
-      ? `var(--pn-warning-soft, var(--warning-soft, color-mix(in srgb, ${warning} 35%, transparent)))`
-      : 'rgba(255, 214, 10, 0.35)'
+    highlight: `var(--pn-warning-soft, var(--warning-soft, color-mix(in srgb, ${warning} 35%, transparent)))`
   }
 }
 
@@ -401,6 +399,8 @@ const liveRules = (
   '.peernotes-mermaid-graphic': { marginInline: 'auto' },
   '.peernotes-mermaid-stale .peernotes-mermaid-graphic': { opacity: '0.6' },
   '.peernotes-mermaid-edit': {
+    display: 'block',
+    marginInline: 'auto',
     border: '0',
     backgroundColor: surface,
     color: 'inherit',
