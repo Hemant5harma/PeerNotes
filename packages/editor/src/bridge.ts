@@ -12,7 +12,7 @@ import { createEditor } from './editor.ts'
 import type { EditorHandle, EditorMode } from './editor.ts'
 import { isFormatCommand, runFormatCommand } from './commands.ts'
 import type { ReportedContext } from './context.ts'
-import { setOriginalImagesEffect, type ImageFile, type InsertImageCallback } from './paste.ts'
+import { hasPendingUploads, setOriginalImagesEffect, type ImageFile, type InsertImageCallback } from './paste.ts'
 import { bindMobileEditorKeys } from './mobile-keyboard.ts'
 import { slashInsertion } from './slash.ts'
 import { defaultTypography, type Typography } from './mobile-typography.ts'
@@ -155,9 +155,10 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
   command   { name: string, arg?: string }     Known names:
                                              - mode:live|source|reading
                                              - readonly:true|false
-                                             - flush   (commit IME, emit pending localUpdate, optional reqId)
-                                             - prepareReload (freeze, flush after IME,
-                                               then acknowledge with reloadReady)
+                                             - flush (commit IME and emit pending localUpdate;
+                                               arg 'leave' also freezes input)
+                                             - prepareReload (freeze and flush after IME)
+                                             - cancelLeave / cancelReload (cancel preparation and unlock)
                                              - focus, blur
                                              - bold, italic, heading, list,
                                                checklist, link, code, undo, redo
@@ -246,7 +247,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
                                                       \`localUpdate\` that the flush produced. Echoes the
                                                       command's reqId when supplied.
    presence     { update: string }                   Local awareness update for the core presence channel.
-   reloadReady  {}                                   prepareReload has frozen and flushed the editor.
+   reloadReady  { reqId?, uploadsPending? }          Reload preparation finished. Active uploads prevent freezing.
 
   Direction: RN host → editor (call bridge.receive(data))
   ---------------------------------------------------------
@@ -394,6 +395,8 @@ interface BridgeCoreOptions {
   applyTheme: (tokens: Record<string, unknown>) => void
   setToolbar: (visible: boolean) => void
   blurActive: () => void
+  findTitleInput?: () => HTMLInputElement | null
+  uploadsPending?: () => boolean
   setNoteTitles: (titles: string[]) => void
   setAttachments?: (attachments: EmbedAttachment[]) => void
 }
@@ -417,7 +420,10 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
   // Y.mergeUpdates and emitted as ONE incremental update.
   let pending: Uint8Array[] = []
   let timer: ReturnType<typeof setTimeout> | null = null
-  let reloadTimer: ReturnType<typeof setTimeout> | null = null
+  let freezeTimer: ReturnType<typeof setTimeout> | null = null
+  let freezeRequest = 0
+  let frozen = false
+  let readOnly = false
   const flushListeners = new AbortController()
   let watchDraft = false
   let lastDraftState = ''
@@ -457,18 +463,64 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
   }
   ydoc.on('update', updateHandler)
 
-  const prepareReload = () => {
-    reloadTimer = null
-    if (destroyed) return
-    if (editor.view.compositionStarted) {
-      reloadTimer = setTimeout(prepareReload, 20)
-      return
+  const applyReadOnly = () => {
+    const locked = readOnly || frozen
+    const title = opts.findTitleInput?.()
+    if (title) title.readOnly = locked
+    editor.setReadOnly(locked)
+    editor.view.contentDOM.contentEditable = locked ? 'false' : 'true'
+  }
+
+  const cancelFreeze = () => {
+    freezeRequest += 1
+    if (freezeTimer !== null) clearTimeout(freezeTimer)
+    freezeTimer = null
+    if (frozen) {
+      frozen = false
+      applyReadOnly()
     }
-    // Making an active composition read-only can discard its final keystroke.
-    editor.setReadOnly(true)
-    editor.view.contentDOM.contentEditable = 'false'
-    flushPending()
-    opts.postToHost({ type: 'reloadReady', payload: {} })
+  }
+
+  const freezeAndReply = (type: 'flushed' | 'reloadReady', reqId?: number) => {
+    cancelFreeze()
+    const request = freezeRequest
+    const view = editor.view
+    const composing = () => view.compositionStarted || opts.findTitleInput?.()?.hasAttribute('data-pn-composing')
+    const reply = () => {
+      if (destroyed || request !== freezeRequest) return
+      if (composing()) {
+        freezeTimer = setTimeout(waitForComposition, 20)
+        return
+      }
+      const uploadsPending = opts.uploadsPending?.() === true
+      if (!uploadsPending) {
+        frozen = true
+        applyReadOnly()
+      }
+      flushPending()
+      const position = type === 'flushed' ? editor.getPosition?.() : undefined
+      opts.postToHost({
+        type,
+        payload: {
+          ...(reqId !== undefined && { reqId }),
+          ...(position && { position }),
+          ...(uploadsPending && { uploadsPending })
+        }
+      })
+    }
+    const waitForComposition = () => {
+      freezeTimer = null
+      if (composing()) {
+        freezeTimer = setTimeout(waitForComposition, 20)
+      } else if (view.requestMeasure) {
+        view.requestMeasure({ read: () => null, write: () => queueMicrotask(reply) })
+      } else {
+        reply()
+      }
+    }
+    if (type === 'flushed') flushPending()
+    opts.blurActive()
+    waitForComposition()
   }
 
   const runCommand = (name: string, arg?: string, pos?: number, reqId?: number) => {
@@ -477,6 +529,10 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       if (mode === 'live' || mode === 'source' || mode === 'reading') {
         editor.setMode(mode)
       }
+      return
+    }
+    if (name === 'flush' && arg === 'leave') {
+      freezeAndReply('flushed', reqId)
       return
     }
     if (name === 'flush') {
@@ -511,12 +567,16 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       return
     }
     if (name === 'prepareReload') {
-      if (reloadTimer === null) prepareReload()
+      freezeAndReply('reloadReady', reqId)
+      return
+    }
+    if (name === 'cancelLeave' || name === 'cancelReload') {
+      cancelFreeze()
       return
     }
     if (name.startsWith('readonly:')) {
-      editor.setReadOnly(name.slice(9) === 'true')
-      editor.view.contentDOM.contentEditable = name.slice(9) === 'true' ? 'false' : 'true'
+      readOnly = name.slice(9) === 'true'
+      applyReadOnly()
       return
     }
     if (name === 'insertImage') {
@@ -759,7 +819,7 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
     if (destroyed) return
     flushPending()
     destroyed = true
-    if (reloadTimer !== null) clearTimeout(reloadTimer)
+    if (freezeTimer !== null) clearTimeout(freezeTimer)
     flushListeners.abort()
     ydoc.off('update', updateHandler)
   }
@@ -927,6 +987,8 @@ export function mountEditorBridge(opts: {
     applyTheme,
     setToolbar,
     blurActive,
+    findTitleInput: () => opts.root.querySelector('.pn-document-title > input'),
+    uploadsPending: () => hasPendingUploads(editor.view.state),
     setNoteTitles: (titles) => editor.setNoteTitles(() => titles),
     setAttachments: (list) => {
       attachments = new Map(list.filter((file) => file && !file.deleted).map((file) => [file.name, file]))

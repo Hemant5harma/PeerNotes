@@ -21,6 +21,13 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Android finishes typing before saving and leaving a note.
+- Android recovers unsaved note edits the next time you open the note.
+- Android keeps a note open while attachments are being added and preserves special characters in file names.
+- Android offers a retry when the editor cannot finish reloading.
+- Escape closes Find when its search field is focused on Android.
+- TalkBack stays in Details when the sheet covers the editor on Android.
+- Android gives image upload Retry and Remove buttons larger touch targets and visible keyboard focus.
 - Desktop screen readers announce the note editor by name.
 - Desktop and Android remember your place in each note and keep it when switching between Reading and editing.
 - Desktop and Android can find text in note titles and bodies in every mode, with match counts, search options, and body replacement while editing.
