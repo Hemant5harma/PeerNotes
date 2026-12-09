@@ -21,6 +21,10 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Undoing a slash command preserves the text you typed before it.
+- Pasting a link whose label is a URL keeps the link's original destination.
+- Pasting formatted text keeps literal Markdown markers and dollar signs as text.
+- Block slash commands stay inside the quote or list item where you use them.
 - Desktop screen readers announce the note editor by name.
 - Desktop and Android remember your place in each note and keep it when switching between Reading and editing.
 - Desktop and Android can find text in note titles and bodies in every mode, with match counts, search options, and body replacement while editing.

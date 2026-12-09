@@ -787,7 +787,11 @@ export function smartPaste(undo: UndoManager): Extension {
           )
         )
         let markdown = ''
-        if (html && !url && timer === undefined && code.size < state.selection.ranges.length) {
+        if (
+          html &&
+          timer === undefined &&
+          state.selection.ranges.some((range) => !code.has(range) && (!url || range.empty))
+        ) {
           try {
             markdown = htmlToMarkdown(html, view.dom.ownerDocument)
           } catch {

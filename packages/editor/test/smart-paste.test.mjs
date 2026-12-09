@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { CompletionContext } from '@codemirror/autocomplete'
 import { markdown } from '@codemirror/lang-markdown'
 import { EditorState } from '@codemirror/state'
 import { EditorView, keymap, runScopeHandlers, ViewPlugin } from '@codemirror/view'
 import { yCollab } from 'y-codemirror.next'
 import * as Y from 'yjs'
 import { plainPasteKeymap, smartPaste } from '../src/paste.ts'
+import { renderMarkdown } from '../src/markdown.ts'
+import { slashCompletion } from '../src/slash.ts'
 import { FakeElement } from './fake-dom.mjs'
 
 // Build fake DOM nodes from the well-formed fixture fragments. Production uses
@@ -26,7 +29,11 @@ function fixtureDocument(html) {
       parent.appendChild(child)
       if (!['br', 'hr', 'img', 'input'].includes(tag)) nodes.push(child)
     } else {
-      const text = token.replaceAll('&nbsp;', '\u00a0').replaceAll('&amp;', '&').replaceAll('&lt;', '<')
+      const text = token
+        .replaceAll('&nbsp;', '\u00a0')
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
       parent.appendChild({ nodeType: 3, nodeValue: text, textContent: text })
     }
   }
@@ -238,8 +245,42 @@ test('single URL paste escapes the selection and destination and keeps a bare UR
   selected.pasteData('https://example.com/')
   assert.equal(selected.text.toString(), '[first paragraph&#10;&#10;second paragraph](https://example.com/)')
   const bare = editor(t)
-  bare.pasteData('https://example.com/', '<a href="https://example.com/">https://example.com/</a>')
+  bare.pasteData('https://example.com/')
   assert.equal(bare.text.toString(), 'https://example.com/')
+})
+
+test('a rich link with a URL label keeps the HTML destination', (t) => {
+  const { text, pasteData } = editor(t)
+  pasteData('https://display.example', '<a href="https://destination.example">https://display.example</a>')
+  assert.equal(text.toString(), '[https://display.example](https://destination.example)')
+})
+
+test('rich paste preserves literal block markers and math dollars', (t) => {
+  const { text, pasteData } = editor(t)
+  pasteData(
+    '# title\n---\n1. text\n> quote\n- bullet\nLiteral $x$ and $$y$$',
+    '<p> # title</p><p>---</p><p>1. text</p><p>&gt; quote<br>- bullet</p><p>Literal $x$ and $$y$$</p>'
+  )
+  const { html } = renderMarkdown(text.toString())
+  assert.match(html, /<p># title<\/p>\n<p>---<\/p>\n<p>1\. text<\/p>/)
+  assert.match(html, /&gt; quote<br[^>]*>\s*- bullet/)
+  assert.match(html, /<p>Literal \$x\$ and \$\$y\$\$<\/p>/)
+})
+
+test('slash insertion undo keeps typing on either side in separate steps', (t) => {
+  const { view, text, undo } = editor(t)
+  const typed = 'Keep this /table'
+  view.dispatch({ changes: { from: 0, insert: typed }, selection: { anchor: typed.length }, userEvent: 'input.type' })
+  const completion = slashCompletion({ undoManager: undo })(new CompletionContext(view.state, typed.length, false))
+  const table = completion.options.find((item) => item.label === 'Table')
+  table.apply(view, table, completion.from, typed.length)
+  const inserted = text.toString()
+  assert.match(inserted, /^Keep this \n\| Column 1/)
+  view.dispatch({ changes: { from: inserted.length, insert: '!' }, userEvent: 'input.type' })
+  undo.undo()
+  assert.equal(text.toString(), inserted)
+  undo.undo()
+  assert.equal(text.toString(), typed)
 })
 
 test('smart and plain paste each flow through Yjs in one isolated undo step', (t) => {
