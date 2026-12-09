@@ -533,7 +533,7 @@ export interface PreviewMathBlock {
 }
 
 /** `$$ … $$` math block, single- or multi-line. */
-function mathBlockRule(state: StateBlock, startLine: number, endLine: number, silent: boolean): boolean {
+export function mathBlockRule(state: StateBlock, startLine: number, endLine: number, silent: boolean): boolean {
   const indent = state.sCount[startLine]
   if (indent - state.blkIndent >= 4) return false
   const start = state.bMarks[startLine] + state.tShift[startLine]

@@ -21,6 +21,13 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Live Preview and table commands leave display math alone.
+- Live tables render with trailing spaces on the divider or Windows line endings.
+- One-column tables in blockquotes keep their rows in Live Preview.
+- Find highlights matches inside Live table cells and scrolls them into view.
+- The Add Row and Add Column shortcuts work from a focused Live table cell.
+- Live tables keep short words together and scroll sideways only when needed.
+- Typing in prose is faster in large notes with Live tables.
 - Desktop screen readers announce the note editor by name.
 - Desktop and Android remember your place in each note and keep it when switching between Reading and editing.
 - Desktop and Android can find text in note titles and bodies in every mode, with match counts, search options, and body replacement while editing.

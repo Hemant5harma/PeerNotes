@@ -514,11 +514,14 @@ const liveRules = (
     padding: '5px 12px',
     height: '2em',
     minWidth: '3em',
+    maxWidth: '24ch',
     textAlign: 'left',
     verticalAlign: 'top',
-    overflowWrap: 'anywhere'
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'break-word'
   },
-  '.peernotes-table th': { backgroundColor: surface, fontWeight: '600' },
+  '.peernotes-table th': { fontWeight: '600' },
+  '.peernotes-table th:not(.pn-find-match)': { backgroundColor: surface },
   '.peernotes-table th:focus, .peernotes-table td:focus': { outline: `2px solid ${accent}`, outlineOffset: '-2px' },
   '.peernotes-table-actions': { display: 'none', gap: '6px', flexWrap: 'wrap', marginTop: '4px' },
   '.peernotes-cell-handle': { touchAction: 'none' },
@@ -540,7 +543,7 @@ const liveRules = (
     padding: '0 2px'
   },
   '.peernotes-table a': { color: accent },
-  '.peernotes-table mark': { backgroundColor: highlight, color: 'inherit' },
+  '.peernotes-table mark:not(.pn-find-match)': { backgroundColor: highlight, color: 'inherit' },
   '.peernotes-table .peernotes-wikilink': { color: accent, textDecoration: 'underline' },
   '.peernotes-properties': {
     display: 'inline-flex',

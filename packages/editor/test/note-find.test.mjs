@@ -5,7 +5,7 @@ import { ViewPlugin } from '@codemirror/view'
 import { yCollab } from 'y-codemirror.next'
 import * as Y from 'yjs'
 import { Editor } from '../src/editor.ts'
-import { findMarks, NoteFind } from '../src/note-find.ts'
+import { findMarks, markTableCellMatches, NoteFind } from '../src/note-find.ts'
 import { FakeElement } from './fake-dom.mjs'
 
 function fixture(t, body, { readOnly = false, title, pane = new FakeElement('div'), reading = false } = {}) {
@@ -134,7 +134,7 @@ test('Replace all expands regex groups and undoes separately from nearby typing'
   assert.equal(text.toString(), 'Alpha   Beta; Alpha Beta')
 })
 
-test('Reading highlights rendered fragments across whitespace and blocks replacement', (t) => {
+test('Reading highlights rendered fragments across whitespace and blocks replacement', async (t) => {
   globalThis.NodeFilter = { SHOW_TEXT: 4 }
   t.after(() => delete globalThis.NodeFilter)
   const pane = new FakeElement('div')
@@ -170,8 +170,8 @@ test('Reading highlights rendered fragments across whitespace and blocks replace
     for (const child of element.childNodes) yield* walk(child)
   }
   pane.ownerDocument = {
-    createTreeWalker: () => {
-      const entries = walk(pane)
+    createTreeWalker: (root) => {
+      const entries = walk(root)
       return { nextNode: () => entries.next().value }
     },
     createElement: (tag) => {
@@ -190,6 +190,22 @@ test('Reading highlights rendered fragments across whitespace and blocks replace
   find.close()
   assert.equal(paragraph.querySelector('.pn-find-match'), null)
   assert.equal(paragraph.textContent, 'Alpha   Beta')
+
+  await t.test('Live table Find marks the active occurrence within formatted cell text', () => {
+    const cell = new FakeElement('td')
+    cell.ownerDocument = pane.ownerDocument
+    const strong = cell.appendChild(new FakeElement('strong'))
+    strong.appendChild(renderedText('needle'))
+    cell.appendChild(renderedText(' and needle'))
+    markTableCellMatches(cell, '**needle** and needle', [
+      { from: 2, to: 8, active: false },
+      { from: 15, to: 21, active: true }
+    ])
+    assert.equal(strong.querySelector('.pn-find-match').textContent, 'needle')
+    assert.equal(strong.querySelector('.pn-find-current'), null)
+    assert.equal(cell.querySelector('.pn-find-current').textContent, 'needle')
+    assert.equal(cell.classList.contains('pn-find-match'), false)
+  })
 })
 
 test('Replace all accepts zero-width regex anchors and preserves CRLF', (t) => {

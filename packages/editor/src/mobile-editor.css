@@ -403,7 +403,7 @@
   background: linear-gradient(to left, color-mix(in srgb, var(--pn-foreground) 16%, transparent), transparent);
 }
 
-.pn-mobile-editor .pn-table-scroll table {
+.pn-mobile-editor .peernotes-reading .pn-table-scroll table {
   /* Keep the table at its preferred width so emergency breaks only affect long words. */
   min-width: max-content;
 }
@@ -420,6 +420,7 @@
 .pn-mobile-editor .cm-editor .peernotes-table :is(th, td) {
   height: 48px;
   white-space: pre-wrap;
+  overflow-wrap: break-word;
 }
 
 .pn-mobile-editor
