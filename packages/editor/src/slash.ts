@@ -9,7 +9,9 @@ import {
   type CompletionResult
 } from '@codemirror/autocomplete'
 import { ensureSyntaxTree } from '@codemirror/language'
+import { countColumn, findColumn, type EditorState, type TransactionSpec } from '@codemirror/state'
 import type { SyntaxNode } from '@lezer/common'
+import type { UndoManager } from 'yjs'
 
 export interface SlashItem {
   id: string
@@ -192,7 +194,46 @@ export function rememberRecent(id: string): void {
 const SLASH_TRIGGER_RE = /(?:^|[ \t])(\/(?:[\w-]+(?: [\w-]+)* ?)?)$/
 const HIDDEN_CONTEXTS = new Set(['InlineCode', 'FencedCode', 'CodeBlock', 'FrontMatter'])
 
+function blockContainer(state: EditorState, from: number, before: string) {
+  const line = state.doc.lineAt(from)
+  const tree = ensureSyntaxTree(state, from + 1)
+  const containers: SyntaxNode[] = []
+  for (let node = tree?.resolveInner(from, 1); node; node = node.parent ?? undefined) {
+    if (node.name === 'Blockquote' || node.name === 'ListItem') containers.push(node)
+  }
+
+  const inner = containers[0]
+  const afterListMarker = inner?.name === 'ListItem' && inner.from >= line.from
+  let prefix = ''
+  let offset = 0
+  let explicit = true
+  for (const node of containers.reverse()) {
+    if (node.name === 'Blockquote') {
+      const quote = /^[ \t]*>[ \t]?/.exec(before.slice(offset))?.[0]
+      prefix += quote ?? '> '
+      offset += quote?.length ?? 0
+      if (!quote) explicit = false
+    } else {
+      const mark = node.getChild('ListMark')!
+      const opening = state.doc.lineAt(mark.from)
+      const end = mark.to - opening.from
+      const content = end + opening.text.slice(end).search(/\S|$/)
+      const width = countColumn(opening.text, 4, content)
+      prefix += ' '.repeat(Math.max(0, width - countColumn(prefix, 4)))
+      if (opening.number === line.number) {
+        offset = content
+      } else {
+        const continuation = findColumn(before, width, 4, true)
+        if (continuation >= offset && /^\s*$/.test(before.slice(offset, continuation))) offset = continuation
+        else explicit = false
+      }
+    }
+  }
+  return { prefix, atLineStart: explicit && before.slice(offset).trim() === '', afterListMarker }
+}
+
 interface SlashPickers {
+  undoManager?: Pick<UndoManager, 'stopCapturing'>
   onPickImage?: () => void
   onPickAttachment?: () => void
 }
@@ -231,10 +272,18 @@ export function slashCompletion(pickers: SlashPickers = {}) {
       apply: (view, _completion, from, to) => {
         if (view.state.readOnly) return
         rememberRecent(item.id)
+        const dispatch = (spec: TransactionSpec) => {
+          pickers.undoManager?.stopCapturing()
+          try {
+            view.dispatch(spec)
+          } finally {
+            pickers.undoManager?.stopCapturing()
+          }
+        }
         const picker =
           item.id === 'image' ? pickers.onPickImage : item.id === 'attachment' ? pickers.onPickAttachment : undefined
         if (picker) {
-          view.dispatch({ changes: { from, to, insert: '' }, selection: { anchor: from }, userEvent: 'input.complete' })
+          dispatch({ changes: { from, to, insert: '' }, selection: { anchor: from }, userEvent: 'input.complete' })
           picker()
           return
         }
@@ -247,7 +296,7 @@ export function slashCompletion(pickers: SlashPickers = {}) {
           const ending = to === doc.length ? reference : doc
           const sep = ending.endsWith('\n\n') ? '' : ending.endsWith('\n') ? '\n' : '\n\n'
           const definition = sep + reference + ': '
-          view.dispatch({
+          dispatch({
             changes:
               to === doc.length
                 ? { from, to, insert: reference + definition }
@@ -262,13 +311,19 @@ export function slashCompletion(pickers: SlashPickers = {}) {
           return
         }
         const l = view.state.doc.lineAt(from)
-        const atLineStart = view.state.sliceDoc(l.from, from).trim() === ''
-        const prevBlank = l.number === 1 || view.state.doc.line(l.number - 1).text.trim() === ''
+        const before = view.state.sliceDoc(l.from, from)
+        const { prefix, atLineStart, afterListMarker } = item.block
+          ? blockContainer(view.state, from, before)
+          : { prefix: '', atLineStart: before.trim() === '', afterListMarker: false }
+        // A divider on the list marker's line can become a top-level thematic break.
+        const prevBlank = !afterListMarker && (l.number === 1 || view.state.doc.line(l.number - 1).text.trim() === '')
         const ins = slashInsertion(item.id, { atLineStart, prevBlank })
         if (!ins) return
-        view.dispatch({
-          changes: { from, to, insert: ins.text },
-          selection: { anchor: from + ins.cursor },
+        const insert = ins.text.replaceAll('\n', '\n' + prefix)
+        const cursor = ins.text.slice(0, ins.cursor).replaceAll('\n', '\n' + prefix).length
+        dispatch({
+          changes: { from, to, insert },
+          selection: { anchor: from + cursor },
           userEvent: 'input.complete'
         })
         if (item.id === 'linkNote') startCompletion(view)

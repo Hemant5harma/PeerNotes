@@ -113,6 +113,30 @@ test('slash divider after a paragraph inserts a blank line', () => {
   assert.doesNotMatch(renderMarkdown(doc).html, /<h2/)
 })
 
+test('block slash commands keep their quote and list containers and caret', () => {
+  const table = ['| Column 1 | Column 2 |', '| --- | --- |', '|  |  |', '|  |  |']
+  for (const [before, first, continuation, tags] of [
+    ['> ', '> ', '> ', /<blockquote>\s*<table>/],
+    ['- ', '- ', '  ', /<li>\s*<table>/],
+    ['> 12. ', '> 12. ', '>     ', /<blockquote>[\s\S]*<li>\s*<table>/],
+    ['- Item\n\n  ', '- Item\n\n  ', '  ', /<li>[\s\S]*<table>/],
+    ['> Keep ', '> Keep \n> ', '> ', /<blockquote>[\s\S]*<table>/]
+  ]) {
+    const view = completionView(before + '/table')
+    const doc = accept(view, slash(context(view)), 'Table')
+    assert.equal(doc, first + table.join('\n' + continuation), before)
+    assert.equal(view.state.selection.main.head, first.length + 2, before)
+    assert.match(renderMarkdown(doc).html, tags)
+  }
+  const view = completionView('> - /code')
+  const doc = accept(view, slash(context(view)), 'Code block')
+  assert.equal(doc, '> - ```\n>   \n>   ```')
+  assert.equal(view.state.selection.main.head, '> - ```\n>   '.length)
+
+  const divider = completionView('- /divider')
+  assert.match(renderMarkdown(accept(divider, slash(context(divider)), 'Divider')).html, /<li>\s*<hr>/)
+})
+
 test('wikilink title completion replaces the whole target and preserves aliases and headings', async () => {
   const wiki = wikilinkCompletion(() => () => ['Project'])
   for (const [doc, pos, expected] of [

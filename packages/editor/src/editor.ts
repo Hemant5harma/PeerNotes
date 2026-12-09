@@ -355,6 +355,7 @@ export interface EditorHandle {
  * (Yjs' UndoManager provides undo) and without autocompletion.
  */
 function baseExtensions(hooks: {
+  undoManager: Y.UndoManager
   getTitles: () => TitleProvider | undefined
   margins: { top: number; bottom: number }
   getNoteHeadings?: HeadingProvider
@@ -934,6 +935,7 @@ export class Editor implements EditorHandle {
           EditorState.lineSeparator.of('\n'),
           calloutFolds,
           ...baseExtensions({
+            undoManager: this.undoManager,
             getTitles: () => this.titleProvider,
             margins: this.margins,
             getNoteHeadings: options.getNoteHeadings,

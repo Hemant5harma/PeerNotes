@@ -31,7 +31,10 @@ export function escapeLinkLabel(text: string): string {
 }
 
 function escapeText(text: string): string {
-  return text.replace(/[\\`*_[\]~<>]|&(?=#?\w+;)/g, '\\$&')
+  return text
+    .replace(/[\\`*_[\]~<>$]|&(?=#?\w+;)/g, '\\$&')
+    .replace(/^( *)(?=#{1,6}(?: |$)|-(?:[- ]|$)|\+(?: |$))/, '$1\\')
+    .replace(/^( *\d{1,9})([.)])(?= |$)/, '$1\\$2')
 }
 
 function collapseWhitespace(text: string): string {
