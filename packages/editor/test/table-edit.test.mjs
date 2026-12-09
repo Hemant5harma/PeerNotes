@@ -591,3 +591,17 @@ test('table settings cross blank lines like Reading but stop at another block', 
 })
 
 console.log('table-edit tests passed')
+
+test('table commands leave display math delimiters and body untouched', () => {
+  const table = '| A | B |\n| --- | --- |\n| x | y |'
+  const math = '$$\n' + table + '\n$$'
+  const doc = math + '\n\n' + table
+  for (const pos of [doc.indexOf('| A'), doc.indexOf('| x'), math.length - 2]) {
+    assert.equal(tableAt(doc, pos), null)
+    assert.equal(planTableOp(doc, pos, 'deleteRow'), null)
+  }
+  assert.deepEqual(
+    scanTables(doc).map(({ source }) => source),
+    [table]
+  )
+})

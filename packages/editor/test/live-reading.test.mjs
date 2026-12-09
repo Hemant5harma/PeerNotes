@@ -984,3 +984,74 @@ test('Reading outlines use the first visible heading or the section above the vi
   top = 320
   assert.equal(readingOutlineLine(pane), 20)
 })
+
+function liveTables(state) {
+  return state
+    .facet(EditorView.decorations)
+    .flatMap((set) => (typeof set === 'function' ? [] : ranges(set, state)))
+    .flatMap(({ widget }) => (widget?.table ? [widget.table] : []))
+}
+
+test('Live creates no table widget inside display math', () => {
+  const table = '| A | B |\n| --- | --- |\n| x | y |'
+  const state = editorState('$$\n' + table + '\n$$\n\n' + table)
+  assert.equal(mathWidgets(state).length, 1)
+  assert.deepEqual(
+    liveTables(state).map(({ source }) => source),
+    [table]
+  )
+})
+
+test('Live renders a standalone table with delimiter whitespace or CRLF', () => {
+  for (const delimiter of ['| --- | --- | \n', '| --- | --- |\r\n']) {
+    const newline = delimiter.endsWith('\r\n') ? '\r\n' : '\n'
+    const doc = '| A | B |' + newline + delimiter + '| x | y |'
+    const state = EditorState.create({ doc, extensions: [EditorState.lineSeparator.of('\n'), livePreview()] })
+    assert.deepEqual(
+      liveTables(state).map(({ source }) => source),
+      [doc]
+    )
+  }
+})
+
+test('Live keeps the body rows of a quoted one-column table', () => {
+  const doc = '> A |\n> ---\n> x |\n> y |\n\nAfter'
+  const [table] = liveTables(editorState(doc))
+  assert.equal(table.editable, false)
+  assert.deepEqual(
+    table.rows.map(([cell]) => cell.text),
+    ['x', 'y']
+  )
+  assert.equal(table.to, doc.indexOf('\n\n'))
+})
+
+test('Live reuses and maps a table across prose edits in a 200 KiB note', (t) => {
+  const paragraph = 'Regular prose with **bold**, $x$, and [[Links]].\n\n'
+  const prose = paragraph.repeat(Math.ceil(204800 / paragraph.length))
+  const table = '| A | B |\n| --- | --- |\n| x | y |'
+  let state = editorState(table + '\n\n' + prose)
+  const original = liveTables(state)[0]
+  const endOfProse = table.length + paragraph.trimEnd().length + 2
+  const visible = [{ from: 0, to: 1500 }]
+  const times = []
+  for (let i = 0; i < 12; i++) {
+    const started = process.cpuUsage()
+    state = state.update({ changes: { from: endOfProse + i, insert: i % 2 ? 'x' : ' ' } }).state
+    const current = liveTables(state)[0]
+    inlineDecorations(state, true, visible)
+    const { user, system } = process.cpuUsage(started)
+    if (i >= 3) times.push((user + system) / 1000)
+    assert.equal(current, original)
+  }
+  const median = times.sort((a, b) => a - b)[Math.floor(times.length / 2)]
+  t.diagnostic(`Median table note update CPU time: ${median.toFixed(2)} ms`)
+  assert.ok(median < 100, `Median table note update CPU time was ${median.toFixed(2)} ms`)
+
+  state = editorState(paragraph + table)
+  state = state.update({ changes: { from: 2, insert: 'x' } }).state
+  const [mapped] = liveTables(state)
+  assert.equal(mapped.from, paragraph.length + 1)
+  assert.equal(state.sliceDoc(mapped.rows[0][0].from, mapped.rows[0][0].to), 'x')
+  state = state.update({ changes: { from: mapped.from, to: mapped.to, insert: 'No table' } }).state
+  assert.deepEqual(liveTables(state), [])
+})

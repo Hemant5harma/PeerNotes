@@ -5,7 +5,13 @@
 
 import MarkdownIt, { type StateBlock } from 'markdown-it'
 import type { SyntaxNode } from '@lezer/common'
-import { renderPreviewCell, type EmbedResolvers, type LiveFootnote, type PreviewReferences } from './markdown.ts'
+import {
+  mathBlockRule,
+  renderPreviewCell,
+  type EmbedResolvers,
+  type LiveFootnote,
+  type PreviewReferences
+} from './markdown.ts'
 import {
   frontMatterEnd,
   FRONT_MATTER_RE,
@@ -172,8 +178,10 @@ tableParser.block.ruler.before('table', 'peernotes_table_meta', tableMetaRule, {
   alt: ['paragraph', 'reference', 'blockquote']
 })
 
-/** GFM tables at the top level or indented beneath a list item. */
-export function scanTables(text: string): TableBlock[] {
+tableParser.block.ruler.before('fence', 'peernotes_math_block', mathBlockRule, { alt: ['paragraph', 'blockquote'] })
+
+/** Editable GFM tables, plus quoted tables whose headings Lezer misclassifies. */
+export function scanTables(text: string, quotedHeadings?: ReadonlySet<number>): TableBlock[] {
   if (!text.includes('|')) return []
   const tables: TableBlock[] = []
   const lines: { text: string; from: number; to: number }[] = []
@@ -201,15 +209,28 @@ export function scanTables(text: string): TableBlock[] {
     {},
     tokens
   )
-  const cells = (line: (typeof lines)[number]) => splitRow(line.text, line.from)
   const itemStarts = new Set(tokens.filter((token) => token.type === 'list_item_open').map((token) => token.map?.[0]))
   let quotes = 0
   for (let n = 0; n < tokens.length; n++) {
     const token = tokens[n]
     if (token.type === 'blockquote_open') quotes++
     if (token.type === 'blockquote_close') quotes--
-    if (token.type !== 'table_open' || quotes > 0 || !token.map || itemStarts.has(token.map[0])) continue
+    if (token.type !== 'table_open' || !token.map || itemStarts.has(token.map[0])) continue
     const i = first + token.map[0]
+    if (quotes > 0 && !quotedHeadings?.has(lines[i].from)) continue
+    const quotePrefix = (line: string) => {
+      let prefix = 0
+      for (let depth = 0; depth < quotes; depth++) {
+        const mark = /^[ \t]{0,3}>[ \t]?/.exec(line.slice(prefix))
+        if (!mark) break
+        prefix += mark[0].length
+      }
+      return prefix
+    }
+    const cells = (line: (typeof lines)[number]) => {
+      const prefix = quotePrefix(line.text)
+      return splitRow(line.text.slice(prefix), line.from + prefix)
+    }
     const end = first + token.map[1]
     const header = cells(lines[i])
     const align = delimiterAligns(cells(lines[i + 1]))
@@ -219,7 +240,7 @@ export function scanTables(text: string): TableBlock[] {
     const to = lines[end - 1].to
     const prev = tokens[n - 1]
     const settings = prev?.type === 'table_meta' && prev.map ? lines[first + prev.map[0]] : null
-    const meta = settings ? parseTableMeta(settings.text) : null
+    const meta = settings ? parseTableMeta(settings.text.slice(quotePrefix(settings.text))) : null
     const blockFrom = meta && settings ? settings.from : from
     tables.push({
       from,
@@ -228,6 +249,7 @@ export function scanTables(text: string): TableBlock[] {
       header,
       rows,
       source: text.slice(blockFrom, to),
+      ...(quotes > 0 ? { editable: false } : {}),
       meta: meta ?? { widths: [], full: false },
       blockFrom
     })

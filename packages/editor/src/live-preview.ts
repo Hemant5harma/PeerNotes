@@ -57,6 +57,7 @@ import {
   type TableOp
 } from './table-edit.ts'
 import type { FormatPlan } from './format.ts'
+import { findMarks, findRangesIn, markTableCellMatches, type FindRange } from './note-find.ts'
 import {
   cachedDiagram,
   diagramHeight,
@@ -378,6 +379,7 @@ interface BlockScan {
   syntax: LiveSyntax
   frontMatter: FrontMatterBlock | null
   tables: TableBlock[]
+  scannedTables: TableBlock[]
   diagrams: MermaidBlock[]
   math: LiveMath[]
   callouts: FoldableCallout[]
@@ -392,7 +394,51 @@ interface BlockState {
   covered: readonly Span[]
 }
 
-function scanBlocks(doc: Text, fragments: readonly TreeFragment[] = [], previousMath: readonly Span[] = []): BlockScan {
+function mapScannedTables(scan: BlockScan, changes: ChangeDesc, doc: Text, next: Text): TableBlock[] | undefined {
+  if (scan.tables.some((table) => changes.touchesRange(table.blockFrom, table.to))) return
+  const prose = /^[\p{L}\p{M}\p{N} .,!?'"\u2019-]*$/u
+  let proseOnly = true
+  changes.iterChangedRanges((from, to, fromB, toB) => {
+    if (!proseOnly) return
+    const line = doc.lineAt(from)
+    // Keep paragraph starts, delimiter candidates and block markers out of the reuse path.
+    const prefix = /^ {0,3}\p{L}/u.exec(doc.sliceString(line.from, from))
+    if (!prefix) {
+      proseOnly = false
+      return
+    }
+    const node = scan.syntax.tree.resolve(line.from + prefix[0].length, -1)
+    proseOnly =
+      node.name === 'Paragraph' &&
+      node.parent?.name === 'Document' &&
+      to <= line.to &&
+      !line.text.includes('|') &&
+      !line.text.includes('<') &&
+      prose.test(doc.sliceString(from, to)) &&
+      prose.test(next.sliceString(fromB, toB))
+  })
+  if (!proseOnly) return
+  return scan.scannedTables.map((table) => {
+    const offset = changes.mapPos(table.blockFrom, 1) - table.blockFrom
+    if (!offset) return table
+    const moveCell = (cell: TableCell) => ({ ...cell, from: cell.from + offset, to: cell.to + offset })
+    return {
+      ...table,
+      blockFrom: table.blockFrom + offset,
+      from: table.from + offset,
+      to: table.to + offset,
+      header: table.header.map(moveCell),
+      rows: table.rows.map((row) => row.map(moveCell))
+    }
+  })
+}
+
+function scanBlocks(
+  doc: Text,
+  fragments: readonly TreeFragment[] = [],
+  previousMath: readonly Span[] = [],
+  cachedTables?: TableBlock[]
+): BlockScan {
   const text = doc.toString()
   const syntax = parseLiveMarkdown(text, fragments, previousMath)
   const read = (from: number, to: number) => text.slice(from, to)
@@ -401,7 +447,7 @@ function scanBlocks(doc: Text, fragments: readonly TreeFragment[] = [], previous
   const tables: TableBlock[] = []
   const diagrams: MermaidBlock[] = []
   const callouts: FoldableCallout[] = []
-  let hasEditableTable = false
+  const quotedHeadings = new Set<number>()
   for (const node of syntax.blocks) {
     if (node.name === 'FrontMatter') frontMatter = scanFrontMatter(text)
     else if (node.name === 'Blockquote') {
@@ -409,17 +455,20 @@ function scanBlocks(doc: Text, fragments: readonly TreeFragment[] = [], previous
       if (!header?.fold) continue
       const from = lineAt(header.markerFrom).to
       callouts.push({ marker: header.markerFrom, body: { from, to: node.to }, expanded: header.fold === '+' })
-    } else if (node.name === 'Table' || node.name === 'SetextHeading2') {
+    } else if (node.parent?.name !== 'Document' && (node.name === 'Table' || node.name === 'SetextHeading2')) {
       const table = tableFromSyntax(node, read, lineAt)
-      if (table?.editable === false) tables.push(table)
-      else if (table || node.name === 'Table') hasEditableTable = true
+      if (table?.editable === false) {
+        if (node.name === 'SetextHeading2') quotedHeadings.add(table.from)
+        else tables.push(table)
+      }
     } else if (node.name === 'FencedCode') {
       const diagram = mermaidFromSyntax(node, read, lineAt)
       if (diagram) diagrams.push(diagram)
     }
   }
   // Share the row boundaries used by structural edits of editable tables.
-  if (hasEditableTable) tables.push(...scanTables(text))
+  const scannedTables = cachedTables ?? scanTables(text, quotedHeadings)
+  tables.push(...scannedTables)
   const math: LiveMath[] = []
   if (text.includes('$')) {
     syntax.tree.iterate({
@@ -434,7 +483,7 @@ function scanBlocks(doc: Text, fragments: readonly TreeFragment[] = [], previous
       }
     })
   }
-  return { frontMatter, tables, diagrams, math, callouts, syntax }
+  return { frontMatter, tables, scannedTables, diagrams, math, callouts, syntax }
 }
 
 function buildBlocks(
@@ -463,6 +512,7 @@ function buildBlocks(
     covered.push(fm)
   }
   const embeds = embedRenderOptions(state)
+  const marks = state.field(findMarks, false)
   for (const table of scan.tables) {
     if (hidden(table.blockFrom)) continue
     // Tables stay drawn while the caret is in them: their cells are edited in
@@ -480,6 +530,7 @@ function buildBlocks(
       state.facet(mobileLinks),
       state.readOnly,
       state.selection.ranges.some(({ from, to }) => from <= table.blockFrom && to >= table.to),
+      marks,
       previous && tableChange && previous.source !== table.source
         ? { table: previous, changes: tableChange.changes }
         : undefined
@@ -531,6 +582,8 @@ const blockField = StateField.define<BlockState>({
     const mathChanged = tr.startState.facet(mathEnabled) !== tr.state.facet(mathEnabled)
     const mobileLinksChanged = tr.startState.facet(mobileLinks) !== tr.state.facet(mobileLinks)
     const readOnlyChanged = tr.startState.readOnly !== tr.state.readOnly
+    const findChanged =
+      value.scan.tables.length > 0 && tr.startState.field(findMarks, false) !== tr.state.field(findMarks, false)
     const tableEmbedsChanged =
       tr.effects.some((e) => e.is(refreshEmbedsEffect) || e.is(attachmentCacheEffect)) &&
       value.scan.tables.some((table) => table.source.includes('![['))
@@ -543,11 +596,13 @@ const blockField = StateField.define<BlockState>({
       !foldsChanged &&
       !mathChanged &&
       !mobileLinksChanged &&
-      !readOnlyChanged
+      !readOnlyChanged &&
+      !findChanged
     ) {
       return value
     }
     let scan = value.scan
+    let cachedTables: TableBlock[] | undefined
     if (tr.docChanged) {
       const changes: ChangedRange[] = []
       tr.changes.iterChangedRanges((fromA, toA, fromB, toB) => changes.push({ fromA, toA, fromB, toB }))
@@ -555,10 +610,16 @@ const blockField = StateField.define<BlockState>({
         from: tr.changes.mapPos(from, 1),
         to: tr.changes.mapPos(to, -1)
       }))
-      scan = scanBlocks(tr.state.doc, TreeFragment.applyChanges(scan.syntax.fragments, changes), previousMath)
+      cachedTables = mapScannedTables(scan, tr.changes, tr.startState.doc, tr.state.doc)
+      scan = scanBlocks(
+        tr.state.doc,
+        TreeFragment.applyChanges(scan.syntax.fragments, changes),
+        previousMath,
+        cachedTables
+      )
     }
     const tableChange =
-      tr.docChanged && value.scan.tables.length
+      tr.docChanged && !cachedTables && value.scan.tables.length
         ? {
             changes: tr.changes,
             inverse: tr.changes.invertedDesc,
@@ -1343,6 +1404,8 @@ class TableWidget extends WidgetType {
   private readonly embedCells = new Map<string, string>()
   private readonly readOnly: boolean
   private readonly selected: boolean
+  private readonly findMarks: DecorationSet | undefined
+  private readonly findRanges: readonly FindRange[]
   private readonly useAttachmentLinks: boolean
   private readonly previous?: { table: TableBlock; changes: ChangeDesc }
   constructor(
@@ -1354,12 +1417,15 @@ class TableWidget extends WidgetType {
     useAttachmentLinks: boolean,
     readOnly: boolean,
     selected: boolean,
+    marks: DecorationSet | undefined,
     previous?: { table: TableBlock; changes: ChangeDesc }
   ) {
     super()
     this.table = table
     this.readOnly = readOnly
     this.selected = selected
+    this.findMarks = marks
+    this.findRanges = findRangesIn(marks, table.blockFrom, table.to)
     this.useAttachmentLinks = useAttachmentLinks
     this.previous = previous
     this.webImages = webImages
@@ -1385,7 +1451,11 @@ class TableWidget extends WidgetType {
       renderCellHtml(text, this.webImages, this.references, this.footnotes, undefined, this.useAttachmentLinks)
     )
   }
+  private markCell(el: HTMLElement, cell: TableCell | undefined): void {
+    markTableCellMatches(el, cell?.text ?? '', cellFindRanges(this.findMarks, cell))
+  }
   eq(other: TableWidget): boolean {
+    const offset = other.table.blockFrom - this.table.blockFrom
     return (
       other.table.source === this.table.source &&
       other.table.editable === this.table.editable &&
@@ -1394,6 +1464,11 @@ class TableWidget extends WidgetType {
       other.webImages === this.webImages &&
       other.useAttachmentLinks === this.useAttachmentLinks &&
       other.referenceKey === this.referenceKey &&
+      other.findRanges.length === this.findRanges.length &&
+      this.findRanges.every(({ from, to, active }, i) => {
+        const next = other.findRanges[i]
+        return from + offset === next.from && to + offset === next.to && active === next.active
+      }) &&
       other.embedCells.size === this.embedCells.size &&
       [...this.embedCells].every(([text, html]) => other.embedCells.get(text) === html)
     )
@@ -1423,6 +1498,7 @@ class TableWidget extends WidgetType {
         // Each cell is edited in place; the source is never shown.
         this.updateCellEditability(cell, mobile)
         cell.innerHTML = this.cellHtml(cells[c]?.text ?? '')
+        this.markCell(cell, cells[c])
         const align = t.align[c]
         if (align) cell.style.textAlign = align
         tr.appendChild(cell)
@@ -1536,6 +1612,7 @@ class TableWidget extends WidgetType {
           const html = this.cellHtml(text)
           if (el.innerHTML !== html) el.innerHTML = html
         }
+        this.markCell(el, cells[c])
         el.style.textAlign = t.align[c] ?? ''
       }
     }
@@ -1554,7 +1631,9 @@ class TableWidget extends WidgetType {
       cell.removeAttribute('aria-keyshortcuts')
     } else if (!cell.hasAttribute('contenteditable')) {
       cell.setAttribute('contenteditable', 'plaintext-only')
-      cell.setAttribute('aria-keyshortcuts', mobile ? 'Shift+F10 Alt+ArrowDown' : 'Shift+F10')
+      const mod = /Mac/.test(cell.ownerDocument.defaultView?.navigator.platform ?? '') ? 'Meta' : 'Control'
+      const menu = mobile ? 'Shift+F10 Alt+ArrowDown' : 'Shift+F10'
+      cell.setAttribute('aria-keyshortcuts', `${menu} ${mod}+Alt+ArrowDown ${mod}+Alt+ArrowRight`)
     }
   }
 
@@ -1667,7 +1746,16 @@ function bindMobileTable(wrap: HTMLElement, scroll: HTMLElement, button: HTMLBut
     wrap.classList.remove('pn-table-active')
   })
   wrap.addEventListener('keydown', (e) => {
-    if (e.target !== cell || !e.altKey || e.key !== 'ArrowDown') return
+    if (
+      e.defaultPrevented ||
+      e.target !== cell ||
+      !e.altKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.shiftKey ||
+      e.key !== 'ArrowDown'
+    )
+      return
     e.preventDefault()
     openCellHandleMenu(view, wrap, button)
   })
@@ -2361,7 +2449,7 @@ function placeCaret(el: HTMLElement, selectAll: boolean): void {
 }
 
 /**
- * The table a widget currently shows, rescanned from the document. Null while the view
+ * The table a widget currently shows. Null while the view
  * is redrawing the widget: a focused cell that is being removed fires focusout during
  * the view's update, when posAtDOM can no longer place the old widget and throws.
  */
@@ -2373,7 +2461,11 @@ export function currentTable(wrap: HTMLElement, view: Pick<EditorView, 'state' |
   } catch {
     return null
   }
-  return tableAt(view.state.doc.toString(), pos)
+  const scan = view.state.field(blockField, false)?.scan
+  if (!scan) return tableAt(view.state.doc.toString(), pos)
+  return (
+    scan.scannedTables.find((table) => table.editable !== false && pos >= table.blockFrom && pos <= table.to) ?? null
+  )
 }
 
 function cellPosition(el: HTMLElement): { row: number; col: number } {
@@ -2434,6 +2526,22 @@ function runCellOp(
   dispatchTablePlan(view, t.blockFrom, plan, next)
 }
 
+function cellFindRanges(marks: DecorationSet | undefined, cell?: TableCell): FindRange[] {
+  if (!cell) return []
+  return findRangesIn(marks, cell.from, cell.to)
+    .filter(({ from, to }) => (from === to ? from >= cell.from && from <= cell.to : from < cell.to && to > cell.from))
+    .map(({ from, to, active }) => ({
+      from: Math.max(from, cell.from) - cell.from,
+      to: Math.min(to, cell.to) - cell.from,
+      active
+    }))
+}
+
+function markEditedCell(view: EditorView, el: HTMLElement, t: TableBlock | null, row: number, col: number): void {
+  const cell = (row === 0 ? t?.header : t?.rows[row - 1])?.[col]
+  markTableCellMatches(el, cell?.text ?? '', cellFindRanges(view.state.field(findMarks, false), cell))
+}
+
 /** In-place cell editing: typing writes the cell's source; keys move between cells. */
 function bindTableCells(wrap: HTMLElement, view: EditorView): void {
   const cellOf = (e: Event) => {
@@ -2477,11 +2585,13 @@ function bindTableCells(wrap: HTMLElement, view: EditorView): void {
     targetCellHandle(wrap, el)
     // Show the cell's markdown while it is being edited.
     const { row, col } = cellPosition(el)
-    const raw = unescapeCell(cellText(currentTable(wrap, view), row, col))
-    if (el.textContent !== raw) {
+    const t = currentTable(wrap, view)
+    const raw = unescapeCell(cellText(t, row, col))
+    if (el.textContent !== raw || el.querySelector('mark.pn-find-match')) {
       el.textContent = raw
       placeCaret(el, false)
     }
+    markEditedCell(view, el, t, row, col)
   })
   wrap.addEventListener('focusout', (e) => {
     if (!wrap.contains(e.relatedTarget as Node | null) && openMenu?.wrap !== wrap) {
@@ -2501,6 +2611,7 @@ function bindTableCells(wrap: HTMLElement, view: EditorView): void {
       embedRenderOptions(view.state),
       view.state.facet(mobileLinks)
     )
+    markEditedCell(view, el, t, row, col)
   })
   // Android can send a deletion beforeinput from a cell without a usable keydown.
   wrap.addEventListener('beforeinput', (event) => {
@@ -2546,6 +2657,12 @@ function bindTableCells(wrap: HTMLElement, view: EditorView): void {
       handled()
       const redo = key === 'y' || e.shiftKey
       yUndoManagerKeymap[redo ? 1 : 0].run?.(view)
+      return
+    }
+    if (mod && e.altKey && !e.shiftKey && (key === 'ArrowDown' || key === 'ArrowRight')) {
+      handled()
+      if (key === 'ArrowDown') runCellOp(wrap, view, 'addRow', { row, col }, { row: row + 1, col, select: false })
+      else runCellOp(wrap, view, 'addColumn', { row, col }, { row, col: col + 1, select: row === 0 })
       return
     }
     if (mod || e.altKey) return

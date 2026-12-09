@@ -14,6 +14,7 @@ import { readFileSync } from 'node:fs'
 import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView, runScopeHandlers } from '@codemirror/view'
 import { bindTableChrome, currentTable, layoutTableOverlay, livePreview, MermaidWidget } from '../src/live-preview.ts'
+import { findMarks, NoteFind } from '../src/note-find.ts'
 import { renderMarkdown } from '../src/markdown.ts'
 import { chromeTheme, liveTheme } from '../src/live-preview-theme.ts'
 import { FakeElement, fakeDocument, install, uninstall } from './fake-dom.mjs'
@@ -651,7 +652,7 @@ test('mobile Live and Reading tables use bounded wrapping and independent overfl
     mobileStyles,
     /:is\(\.peernotes-table, \.pn-table-scroll table\) :is\(th, td\)\s*\{[^}]*min-width:\s*max\(48px, 6ch\);[^}]*max-width:\s*24ch;[^}]*word-break:\s*normal;[^}]*overflow-wrap:\s*anywhere;/
   )
-  assert.match(mobileStyles, /\.pn-mobile-editor \.pn-table-scroll table\s*\{[^}]*min-width:\s*max-content;/)
+  assert.match(mobileStyles, /\.peernotes-reading \.pn-table-scroll table\s*\{[^}]*min-width:\s*max-content;/)
   assert.match(mobileStyles, /\.pn-table-active[^}]*\{[^}]*display:/)
   assert.match(
     mobileStyles,
@@ -689,6 +690,9 @@ function tableFixture(text, { mobile = false, undoManager, extensions = [] } = {
       draw()
     },
     changes: [],
+    requestMeasure({ read, write }) {
+      write(read(view))
+    },
     posAtDOM: (wrap) => [...wraps].find(([, entry]) => entry.wrap === wrap)?.[0],
     focus: () => contentDOM.focus()
   }
@@ -1125,4 +1129,66 @@ test('Backspace at the start of the following line enters the last cell without 
   } finally {
     fixture.close()
   }
+})
+
+test('Live table shortcuts add a row below and a column right of the focused cell', (t) => {
+  const fixture = tableFixture('| A | B |\n| --- | --- |\n| x | y |')
+  t.after(fixture.close)
+  let cell = fixture.wrap.querySelector('table').rows[1].cells[0]
+  cell.focus()
+  assert.equal(
+    fire(fixture.wrap, 'keydown', cell, { key: 'ArrowDown', ctrlKey: true, altKey: true }).defaultPrevented,
+    true
+  )
+  let rows = fixture.wrap.querySelector('table').rows
+  assert.equal(rows.length, 3)
+  cell = rows[2].cells[0]
+  assert.equal(fakeDocument.activeElement, cell)
+  assert.equal(
+    fire(fixture.wrap, 'keydown', cell, { key: 'ArrowRight', metaKey: true, altKey: true }).defaultPrevented,
+    true
+  )
+  rows = fixture.wrap.querySelector('table').rows
+  assert.equal(rows[0].cells.length, 3)
+  assert.equal(fakeDocument.activeElement, rows[2].cells[1])
+})
+
+test('Live table sizing keeps normal word widths and caps long cells', () => {
+  const css = EditorState.create({ extensions: [liveTheme] })
+    .facet(EditorView.styleModule)
+    .flatMap((module) => module.rules)
+    .join('\n')
+  assert.match(
+    css,
+    /\.peernotes-table th,.*\.peernotes-table td\s*\{[^}]*max-width: 24ch;[^}]*overflow-wrap: break-word;/
+  )
+  assert.doesNotMatch(mobileStyles, /\.pn-mobile-editor \.pn-table-scroll table\s*\{[^}]*min-width: max-content;/)
+  assert.match(mobileStyles, /\.peernotes-table :is\(th, td\)\s*\{[^}]*overflow-wrap: break-word;/)
+})
+
+test('Find highlights and reveals the active Live table cell', (t) => {
+  const fixture = tableFixture('| A | B |\n| --- | --- |\n| needle | needle |', { extensions: [findMarks] })
+  t.after(fixture.close)
+  const { view } = fixture
+  const [first, second] = fixture.wrap.querySelector('table').rows[1].cells
+  const revealed = []
+  first.scrollIntoView = (options) => revealed.push([first, options.inline])
+  second.scrollIntoView = (options) => revealed.push([second, options.inline])
+  const reports = []
+  const find = new NoteFind(
+    view,
+    view.dom,
+    () => false,
+    (result) => reports.push(result)
+  )
+  find.search('needle', 'none', {})
+  assert.equal(first.classList.contains('pn-find-current'), true)
+  assert.equal(second.classList.contains('pn-find-match'), true)
+  find.search('needle', 'next', {})
+  assert.equal(first.classList.contains('pn-find-current'), false)
+  assert.equal(second.classList.contains('pn-find-current'), true)
+  assert.deepEqual(reports.at(-1), { count: 2, index: 2 })
+  assert.deepEqual(revealed.at(-1), [second, 'nearest'])
+  find.close()
+  assert.equal(second.classList.contains('pn-find-match'), false)
 })

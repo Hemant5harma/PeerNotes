@@ -40,6 +40,16 @@ export const findMarks = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field)
 })
 
+export type FindRange = { from: number; to: number; active: boolean }
+
+export function findRangesIn(marks: DecorationSet | undefined, from: number, to: number): FindRange[] {
+  const ranges: FindRange[] = []
+  marks?.between(from, to, (start, end, mark) => {
+    ranges.push({ from: start, to: end, active: mark === activeFindMark || mark === activeFindPoint })
+  })
+  return ranges
+}
+
 function findPattern(query: string, options: FindOptions): RegExp {
   let source = options.regex
     ? query
@@ -82,7 +92,10 @@ function expandReplacement(replacement: string, match: RegExpMatchArray): string
 }
 
 /** Index rendered prose, preserving offsets across inline emphasis and links. */
-function markReadingMatches(root: HTMLElement, pattern: RegExp): HTMLElement[][] {
+function markRenderedMatches(
+  root: HTMLElement,
+  find: (text: string) => { from: number; to: number }[]
+): HTMLElement[][] {
   const doc = root.ownerDocument
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   const nodes: { node: TextNode; from: number; to: number }[] = []
@@ -115,7 +128,7 @@ function markReadingMatches(root: HTMLElement, pattern: RegExp): HTMLElement[][]
   }
 
   if (!nodes.length) return []
-  const matches = matchesIn(chunks.join(''), pattern)
+  const matches = find(chunks.join(''))
   const marks: HTMLElement[][] = []
   let nodeIndex = nodes.length - 1
   // Work backwards so splitting a node leaves all earlier offsets intact.
@@ -149,6 +162,49 @@ function markReadingMatches(root: HTMLElement, pattern: RegExp): HTMLElement[][]
     marks[i] = fragments
   }
   return marks
+}
+
+/** Highlight visible cell text. Fall back to the cell when the match is in Markdown syntax. */
+export function markTableCellMatches(cell: HTMLElement, source: string, hits: readonly FindRange[]): void {
+  cell.classList.remove('pn-find-match', 'pn-find-current')
+  if (!hits.length) return
+
+  let unmapped = hits
+  if (cell.firstChild && cell.ownerDocument.activeElement !== cell) {
+    const visible: FindRange[] = []
+    const hidden: FindRange[] = []
+    const marks = markRenderedMatches(cell, (text) => {
+      for (const hit of hits) {
+        if (text === source) {
+          visible.push(hit)
+          continue
+        }
+        const needle = source.slice(hit.from, hit.to)
+        let from = -1
+        // Use the occurrence in the source cell so repeated words can be selected separately.
+        for (
+          let pos = source.indexOf(needle);
+          needle && pos >= 0 && pos <= hit.from;
+          pos = source.indexOf(needle, pos + 1)
+        ) {
+          from = text.indexOf(needle, from + 1)
+          if (from < 0) break
+        }
+        if (from < 0) hidden.push(hit)
+        else visible.push({ from, to: from + needle.length, active: hit.active })
+      }
+      return visible.sort((a, b) => a.from - b.from)
+    })
+    marks.forEach((fragments, i) => {
+      if (visible[i].active) for (const fragment of fragments) fragment.classList.add('pn-find-current')
+    })
+    if (marks.length) unmapped = hidden
+  }
+  cell.classList.toggle('pn-find-match', unmapped.length > 0)
+  cell.classList.toggle(
+    'pn-find-current',
+    unmapped.some((hit) => hit.active)
+  )
 }
 
 // Use the DOM Text type beside CodeMirror's immutable Text.
@@ -326,7 +382,8 @@ export class NoteFind {
     this.titleMatches = this.title ? matchesIn(this.title, this.pattern) : []
     if (this.isReading()) {
       this.live = []
-      if (this.pattern) this.reading = markReadingMatches(this.pane, this.pattern)
+      const pattern = this.pattern
+      if (pattern) this.reading = markRenderedMatches(this.pane, (text) => matchesIn(text, pattern))
     } else {
       this.live = matchesIn(this.indexedDoc.toString(), this.pattern)
     }
@@ -374,6 +431,18 @@ export class NoteFind {
           : setFindMarks.of(Decoration.set(ranges)),
         selection
       })
+      if (hit) {
+        this.view.requestMeasure?.({
+          key: this,
+          read: (view) => {
+            for (const table of Array.from(view.contentDOM.querySelectorAll('.peernotes-table'))) {
+              const match = table.querySelector('.pn-find-current')
+              if (match) return match
+            }
+          },
+          write: (match) => match?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        })
+      }
     }
     if (reveal && titleHit) this.revealTitle(titleHit, focusTitle)
     this.report({
