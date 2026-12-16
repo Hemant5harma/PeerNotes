@@ -6,6 +6,8 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+
 ### Added
 
 - Desktop shows live word and selection counts, character counts, and reading time in the status bar.
