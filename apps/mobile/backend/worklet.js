@@ -7,6 +7,7 @@ const path = require('bare-path')
 const { SpacesCore, createDispatcher, ndjson, constants } = require('@peernotes/core')
 
 const { APP_VERSION } = constants
+const { version: appVersion } = require('../package.json')
 
 let core = null
 const dispatcher = createDispatcher(() => (core && core.opened ? core : null), { mobile: true })
@@ -22,7 +23,11 @@ IPC.on(
         if (!core) {
           if (typeof msg.params?.storageDir !== 'string') throw new Error('storageDir required')
           // The engine keeps its data in its own subfolder of the app's storage.
-          core = new SpacesCore({ storageDir: path.join(msg.params.storageDir, 'spaces'), platform: 'android' })
+          core = new SpacesCore({
+            storageDir: path.join(msg.params.storageDir, 'spaces'),
+            platform: 'android',
+            appVersion
+          })
           // Events are forwarded only here — registered exactly once.
           core.on('event', (name, data) => IPC.write(ndjson.encode({ t: 'evt', name, data })))
           await core.open()

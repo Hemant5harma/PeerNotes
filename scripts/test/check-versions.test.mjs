@@ -110,11 +110,22 @@ test('a lockfile version that differs from core, or a missing entry, is flagged'
   assert.ok(problems.includes('lockfile does not resolve isomorphic-git'), problems.join('\n'))
 })
 
-test('a workspace whose version differs from the root version is flagged', () => {
+test('a shared package that differs from the root version, or an app without one, is flagged', () => {
   const f = fixture()
   f.packages.core.version = '0.9.0'
   delete f.packages.mobile.version
-  assert.deepEqual(checkVersions(f), ['core version: want 1.0.0 got 0.9.0', 'mobile version: want 1.0.0 got undefined'])
+  assert.deepEqual(checkVersions(f), ['core version: want 1.0.0 got 0.9.0', 'mobile package.json has no version'])
+})
+
+test('each app may have its own version, but app.json must match the mobile package', () => {
+  const f = fixture()
+  f.packages.desktop.version = '1.0.1'
+  f.packages.mobile.version = '1.2.0'
+  f.packages.server.version = '1.0.3'
+  f.mobileConfig = { expo: { version: '1.2.0' } }
+  assert.deepEqual(checkVersions(f), [])
+  f.mobileConfig.expo.version = '1.0.0'
+  assert.deepEqual(checkVersions(f), ['mobile app.json version: want 1.2.0 got 1.0.0'])
 })
 
 test('a root package without a version is flagged', () => {

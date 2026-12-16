@@ -34,13 +34,13 @@ function fixture(t, version = '1.2.3') {
   const key = crypto.keyPair()
   t.after(() => key.secretKey.fill(0))
   const read = (file) => readFileSync(path.join(out, file), 'utf8')
-  const feed = (channel, v) => {
+  const feed = (channel, v, minSchema = constants.SCHEMA_VERSION) => {
     const file = path.join(root, `${channel}.json`)
-    writeFileSync(file, JSON.stringify({ version: v }))
-    return [`--${channel}-feed`, file]
+    writeFileSync(file, JSON.stringify({ version: v, minSchema }))
+    return ['--feeds', root]
   }
   const trust = ['--trusted-key', key.publicKey.toString('hex')]
-  const run = (extra = [], signingKey = key.secretKey.toString('hex'), trusted = trust) => {
+  const run = (extra = [], signingKey = key.secretKey.toString('hex'), trusted = trust, tag = `v${version}`) => {
     const env = { ...process.env }
     delete env.RELEASE_SIGNING_KEY
     if (signingKey !== null) env.RELEASE_SIGNING_KEY = signingKey
@@ -53,7 +53,7 @@ function fixture(t, version = '1.2.3') {
         '--version',
         version,
         '--base-url',
-        `https://github.com/Hemant5harma/PeerNotes/releases/download/v${version}`,
+        `https://github.com/Hemant5harma/PeerNotes/releases/download/${tag}`,
         '--out',
         out,
         ...trusted,
@@ -171,4 +171,49 @@ test('an older release cannot regress its channel feed', (t) => {
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /Refusing to move the stable feed backwards/)
   assert.deepEqual(readdirSync(f.out), [])
+})
+
+const onlyApp = { desktop: 4, mobile: 1, server: 1 }
+for (const [app, count] of Object.entries(onlyApp)) {
+  test(`a ${app} release needs only its own files and moves only its own feeds`, (t) => {
+    const f = fixture(t)
+    for (const [platform, file] of Object.entries(names('1.2.3'))) {
+      const owner = { 'android-apk': 'mobile', 'server-tar': 'server' }[platform] ?? 'desktop'
+      if (owner !== app) rmSync(path.join(f.dir, file))
+    }
+    const feeds = [...f.feed('stable', '1.2.0'), ...f.feed(`${app}-stable`, '1.2.2')]
+    const result = f.run(['--app', app, ...feeds], undefined, undefined, `${app}-v1.2.3`)
+    assert.equal(result.status, 0, result.stderr)
+    const written = ['manifest.json', `${app}-stable.json`, `${app}-beta.json`]
+    assert.deepEqual(readdirSync(f.out).sort(), written.flatMap((name) => [name, `${name}.sig`]).sort())
+    const manifest = JSON.parse(f.read(`${app}-stable.json`))
+    assert.equal(manifest.app, app)
+    assert.equal(manifest.artifacts.length, count)
+    assert.equal(manifest.notes, `https://github.com/Hemant5harma/PeerNotes/releases/tag/${app}-v1.2.3`)
+    for (const { url } of manifest.artifacts) assert.ok(url.includes(`/download/${app}-v1.2.3/`))
+  })
+}
+
+test('a release of every app also starts the per-app feeds', (t) => {
+  const f = fixture(t)
+  const result = f.run(['--app', 'mobile'])
+  assert.equal(result.status, 0, result.stderr)
+  const manifest = JSON.parse(f.read('mobile-stable.json'))
+  assert.ok(manifest.artifacts[0].url.includes('/download/v1.2.3/'))
+})
+
+test('an app release is refused before the first joint release, after a schema change, or backwards', (t) => {
+  const f = fixture(t)
+  const run = (...feeds) => f.run(['--app', 'desktop', ...feeds.flat()], undefined, undefined, 'desktop-v1.2.3')
+  const refused = (result, message) => {
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, message)
+    assert.deepEqual(readdirSync(f.out), [])
+  }
+  refused(run(f.feed('stable', '1.2.0')), /No desktop stable feed yet/)
+  refused(run(f.feed('desktop-stable', '1.2.2'), f.feed('stable', '1.2.0', 1)), /data schema changed/)
+  refused(
+    run(f.feed('desktop-stable', '1.3.0'), f.feed('stable', '1.2.0')),
+    /Refusing to move the stable feed backwards/
+  )
 })
