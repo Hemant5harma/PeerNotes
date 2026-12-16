@@ -149,7 +149,7 @@ test('Delete and F2 belong to the focused folder row', () => {
     }
   }
   const press = (key) => context.onKey({ key, preventDefault() {}, stopPropagation() {} })
-  runFragment(app, '  // Capture phase', '  // F6 cycles', context)
+  runFragment(app, '  // Capture phase', '  // F6 and Shift+F6', context)
   for (const key of ['Delete', 'F2']) press(key)
   assert.deepEqual(ran, [])
   context.document.activeElement.closest = () => null
