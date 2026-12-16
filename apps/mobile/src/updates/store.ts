@@ -19,7 +19,7 @@ export type Snapshot = {
   dismissed: boolean
   enabled: boolean
 }
-type Feed = { version: string; channel: string; artifacts: { platform: string; url: string }[] }
+type Feed = { app: string; version: string; channel: string; artifacts: { platform: string; url: string }[] }
 export type UpdateDependencies = {
   enabled: boolean
   version: string
@@ -118,7 +118,7 @@ export function createUpdateStore(deps: UpdateDependencies) {
       publish({ lastCheck })
       await deps.set('updates.lastCheck', lastCheck)
       const channel = normalizeUpdateChannel(deps.get<unknown>('updates.channel', 'stable'))
-      const url = RELEASES + 'download/feed/' + channel + '.json'
+      const url = RELEASES + 'download/feed/mobile-' + channel + '.json'
       const [manifest, signature] = await Promise.all([deps.fetchText(url), deps.fetchText(url + '.sig')])
       try {
         await deps.verifyFeed(manifest, signature.trim())
@@ -128,6 +128,7 @@ export function createUpdateStore(deps: UpdateDependencies) {
       }
       const feed = JSON.parse(manifest) as Feed
       if (
+        feed.app !== 'mobile' ||
         (feed.channel !== 'stable' && (channel !== 'beta' || feed.channel !== 'beta')) ||
         !Array.isArray(feed.artifacts) ||
         !/^[0-9a-f]{128}$/i.test(signature.trim())
@@ -149,13 +150,12 @@ export function createUpdateStore(deps: UpdateDependencies) {
       if (artifacts.length !== 1) throw new Error('Missing APK')
       // Restrict downloads to our release origin even for signed feeds.
       const artifactUrl = artifacts[0].url
-      if (
-        typeof artifactUrl !== 'string' ||
-        !artifactUrl.startsWith(RELEASES + 'download/v' + feed.version + '/') ||
-        /[\s?#]/.test(artifactUrl)
+      // A mobile-only release, or one of every app.
+      const tag = ['mobile-v' + feed.version, 'v' + feed.version].find(
+        (name) => typeof artifactUrl === 'string' && artifactUrl.startsWith(RELEASES + 'download/' + name + '/')
       )
-        throw new Error('Invalid APK URL')
-      const release = { version: feed.version, notesUrl: RELEASES + 'tag/v' + feed.version }
+      if (!tag || /[\s?#]/.test(artifactUrl)) throw new Error('Invalid APK URL')
+      const release = { version: feed.version, notesUrl: RELEASES + 'tag/' + tag }
       candidate = { release, manifest, sig: signature.trim(), url: artifactUrl }
       publish({ status: { state: 'idle' }, available: release })
     } catch {
