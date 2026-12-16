@@ -28,6 +28,15 @@ assert.match(reading, /\.hljs-keyword/, 'fenced code uses theme-aware syntax col
 assert.match(styles, /\.pn-code-block:hover \.pn-code-copy/, 'desktop reveals Copy on hover')
 assert.match(styles, /\.pn-code-block:focus-within \.pn-code-copy/, 'desktop reveals Copy on keyboard focus')
 
+test('Desktop Reading uses the saved column width and shared theme styles', () => {
+  assert.match(styles, /\.note-editor-cm \.peernotes-reading\s*\{[^}]*--editor-line-width/)
+  assert.match(styles, /\.note-editor-cm \.peernotes-reading\s*\{[^}]*--editor-font-size/)
+  assert.match(reading, /\.peernotes-reading a\s*\{[^}]*var\(--pn-reading-accent\)/)
+  assert.match(reading, /\.peernotes-reading mark\s*\{[^}]*var\(--pn-warning-soft, var\(--warning-soft\)\)/)
+  assert.match(reading, /\.peernotes-reading h1\s*\{[^}]*font-size: 2em/)
+  assert.match(reading, /\.task-list-item-checkbox:checked \+ \.pn-reading-task-text[^}]*line-through/)
+})
+
 const app = read('App.tsx')
 const start = app.indexOf('async function openWikilink(')
 assert.ok(start >= 0, 'openWikilink exists')

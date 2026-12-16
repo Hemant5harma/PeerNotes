@@ -19,7 +19,7 @@ import { renderMarkdown, splitWikilinkTarget } from '../src/markdown.ts'
 import { bindReadingFootnotes } from '../src/reading-footnotes.ts'
 import { highlightSyntax, parseLiveMarkdown, scanDecorations, livePreviewClasses } from '../src/live-preview-scan.ts'
 import { linkAtOffset, wikilinkMarkers } from '../src/live-preview-plan.ts'
-import { scanMermaidBlocks, renderCellHtml } from '../src/live-preview-blocks.ts'
+import { scanFrontMatter, scanMermaidBlocks, renderCellHtml } from '../src/live-preview-blocks.ts'
 import { fakeDocument, install, uninstall } from './fake-dom.mjs'
 
 test('Wikilink preview renders only the selected heading section and at most twelve lines', async () => {
@@ -386,7 +386,7 @@ test('single-column tables keep Reading boundaries in quotes and before indented
       ['a']
     )
     assert.deepEqual(table?.rows, [])
-    if (text.endsWith('code')) assert.match(html, /<pre><code>code/)
+    if (text.endsWith('code')) assert.match(html, /<pre tabindex="0"><code>code/)
   }
 })
 
@@ -1054,4 +1054,37 @@ test('Live reuses and maps a table across prose edits in a 200 KiB note', (t) =>
   assert.equal(state.sliceDoc(mapped.rows[0][0].from, mapped.rows[0][0].to), 'x')
   state = state.update({ changes: { from: mapped.from, to: mapped.to, insert: 'No table' } }).state
   assert.deepEqual(liveTables(state), [])
+})
+
+test('Reading recovers the heading after an unfinished Mermaid fence', () => {
+  for (const fence of ['```', '~~~']) {
+    const text = fence + 'mermaid\nflowchart TD\n\n# After'
+    const { html } = renderMarkdown(text, { lineAnchors: true })
+    assert.match(html, /<h1 data-pn-line="4">After<\/h1>/)
+    assert.ok(html.includes(fence + 'mermaid'))
+    assert.doesNotMatch(html, /class="mermaid"/)
+  }
+})
+
+test('Live hides BOM-prefixed front matter at its original offsets', () => {
+  const text = '\uFEFF---\ntitle: Good\n---\n# Heading'
+  const [front] = parseLiveMarkdown(text).blocks
+  assert.equal(front.name, 'FrontMatter')
+  assert.equal(front.from, 0)
+  assert.equal(front.to, text.indexOf('\n# Heading'))
+  assert.equal(scanFrontMatter(text)?.to, front.to)
+  assert.deepEqual(renderMarkdown(text).frontMatter, { title: 'Good' })
+})
+
+test('Empty unordered and ordered tasks have checkboxes in Live and Reading', () => {
+  for (const text of ['- [ ]', '10. [ ] ', '- [x]']) {
+    const box = scanDecorations(text).find(({ class: cls }) => cls === livePreviewClasses.taskBox)
+    assert.equal(text.slice(box?.from, box?.to), text.includes('[x]') ? '[x]' : '[ ]')
+    const { html } = renderMarkdown(text, { mobileReading: true, editableTasks: true })
+    assert.match(html, /aria-label="Task" data-pn-task="1:(2|4)"/)
+    assert.match(
+      renderMarkdown(text).html,
+      /<input class="task-list-item-checkbox" type="checkbox" aria-label="Task" disabled/
+    )
+  }
 })

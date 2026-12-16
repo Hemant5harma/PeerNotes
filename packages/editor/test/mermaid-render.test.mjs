@@ -3,6 +3,8 @@
 // Node has no layout, so the real drawing is checked by hand (test matrix U-3).
 
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
 import { fakeDocument, FakeElement, install, uninstall } from './fake-dom.mjs'
 import {
   CACHE_SIZE,
@@ -67,12 +69,17 @@ for (const theme of ['default', 'dark']) {
   assert.equal(c.htmlLabels, false)
   assert.equal(c.flowchart.htmlLabels, false)
   assert.equal(c.suppressErrorRendering, true)
-  assert.equal(c.theme, theme)
+  assert.equal(c.theme, theme === 'dark' ? 'dark' : 'neutral')
   assert.ok(c.maxTextSize > 0 && c.maxEdges > 0)
-  for (const k of ['securityLevel', 'htmlLabels', 'flowchart', 'maxTextSize', 'maxEdges', 'secure']) {
+  for (const k of ['securityLevel', 'theme', 'htmlLabels', 'flowchart', 'maxTextSize', 'maxEdges', 'secure']) {
     assert.ok(c.secure.includes(k), `secure locks ${k}`)
   }
 }
+
+test('Live centres the Mermaid Edit button below the diagram', () => {
+  const source = readFileSync(new URL('../src/live-preview-theme.ts', import.meta.url), 'utf8')
+  assert.match(source, /\.peernotes-mermaid-edit': \{[^}]*display: 'block'[^}]*marginInline: 'auto'/)
+})
 
 // --- Theme detection -----------------------------------------------------------
 assert.equal(colorLuminance('rgba(0, 0, 0, 0)'), null, 'transparent is skipped')
@@ -210,6 +217,7 @@ assert.equal(errorMessage(undefined), 'Diagram could not be drawn: Unknown error
   assert.equal(svg.style.width, '100%')
   assert.equal(svg.style.maxWidth, '100%')
   assert.equal(svg.style.height, 'auto')
+  assert.equal(svg.style.maxHeight, '360px', 'inline diagrams have a height limit')
   assert.equal(svg.getAttribute('width'), null)
 }
 

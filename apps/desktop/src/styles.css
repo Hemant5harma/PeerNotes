@@ -916,19 +916,14 @@ button:disabled {
 .note-editor-cm .peernotes-reading {
   flex: 1;
   overflow: hidden auto;
-  padding: 14px var(--editor-margins, 16px);
+  padding-block: 14px;
+  padding-inline: max(
+    var(--editor-margins, 16px),
+    calc((100% - var(--editor-line-width, 70ch)) / 2 + var(--editor-margins, 16px))
+  );
   font-family: var(--pn-font, var(--font));
+  font-size: var(--editor-font-size, 16px);
   line-height: calc(var(--editor-line-spacing, 1.6) + 0.1);
-}
-
-.note-editor-cm .peernotes-reading .peernotes-mermaid {
-  max-width: min(100%, var(--editor-line-width, calc(70ch + 64px)));
-  margin-inline: auto;
-}
-
-.note-editor-cm .peernotes-reading .cm-content {
-  margin: 0 auto !important;
-  max-width: var(--editor-line-width, calc(70ch + 64px));
 }
 
 .note-editor-cm .peernotes-reading .task-list-item {
