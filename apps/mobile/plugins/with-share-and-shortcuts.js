@@ -128,7 +128,31 @@ function withShareMainActivity(config) {
       return cfg
     }
     let src = mod.contents
-    if (src.includes(MARKER)) return cfg
+    if (!src.includes('pnFindEscape')) {
+      src = src.replace(
+        /\}\s*$/,
+        `
+  override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+    if (event.keyCode == android.view.KeyEvent.KEYCODE_ESCAPE &&
+        currentFocus?.getTag(com.facebook.react.R.id.view_tag_native_id) == "pn-note-find") {
+      val context = (application as com.facebook.react.ReactApplication).reactHost?.currentReactContext
+      if (context != null) {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+          context.emitDeviceEvent("pnFindEscape")
+        }
+        return true
+      }
+    }
+    return super.dispatchKeyEvent(event)
+  }
+}
+`
+      )
+    }
+    if (src.includes(MARKER)) {
+      mod.contents = src
+      return cfg
+    }
     // rewrite the launch intent before super.onCreate
     const onCreate = /(override fun onCreate\(savedInstanceState: Bundle\?\)\s*\{)/
     if (onCreate.test(src)) {

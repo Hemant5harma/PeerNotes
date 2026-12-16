@@ -578,6 +578,7 @@
 }
 
 .pn-photo-upload button,
+.pn-mobile-editor button.peernotes-image-upload-error,
 .pn-mobile-editor a[href^='attachment:' i] {
   display: inline-flex;
   align-items: center;
@@ -586,7 +587,8 @@
   color: var(--pn-accent);
 }
 
-.pn-photo-upload button {
+.pn-photo-upload button,
+.pn-mobile-editor button.peernotes-image-upload-error {
   justify-content: center;
   padding: 0 8px;
   border: 1px solid var(--pn-border);
@@ -596,6 +598,7 @@
 }
 
 .pn-photo-upload button:focus-visible,
+.pn-mobile-editor button.peernotes-image-upload-error:focus-visible,
 .pn-mobile-editor a[href^='attachment:' i]:focus-visible {
   outline: 2px solid var(--pn-accent);
   outline-offset: 2px;

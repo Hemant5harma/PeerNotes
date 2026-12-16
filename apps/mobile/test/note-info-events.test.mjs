@@ -11,6 +11,8 @@ import { isNoteInfoEvent } from '../src/components/noteinfo/noteInfoEvents.ts'
 import { attachmentFileName } from '../src/components/noteinfo/attachmentFileName.ts'
 import * as formatToolbar from '../../../packages/shared/src/format-toolbar.ts'
 import * as saveReceipt from '../../../packages/shared/src/note-save-receipt.ts'
+import * as linkLabels from '../../../packages/editor/src/html-to-markdown.ts'
+import * as recovery from '../src/editor/recovery.ts'
 import { compile, component, find, flush, nodes, read, text } from './component-harness.mjs'
 
 import * as markdown from '../../../packages/shared/src/note-info.ts'
@@ -309,6 +311,7 @@ function editorFixture({
     kept = next
     keptListener?.(next)
   }
+  const journalFiles = new Map()
   const screen = component('../src/screens/Editor.tsx', {
     setTimeout: (callback, delay) => {
       if (delay === 1000) flushTimeouts.push(callback)
@@ -317,6 +320,7 @@ function editorFixture({
     'react-native': {
       ActivityIndicator: 'ActivityIndicator',
       Alert,
+      DeviceEventEmitter: { addListener: () => ({ remove() {} }) },
       Keyboard: {
         dismiss() {},
         addListener: (name, listener) => {
@@ -341,7 +345,29 @@ function editorFixture({
       useSafeAreaInsets: () => ({ bottom: 24 })
     },
     'react-native-webview': { WebView: 'WebView' },
-    'expo-file-system': { File: class {}, Paths: {} },
+    'expo-file-system': {
+      File: class {
+        constructor(_root, name) {
+          this.name = name
+        }
+        get exists() {
+          return journalFiles.has(this.name)
+        }
+        textSync() {
+          return journalFiles.get(this.name)
+        }
+        create() {
+          journalFiles.set(this.name, '')
+        }
+        write(data) {
+          journalFiles.set(this.name, data)
+        }
+        delete() {
+          journalFiles.delete(this.name)
+        }
+      },
+      Paths: {}
+    },
     'expo-file-system/legacy': {},
     'expo-clipboard': {
       setStringAsync: async (text) => {
@@ -370,6 +396,8 @@ function editorFixture({
     '@peernotes/shared/format-toolbar': formatToolbar,
     '@peernotes/shared/note-info': markdown,
     '@peernotes/shared/note-save-receipt': saveReceipt,
+    '@peernotes/editor/src/html-to-markdown': linkLabels,
+    '../editor/recovery': recovery,
     '../api': { call },
     '../canWrite': { canWrite },
     '../editor/pasteImage': {},
@@ -635,6 +663,7 @@ test('Android Back warns when the WebView does not acknowledge the flush', async
   )
 
   actions.find(({ text }) => text === 'Retry').onPress()
+  await flush()
   const requests = editor.messages.filter(({ payload }) => payload?.name === 'flush')
   editor.receive('flushed', { reqId: requests[0].payload.reqId })
   await flush()
@@ -728,6 +757,8 @@ test('Android Back waits for a blurred title save and shows a rename failure', a
     assert.ok(text(editor.render()).includes('Disk write failed'))
     actions.find(({ text }) => text === 'Stay').onPress()
     assert.equal(await leaving, false)
+    assert.ok(editor.messages.some(({ payload }) => payload?.name === 'flush' && payload.arg === 'leave'))
+    assert.ok(editor.messages.some(({ payload }) => payload?.name === 'cancelLeave'))
     assert.equal(editor.calls.filter(([method]) => method === 'notes.rename').length, 1)
   }
 })
@@ -1030,12 +1061,14 @@ test('Android Find closes the Insert sheet and keeps the editing toolbar hidden'
 }
 
 {
+  const outgoing = editorFixture()
+  await outgoing.ready()
+  outgoing.receive('openWikilink', { target: 'Ferries#boarding-times' })
+  await flush()
+  assert.deepEqual(outgoing.routes.at(-1), ['editor', { spaceId: S, noteId: 'ferry', scrollTo: 3, fromWikilink: true }])
+
   const editor = editorFixture()
   await editor.ready()
-  editor.receive('openWikilink', { target: 'Ferries#boarding-times' })
-  await flush()
-  assert.deepEqual(editor.routes.at(-1), ['editor', { spaceId: S, noteId: 'ferry', scrollTo: 3, fromWikilink: true }])
-
   editor.receive('openWikilink', { target: '#Boarding times' })
   const sourceRoute = editor.nav.current
   editor.setPosition({ line: 8, anchor: 32, head: 24 })
@@ -1645,6 +1678,10 @@ test('Details reserves editor width starting at 600 dp and releases it on close'
       find(tree, (node) => node.type === 'KeyboardAvoidingView').props.style.find((style) => style?.marginRight)
         ?.marginRight ?? 0
     assert.equal(editorWidthReserved(), windowWidth === 600 ? 320 : 0)
+    assert.equal(
+      find(tree, (node) => node.type === 'KeyboardAvoidingView').props.importantForAccessibility,
+      windowWidth === 600 ? 'auto' : 'no-hide-descendants'
+    )
     const details = find(tree, (node) => node.type === 'NoteSheet')
     assert.equal(details.props.docked, windowWidth === 600)
     details.props.onClose()

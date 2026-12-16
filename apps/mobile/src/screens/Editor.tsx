@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  DeviceEventEmitter,
   Keyboard,
   KeyboardAvoidingView,
   Linking,
@@ -85,6 +86,7 @@ import {
 import { call } from '../api'
 import { canWrite } from '../canWrite'
 import { insertImageFromClipboard } from '../editor/pasteImage'
+import { createEditorRecovery, editorRecoveryKey } from '../editor/recovery'
 import {
   ActionPanel,
   ActionRow,
@@ -115,6 +117,7 @@ import {
   type SaveStatus,
   type SpaceSyncStatus
 } from '@peernotes/shared/note-save-receipt'
+import { escapeLinkLabel } from '@peernotes/editor/src/html-to-markdown'
 import type { EditorPosition } from '@peernotes/editor/position'
 import editorHtml from '../generated/editorHtml'
 import { deleteEmptyDraftAndClearPlace } from '../confirm'
@@ -159,6 +162,10 @@ type EditorParams = {
 // can take longer than 400 ms to acknowledge.
 const FLUSH_ACK_TIMEOUT_MS = 1000
 
+function showUploadInProgress() {
+  Alert.alert('Upload in progress', 'Wait for the attachment to finish adding before leaving this note.')
+}
+
 const TOOLBAR_HEIGHT = 49
 const BAR_HEIGHT = 56
 // Breathing room the editor keeps around the caret when it scrolls.
@@ -190,6 +197,8 @@ const DOCUMENT_TITLE_SCRIPT = `
     let findOpen = false;
     let revision = 0;
     input.addEventListener('input', () => post('noteTitleInput', { title: input.value, revision: ++revision }));
+    input.addEventListener('compositionstart', () => input.setAttribute('data-pn-composing', ''));
+    input.addEventListener('compositionend', () => input.removeAttribute('data-pn-composing'));
     input.addEventListener('blur', () => post('noteTitleBlur'));
     input.addEventListener('focus', () => post('noteTitleFocused'));
     input.addEventListener('keydown', (event) => {
@@ -421,7 +430,8 @@ export default function Editor() {
   const reloadingRef = useRef(false)
   const reloadAgainRef = useRef(false)
   const reloadPendingRef = useRef<string[]>([])
-  const reloadReadyRef = useRef<(() => void) | null>(null)
+  const reloadReadyRef = useRef<{ reqId: number; finish: (ready: boolean) => void } | null>(null)
+  const reloadErrorRef = useRef<string | null>(null)
   const mountedRef = useRef(true)
   // Remote updates waiting for the WebView to open its snapshot.
   const queuedRemoteRef = useRef<string[]>([])
@@ -429,15 +439,19 @@ export default function Editor() {
   const scrollRouteRef = useRef<{ route: typeof route; webVersion: number } | null>(null)
   const noteRef = useRef<Note | null>(null)
   const titleDirtyRef = useRef(false)
+  const pendingTitleRef = useRef<string | null>(null)
   const bodyDirtyRef = useRef(false)
   const savingRef = useRef(0)
   const errRef = useRef<string | null>(null)
+  const reloadNoteRef = useRef<() => Promise<void>>(async () => {})
   const sendingRef = useRef<Promise<void> | null>(null)
   const renamingRef = useRef<Promise<boolean> | null>(null)
   const postToWebRef = useRef<(type: string, payload?: object) => void>(() => {})
   const flushRequestRef = useRef(0)
-  const flushAckWaitersRef = useRef(new Map<number, () => void>())
+  const flushAckWaitersRef = useRef(new Map<number, (result: 'saved' | 'uploads') => void>())
   const leavingAfterSaveRef = useRef(false)
+  const leavePendingRef = useRef(false)
+  const uploadsRef = useRef(0)
 
   const updateStatus = useCallback(() => {
     const next: SaveStatus =
@@ -453,28 +467,55 @@ export default function Editor() {
 
   const applyError = useCallback(
     (message: string | null) => {
-      errRef.current = message
-      setErrorMsg(message)
+      errRef.current = message ?? reloadErrorRef.current
+      setErrorMsg(errRef.current)
       updateStatus()
     },
     [updateStatus]
   )
 
+  const recoveryJournal = useMemo(() => {
+    const key = editorRecoveryKey(spaceId, noteId)
+    return createEditorRecovery([
+      new File(Paths.document, `editor-recovery-${key}-0.json`),
+      new File(Paths.document, `editor-recovery-${key}-1.json`)
+    ])
+  }, [spaceId, noteId])
+
+  const persistRecovery = useCallback(() => {
+    if (!mountedRef.current) return
+    try {
+      const updates = [...pendingUpdatesRef.current]
+      if (inflightUpdateRef.current !== null) updates.unshift(inflightUpdateRef.current)
+      recoveryJournal.write({ title: pendingTitleRef.current, updates })
+    } catch (e) {
+      applyError(userMessage(e))
+    }
+  }, [recoveryJournal, applyError])
+
   const loadNote = useCallback(async () => {
     if (spaceId === '' || noteId === '') return
     try {
-      const n = await call<Note>('notes.get', { spaceId, noteId })
+      let n = await call<Note>('notes.get', { spaceId, noteId })
+      const recovery = recoveryJournal.read()
+      if (recovery.updates.length > 0 && !n.ydoc) {
+        const { update } = await call<{ update: string }>('notes.diff', { spaceId, noteId, stateVector: 'AA==' })
+        n = { ...n, ydoc: update }
+      }
       if (!mountedRef.current || reloadingRef.current || noteRef.current !== null) return
+      const name = recovery.title ?? n.name
       setNote(n)
-      setTitle({ title: n.name, revision: 0 })
+      setTitle({ title: name, revision: 0 })
       noteRef.current = n
-      titleRef.current = n.name
-      autoTitleRef.current = draft && n.name === 'Untitled'
+      titleRef.current = name
+      autoTitleRef.current = recovery.title === null && draft && n.name === 'Untitled'
       setDraftHasText(draft && n.body !== '')
-      titleDirtyRef.current = false
-      bodyDirtyRef.current = false
+      pendingTitleRef.current = recovery.title
+      titleDirtyRef.current = recovery.title !== null
+      bodyDirtyRef.current = recovery.updates.length > 0
       savingRef.current = 0
-      pendingUpdatesRef.current = []
+      pendingUpdatesRef.current = [...recovery.updates]
+      reloadPendingRef.current = recovery.updates
       applyError(null)
     } catch {
       if (!mountedRef.current || reloadingRef.current || noteRef.current !== null) return
@@ -482,7 +523,7 @@ export default function Editor() {
       setNote(null)
       setMissing(true)
     }
-  }, [spaceId, noteId, draft, applyError])
+  }, [spaceId, noteId, draft, applyError, recoveryJournal])
 
   useEffect(() => {
     void loadNote()
@@ -574,8 +615,10 @@ export default function Editor() {
     const run = (async () => {
       try {
         await call('notes.rename', { spaceId, noteId, name: snapshot })
+        if (pendingTitleRef.current === snapshot) pendingTitleRef.current = null
         savingRef.current -= 1
         applyError(null)
+        persistRecovery()
         return true
       } catch (e) {
         titleDirtyRef.current = true
@@ -588,7 +631,7 @@ export default function Editor() {
     })
     renamingRef.current = run
     await run
-  }, [spaceId, noteId, updateStatus, applyError])
+  }, [spaceId, noteId, updateStatus, applyError, persistRecovery])
 
   const drainPending = useCallback(async () => {
     // Updates are sent in order; on failure the rest stay queued for a retry.
@@ -603,6 +646,7 @@ export default function Editor() {
         savingRef.current -= 1
         bodyDirtyRef.current = pendingUpdatesRef.current.length > 0
         applyError(null)
+        persistRecovery()
       } catch (e) {
         inflightUpdateRef.current = null
         pendingUpdatesRef.current.unshift(update)
@@ -612,7 +656,7 @@ export default function Editor() {
         return
       }
     }
-  }, [spaceId, noteId, updateStatus, applyError])
+  }, [spaceId, noteId, updateStatus, applyError, persistRecovery])
 
   const sendPending = useCallback((): Promise<void> => {
     // One drain loop at a time; later calls join it (it re-checks the queue).
@@ -624,38 +668,47 @@ export default function Editor() {
     return run
   }, [drainPending])
 
-  const flushBody = useCallback(async () => {
-    // Ask the WebView to emit anything it is still batching, then send.
-    let acknowledged = true
-    if (openedRef.current) {
-      const reqId = ++flushRequestRef.current
-      acknowledged = await new Promise<boolean>((resolve) => {
-        const timeout = setTimeout(() => {
-          flushAckWaitersRef.current.delete(reqId)
-          resolve(false)
-        }, FLUSH_ACK_TIMEOUT_MS)
-        flushAckWaitersRef.current.set(reqId, () => {
-          clearTimeout(timeout)
-          flushAckWaitersRef.current.delete(reqId)
-          resolve(true)
+  const flushBody = useCallback(
+    async (leave = false) => {
+      if (leave && uploadsRef.current > 0) return 'uploads'
+      // Ask the WebView to emit anything it is still batching, then send.
+      let result: 'saved' | 'uploads' | 'timeout' = 'saved'
+      if (openedRef.current) {
+        const reqId = ++flushRequestRef.current
+        result = await new Promise<'saved' | 'uploads' | 'timeout'>((resolve) => {
+          const timeout = setTimeout(() => {
+            flushAckWaitersRef.current.delete(reqId)
+            resolve('timeout')
+          }, FLUSH_ACK_TIMEOUT_MS)
+          flushAckWaitersRef.current.set(reqId, (ack) => {
+            clearTimeout(timeout)
+            flushAckWaitersRef.current.delete(reqId)
+            resolve(ack)
+          })
+          postToWebRef.current('command', { name: 'flush', reqId, ...(leave && { arg: 'leave' }) })
         })
-        postToWebRef.current('command', { name: 'flush', reqId })
-      })
-    }
-    await sendPending()
-    return acknowledged
-  }, [sendPending])
+      }
+      if (result === 'timeout') persistRecovery()
+      if (result !== 'uploads') await sendPending()
+      return result
+    },
+    [sendPending, persistRecovery]
+  )
 
   const flush = useCallback(async () => {
+    let result
     if (draft) {
       const renaming = renamingRef.current
-      const acknowledged = await flushBody()
+      result = await flushBody()
       if (!renaming || (await renaming)) await flushTitle()
-      return acknowledged
+    } else {
+      const [, bodyResult] = await Promise.all([flushTitle(), flushBody()])
+      result = bodyResult
     }
-    const [, acknowledged] = await Promise.all([flushTitle(), flushBody()])
-    return acknowledged
-  }, [draft, flushTitle, flushBody])
+    if (result === 'timeout') applyError('The editor did not finish saving. Try again.')
+    else if (!titleDirtyRef.current && !bodyDirtyRef.current) applyError(null)
+    return result === 'saved'
+  }, [draft, flushTitle, flushBody, applyError])
 
   // Keep the latest flush handle for cleanup / background-flush subscribers.
   const flushRef = useRef(flush)
@@ -673,10 +726,11 @@ export default function Editor() {
       applyError(userMessage(e))
     })
     return () => {
+      if (!leavingAfterSaveRef.current && noteRef.current !== null) persistRecovery()
+      // A reopened editor may already be journaling new edits when this save finishes.
       mountedRef.current = false
       reloadingRef.current = false
-      reloadReadyRef.current?.()
-      reloadReadyRef.current = null
+      reloadReadyRef.current?.finish(false)
       const flushed = leavingAfterSaveRef.current ? Promise.resolve() : flushRef.current()
       void Promise.all([opened, flushed])
         .then(() => call('notes.close', params))
@@ -684,57 +738,71 @@ export default function Editor() {
           applyError(userMessage(e))
         })
     }
-  }, [spaceId, noteId, applyError])
+  }, [spaceId, noteId, applyError, persistRecovery])
 
   useEffect(() => {
     return registerFlush(async () => {
-      await flushRef.current()
+      if (!(await flushRef.current())) persistRecovery()
     })
-  }, [])
+  }, [persistRecovery])
 
   // Confirm any editor leave: flush the WebView, await the pending save, and
   // stay put when the save fails. Called from header/hardware/gesture back and
   // from in-editor navigation (wikilink, image viewer, history, etc.).
-  const confirmLeave = useCallback(async (): Promise<boolean> => {
-    const acknowledged = await flushRef.current()
-    // A title blur can start a rename while the WebView is flushing.
-    while (renamingRef.current) await renamingRef.current
-    if (acknowledged && errRef.current === null && !titleDirtyRef.current && !bodyDirtyRef.current) {
-      leavingAfterSaveRef.current = true
-      return true
-    }
-    return await new Promise<boolean>((resolve) => {
-      Alert.alert('Not saved', 'Retry / Discard changes / Stay', [
-        { text: 'Stay', style: 'cancel', onPress: () => resolve(false) },
-        {
-          text: 'Discard',
-          style: 'destructive',
-          onPress: () => {
-            leavingAfterSaveRef.current = true
-            resolve(true)
-          }
-        },
-        {
-          text: 'Retry',
-          onPress: () => {
-            void confirmLeave().then(resolve)
-          }
-        }
-      ])
-    })
+  const unlockLeave = useCallback(() => {
+    leavingAfterSaveRef.current = false
+    leavePendingRef.current = false
+    postToWebRef.current('command', { name: 'cancelLeave' })
+    if (reloadAgainRef.current) void reloadNoteRef.current()
   }, [])
 
+  const confirmLeave = useCallback(async (): Promise<boolean> => {
+    if (leavePendingRef.current || reloadingRef.current) return false
+    leavePendingRef.current = true
+    try {
+      for (;;) {
+        const result = await flushBody(true)
+        if (result === 'uploads') {
+          showUploadInProgress()
+          return false
+        }
+        await flushTitle()
+        if (result === 'saved' && !titleDirtyRef.current && !bodyDirtyRef.current) {
+          leavingAfterSaveRef.current = true
+          return true
+        }
+        const action = await new Promise<'stay' | 'discard' | 'retry'>((resolve) => {
+          Alert.alert('Not saved', 'Retry / Discard changes / Stay', [
+            { text: 'Stay', style: 'cancel', onPress: () => resolve('stay') },
+            { text: 'Discard', style: 'destructive', onPress: () => resolve('discard') },
+            { text: 'Retry', onPress: () => resolve('retry') }
+          ])
+        })
+        if (action === 'stay') return false
+        if (action === 'discard') {
+          pendingUpdatesRef.current = []
+          pendingTitleRef.current = null
+          persistRecovery()
+          leavingAfterSaveRef.current = true
+          return true
+        }
+      }
+    } finally {
+      if (!leavingAfterSaveRef.current) unlockLeave()
+    }
+  }, [flushBody, flushTitle, persistRecovery, unlockLeave])
+
   const proposeLeave = useCallback(
-    async (navigate: () => unknown, keepsEditor = false): Promise<void> => {
+    async (navigate: () => unknown): Promise<void> => {
       if (!(await confirmLeave())) return
-      await navigate()
-      if (!keepsEditor) return
-      // A push (image viewer, history) unmounts this editor — App.tsx renders
-      // only the top route — and it remounts when the user comes back. Clear the
-      // flag so later edits are flushed again on the next leave / unmount.
-      leavingAfterSaveRef.current = false
+      try {
+        if ((await navigate()) === false) unlockLeave()
+      } catch (e) {
+        unlockLeave()
+        throw e
+      }
     },
-    [confirmLeave]
+    [confirmLeave, unlockLeave]
   )
 
   const beforePop = useCallback(async (): Promise<boolean> => {
@@ -748,17 +816,19 @@ export default function Editor() {
   // Pushing a link to this note keeps the keyed Editor mounted. Its next
   // navigation still needs to flush any edits made after the heading jump.
   useEffect(() => {
-    leavingAfterSaveRef.current = false
-  }, [route])
+    if (leavingAfterSaveRef.current) unlockLeave()
+  }, [route, unlockLeave])
 
   const onTitleChange = useCallback(
     (value: string, editRevision?: number) => {
       setTitle((previous) => ({ title: value, revision: editRevision ?? previous.revision }))
       titleRef.current = value
+      pendingTitleRef.current = value
       titleDirtyRef.current = true
       applyError(null)
+      persistRecovery()
     },
-    [applyError]
+    [applyError, persistRecovery]
   )
 
   // --- WebView bridge ------------------------------------------------------
@@ -788,6 +858,12 @@ export default function Editor() {
     Keyboard.dismiss()
     postToWeb('findClose', { restoreFocus: true })
   }, [postToWeb])
+
+  useEffect(() => {
+    if (!findOpen || Platform.OS !== 'android') return
+    const subscription = DeviceEventEmitter.addListener('pnFindEscape', closeFind)
+    return () => subscription.remove()
+  }, [findOpen, closeFind])
 
   const findMatch = useCallback(
     (direction: 'next' | 'prev') => {
@@ -903,84 +979,114 @@ export default function Editor() {
     )
   }, [])
 
-  const onPickPhoto = useCallback(async () => {
-    const response = await ImagePicker.requestMediaLibraryPermissionsAsync()
-    if (response.status !== 'granted') {
-      alertPermission('Photo library')
-      return
-    }
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      allowsMultipleSelection: true,
-      selectionLimit: 10,
-      base64: true,
-      quality: 1
-    })
-    if (result.canceled) return
-    for (const [index, asset] of result.assets.entries()) {
-      await insertImageAsset(asset, index + 1, result.assets.length)
-    }
-  }, [alertPermission, insertImageAsset])
-
-  const onCamera = useCallback(async () => {
-    const response = await ImagePicker.requestCameraPermissionsAsync()
-    if (response.status !== 'granted') {
-      alertPermission('Camera')
-      return
-    }
-    const result = await ImagePicker.launchCameraAsync({ base64: true })
-    if (result.canceled) return
-    for (const [index, asset] of result.assets.entries()) {
-      await insertImageAsset(asset, index + 1, result.assets.length)
-    }
-  }, [alertPermission, insertImageAsset])
-
-  const onPickFile = useCallback(async () => {
-    if (!spaceId) return
-    const result = await DocumentPicker.getDocumentAsync({ multiple: false, copyToCacheDirectory: true })
-    if (result.canceled || !result.assets || result.assets.length === 0) return
-    const asset = result.assets[0]
+  const withUpload = useCallback(async (upload: () => Promise<void>) => {
+    if (leavePendingRef.current || reloadingRef.current) return
+    uploadsRef.current += 1
     try {
-      const base64 = await new File(asset.uri).base64()
-      const name = asset.name || 'File'
-      const mime = asset.mimeType || 'application/octet-stream'
-      if (mime.startsWith('image/')) {
-        postToWebRef.current('command', {
-          name: 'insertImage',
-          arg: JSON.stringify({ name, mime, base64, width: 0, height: 0 })
-        })
-      } else {
-        // attachment.put returns { hash, alreadyStored } — the link needs the hash.
-        const res = await call<{ hash: string }>(
-          'attachment.put',
-          {
-            spaceId,
-            name,
-            mime,
-            data: base64,
-            width: undefined,
-            height: undefined
-          },
-          { timeoutMs: 60000 }
-        )
-        postToWebRef.current('command', { name: 'insertText', arg: `[${name}](attachment:${res.hash})` })
-      }
-    } catch (e) {
-      Alert.alert('Couldn\u2019t add file', userMessage(e))
+      await upload()
+    } finally {
+      uploadsRef.current -= 1
     }
-  }, [spaceId])
-
-  const onPasteImage = useCallback(async () => {
-    const result = await insertImageFromClipboard(postToWebRef.current)
-    if (result === 'failed') Alert.alert("Couldn't read the clipboard")
-    else if (result === 'empty') Alert.alert('No image on the clipboard', 'Copy a photo first, then tap Paste image.')
   }, [])
+
+  const onPickPhoto = useCallback(
+    () =>
+      withUpload(async () => {
+        const response = await ImagePicker.requestMediaLibraryPermissionsAsync()
+        if (response.status !== 'granted') {
+          alertPermission('Photo library')
+          return
+        }
+        const result = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ['images'],
+          allowsMultipleSelection: true,
+          selectionLimit: 10,
+          base64: true,
+          quality: 1
+        })
+        if (result.canceled) return
+        for (const [index, asset] of result.assets.entries()) {
+          await insertImageAsset(asset, index + 1, result.assets.length)
+        }
+      }),
+    [alertPermission, insertImageAsset, withUpload]
+  )
+
+  const onCamera = useCallback(
+    () =>
+      withUpload(async () => {
+        const response = await ImagePicker.requestCameraPermissionsAsync()
+        if (response.status !== 'granted') {
+          alertPermission('Camera')
+          return
+        }
+        const result = await ImagePicker.launchCameraAsync({ base64: true })
+        if (result.canceled) return
+        for (const [index, asset] of result.assets.entries()) {
+          await insertImageAsset(asset, index + 1, result.assets.length)
+        }
+      }),
+    [alertPermission, insertImageAsset, withUpload]
+  )
+
+  const onPickFile = useCallback(
+    () =>
+      withUpload(async () => {
+        if (!spaceId) return
+        const result = await DocumentPicker.getDocumentAsync({ multiple: false, copyToCacheDirectory: true })
+        if (result.canceled || !result.assets || result.assets.length === 0) return
+        const asset = result.assets[0]
+        try {
+          const base64 = await new File(asset.uri).base64()
+          const name = asset.name || 'File'
+          const mime = asset.mimeType || 'application/octet-stream'
+          if (mime.startsWith('image/')) {
+            postToWebRef.current('command', {
+              name: 'insertImage',
+              arg: JSON.stringify({ name, mime, base64, width: 0, height: 0 })
+            })
+          } else {
+            // attachment.put returns { hash, alreadyStored } — the link needs the hash.
+            const res = await call<{ hash: string }>(
+              'attachment.put',
+              {
+                spaceId,
+                name,
+                mime,
+                data: base64,
+                width: undefined,
+                height: undefined
+              },
+              { timeoutMs: 60000 }
+            )
+            postToWebRef.current('command', {
+              name: 'insertText',
+              arg: `[${escapeLinkLabel(name)}](attachment:${res.hash})`
+            })
+          }
+        } catch (e) {
+          Alert.alert('Couldn\u2019t add file', userMessage(e))
+        }
+      }),
+    [spaceId, withUpload]
+  )
+
+  const onPasteImage = useCallback(
+    () =>
+      withUpload(async () => {
+        const result = await insertImageFromClipboard(postToWebRef.current)
+        if (result === 'failed') Alert.alert("Couldn't read the clipboard")
+        else if (result === 'empty')
+          Alert.alert('No image on the clipboard', 'Copy a photo first, then tap Paste image.')
+      }),
+    [withUpload]
+  )
 
   const openWikilink = useCallback(
     (target: string) => {
       void proposeLeave(async () => {
         const source = noteRef.current
-        if (!source) return
+        if (!source) return false
         try {
           const destination = await resolveNoteLink(spaceId, source, target, undefined, async (name) => {
             if (!mountedRef.current) return false
@@ -998,11 +1104,13 @@ export default function Editor() {
             })
             return confirmed && mountedRef.current
           })
-          if (destination) await nav.push('editor', destination)
+          if (!destination) return false
+          await nav.push('editor', destination)
         } catch (e) {
           Alert.alert('Couldn’t open link', userMessage(e))
+          return false
         }
-      }, true)
+      })
     },
     [spaceId, nav, proposeLeave, writable]
   )
@@ -1086,6 +1194,7 @@ export default function Editor() {
           firstLine?: string
           position?: EditorPosition
           wrapped?: boolean
+          uploadsPending?: boolean
         }
       }
       try {
@@ -1158,8 +1267,8 @@ export default function Editor() {
         setBodyFocused(false)
         focusedNewRef.current = true
       } else if (msg.type === 'reloadReady') {
-        reloadReadyRef.current?.()
-        reloadReadyRef.current = null
+        const waiter = reloadReadyRef.current
+        if (waiter && waiter.reqId === msg.payload?.reqId) waiter.finish(msg.payload?.uploadsPending !== true)
       } else if (msg.type === 'context' && msg.payload && typeof msg.payload === 'object') {
         const p = msg.payload as Record<string, unknown>
         const list = p.list === 'bullet' || p.list === 'ordered' || p.list === 'task' ? p.list : null
@@ -1179,6 +1288,7 @@ export default function Editor() {
         pendingUpdatesRef.current.push(msg.payload.updateB64)
         bodyDirtyRef.current = true
         applyError(null)
+        persistRecovery()
         void sendPending()
       } else if (msg.type === 'flushed') {
         const reqId = msg.payload?.reqId
@@ -1186,7 +1296,7 @@ export default function Editor() {
         if (!acknowledge) return
         const position = msg.payload?.position
         if (position) setEditorPosition(route, spaceId, noteId, position)
-        acknowledge()
+        acknowledge(msg.payload?.uploadsPending === true ? 'uploads' : 'saved')
       } else if (msg.type === 'pickPhoto' && writable && mode !== 'reading') {
         void onPickPhoto()
       } else if (msg.type === 'pickFile' && writable && mode !== 'reading') {
@@ -1242,7 +1352,7 @@ export default function Editor() {
         if (/^[a-f0-9]{64}$/i.test(msg.payload.hash)) void shareAttachment(spaceId, msg.payload.hash)
       } else if (msg.type === 'openImage' && typeof msg.payload?.hash === 'string') {
         const hash = msg.payload.hash
-        void proposeLeave(() => nav.push('imageViewer', { spaceId, hash }), true)
+        void proposeLeave(() => nav.push('imageViewer', { spaceId, hash }))
       } else if (msg.type === 'imageMenu' && typeof msg.payload?.hash === 'string') {
         setImageMenu({
           hash: msg.payload.hash,
@@ -1281,6 +1391,7 @@ export default function Editor() {
     },
     [
       applyError,
+      persistRecovery,
       sendPending,
       openWikilink,
       openLink,
@@ -1322,24 +1433,35 @@ export default function Editor() {
     reloadPendingRef.current = []
     reloadingRef.current = false
     void sendPending()
-  }, [webReady, note, draft, spaceId, noteId, postToWeb, sendPending])
+    void flushTitle()
+  }, [webReady, note, draft, spaceId, noteId, postToWeb, sendPending, flushTitle])
 
   const reloadNote = useCallback(async () => {
-    if (reloadingRef.current) {
+    if (reloadingRef.current || leavePendingRef.current || noteRef.current === null) {
       reloadAgainRef.current = true
       return
     }
     reloadingRef.current = true
-    queuedRemoteRef.current = []
+    reloadErrorRef.current = null
+    if (openedRef.current) queuedRemoteRef.current = []
     // Preserve edits even if their journal acknowledgements arrive during reload.
     const retained = [...pendingUpdatesRef.current]
     if (inflightUpdateRef.current) retained.push(inflightUpdateRef.current)
     try {
+      if (uploadsRef.current > 0) throw new Error('Wait for the attachment to finish, then retry reloading.')
       if (openedRef.current) {
-        await new Promise<void>((resolve) => {
-          reloadReadyRef.current = resolve
-          postToWebRef.current('command', { name: 'prepareReload' })
+        const reqId = ++flushRequestRef.current
+        const ready = await new Promise<boolean>((resolve) => {
+          const finish = (acknowledged: boolean) => {
+            clearTimeout(timeout)
+            reloadReadyRef.current = null
+            resolve(acknowledged)
+          }
+          const timeout = setTimeout(() => finish(false), FLUSH_ACK_TIMEOUT_MS)
+          reloadReadyRef.current = { reqId, finish }
+          postToWebRef.current('command', { name: 'prepareReload', reqId })
         })
+        if (!ready) throw new Error('The editor could not reload. Try again.')
       }
       if (!mountedRef.current) return
       let n: Note
@@ -1356,22 +1478,26 @@ export default function Editor() {
       setWebReady(false)
       setNote(n)
       setWebVersion((version) => version + 1)
+      applyError(null)
     } catch (e) {
       if (!mountedRef.current) return
       reloadingRef.current = false
-      postToWebRef.current('command', { name: `readonly:${!writable}` })
+      reloadAgainRef.current = false
+      postToWebRef.current('command', { name: 'cancelReload' })
       if (openedRef.current) {
         for (const updateB64 of queuedRemoteRef.current) postToWebRef.current('applyRemote', { updateB64 })
         queuedRemoteRef.current = []
       }
-      applyError(userMessage(e))
+      reloadErrorRef.current = userMessage(e)
+      applyError(reloadErrorRef.current)
       void sendPending()
     }
-  }, [spaceId, noteId, writable, applyError, sendPending])
+  }, [spaceId, noteId, applyError, sendPending])
+  reloadNoteRef.current = reloadNote
 
   useEffect(() => {
     if (webReady && openedRef.current && reloadAgainRef.current && !reloadingRef.current) void reloadNote()
-  }, [webReady, reloadNote])
+  }, [webReady, note, reloadNote])
 
   const onReload = useCallback(
     (data: unknown) => {
@@ -1615,8 +1741,9 @@ export default function Editor() {
   }, [nav, proposeLeave])
 
   const retrySave = useCallback(() => {
-    void flush()
-  }, [flush])
+    if (reloadErrorRef.current !== null) void reloadNote()
+    else void flush()
+  }, [flush, reloadNote])
 
   const applyNoteChanges = useCallback((_: NoteSummary, changes: NoteActionChanges) => {
     if (!noteRef.current) return
@@ -1681,14 +1808,27 @@ export default function Editor() {
   }
 
   const changeDestination = async (destination: NoteDestination) => {
-    if (movingDestinationRef.current || !noteRef.current) return
+    if (movingDestinationRef.current || leavePendingRef.current || reloadingRef.current || !noteRef.current) return
     movingDestinationRef.current = true
     const targetSpaceId = destination.spaceId
+    const replacesDraft = targetSpaceId !== spaceId
+    if (replacesDraft) leavePendingRef.current = true
     const { folderId } = destination
     let replacement: Awaited<ReturnType<typeof createNewNote>> | undefined
     let originalKept = false
     try {
-      if (!(await flush()) || errRef.current !== null || titleDirtyRef.current || bodyDirtyRef.current) return
+      if (replacesDraft) {
+        const result = await flushBody(true)
+        if (result === 'uploads') {
+          showUploadInProgress()
+          return
+        }
+        if (result !== 'saved') throw new Error('The editor did not finish saving.')
+        await flushTitle()
+      } else if (!(await flush())) {
+        return
+      }
+      if (errRef.current !== null || titleDirtyRef.current || bodyDirtyRef.current) return
       const spaces = await call<Space[]>('spaces.list', {})
       if (
         !canWrite(spaces.find((item) => item.spaceId === spaceId)) ||
@@ -1734,7 +1874,10 @@ export default function Editor() {
       Alert.alert('Couldn’t change destination', message)
     } finally {
       movingDestinationRef.current = false
-      if (mountedRef.current) closeDestination()
+      if (mountedRef.current) {
+        if (replacesDraft && !leavingAfterSaveRef.current) unlockLeave()
+        closeDestination()
+      }
     }
   }
 
@@ -1824,6 +1967,7 @@ export default function Editor() {
 
   const menuVisible = menuOpen || imageMenu !== null || destinationOpen || toolSheet !== null
   const layer = editorChromeLayer({ sheetOpen, menuOpen: menuVisible })
+  const hideEditor = menuVisible || (sheetOpen && detailsWidth === 0)
   const onHardwareBack = useCallback(() => {
     if (layer === 'sheet' || layer === 'menu' || typographyOpen) return false
     if (findQuery !== null) closeFind()
@@ -1880,8 +2024,8 @@ export default function Editor() {
       <KeyboardAvoidingView
         style={[styles.container, { paddingBottom: keyboardUp ? 0 : insets.bottom, marginRight: detailsWidth }]}
         behavior="padding"
-        importantForAccessibility={menuVisible ? 'no-hide-descendants' : 'auto'}
-        accessibilityElementsHidden={menuVisible}
+        importantForAccessibility={hideEditor ? 'no-hide-descendants' : 'auto'}
+        accessibilityElementsHidden={hideEditor}
       >
         {findQuery !== null ? (
           <View style={{ borderBottomColor: theme.colors.border, borderBottomWidth: StyleSheet.hairlineWidth }}>
@@ -1889,6 +2033,7 @@ export default function Editor() {
               <ChromeButton label="Close find" icon={ArrowLeft} onPress={closeFind} />
               <TextInput
                 ref={findInput}
+                nativeID="pn-note-find"
                 style={findField}
                 accessibilityRole="search"
                 accessibilityLabel="Find in note"

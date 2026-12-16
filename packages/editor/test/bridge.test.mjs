@@ -779,6 +779,106 @@ test('Flush commits the IME text and sends its localUpdate before flushed', (t) 
   assert.deepEqual(messages[1].payload, { reqId: 5 })
 })
 
+test('Leaving locks title and body before flush acknowledgement and can unlock', () => {
+  const ydoc = new Y.Doc()
+  const title = { readOnly: false, hasAttribute: () => false }
+  const contentDOM = { contentEditable: 'true' }
+  const body = []
+  const messages = []
+  const controller = createBridgeCore({
+    editor: {
+      getYDoc: () => ydoc,
+      getText: () => '',
+      view: { contentDOM },
+      setReadOnly: (value) => body.push(value)
+    },
+    findTitleInput: () => title,
+    blurActive() {},
+    postToHost: (msg) => {
+      assert.equal(title.readOnly, true)
+      assert.equal(contentDOM.contentEditable, 'false')
+      messages.push(msg)
+    }
+  })
+  try {
+    controller.handle({ type: 'command', payload: { name: 'flush', arg: 'leave', reqId: 1 } })
+    assert.deepEqual(messages, [{ type: 'flushed', payload: { reqId: 1 } }])
+    controller.handle({ type: 'command', payload: { name: 'cancelLeave' } })
+    assert.equal(title.readOnly, false)
+    assert.equal(contentDOM.contentEditable, 'true')
+    assert.deepEqual(body, [true, false])
+  } finally {
+    controller.destroy()
+    ydoc.destroy()
+  }
+})
+
+test('Cancelling reload clears stalled composition and only the next request can acknowledge', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const ydoc = new Y.Doc()
+  const messages = []
+  const view = { compositionStarted: true, contentDOM: {}, state: { readOnly: false } }
+  const controller = createBridgeCore({
+    editor: { view, getYDoc: () => ydoc, setReadOnly: (value) => (view.state.readOnly = value) },
+    blurActive() {},
+    postToHost: (msg) => messages.push(msg)
+  })
+  try {
+    controller.handle({ type: 'command', payload: { name: 'prepareReload', reqId: 1 } })
+    t.mock.timers.tick(40)
+    assert.deepEqual(messages, [])
+    controller.handle({ type: 'command', payload: { name: 'cancelReload' } })
+    view.compositionStarted = false
+    t.mock.timers.tick(40)
+    assert.equal(view.state.readOnly, false)
+    assert.deepEqual(messages, [])
+    controller.handle({ type: 'command', payload: { name: 'prepareReload', reqId: 2 } })
+    assert.deepEqual(messages, [{ type: 'reloadReady', payload: { reqId: 2 } }])
+  } finally {
+    controller.destroy()
+    ydoc.destroy()
+  }
+})
+
+test('Leaving during an upload keeps the editor writable until completion lands', () => {
+  const ydoc = new Y.Doc()
+  const messages = []
+  const view = { contentDOM: {}, state: { readOnly: false } }
+  let uploadsPending = true
+  const controller = createBridgeCore({
+    editor: { view, getYDoc: () => ydoc, setReadOnly: (value) => (view.state.readOnly = value) },
+    uploadsPending: () => uploadsPending,
+    onLocalDelta: () => messages.push('localUpdate'),
+    postToHost: (message) => messages.push(message),
+    blurActive() {}
+  })
+  try {
+    controller.handle({ type: 'command', payload: { name: 'flush', arg: 'leave', reqId: 1 } })
+    assert.equal(view.state.readOnly, false)
+    assert.deepEqual(messages, [{ type: 'flushed', payload: { reqId: 1, uploadsPending: true } }])
+    ydoc.getText('md').insert(0, '![Photo](attachment:hash)')
+    uploadsPending = false
+    controller.handle({ type: 'command', payload: { name: 'flush', arg: 'leave', reqId: 2 } })
+    assert.equal(view.state.readOnly, true)
+    assert.deepEqual(messages.slice(1), ['localUpdate', { type: 'flushed', payload: { reqId: 2 } }])
+  } finally {
+    controller.destroy()
+    ydoc.destroy()
+  }
+})
+
+test('Android fallback image buttons get 48 px targets and themed focus', () => {
+  const css = readFileSync(new URL('../src/mobile-editor.css', import.meta.url), 'utf8')
+  assert.match(
+    css,
+    /button\.peernotes-image-upload-error,[^{]*\{[^}]*min-width: 48px;[^}]*min-height: 48px;[^}]*var\(--pn-accent\)/
+  )
+  assert.match(
+    css,
+    /button\.peernotes-image-upload-error:focus-visible,[^{]*\{[^}]*outline: 2px solid var\(--pn-accent\)/
+  )
+})
+
 // --- Android sends just the edit, while text-bearing callbacks still work ---
 for (const [size, android] of [
   [0, true],

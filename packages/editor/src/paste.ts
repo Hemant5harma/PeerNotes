@@ -412,6 +412,13 @@ export function clampPos(pos: number, docLength: number): number {
   return Math.min(Math.max(Math.trunc(pos), 0), Math.max(0, docLength))
 }
 
+export function hasPendingUploads(state: EditorState): boolean {
+  return (
+    state.field(pastePositions).size > 0 ||
+    [...state.field(pendingImagesField).values()].some((upload) => upload.status === 'uploading')
+  )
+}
+
 /** Pending-upload status per uuid (for tests and hosts). */
 export function pendingStatuses(state: EditorState): Map<string, PendingUpload['status']> {
   const out = new Map<string, PendingUpload['status']>()

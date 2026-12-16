@@ -465,6 +465,8 @@ test('Android mount and unmount call open and close', async (t) => {
       mountedRef: { current: true },
       reloadingRef: { current: false },
       reloadReadyRef: { current: null },
+      noteRef: { current: { name: 'N' } },
+      persistRecovery: () => calls.push('journal'),
       leavingAfterSaveRef: { current: false },
       flushRef: {
         current: () =>
@@ -487,10 +489,10 @@ test('Android mount and unmount call open and close', async (t) => {
     )
     context.cleanup()
     await Promise.resolve()
-    t.alike(calls, ['notes.open'])
-    acknowledge()
+    t.alike(calls, ['notes.open', 'journal'])
+    acknowledge(false)
     await new Promise((resolve) => setImmediate(resolve))
-    t.alike(calls, ['notes.open', 'notes.close'])
+    t.alike(calls, ['notes.open', 'journal', 'notes.close'])
   }
 })
 
@@ -506,6 +508,7 @@ test('Android ignores an initial read that races a reload or unmount', async (t)
       reloadingRef: { current: false },
       noteRef: { current: null },
       pendingUpdatesRef: { current: ['unsaved'] },
+      recoveryJournal: { read: () => ({ title: null, updates: [] }) },
       call: () =>
         new Promise((resolve) => {
           finish = resolve
@@ -543,10 +546,17 @@ for (const code of [null, 'NOT_READY']) {
         useCallback: (fn) => fn,
         spaceId: 'space',
         noteId: 'note',
-        writable: true,
         ApiError,
+        setTimeout,
+        clearTimeout,
+        FLUSH_ACK_TIMEOUT_MS: 1000,
         reloadingRef: { current: false },
+        leavePendingRef: { current: false },
+        uploadsRef: { current: 0 },
+        flushRequestRef: { current: 0 },
         reloadAgainRef: { current: false },
+        reloadErrorRef: { current: null },
+        reloadNoteRef: { current: null },
         pendingUpdatesRef: { current: ['waiting'] },
         inflightUpdateRef: { current: 'inflight' },
         reloadReadyRef: { current: null },
@@ -599,7 +609,7 @@ for (const code of [null, 'NOT_READY']) {
       peerEdit('unrelated', 'other')
       context.pendingUpdatesRef.current.push('webview-batch')
       context.inflightUpdateRef.current = null
-      context.reloadReadyRef.current()
+      context.reloadReadyRef.current.finish(true)
       await Promise.resolve()
       peerEdit('during-snapshot')
       await loading
@@ -610,7 +620,7 @@ for (const code of [null, 'NOT_READY']) {
         t.is(context.noteRef.current.ydoc, 'stale')
         return
       }
-      t.alike(errors, [])
+      t.alike(errors, [null])
       t.alike(plain(context.reloadPendingRef.current), ['waiting', 'inflight', 'webview-batch'])
       t.is(context.ready, false)
       t.is(context.version, 1)
@@ -622,6 +632,7 @@ for (const code of [null, 'NOT_READY']) {
         note: context.note,
         draft: false,
         getWrappedCodeLines: () => [4],
+        flushTitle: async () => {},
         postToWeb: context.postToWebRef.current,
         useEffect: (fn) => fn()
       })
