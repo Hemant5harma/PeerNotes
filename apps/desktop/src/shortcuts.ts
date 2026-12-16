@@ -29,7 +29,7 @@ export function chordFromEvent(e: {
   if (e.ctrlKey) parts.push('Ctrl')
   if (e.metaKey) parts.push('Cmd')
   if (e.altKey) parts.push('Alt')
-  if (e.shiftKey && key.length > 1) parts.push('Shift')
+  if (e.shiftKey) parts.push('Shift')
   parts.push(key.length === 1 ? key.toUpperCase() : key)
   return parts.join('+')
 }

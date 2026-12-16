@@ -119,3 +119,17 @@ for (let i = 1; i < mixed.length; i++) {
 }
 
 console.log('PASS spellcheck.test.mjs')
+
+test('spellcheck skips numeric math and preserves literal dollar amounts', () => {
+  assert.deepEqual(coveredStrings('Calculate $2+2$ now'), ['$2+2$'])
+  assert.deepEqual(coveredStrings('Prices are $20 and $30'), [])
+  assert.deepEqual(coveredStrings('Tickers $AAPL/$MSFT'), [])
+})
+
+test('spellcheck scans a large note of unmatched math delimiters within 500 ms', () => {
+  const state = EditorState.create({ doc: ' $x'.repeat(40_000) })
+  const start = performance.now()
+  assert.deepEqual(spellSkipRanges(state), [])
+  const duration = performance.now() - start
+  assert.ok(duration < 500, `spellcheck scan took ${Math.round(duration)} ms`)
+})

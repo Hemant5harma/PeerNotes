@@ -635,9 +635,6 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       ) {
         if (findOpen) moveFind(event.shiftKey ? 'prev' : 'next')
         else openFind()
-      } else if (findOpen && key === 'escape') {
-        if (document.querySelector('[role="menu"]')) return
-        closeFind()
       } else if (
         findOpen &&
         key === 'enter' &&
@@ -648,8 +645,19 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       event.preventDefault()
       event.stopPropagation()
     }
+    // Completion and table menus get Escape before Find.
+    function onEscape(event: KeyboardEvent) {
+      if (!findOpen || event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return
+      event.preventDefault()
+      closeFind()
+    }
     window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+    window.addEventListener('keydown', onEscape)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('keydown', onEscape)
+    }
   }, [findOpen, disabled, openFind, closeFind, moveFind, findResult.inTitle, titleInputRef])
 
   useEffect(() => {

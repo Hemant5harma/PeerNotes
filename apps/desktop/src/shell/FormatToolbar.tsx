@@ -93,6 +93,7 @@ export function FormatToolbar({ context, onCommand, onInsertImage }: FormatToolb
 
   const formatting = context?.formatting ?? {}
   const textBlock = textBlockStyle(formatting)
+  const mac = isMacPlatform()
   return (
     <div className="format-toolbar" role="toolbar" aria-label="Formatting">
       {DESKTOP_TOOLBAR.map((item: FormatToolbarItem) => {
@@ -101,8 +102,10 @@ export function FormatToolbar({ context, onCommand, onInsertImage }: FormatToolb
         const label = level === undefined ? item.label : level === 0 ? 'Paragraph' : `Heading ${level}`
         const pressed = formatPressed(item.id, formatting)
         const shortcut = item.shortcutId
-          ? shortcutLabel(item.shortcutId)
-          : item.shortcut?.replace('Ctrl', isMacPlatform() ? 'Cmd' : 'Ctrl')
+          ? shortcutLabel(item.shortcutId, mac)
+          : mac
+            ? (item.macShortcut ?? item.shortcut?.replace('Ctrl', 'Cmd'))
+            : item.shortcut
         const disabled = isDisabled(item, context)
         return (
           <Tooltip.Root key={item.id}>

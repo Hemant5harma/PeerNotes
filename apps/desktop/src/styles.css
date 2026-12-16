@@ -904,7 +904,7 @@ button:disabled {
 }
 
 .note-editor-cm .cm-focused .pn-focus-dimmed,
-.note-editor-cm .cm-focused .pn-focus-dimmed :is(span, a) {
+.note-editor-cm .cm-focused .pn-focus-dimmed :is(span, a):not(.pn-find-match) {
   color: var(--ink-3);
 }
 

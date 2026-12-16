@@ -481,6 +481,8 @@ test('desktop toolbar renders mixed formatting, block style and shortcut labels'
   assert.ok(shortcuts.includes('fmt.bold'))
   const bold = view.children[0].find((tooltip) => tooltip.props.key === 'bold')
   assert.equal(bold.children[1].children[1].children[0], 'Cmd+B')
+  const redo = view.children[0].find((tooltip) => tooltip.props.key === 'redo')
+  assert.equal(redo.children[1].children[1].children[0], 'Cmd+Shift+Z')
 })
 
 test('the desktop editor reports note statistics to the status bar', () => {
@@ -661,3 +663,99 @@ test('desktop stores accepted files and rejects oversized attachments before rea
 })
 
 console.log('PASS editor-papercuts.test.mjs')
+
+test('Escape closes Find only after the editor has handled the key', () => {
+  const start = editor.indexOf('  useEffect(() => {\n    function onKey(event: KeyboardEvent)')
+  const end = editor.indexOf('\n  useEffect(', start + 1)
+  const listeners = []
+  let closed = 0
+  runInNewContext(stripTypeScriptTypes(editor.slice(start, end)), {
+    useEffect: (run) => run(),
+    document: { querySelector: () => null },
+    window: {
+      addEventListener: (_name, handle, capture = false) => listeners.push({ handle, capture })
+    },
+    isMacPlatform: () => false,
+    findOpen: true,
+    disabled: false,
+    openFind: () => {},
+    closeFind: () => closed++,
+    moveFind: () => {},
+    findResult: { inTitle: false },
+    titleInputRef: { current: null }
+  })
+  const pressEscape = (handledByEditor) => {
+    const event = {
+      key: 'Escape',
+      preventDefault() {
+        this.defaultPrevented = true
+      },
+      stopPropagation() {}
+    }
+    for (const listener of listeners.filter(({ capture }) => capture)) listener.handle(event)
+    if (handledByEditor) event.preventDefault()
+    for (const listener of listeners.filter(({ capture }) => !capture)) listener.handle(event)
+  }
+  pressEscape(true)
+  assert.equal(closed, 0)
+  pressEscape(false)
+  assert.equal(closed, 1)
+})
+
+test('writing focus leaves Find mark colours intact', () => {
+  assert.match(styles, /\.pn-focus-dimmed :is\(span, a\):not\(\.pn-find-match\)/)
+})
+
+test('F6 cycles visible panes in both directions, including Note Info', () => {
+  const start = app.lastIndexOf('  useEffect(() => {', app.indexOf('    function onF6('))
+  const end = app.indexOf('\n  /**', start)
+  const document = {
+    activeElement: null,
+    querySelector: (selector) => panes.get(selector) ?? null
+  }
+  const selectors = ['.sidebar', '.notes-column', '.editor-column', '.right-panel']
+  const panes = new Map(
+    selectors.map((selector) => [
+      selector,
+      {
+        contains: (element) => element === selector,
+        getClientRects: () => (selector === '.notes-column' ? [] : [{}]),
+        focus: () => {
+          document.activeElement = selector
+        }
+      }
+    ])
+  )
+  let handle
+  runInNewContext(stripTypeScriptTypes(app.slice(start, end)), {
+    useEffect: (run) => run(),
+    window: {
+      addEventListener: (_name, listener) => {
+        handle = listener
+      }
+    },
+    document
+  })
+  const step = (shiftKey) => handle({ key: 'F6', shiftKey, preventDefault() {} })
+  document.activeElement = '.editor-column'
+  step(false)
+  assert.equal(document.activeElement, '.right-panel')
+  step(false)
+  assert.equal(document.activeElement, '.sidebar')
+  step(true)
+  assert.equal(document.activeElement, '.right-panel')
+  step(true)
+  assert.equal(document.activeElement, '.editor-column')
+  step(true)
+  assert.equal(document.activeElement, '.sidebar')
+  assert.equal(
+    [...read('shell/NoteInfoPanel.tsx').matchAll(/<aside className="right-panel"[^>]*tabIndex=\{-1\}/g)].length,
+    2
+  )
+})
+
+test('the title input uses the saved spellcheck preference on mount', () => {
+  const pane = read('shell/EditorPane.tsx')
+  assert.match(pane, /useSetting<boolean>\('editor\.spellCheck'\)/)
+  assert.match(pane, /className="editor-title-input"[^>]*spellCheck=\{spellCheck === true\}/)
+})

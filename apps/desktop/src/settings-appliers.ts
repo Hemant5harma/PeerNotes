@@ -97,9 +97,6 @@ registerSetting('editor.typewriterScrolling', (v) => {
 
 registerSetting('editor.spellCheck', (v) => {
   root().dataset.spellCheck = v === true ? 'on' : 'off'
-  document
-    .querySelectorAll('input.editor-title-input')
-    .forEach((el) => el.setAttribute('spellcheck', String(v === true)))
 })
 
 // Spelling languages (device): the main process applies them to the spell

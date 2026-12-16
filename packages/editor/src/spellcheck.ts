@@ -10,6 +10,7 @@ import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
 import { type EditorState, type Extension, type Range } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { frontMatterEnd, FRONT_MATTER_RE } from './live-preview-scan.ts'
+import { matchInlineMath } from './markdown.ts'
 
 /** A half-open `[from, to)` document span. */
 interface Span {
@@ -48,7 +49,8 @@ const WIKILINK_G = /!?\[\[([^\[\]|]+)(?:\|[^\[\]|]*)?\]\]/g
 const TAG_G = /#([\p{L}\p{N}_/-]+)/gu
 const TAG_WORD_RE = /[\p{L}_]/u
 
-const BLOCK_MATH_RE = /^\$\$[\s\S]*?^\$\$\s*$/gm
+const BLOCK_MATH_LINE_RE = /^\$\$.*/gm
+const mathRangesByDoc = new WeakMap<EditorState['doc'], Span[]>()
 
 /**
  * Collect all wikilink / embed spans (`[[...]]` / `![[...]]`) in `text`.
@@ -90,40 +92,24 @@ function scanInlineMath(text: string): Span[] {
       i++
       continue
     }
-    if (text[i] !== '$') continue
-    const double = text[i + 1] === '$'
-    const start = i
-    const pos = start + (double ? 2 : 1)
-    const next = text[pos]
-    if (next === ' ' || next === '\t' || next === '\n' || next === '\r' || (!double && /\d/.test(next ?? ''))) continue
-
-    let close = -1
-    for (let p = pos; p < text.length; p++) {
-      if (text[p] === '\\') {
-        p++
-        continue
-      }
-      if (text[p] !== '$') continue
-      if (double && text[p + 1] !== '$') continue
-      const before = text[p - 1]
-      if (before === ' ' || before === '\t' || before === '\n' || (before === '$' && !double)) continue
-      close = p
-      break
-    }
-    if (close === -1) continue
-    const end = double ? close + 2 : close + 1
-    out.push({ from: start, to: end })
-    i = end - 1
+    // The renderer stops at the first candidate closer, even if it is invalid.
+    const match = matchInlineMath(text, i)
+    if (!match) continue
+    if (match.content !== null) out.push({ from: i, to: match.end })
+    i = match.end - 1
   }
   return out
 }
 
 function scanBlockMath(text: string): Span[] {
   const out: Span[] = []
-  BLOCK_MATH_RE.lastIndex = 0
-  for (const m of text.matchAll(BLOCK_MATH_RE)) {
-    const index = m.index ?? 0
-    out.push({ from: index, to: index + m[0].length })
+  let start = -1
+  for (const line of text.matchAll(BLOCK_MATH_LINE_RE)) {
+    if (start === -1) start = line.index
+    else if (line[0].trimEnd() === '$$') {
+      out.push({ from: start, to: line.index + line[0].length })
+      start = -1
+    }
   }
   return out
 }
@@ -196,18 +182,18 @@ export function spellSkipRanges(state: EditorState): { from: number; to: number 
     }
   }
 
-  spans.push(...scanInlineMath(text))
-  spans.push(...scanBlockMath(text))
-  spans.push(...scanWikilinks(text))
-  spans.push(...scanTags(text))
+  let math = mathRangesByDoc.get(doc)
+  if (!math) {
+    math = scanInlineMath(text).concat(scanBlockMath(text))
+    mathRangesByDoc.set(doc, math)
+  }
 
-  return mergeSpans(spans)
+  return mergeSpans(spans.concat(math, scanWikilinks(text), scanTags(text)))
 }
 
 const skipMark = Decoration.mark({ attributes: { spellcheck: 'false' } })
 
-function buildSkipDecorations(state: EditorState, visible: readonly { from: number; to: number }[]): DecorationSet {
-  const all = spellSkipRanges(state)
+function buildSkipDecorations(all: readonly Span[], visible: readonly Span[]): DecorationSet {
   const ranges: Range<Decoration>[] = []
   let i = 0
   for (const v of visible) {
@@ -223,16 +209,18 @@ function buildSkipDecorations(state: EditorState, visible: readonly { from: numb
 
 class SpellSkipPluginClass {
   decorations: DecorationSet
+  private ranges: Span[]
 
   constructor(view: EditorView) {
-    this.decorations = buildSkipDecorations(view.state, view.visibleRanges)
+    this.ranges = spellSkipRanges(view.state)
+    this.decorations = buildSkipDecorations(this.ranges, view.visibleRanges)
   }
 
   update(update: ViewUpdate): void {
-    if (update.docChanged || update.viewportChanged || syntaxTree(update.startState) !== syntaxTree(update.state)) {
-      this.decorations = buildSkipDecorations(update.state, update.view.visibleRanges)
-    } else {
-      this.decorations = this.decorations.map(update.changes)
+    const rangesChanged = update.docChanged || syntaxTree(update.startState) !== syntaxTree(update.state)
+    if (rangesChanged) this.ranges = spellSkipRanges(update.state)
+    if (rangesChanged || update.viewportChanged) {
+      this.decorations = buildSkipDecorations(this.ranges, update.view.visibleRanges)
     }
   }
 }
