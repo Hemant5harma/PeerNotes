@@ -23,6 +23,10 @@ The apps import `@peernotes/core`, `@peernotes/shared` and `@peernotes/editor`
 by package name through the workspace links. There are no copies and no sync
 scripts.
 
+CodeMirror splits note text on LF and keeps existing carriage returns so its
+offsets match Yjs. Enter inserts LF, so a note can have both LF and CRLF line
+endings after editing. Live tables and Reading mode handle both.
+
 ## Data model
 
 - **Account.** One person identity: an Ed25519 key pair derived from a 32-byte
@@ -115,8 +119,12 @@ scripts.
    suppresses duplicate frames and stops forwarding loops. The desktop's 5 s safety
    poll uses `notes.diff` with the editor's state vector to fetch only missing
    changes. Membership or device removal and role changes drop the space's
-   cached documents and emit `note.reload`. Hosts rebuild open editors from
-   `notes.get` and re-apply unsent local edits.
+   cached documents and emit `note.reload`. Hosts fetch the refreshed state
+   with `notes.diff` and replay unsent local edits. Desktop keeps its current
+   editor and undo history when the refreshed state includes the editor's
+   Yjs history. If the refresh drops live changes, desktop rebuilds from the
+   refreshed state. Android waits for composition to finish, flushes edits
+   through the WebView bridge, and remounts the WebView, clearing undo history.
 8. A scheduler (`lib/scheduler.js`) rediscovers peers after network changes,
    wake or resume, backing off while a space has no connected peer.
 

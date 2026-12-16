@@ -77,7 +77,6 @@ jobs:
       - name: 'Test: workspace wiring'
         run: npm run test:wiring
 
-      # Errors fail the build; warnings are the ratchet list in eslint.config.mjs.
       - name: Lint
         run: npm run lint
 

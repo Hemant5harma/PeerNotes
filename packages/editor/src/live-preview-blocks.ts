@@ -3,7 +3,24 @@
 // live-preview-scan.ts this module is CodeMirror-free and DOM-free so Node
 // tests (test/blocks.test.mjs) can run it directly.
 
-import { frontMatterEnd, FRONT_MATTER_RE } from './live-preview-scan.ts'
+import MarkdownIt, { type StateBlock } from 'markdown-it'
+import type { SyntaxNode } from '@lezer/common'
+import {
+  mathBlockRule,
+  renderPreviewCell,
+  type EmbedResolvers,
+  type LiveFootnote,
+  type PreviewReferences
+} from './markdown.ts'
+import {
+  frontMatterEnd,
+  FRONT_MATTER_RE,
+  isMermaidFence,
+  parseLiveMarkdown,
+  type ReadSource,
+  type SourceLine
+} from './live-preview-scan.ts'
+import { findLiveFrontMatter } from './front-matter-parser.ts'
 import type { Span } from './live-preview-plan.ts'
 
 // ---------------------------------------------------------------------------
@@ -19,34 +36,16 @@ export function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;')
 }
 
-/**
- * Cell text -> safe inline HTML. Everything is escaped FIRST; the light inline
- * formatting (code, bold, italic, strike, highlight, links, wikilinks) is then
- * applied to the escaped text, so no source character can introduce markup.
- * Only http(s) link targets become `<a>`.
- */
-export function renderCellHtml(text: string): string {
-  let html = escapeHtml(text.replace(/\\\|/g, '|'))
-  const codes: string[] = []
-  html = html.replace(/`([^`]+)`/g, (_m, code: string) => {
-    codes.push(`<code>${code}</code>`)
-    return `\u0000${codes.length - 1}\u0000`
-  })
-  html = html
-    .replace(
-      /!?\[\[([^\[\]|]+)\|([^\[\]]*)\]\]/g,
-      (_m, _t: string, alias: string) => `<span class="peernotes-wikilink">${alias}</span>`
-    )
-    .replace(/!?\[\[([^\[\]|]+)\]\]/g, '<span class="peernotes-wikilink">$1</span>')
-    .replace(/\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" rel="noopener noreferrer">$1</a>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/__([^_]+)__/g, '<strong>$1</strong>')
-    .replace(/(^|[^*\w])\*([^*\s][^*]*)\*(?!\*)/g, '$1<em>$2</em>')
-    .replace(/(^|[^_\w])_([^_\s][^_]*)_(?![_\w])/g, '$1<em>$2</em>')
-    .replace(/~~([^~]+)~~/g, '<del>$1</del>')
-    .replace(/==([^=]+)==/g, '<mark>$1</mark>')
-  // eslint-disable-next-line no-control-regex
-  return html.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => codes[Number(i)])
+/** Render a cell with the same inline grammar and image policy as Reading. */
+export function renderCellHtml(
+  text: string,
+  webImages = false,
+  references?: PreviewReferences,
+  footnotes?: ReadonlyMap<string, LiveFootnote>,
+  embeds?: EmbedResolvers,
+  useAttachmentLinks = false
+): string {
+  return renderPreviewCell(text.replace(/\\\|/g, '|'), webImages, references, footnotes, embeds, useAttachmentLinks)
 }
 
 // ---------------------------------------------------------------------------
@@ -65,6 +64,8 @@ export interface TableCell {
 export interface TableBlock extends Span {
   /** `from` = start of the header line, `to` = end of the last row line. */
   align: TableAlign[]
+  /** When the table is inside a container, structural edits may be unavailable. */
+  editable?: boolean
   header: TableCell[]
   rows: TableCell[][]
   /** Source from `blockFrom` to `to` (settings line included). */
@@ -77,7 +78,7 @@ export interface TableBlock extends Span {
 
 /**
  * Table settings markdown cannot express. They live in an HTML comment on the
- * line right above the table, which other markdown apps hide:
+ * block directly before the table, which other markdown apps hide:
  * `<!-- table cols=120,auto,240 full -->` (widths in px, `auto` = unset).
  */
 export interface TableMeta {
@@ -85,7 +86,7 @@ export interface TableMeta {
   full: boolean
 }
 
-export const TABLE_META_RE = /^ {0,3}<!--\s*table\b([^>]*?)\s*-->[ \t]*$/
+export const TABLE_META_RE = /^[ \t]*<!--\s*table\b([^>]*?)\s*-->[ \t]*$/
 
 export function parseTableMeta(line: string): TableMeta | null {
   const m = TABLE_META_RE.exec(line)
@@ -132,13 +133,9 @@ export function splitRow(line: string, base: number): TableCell[] {
     while (b > a && /[ \t\r]/.test(line[b - 1])) b--
     cells.push({ from: base + a, to: base + b, text: line.slice(a, b) })
   }
+  // Markdown-it's table splitter escapes a pipe after any backslash, even in code spans.
   for (; i < line.length; i++) {
-    const ch = line[i]
-    if (ch === '\\') {
-      i++
-      continue
-    }
-    if (ch === '|') {
+    if (line[i] === '|' && line[i - 1] !== '\\') {
       push(i)
       start = i + 1
     }
@@ -162,61 +159,89 @@ function delimiterAligns(cells: TableCell[]): TableAlign[] | null {
   return out
 }
 
-const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/
+// Parse block boundaries only. Recognize HTML blocks to keep them outside the
+// editable table range, even though Reading mode escapes raw HTML.
+const tableParser = new MarkdownIt({ html: true })
 
-/**
- * GFM tables at column 0-3, outside fenced code and front matter. A table is a
- * header row, a delimiter row with the same number of cells, then rows up to
- * the first blank line / line without a pipe.
- */
-export function scanTables(text: string): TableBlock[] {
+// Match Reading's block-token adjacency, which allows blank lines between tokens.
+function tableMetaRule(state: StateBlock, startLine: number, _endLine: number, silent: boolean): boolean {
+  if (state.sCount[startLine] - state.blkIndent >= 4) return false
+  if (!parseTableMeta(state.src.slice(state.bMarks[startLine], state.eMarks[startLine]))) return false
+  if (silent) return true
+  const token = state.push('table_meta', '', 0)
+  token.map = [startLine, startLine + 1]
+  state.line = startLine + 1
+  return true
+}
+
+tableParser.block.ruler.before('table', 'peernotes_table_meta', tableMetaRule, {
+  alt: ['paragraph', 'reference', 'blockquote']
+})
+
+tableParser.block.ruler.before('fence', 'peernotes_math_block', mathBlockRule, { alt: ['paragraph', 'blockquote'] })
+
+/** Editable GFM tables, plus quoted tables whose headings Lezer misclassifies. */
+export function scanTables(text: string, quotedHeadings?: ReadonlySet<number>): TableBlock[] {
+  if (!text.includes('|')) return []
   const tables: TableBlock[] = []
-  const lines: { text: string; from: number }[] = []
+  const lines: { text: string; from: number; to: number }[] = []
   let pos = 0
   for (;;) {
     let nl = text.indexOf('\n', pos)
     if (nl === -1) nl = text.length
-    lines.push({ text: text.slice(pos, nl), from: pos })
+    const end = nl < text.length && text[nl - 1] === '\r' ? nl - 1 : nl
+    lines.push({ text: text.slice(pos, end), from: pos, to: nl })
     if (nl >= text.length) break
     pos = nl + 1
   }
-  let i = 0
-  if (lines.length > 0 && FRONT_MATTER_RE.test(lines[0].text)) {
-    const end = frontMatterEnd(text, lines[0].text.length + 1)
-    if (end !== -1) while (i < lines.length && lines[i].from < end) i++
+  let first = 0
+  if (FRONT_MATTER_RE.test(lines[0].text)) {
+    const end = frontMatterEnd(text, lines[0].to + 1)
+    if (end !== -1) while (first < lines.length && lines[first].from < end) first++
   }
-  let fence: { ch: string; len: number } | null = null
-  for (; i < lines.length; i++) {
-    const line = lines[i]
-    const fm = FENCE_RE.exec(line.text)
-    if (fence) {
-      if (fm && fm[1][0] === fence.ch && fm[1].length >= fence.len && line.text.slice(fm[0].length).trim() === '')
-        fence = null
-      continue
+  const tokens: ReturnType<typeof tableParser.parse> = []
+  tableParser.block.parse(
+    lines
+      .slice(first)
+      .map((line) => line.text)
+      .join('\n'),
+    tableParser,
+    {},
+    tokens
+  )
+  const itemStarts = new Set(tokens.filter((token) => token.type === 'list_item_open').map((token) => token.map?.[0]))
+  let quotes = 0
+  for (let n = 0; n < tokens.length; n++) {
+    const token = tokens[n]
+    if (token.type === 'blockquote_open') quotes++
+    if (token.type === 'blockquote_close') quotes--
+    if (token.type !== 'table_open' || !token.map || itemStarts.has(token.map[0])) continue
+    const i = first + token.map[0]
+    if (quotes > 0 && !quotedHeadings?.has(lines[i].from)) continue
+    const quotePrefix = (line: string) => {
+      let prefix = 0
+      for (let depth = 0; depth < quotes; depth++) {
+        const mark = /^[ \t]{0,3}>[ \t]?/.exec(line.slice(prefix))
+        if (!mark) break
+        prefix += mark[0].length
+      }
+      return prefix
     }
-    if (fm) {
-      fence = { ch: fm[1][0], len: fm[1].length }
-      continue
+    const cells = (line: (typeof lines)[number]) => {
+      const prefix = quotePrefix(line.text)
+      return splitRow(line.text.slice(prefix), line.from + prefix)
     }
-    const next = lines[i + 1]
-    if (!next || !line.text.includes('|') || !/^[ \t|:-]+$/.test(next.text) || !next.text.includes('-')) continue
-    if (/^ {4,}|^\t/.test(line.text) || /^\s*>/.test(line.text)) continue
-    const header = splitRow(line.text, line.from)
-    const align = delimiterAligns(splitRow(next.text, next.from))
+    const end = first + token.map[1]
+    const header = cells(lines[i])
+    const align = delimiterAligns(cells(lines[i + 1]))
     if (!align || header.length !== align.length) continue
-    const rows: TableCell[][] = []
-    let last = i + 1
-    for (let j = i + 2; j < lines.length; j++) {
-      const row = lines[j]
-      if (row.text.trim() === '' || !row.text.includes('|') || FENCE_RE.test(row.text) || /^\s*>/.test(row.text)) break
-      rows.push(splitRow(row.text, row.from))
-      last = j
-    }
-    const from = line.from
-    const to = lines[last].from + lines[last].text.length
-    const prev = lines[i - 1]
-    const meta = prev ? parseTableMeta(prev.text) : null
-    const blockFrom = meta ? prev.from : from
+    const rows = lines.slice(i + 2, end).map(cells)
+    const from = lines[i].from
+    const to = lines[end - 1].to
+    const prev = tokens[n - 1]
+    const settings = prev?.type === 'table_meta' && prev.map ? lines[first + prev.map[0]] : null
+    const meta = settings ? parseTableMeta(settings.text.slice(quotePrefix(settings.text))) : null
+    const blockFrom = meta && settings ? settings.from : from
     tables.push({
       from,
       to,
@@ -224,10 +249,10 @@ export function scanTables(text: string): TableBlock[] {
       header,
       rows,
       source: text.slice(blockFrom, to),
+      ...(quotes > 0 ? { editable: false } : {}),
       meta: meta ?? { widths: [], full: false },
       blockFrom
     })
-    i = last
   }
   return tables
 }
@@ -240,44 +265,83 @@ export interface MermaidBlock extends Span {
   sourceFrom: number
 }
 
-/**
- * ```` ```mermaid ```` / `~~~mermaid` fences outside front matter, matching the
- * reading renderer: the first word of the info string is exactly `mermaid`.
- * Unclosed fences are left alone (they stay code).
- */
+/** Convert parser rows to source cells, preserving offsets for the table editor. */
+export function tableFromSyntax(
+  node: SyntaxNode,
+  read: ReadSource,
+  lineAt: (pos: number) => SourceLine
+): TableBlock | null {
+  const headerNode = node.getChild('TableHeader')
+  const delimiter = node.getChild('TableDelimiter') ?? node.getChild('HeaderMark')
+  if (!delimiter) return null
+  const cells = (row: SyntaxNode) => splitRow(read(row.from, row.to), row.from)
+  const headerLine = lineAt(node.from)
+  const headerText = read(node.from, headerNode?.to ?? headerLine.to)
+  // Lezer reads a single-column table with a pipe-less delimiter as a heading.
+  if (!headerNode && (!headerText.includes('|') || lineAt(delimiter.from).from !== headerLine.to + 1)) return null
+  const header = splitRow(headerText, node.from)
+  const align = delimiterAligns(cells(delimiter))
+  if (!align || header.length !== align.length) return null
+
+  const rows = node.getChildren('TableRow').map(cells)
+  const from = lineAt(node.from).from
+  const to = lineAt(node.to).to
+  let prev = node.prevSibling
+  while (prev?.name === 'QuoteMark') prev = prev.prevSibling
+  const meta = prev?.name === 'TableMetadata' ? parseTableMeta(read(prev.from, prev.to).trimEnd()) : null
+  const blockFrom = meta && prev ? lineAt(prev.from).from : from
+  let editable = true
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (parent.name === 'Blockquote' || (parent.name === 'ListItem' && lineAt(parent.from).from === from)) {
+      editable = false
+      break
+    }
+  }
+  return {
+    align,
+    header,
+    rows,
+    from,
+    to,
+    blockFrom,
+    editable,
+    source: read(blockFrom, to),
+    meta: meta ?? { widths: [], full: false }
+  }
+}
+
+export function mermaidFromSyntax(
+  node: SyntaxNode,
+  read: ReadSource,
+  lineAt: (pos: number) => SourceLine
+): MermaidBlock | null {
+  if (!isMermaidFence(node, read)) return null
+  const [open, close] = node.getChildren('CodeMark')
+  if (!close) return null
+  const content = node.getChildren('CodeText')
+  return {
+    from: lineAt(open.from).from,
+    to: lineAt(close.from).to,
+    source: content
+      .map((part) => read(part.from, part.to))
+      .join('')
+      .replace(/\r\n/g, '\n')
+      .replace(/\r$/, ''),
+    sourceFrom: content[0]?.from ?? Math.min(lineAt(open.to).to + 1, lineAt(close.from).from)
+  }
+}
+
 export function scanMermaidBlocks(text: string): MermaidBlock[] {
   const blocks: MermaidBlock[] = []
-  let pos = 0
-  const firstNl = text.indexOf('\n')
-  if (firstNl !== -1 && FRONT_MATTER_RE.test(text.slice(0, firstNl))) {
-    const end = frontMatterEnd(text, firstNl + 1)
-    if (end !== -1) pos = end
+  const read: ReadSource = (from, to) => text.slice(from, to)
+  const lineAt = (pos: number) => {
+    const end = text.indexOf('\n', pos)
+    return { from: pos === 0 ? 0 : text.lastIndexOf('\n', pos - 1) + 1, to: end < 0 ? text.length : end }
   }
-  let fence: { ch: string; len: number; mermaid: boolean; from: number; sourceFrom: number } | null = null
-  while (pos <= text.length) {
-    let nl = text.indexOf('\n', pos)
-    if (nl === -1) nl = text.length
-    const line = text.slice(pos, nl)
-    const fm = FENCE_RE.exec(line)
-    if (fence) {
-      if (fm && fm[1][0] === fence.ch && fm[1].length >= fence.len && line.slice(fm[0].length).trim() === '') {
-        if (fence.mermaid) {
-          const source =
-            fence.sourceFrom <= pos ? text.slice(fence.sourceFrom, Math.max(fence.sourceFrom, pos - 1)) : ''
-          blocks.push({ from: fence.from, to: nl, source, sourceFrom: Math.min(fence.sourceFrom, pos) })
-        }
-        fence = null
-      }
-    } else if (fm) {
-      const info = line.slice(fm[0].length).trim()
-      const ch = fm[1][0]
-      // A backtick fence's info string cannot contain a backtick (CommonMark).
-      if (!(ch === '`' && info.includes('`'))) {
-        fence = { ch, len: fm[1].length, mermaid: info.split(/\s+/)[0] === 'mermaid', from: pos, sourceFrom: nl + 1 }
-      }
-    }
-    if (nl >= text.length) break
-    pos = nl + 1
+  for (const node of parseLiveMarkdown(text).blocks) {
+    if (node.name !== 'FencedCode') continue
+    const diagram = mermaidFromSyntax(node, read, lineAt)
+    if (diagram) blocks.push(diagram)
   }
   return blocks
 }
@@ -295,17 +359,11 @@ export interface FrontMatterBlock extends Span {
 
 /** The leading `--- … ---` block: `from` = 0, `to` = end of the closing `---` line. */
 export function scanFrontMatter(text: string): FrontMatterBlock | null {
-  const nl0 = text.indexOf('\n')
-  if (nl0 === -1 || !FRONT_MATTER_RE.test(text.slice(0, nl0))) return null
-  const end = frontMatterEnd(text, nl0 + 1)
-  if (end === -1) return null
-  const to = Math.min(end - 1, text.length)
-  const body = text.slice(nl0 + 1, to)
-  let keys = 0
-  for (const l of body.split('\n')) if (/^(?!- )[^\s#:][^:]*:(?:\s|$)/.test(l)) keys++
-  const nl1 = text.indexOf('\n', nl0 + 1)
-  const caret = nl1 === -1 || nl1 > to ? Math.min(nl0, to) : nl1
-  return { from: 0, to, keys, caret: Math.max(caret, 1) }
+  const block = findLiveFrontMatter(text)
+  if (!block) return null
+  const { start, close, to, keys } = block
+  const caret = keys > 0 ? text.indexOf('\n', start) : close
+  return { from: 0, to, keys, caret }
 }
 
 /**

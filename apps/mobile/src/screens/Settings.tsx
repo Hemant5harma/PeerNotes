@@ -19,6 +19,7 @@ import {
   ArrowUp,
   Bold,
   Check,
+  CodeXml,
   ChevronDown,
   ChevronUp,
   CircleUserRound,
@@ -26,6 +27,7 @@ import {
   FileDown,
   FileText,
   Heading,
+  Indent,
   Highlighter,
   Image,
   Info,
@@ -39,10 +41,14 @@ import {
   LockKeyhole,
   Minus,
   Palette,
+  Outdent,
   Plus,
+  Quote,
+  Redo2,
   RefreshCw,
   Search,
   Shield,
+  SquareCode,
   Strikethrough,
   TextCursorInput,
   Undo2,
@@ -149,18 +155,24 @@ const updateRows = [
 ] as const
 
 const toolbarTools = {
-  plus: { label: 'More options', icon: Plus },
+  plus: { label: 'Insert', icon: Plus },
   checklist: { label: 'Checklist', icon: ListChecks },
   bullet: { label: 'Bullet list', icon: List },
   numbered: { label: 'Numbered list', icon: ListOrdered },
   heading: { label: 'Heading', icon: Heading },
   photo: { label: 'Photo', icon: Image },
   undo: { label: 'Undo', icon: Undo2 },
+  redo: { label: 'Redo', icon: Redo2 },
   bold: { label: 'Bold', icon: Bold },
   italic: { label: 'Italic', icon: Italic },
   highlight: { label: 'Highlight', icon: Highlighter },
   link: { label: 'Link', icon: Link },
   strike: { label: 'Strike', icon: Strikethrough },
+  code: { label: 'Inline code', icon: CodeXml },
+  quote: { label: 'Quote', icon: Quote },
+  codeblock: { label: 'Code block', icon: SquareCode },
+  outdent: { label: 'Outdent', icon: Outdent },
+  indent: { label: 'Indent', icon: Indent },
   hide: { label: 'Hide keyboard', icon: KeyboardOff }
 } satisfies Record<KeyboardToolChoice | 'plus' | 'hide', { label: string; icon: typeof Plus }>
 
@@ -401,7 +413,7 @@ function KeyboardToolbarPage() {
   return (
     <ScrollView contentContainerStyle={s.content}>
       <Text style={[s.inset, s.description, { color: colors.textMuted }]}>
-        More options stays first and Hide keyboard stays last.
+        Insert stays first. Actions that do not fit are available under More editor actions.
       </Text>
       {(['plus', ...shown, 'hide', ...hidden] as const).map((id) => {
         const { label, icon: Icon } = toolbarTools[id]
@@ -423,7 +435,7 @@ function KeyboardToolbarPage() {
         }
         return (
           <React.Fragment key={id}>
-            {id === hidden[0] ? <SettingsHeading>Hidden tools</SettingsHeading> : null}
+            {id === hidden[0] ? <SettingsHeading>Overflow only</SettingsHeading> : null}
             <View style={[s.setting, { borderBottomColor: colors.border }]}>
               <Icon size={20} color={colors.textMuted} strokeWidth={1.75} />
               <Text style={[s.body, s.settingCopy, { color: colors.text }]}>{label}</Text>

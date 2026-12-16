@@ -3,10 +3,11 @@
 
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import React from 'react'
-import { ArrowLeft, BookOpen, MoreHorizontal, PanelRight, Pencil, Check } from 'lucide-react'
+import { ArrowLeft, BookOpen, MoreHorizontal, PanelRight, Pencil, Check, Search } from 'lucide-react'
 import { run } from '../commands'
+import { useSetting } from '../settings-runtime'
 import { commandIcon } from '../command-icons'
-import { NoteEditor, type NoteEditorHandle } from '../components/NoteEditor'
+import { NoteEditor, type NoteEditorHandle, type NoteWritingStats } from '../components/NoteEditor'
 import { EmptyState } from './EmptyState'
 import { FormatToolbar } from './FormatToolbar'
 import type { EditorContext } from '@peernotes/editor'
@@ -25,6 +26,7 @@ export interface EditorPaneProps {
   note: Note | null
   title: string
   titleInputRef: React.RefObject<HTMLInputElement | null>
+  focusTitle: boolean
   onTitleChange: (e: React.ChangeEvent<HTMLInputElement>) => void
   onTitleBlur: () => void
   onTitleKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void
@@ -48,6 +50,7 @@ export interface EditorPaneProps {
   infoActive?: boolean
   onToggleInfo: () => void
   onContext?: (ctx: EditorContext) => void
+  onWritingStats?: (stats: NoteWritingStats) => void
   onRunCommand?: (command: string, arg?: string) => void
   onInsertImage?: (file: File) => void
   showToolbar: boolean
@@ -60,6 +63,7 @@ export function EditorPane({
   note,
   title,
   titleInputRef,
+  focusTitle,
   onTitleChange,
   onTitleBlur,
   onTitleKeyDown,
@@ -82,6 +86,7 @@ export function EditorPane({
   infoActive,
   onToggleInfo,
   onContext,
+  onWritingStats,
   onRunCommand,
   onInsertImage,
   showToolbar,
@@ -89,6 +94,7 @@ export function EditorPane({
   displayName,
   personId
 }: EditorPaneProps) {
+  const [spellCheck] = useSetting<boolean>('editor.spellCheck')
   return (
     <div className="editor-column" role="region" aria-label="Editor" tabIndex={-1}>
       {errorMsg ? <div className="editor-banner error">{errorMsg}</div> : null}
@@ -109,12 +115,13 @@ export function EditorPane({
             <input
               ref={titleInputRef}
               className="editor-title-input"
+              spellCheck={spellCheck === true}
               placeholder="Title"
               value={title}
               onChange={onTitleChange}
               onBlur={onTitleBlur}
               onKeyDown={onTitleKeyDown}
-              disabled={!writable}
+              readOnly={!writable}
             />
             <button
               className="button-ghost toolbar-button editor-mode-toggle"
@@ -157,6 +164,12 @@ export function EditorPane({
                       <DropdownMenu.Separator className="menu-separator" />
                     </>
                   ) : null}
+                  <DropdownMenu.Item
+                    className="menu-item"
+                    onSelect={() => requestAnimationFrame(() => editorRef.current?.openFind())}
+                  >
+                    <Search size={14} /> Find in note
+                  </DropdownMenu.Item>
                   <DropdownMenu.Item className="menu-item" onSelect={() => run('note.pin')} disabled={!writable}>
                     <PinIcon size={14} /> {pinned ? 'Unpin' : 'Pin'}
                   </DropdownMenu.Item>
@@ -186,9 +199,12 @@ export function EditorPane({
           ) : null}
           <div className="editor-body">
             <NoteEditor
-              key={note.noteId}
+              key={`${spaceId}:${note.noteId}`}
               noteId={note.noteId}
               ref={editorRef}
+              title={title}
+              titleInputRef={titleInputRef}
+              focusOnMount={!focusTitle}
               initialText={note.body}
               initialState={note.ydoc}
               onChange={onBodyUpdate}
@@ -199,6 +215,7 @@ export function EditorPane({
               getNoteTitles={getNoteTitles}
               spaceId={spaceId ?? undefined}
               onContext={onContext}
+              onWritingStats={onWritingStats}
               displayName={displayName}
               personId={personId}
             />

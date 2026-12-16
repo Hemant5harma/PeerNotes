@@ -1,4 +1,15 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent
+} from 'react'
+import { ChevronDown, ChevronUp, X } from 'lucide-react'
 import * as Y from 'yjs'
 import * as b4a from 'b4a'
 import {
@@ -7,16 +18,36 @@ import {
   fileToImageFile,
   EditorHandle,
   EditorMode,
+  MAX_ATTACHMENT_BYTES,
   runFormatCommand,
+  splitWikilinkTarget,
   type EditorContext,
+  type EditorPosition,
+  type EmbedAttachment,
   type FormatCommand,
-  type FormatKind
+  type FormatKind,
+  type FindDirection,
+  type FindOptions,
+  type FindResult,
+  type WritingFocus,
+  type WritingStatistics
 } from '@peernotes/editor'
+import { extractHeadings } from '@peernotes/shared/note-info'
+import { isMacPlatform } from '../commands'
+import { loadNotePosition, saveNotePosition } from '../note-position'
 import { useSetting } from '../settings-runtime'
+import type { Note, NoteSummary } from '../types'
 import { ApiError, call, onEvent } from '../api'
 import { useToasts } from '../hooks/useToasts'
 import { Preview } from './Preview'
+import { Modal } from './Modal'
 import { imageDownloadName } from './image-file-name'
+
+async function insertEditorImage(editor: EditorHandle, file: File): Promise<void> {
+  editor.insertImageFile(await fileToImageFile(file))
+}
+
+type NoteInfoEvent = 'change' | 'position'
 
 export interface NoteEditorHandle {
   readonly noteId: string
@@ -27,14 +58,15 @@ export interface NoteEditorHandle {
   reload(stateB64: string, pendingUpdates: string[]): void
   /** Apply a remote awareness update (base64). */
   applyPresence(update: string): void
-  /** Replace the editor text from a merged / server-provided body. */
-  setRemoteText(text: string): void
   /** Current editor text. */
   getText(): string
+  getOutlineLine(): number
+  subscribeInfo(listener: (event: NoteInfoEvent) => void): () => void
   /** Flush any pending debounced onChange so the host can save immediately. */
   flush(): void
   /** Focus the editor. */
   focus(): void
+  openFind(): void
   /** True when keyboard focus is inside the editor. */
   hasFocus(): boolean
   /** Toggle a Markdown format (bold, heading, task, ...) on the selection. */
@@ -47,7 +79,14 @@ export interface NoteEditorHandle {
   scrollToLine(line: number): void
 }
 
+export interface NoteWritingStats extends WritingStatistics {
+  noteId: string
+  spaceId?: string
+}
+
 interface NoteEditorProps {
+  title: string
+  titleInputRef: React.RefObject<HTMLInputElement | null>
   initialText: string
   /**
    * Base64 Yjs state of the note from the backend (`notes.get` → `ydoc`). The
@@ -68,6 +107,7 @@ interface NoteEditorProps {
    */
   onChange: (updateB64: string, noteId: string, spaceId?: string) => void | Promise<void>
   mode?: EditorMode
+  focusOnMount?: boolean
   disabled?: boolean
   /** Called when the user Ctrl/Cmd+clicks a `[[wikilink]]`. `target` may include `#heading`. */
   onOpenWikilink?: (target: string) => void
@@ -86,6 +126,7 @@ interface NoteEditorProps {
   spaceId?: string
   /** Called when the editor's cursor context (list, heading, code, selection, undo/redo) changes. */
   onContext?: (ctx: EditorContext) => void
+  onWritingStats?: (stats: NoteWritingStats) => void
   /** Account display name for remote cursor labels. */
   displayName?: string
   /** Stable person id used to pick the cursor colour and identify this user. */
@@ -96,27 +137,44 @@ const SAVE_DEBOUNCE_MS = 50
 /** Transaction origin for updates that came from the backend (never echoed). */
 const REMOTE_ORIGIN = Symbol('peernotes-remote')
 
+function loadDoc(state: string, pending: Uint8Array[] = []): Y.Doc {
+  const doc = new Y.Doc()
+  Y.applyUpdate(doc, b4a.from(state, 'base64'), REMOTE_ORIGIN)
+  for (const update of pending) Y.applyUpdate(doc, update, REMOTE_ORIGIN)
+  return doc
+}
+
 export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function NoteEditor(
   {
     noteId,
+    title,
+    titleInputRef,
     initialText,
     initialState,
     onChange,
     mode = 'live',
+    focusOnMount = true,
     disabled = false,
     onOpenWikilink,
     onOpenLink,
     getNoteTitles,
     spaceId,
     onContext,
+    onWritingStats,
     displayName,
     personId
   },
   ref
 ) {
   const parentRef = useRef<HTMLDivElement>(null)
+  const imageTriggerRef = useRef<HTMLElement | null>(null)
+  const explicitBodyEditRef = useRef(false)
   const editorRef = useRef<EditorHandle | null>(null)
-  const [openImageHash, setOpenImageHash] = useState<string | null>(null)
+  const initialTextRef = useRef(initialText)
+  const infoListeners = useRef(new Set<(event: NoteInfoEvent) => void>())
+  const outlineLineRef = useRef(0)
+  const attachmentsRef = useRef(new Map<string, EmbedAttachment>())
+  const [openAttachment, setOpenAttachment] = useState<{ hash: string; file?: boolean } | null>(null)
   const [openImageData, setOpenImageData] = useState<{ name: string; mime: string; data: string } | null>(null)
   const [imageMenu, setImageMenu] = useState<{
     hash: string
@@ -129,6 +187,9 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   const errorLoggedRef = useRef(false)
   const { add: addToast } = useToasts()
   const [spellCheck] = useSetting<boolean>('editor.spellCheck')
+  const [focusMode] = useSetting<boolean>('editor.focusMode')
+  const [focusUnit] = useSetting<WritingFocus>('editor.focusUnit')
+  const [typewriter] = useSetting<boolean>('editor.typewriterScrolling')
   const [originalImages] = useSetting<boolean>('editor.originalImages')
   const [showCursors] = useSetting<boolean>('editor.showCursors')
   // Settings -> Privacy -> "Show images from web links" (off by default).
@@ -159,6 +220,8 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   // Keep the context callback fresh without recreating the editor.
   const onContextRef = useRef(onContext)
   onContextRef.current = onContext
+  const onWritingStatsRef = useRef(onWritingStats)
+  onWritingStatsRef.current = onWritingStats
   const showCursorsRef = useRef(showCursors !== false)
   showCursorsRef.current = showCursors !== false
   const displayNameRef = useRef(displayName)
@@ -172,10 +235,52 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   // Captured at creation; the parent keys this component by note id.
   const boundRef = useRef({ noteId, spaceId })
   const savesRef = useRef(new Set<Promise<unknown>>())
-  const reloadSeedRef = useRef<{ state: string; pending: Uint8Array[] } | null>(null)
-  const reloadPositionRef = useRef<{ anchor: number; head: number; scrollTop: number; focused: boolean } | null>(null)
+  const reloadSeedRef = useRef<{ state: string; pending: Uint8Array[]; rebuilding: boolean } | null>(null)
+  const reloadPositionRef = useRef<{ position: EditorPosition; focused: boolean; fallback?: Uint8Array } | null>(null)
   const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [documentVersion, setDocumentVersion] = useState(0)
+  const [findOpen, setFindOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [replacement, setReplacement] = useState('')
+  const [showReplace, setShowReplace] = useState(false)
+  const [findOptions, setFindOptions] = useState<FindOptions>({})
+  const [findResult, setFindResult] = useState<FindResult>({ count: 0, index: 0 })
+  const queryInput = useRef<HTMLInputElement>(null)
+
+  const openFind = useCallback((replace = false) => {
+    setFindOpen(true)
+    if (replace) setShowReplace(true)
+    queryInput.current?.focus()
+    queryInput.current?.select()
+  }, [])
+
+  const closeFind = useCallback(() => {
+    setFindOpen(false)
+    editorRef.current?.closeFind(true)
+  }, [])
+
+  const moveFind = useCallback(
+    (direction: FindDirection) => {
+      if (document.activeElement === titleInputRef.current) queryInput.current?.focus()
+      editorRef.current?.find(query, direction, findOptions, title)
+    },
+    [query, findOptions, title, titleInputRef]
+  )
+
+  useLayoutEffect(() => {
+    const { spaceId, noteId } = boundRef.current
+    if (!spaceId) return
+    const savePosition = () => {
+      const editor = editorRef.current
+      if (editor) saveNotePosition(spaceId, noteId, editor.getPosition())
+    }
+    window.addEventListener('beforeunload', savePosition)
+    return () => {
+      window.removeEventListener('beforeunload', savePosition)
+      // Read the viewport before React detaches it on a note or tab change.
+      savePosition()
+    }
+  }, [])
 
   useEffect(() => {
     const bound = boundRef.current
@@ -207,32 +312,138 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
 
   useEffect(() => {
     if (!parentRef.current) return
+    const parent = parentRef.current
     const timer = timerRef
     const pending = pendingRef
 
     // Build the Y.Doc from the backend's Yjs state when available.
-    let hostDoc: Y.Doc | null = null
     const seed = reloadSeedRef.current
     const state = seed?.state ?? initialState
-    if (state) {
+    let hostDoc = state ? loadDoc(state, seed?.pending) : null
+    const reloadPosition = reloadPositionRef.current
+    const fallback = reloadPosition?.fallback
+    // A newer snapshot can replace the seed while React is scheduling the rebuild.
+    if (
+      hostDoc &&
+      fallback &&
+      hostDoc.getText('md').length === 0 &&
+      !Y.snapshotContainsUpdate(Y.snapshot(hostDoc), fallback)
+    ) {
+      hostDoc.destroy()
       hostDoc = new Y.Doc()
-      Y.applyUpdate(hostDoc, b4a.from(state, 'base64'), REMOTE_ORIGIN)
-      for (const update of seed?.pending ?? []) Y.applyUpdate(hostDoc, update, REMOTE_ORIGIN)
+      Y.applyUpdate(hostDoc, fallback, REMOTE_ORIGIN)
     }
     reloadSeedRef.current = null
 
-    const editor = createEditor({
+    async function storeFile(file: File): Promise<string | null> {
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        addToast({ message: `${file.name} exceeds the 25 MB attachment limit.` })
+        return null
+      }
+      try {
+        const { hash } = await call<{ hash: string }>('attachment.put', {
+          spaceId,
+          name: file.name,
+          mime: file.type || 'application/octet-stream',
+          data: b4a.toString(b4a.from(await file.arrayBuffer()), 'base64')
+        })
+        return hash
+      } catch {
+        addToast({ message: 'Couldn’t add the file.' })
+        return null
+      }
+    }
+
+    function pickFile(imageOnly: boolean) {
+      const input = document.createElement('input')
+      input.type = 'file'
+      if (imageOnly) input.accept = 'image/*'
+      input.addEventListener(
+        'change',
+        () => {
+          const file = input.files?.[0]
+          if (!file || disabledRef.current || modeRef.current === 'reading') return
+          void (async () => {
+            try {
+              if (imageOnly || file.type.startsWith('image/')) {
+                await insertEditorImage(editor, file)
+                return
+              }
+              const hash = await storeFile(file)
+              if (!hash || editorRef.current !== editor || disabledRef.current || modeRef.current === 'reading') return
+              const label = file.name.replace(/[\\[\]]/g, '\\$&')
+              runFormatCommand(editor.view, 'insertText', '[' + label + '](attachment:' + hash + ')')
+            } catch {
+              addToast({ message: 'Couldn’t add the file.' })
+            }
+          })()
+        },
+        { once: true }
+      )
+      input.click()
+    }
+
+    const editor: EditorHandle = createEditor({
       parent: parentRef.current,
       doc: hostDoc,
       initialText,
       options: {
         mode: modeRef.current,
+        allowBodyClear: (transaction) =>
+          explicitBodyEditRef.current ||
+          (!!parentRef.current?.contains(document.activeElement) &&
+            (modeRef.current === 'reading'
+              ? transaction.isUserEvent('delete.upload')
+              : transaction.isUserEvent('delete') ||
+                transaction.isUserEvent('input') ||
+                transaction.isUserEvent('move.drop'))),
+        onFindResult: (result) => setFindResult(result),
+        findTitleElement: () => titleInputRef.current,
         webImages: webImagesRef.current,
         originalImages: originalImagesRef.current,
         spellCheck: spellCheckRef.current,
         // Read through a ref so the prop can change without recreating the editor.
         getNoteTitles: () => getNoteTitlesRef.current?.() ?? [],
+        getNoteHeadings: spaceId
+          ? async (title, currentText) => {
+              const all = await call<NoteSummary[]>('notes.list', { spaceId })
+              const match = all.find((n) => !n.deleted && n.name?.toLowerCase() === title.toLowerCase())
+              if (!match) return []
+              const body =
+                match.noteId === noteId
+                  ? currentText
+                  : (await call<Note>('notes.get', { spaceId, noteId: match.noteId })).body
+              return extractHeadings(body).map((heading) => heading.text)
+            }
+          : undefined,
+        onPickImage: spaceId ? () => pickFile(true) : undefined,
+        onPickAttachment: spaceId ? () => pickFile(false) : undefined,
+        loadWikilinkPreview: spaceId
+          ? async (target) => {
+              const page = splitWikilinkTarget(target).page.trim().toLowerCase()
+              let destination = noteId
+              if (page) {
+                const notes = await call<NoteSummary[]>('notes.list', { spaceId })
+                const match = notes.find((note) => !note.deleted && note.name?.toLowerCase() === page)
+                if (!match) return null
+                destination = match.noteId
+              }
+              const note = await call<Note>('notes.get', { spaceId, noteId: destination })
+              return {
+                title: note.name || 'Untitled',
+                body: destination === noteId ? editor.getText() : note.body
+              }
+            }
+          : undefined,
         onContext: (ctx) => onContextRef.current?.(ctx),
+        onWritingStats: (stats) => onWritingStatsRef.current?.({ ...stats, ...boundRef.current }),
+        onInsertAttachment: spaceId ? storeFile : undefined,
+        onOutlinePositionChange: (line) => {
+          if (outlineLineRef.current === line) return
+          outlineLineRef.current = line
+          for (const listen of infoListeners.current) listen('position')
+        },
+        resolveAttachmentName: (name) => attachmentsRef.current.get(name),
         resolveAttachment: spaceId
           ? async (hash) => {
               try {
@@ -274,13 +485,17 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
           if (!bound.spaceId) return
           call('presence.publish', { spaceId: bound.spaceId, noteId: bound.noteId, update }).catch((e) => {
             // Presence is best-effort; noisy failures are not surfaced to the user.
-            // eslint-disable-next-line no-console
             console.debug('presence.publish failed', e)
           })
         }
       }
     })
     const doc = editor.getYDoc()
+    const text = doc.getText('md')
+    const onTextChange = () => {
+      for (const listen of infoListeners.current) listen('change')
+    }
+    text.observe(onTextChange)
 
     // Collect only local updates; remote ones carry REMOTE_ORIGIN.
     const onDocUpdate = (update: Uint8Array, origin: unknown) => {
@@ -288,26 +503,18 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       pending.current.push(update)
       reloadSeedRef.current?.pending.push(update)
       if (timer.current) return
-      timer.current = setTimeout(() => {
-        timer.current = null
-        emitPending()
-      }, SAVE_DEBOUNCE_MS)
+      timer.current = setTimeout(emitPending, SAVE_DEBOUNCE_MS)
     }
     doc.on('update', onDocUpdate)
 
     editorRef.current = editor
-    const position = reloadPositionRef.current
+    onTextChange()
     reloadPositionRef.current = null
-    if (position) {
-      const length = editor.view.state.doc.length
-      editor.view.dispatch({
-        selection: { anchor: Math.min(position.anchor, length), head: Math.min(position.head, length) }
-      })
-      editor.view.scrollDOM.scrollTop = position.scrollTop
-      if (position.focused) editor.focus()
-    } else {
-      editor.focus()
-    }
+    const position = reloadPosition?.position ?? (spaceId && loadNotePosition(spaceId, noteId))
+    if (position) editor.restorePosition(position)
+    if (reloadPosition) {
+      if (reloadPosition.focused) editor.focus()
+    } else if (focusOnMount) editor.focus()
 
     // The editor dispatches bubbling CustomEvents on its own DOM for link
     // interactions (Ctrl/Cmd+click in Live mode; plain clicks in Reading mode).
@@ -325,7 +532,15 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     // context menu, plain ones open the full-screen viewer.
     const onImageEvent = (e: Event) => {
       const detail = (
-        e as CustomEvent<{ hash?: string; menu?: boolean; x?: number; y?: number; pos?: number; hasSize?: boolean }>
+        e as CustomEvent<{
+          hash?: string
+          trigger?: HTMLElement
+          menu?: boolean
+          x?: number
+          y?: number
+          pos?: number
+          hasSize?: boolean
+        }>
       ).detail
       if (!detail || typeof detail.hash !== 'string') return
       if (detail.menu === true) {
@@ -335,11 +550,17 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
         setImageMenu({ hash: detail.hash, x, y, pos: detail.pos, hasSize: detail.hasSize === true })
         return
       }
-      setOpenImageHash(detail.hash)
+      imageTriggerRef.current = detail.trigger ?? (e.target instanceof HTMLButtonElement ? e.target : null)
+      setOpenAttachment({ hash: detail.hash })
+    }
+    const onAttachmentEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ hash?: string }>).detail
+      if (detail && typeof detail.hash === 'string') setOpenAttachment({ hash: detail.hash, file: true })
     }
     parentRef.current.addEventListener('peernotes:open-wikilink', onWikilink)
     parentRef.current.addEventListener('peernotes:open-link', onLink)
     parentRef.current.addEventListener('peernotes:open-image', onImageEvent)
+    parentRef.current.addEventListener('peernotes:open-attachment', onAttachmentEvent)
     parentRef.current.addEventListener('peernotes:image-menu', onImageEvent)
 
     if (disabledRef.current) {
@@ -354,25 +575,21 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       parentRef.current?.removeEventListener('peernotes:open-wikilink', onWikilink)
       parentRef.current?.removeEventListener('peernotes:open-link', onLink)
       parentRef.current?.removeEventListener('peernotes:open-image', onImageEvent)
+      parentRef.current?.removeEventListener('peernotes:open-attachment', onAttachmentEvent)
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- Cleanup follows the live ref, which can be cleared on unmount.
       parentRef.current?.removeEventListener('peernotes:image-menu', onImageEvent)
-      if (timer.current) {
-        clearTimeout(timer.current)
-        timer.current = null
-      }
       // Flush, never discard: the last keystrokes must reach the backend.
-      // Capture edits typed between the reload request and this effect cleanup.
-      reloadSeedRef.current?.pending.push(...pending.current)
       if (reloadSeedRef.current) {
-        const { anchor, head } = editor.view.state.selection.main
+        reloadSeedRef.current.pending.push(...pending.current)
         reloadPositionRef.current = {
-          anchor,
-          head,
-          scrollTop: editor.view.scrollDOM.scrollTop,
-          focused: editor.view.hasFocus
+          position: editor.getPosition(),
+          focused: parent.contains(document.activeElement),
+          fallback: text.length > 0 ? Y.encodeStateAsUpdate(doc) : undefined
         }
       }
       emitPending()
       doc.off('update', onDocUpdate)
+      text.unobserve(onTextChange)
       editor.destroy()
       if (hostDoc) hostDoc.destroy()
       editorRef.current = null
@@ -387,37 +604,102 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   }, [mode])
 
   useEffect(() => {
+    editorRef.current?.setWritingModes(focusMode ? focusUnit : null, typewriter)
+  }, [documentVersion, focusMode, focusUnit, typewriter])
+
+  useEffect(() => {
+    if (!findOpen) return
+    queryInput.current?.focus()
+    queryInput.current?.select()
+  }, [findOpen])
+
+  useEffect(() => {
+    if (findOpen) editorRef.current?.find(query, 'none', findOptions, title)
+  }, [findOpen, query, findOptions, title, documentVersion])
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.isComposing || document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+      const mac = isMacPlatform()
+      const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+      const key = event.key.toLowerCase()
+      const find = mod && key === 'f' && !event.shiftKey && !event.altKey
+      const replace =
+        mod &&
+        !event.shiftKey &&
+        (mac ? event.altKey && (key === 'f' || event.code === 'KeyF') : key === 'h' && !event.altKey)
+      if (find || replace) openFind(replace && !disabled)
+      else if (
+        (key === 'f3' && !event.ctrlKey && !event.metaKey && !event.altKey) ||
+        (mod && key === 'g' && !event.altKey)
+      ) {
+        if (findOpen) moveFind(event.shiftKey ? 'prev' : 'next')
+        else openFind()
+      } else if (
+        findOpen &&
+        key === 'enter' &&
+        (event.target === queryInput.current || (event.target === titleInputRef.current && findResult.inTitle))
+      )
+        moveFind(event.shiftKey ? 'prev' : 'next')
+      else return
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    // Completion and table menus get Escape before Find.
+    function onEscape(event: KeyboardEvent) {
+      if (!findOpen || event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return
+      event.preventDefault()
+      closeFind()
+    }
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('keydown', onEscape)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('keydown', onEscape)
+    }
+  }, [findOpen, disabled, openFind, closeFind, moveFind, findResult.inTitle, titleInputRef])
+
+  useEffect(() => {
     editorRef.current?.setSpellCheck(spellCheck === true)
   }, [spellCheck])
 
   useEffect(() => {
-    if (!openImageHash || !spaceId) return
+    if (!openAttachment || !spaceId) return
     let cancelled = false
-    void call<{ name: string; mime: string; data: string }>('attachment.get', { spaceId, hash: openImageHash }).then(
+    const { hash, file } = openAttachment
+    const label = file ? 'file' : 'image'
+    void call<{ name: string; mime: string; data: string }>('attachment.get', { spaceId, hash }).then(
       (a) => {
-        if (cancelled || !a.mime.startsWith('image/')) return
-        setOpenImageData({ name: a.name ?? 'Image', mime: a.mime, data: a.data })
+        if (cancelled) return
+        if (!file && !a.mime.startsWith('image/')) {
+          setOpenAttachment(null)
+          return
+        }
+        setOpenImageData({ name: a.name ?? (file ? 'Attachment' : 'Image'), mime: a.mime, data: a.data })
       },
       (e) => {
         if (cancelled) return
+        // Clear the hash so the next click on the same image tries again.
+        setOpenAttachment(null)
+        setOpenImageData(null)
         if (e instanceof ApiError && e.code === 'NOT_FOUND') {
-          setOpenImageData(null)
+          addToast({ message: `This ${label} is still syncing. Try again in a moment.` })
           return
         }
-        setOpenImageData(null)
         if (!errorLoggedRef.current) {
           errorLoggedRef.current = true
-          addToast({ message: 'This image could not be loaded.' })
+          addToast({ message: `This ${label} could not be loaded.` })
         }
       }
     )
     return () => {
       cancelled = true
     }
-  }, [openImageHash, spaceId, addToast])
+  }, [openAttachment, spaceId, addToast])
 
   const closeImage = () => {
-    setOpenImageHash(null)
+    setOpenAttachment(null)
     setOpenImageData(null)
   }
 
@@ -426,12 +708,36 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     setImageMenuData(null)
   }
 
+  // Keyboard: the menu takes focus when it opens, arrows move between items,
+  // Esc closes it and hands focus back to the note.
+  const imageMenuRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (imageMenu) imageMenuRef.current?.focus()
+  }, [imageMenu])
+
+  const onImageMenuKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      closeImageMenu()
+      editorRef.current?.focus()
+      return
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    e.preventDefault()
+    const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+    if (items.length === 0) return
+    const current = items.indexOf(document.activeElement as HTMLButtonElement)
+    const next = e.key === 'ArrowDown' ? (current + 1) % items.length : current <= 0 ? items.length - 1 : current - 1
+    items[next].focus()
+  }
+
   const loadImageData = async (hash: string): Promise<{ name: string; mime: string; data: string } | null> => {
     if (!spaceId) return null
     try {
       const a = await call<{ name: string; mime: string; data: string }>('attachment.get', { spaceId, hash })
       return a.mime.startsWith('image/') ? { name: a.name ?? 'Image', mime: a.mime, data: a.data } : null
-    } catch (e) {
+    } catch {
       if (!errorLoggedRef.current) {
         errorLoggedRef.current = true
         addToast({ message: 'This image could not be loaded.' })
@@ -484,9 +790,21 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     closeImageMenu()
   }
 
-  const removeImage = () => {
+  function editBody(event: ReactMouseEvent<HTMLButtonElement>, action: (editor: EditorHandle) => void) {
+    const editor = editorRef.current
+    if (!editor) return
+    event.currentTarget.focus({ preventScroll: true })
+    explicitBodyEditRef.current = document.activeElement === event.currentTarget
+    try {
+      action(editor)
+    } finally {
+      explicitBodyEditRef.current = false
+    }
+  }
+
+  const removeImage = (event: ReactMouseEvent<HTMLButtonElement>) => {
     if (!imageMenu) return
-    editorRef.current?.removeAttachment(imageMenu.hash)
+    editBody(event, (editor) => editor.removeAttachment(imageMenu.hash))
     closeImageMenu()
   }
 
@@ -508,15 +826,38 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     return () => {
       cancelled = true
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- Recreating loadImageData each render must not restart the open menu fetch.
   }, [imageMenu, spaceId, addToast])
 
   useEffect(() => {
     if (!spaceId) return
-    return onEvent((name, data) => {
+    let request = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const loadAttachments = () => {
+      const current = ++request
+      void call<EmbedAttachment[]>('attachments.list', { spaceId })
+        .then((files) => {
+          if (current !== request) return
+          attachmentsRef.current = new Map(files.filter((file) => !file.deleted).map((file) => [file.name, file]))
+          editorRef.current?.refreshEmbeds()
+        })
+        .catch(() => {})
+    }
+    loadAttachments()
+    const off = onEvent((name, data) => {
       if (name === 'space.changed' && (data as { spaceId?: string })?.spaceId === spaceId) {
         editorRef.current?.refreshAttachments()
+        request++
+        clearTimeout(timer)
+        timer = setTimeout(loadAttachments, 250)
       }
     })
+    return () => {
+      off()
+      clearTimeout(timer)
+      request++
+      attachmentsRef.current.clear()
+    }
   }, [spaceId])
 
   useEffect(() => {
@@ -566,21 +907,38 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       },
 
       reload(stateB64, pendingUpdates) {
-        const retained = reloadSeedRef.current?.pending ?? []
-        reloadSeedRef.current = {
+        const previous = reloadSeedRef.current
+        const seed = {
           state: stateB64,
-          pending: [...retained, ...pendingUpdates.map((u) => b4a.from(u, 'base64'))]
+          pending: [...(previous?.pending ?? []), ...pendingUpdates.map((u) => b4a.from(u, 'base64'))],
+          rebuilding: previous?.rebuilding ?? false
         }
+        reloadSeedRef.current = seed
+        if (seed.rebuilding) return
         if (reloadTimerRef.current !== null) clearTimeout(reloadTimerRef.current)
-        const rebuild = () => {
+        const reconcile = () => {
           reloadTimerRef.current = null
-          if (editorRef.current?.view.compositionStarted) {
-            reloadTimerRef.current = setTimeout(rebuild, 20)
+          const editor = editorRef.current
+          if (editor?.view.compositionStarted) {
+            reloadTimerRef.current = setTimeout(reconcile, 20)
             return
           }
+          if (editor) {
+            const refreshed = loadDoc(seed.state, [...seed.pending, ...pendingRef.current])
+            const keptEditor = editor.mergeReloadState(refreshed, REMOTE_ORIGIN)
+            // A blank snapshot without compatible history cannot establish a deletion.
+            const incomplete = refreshed.getText('md').length === 0 && editor.getYDoc().getText('md').length > 0
+            refreshed.destroy()
+            if (keptEditor || incomplete) {
+              reloadSeedRef.current = null
+              emitPending()
+              return
+            }
+          }
+          seed.rebuilding = true
           setDocumentVersion((version) => version + 1)
         }
-        rebuild()
+        reconcile()
       },
 
       applyRemoteUpdate(updateB64) {
@@ -594,30 +952,29 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
         editorRef.current?.applyPresence(update)
       },
 
-      setRemoteText(text) {
-        const handle = editorRef.current
-        if (!handle) return
-        if (handle.getText() === text) return
-        // Not marked remote: the replacement is a real delta against the
-        // backend's history and must be sent so both sides converge.
-        handle.setText(text)
-      },
-
       getText() {
-        return editorRef.current?.getText() ?? ''
+        return editorRef.current?.getText() ?? initialTextRef.current
       },
 
-      flush() {
-        if (timerRef.current !== null) {
-          clearTimeout(timerRef.current)
-          timerRef.current = null
-        }
-        emitPending()
+      getOutlineLine() {
+        return outlineLineRef.current
       },
+
+      subscribeInfo(listener) {
+        const listeners = infoListeners.current
+        listeners.add(listener)
+        return () => {
+          listeners.delete(listener)
+        }
+      },
+
+      flush: emitPending,
 
       focus() {
         editorRef.current?.focus()
       },
+
+      openFind: () => openFind(),
 
       hasFocus() {
         const parent = parentRef.current
@@ -641,18 +998,22 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       async insertImage(file) {
         const handle = editorRef.current
         if (!handle || disabledRef.current || modeRef.current === 'reading') return
-        handle.insertImageFile(await fileToImageFile(file))
+        await insertEditorImage(handle, file)
       },
 
       scrollToLine(line) {
         editorRef.current?.scrollToLine(line)
       }
     }),
-    []
+    [openFind]
   )
 
   /** Merge pending local updates into one delta and send it. */
   function emitPending() {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
     const list = pendingRef.current
     if (list.length === 0) return
     pendingRef.current = []
@@ -673,47 +1034,140 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
 
   return (
     <>
-      <div ref={parentRef} className="note-editor-cm" />
-      {openImageData ? (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'var(--scrim)',
-            zIndex: 170,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 24
-          }}
-          onClick={closeImage}
-          role="dialog"
-          aria-label="Image viewer"
+      {findOpen && (
+        <section className="note-find" aria-label="Find in note">
+          <div className="note-find-row">
+            <input
+              ref={queryInput}
+              type="search"
+              aria-label="Find in note"
+              placeholder="Find in note"
+              spellCheck={false}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            <span role="status">
+              {findResult.invalid
+                ? 'Invalid regex'
+                : query && findResult.index + ' of ' + findResult.count + (findResult.inTitle ? ' · Title' : '')}
+            </span>
+            <button
+              type="button"
+              className="button-ghost toolbar-button"
+              aria-label="Previous match"
+              title="Previous match (Shift+F3)"
+              disabled={!findResult.count}
+              onClick={() => moveFind('prev')}
+            >
+              <ChevronUp size={16} />
+            </button>
+            <button
+              type="button"
+              className="button-ghost toolbar-button"
+              aria-label="Next match"
+              title="Next match (F3)"
+              disabled={!findResult.count}
+              onClick={() => moveFind('next')}
+            >
+              <ChevronDown size={16} />
+            </button>
+            <button type="button" className="button-ghost toolbar-button" aria-label="Close find" onClick={closeFind}>
+              <X size={16} />
+            </button>
+          </div>
+          <div className="note-find-row">
+            {(
+              [
+                ['caseSensitive', 'Aa', 'Match case'],
+                ['wholeWord', 'Word', 'Whole word'],
+                ['regex', '.*', 'Regular expression']
+              ] as const
+            ).map(([option, glyph, label]) => (
+              <button
+                key={option}
+                type="button"
+                className="button-ghost"
+                title={label}
+                aria-label={label}
+                aria-pressed={!!findOptions[option]}
+                onClick={() => setFindOptions((old) => ({ ...old, [option]: !old[option] }))}
+              >
+                {glyph}
+              </button>
+            ))}
+            {!disabled && (
+              <button
+                type="button"
+                className="button-ghost"
+                aria-expanded={showReplace}
+                onClick={() => setShowReplace(!showReplace)}
+              >
+                Replace
+              </button>
+            )}
+          </div>
+          {!disabled && showReplace && (
+            <>
+              <div className="note-find-row">
+                <input
+                  aria-label="Replace with"
+                  placeholder="Replace with"
+                  value={replacement}
+                  disabled={mode === 'reading'}
+                  onChange={(event) => setReplacement(event.target.value)}
+                />
+                <button
+                  type="button"
+                  className="button-secondary"
+                  disabled={mode === 'reading' || !findResult.count || findResult.inTitle}
+                  onClick={(event) => editBody(event, (editor) => editor.replaceFind(replacement, false))}
+                >
+                  Replace
+                </button>
+                <button
+                  type="button"
+                  className="button-secondary"
+                  disabled={mode === 'reading' || !(findResult.bodyCount ?? findResult.count)}
+                  onClick={(event) => editBody(event, (editor) => editor.replaceFind(replacement, true))}
+                >
+                  Replace all
+                </button>
+              </div>
+              {mode === 'reading' ? (
+                <span>Switch to Edit to replace text.</span>
+              ) : findResult.bodyCount !== undefined ? (
+                <span>Change title matches in the title field.</span>
+              ) : null}
+            </>
+          )}
+        </section>
+      )}
+      <div ref={parentRef} className={`note-editor-cm${typewriter && mode !== 'reading' ? ' pn-typewriter' : ''}`} />
+      {openImageData && openAttachment?.file ? (
+        <Modal
+          title={openImageData.name}
+          onClose={closeImage}
+          wide={openImageData.mime === 'application/pdf'}
+          actions={
+            <a
+              className="button-primary"
+              href={`data:application/octet-stream;base64,${openImageData.data}`}
+              download={openImageData.name}
+            >
+              Save file
+            </a>
+          }
         >
-          <button
-            style={{
-              position: 'fixed',
-              top: 16,
-              right: 16,
-              background: 'var(--bg-primary)',
-              color: 'var(--ink)',
-              border: '1px solid var(--border)',
-              borderRadius: 'var(--radius)',
-              width: 40,
-              height: 40,
-              cursor: 'pointer'
-            }}
-            onClick={closeImage}
-            aria-label="Close image viewer"
-          >
-            ✕
-          </button>
-          <Preview
-            attachment={{ name: openImageData.name, mime: openImageData.mime, data: openImageData.data }}
-            defaultOpen
-            onClose={closeImage}
+          <Preview attachment={openImageData} />
+        </Modal>
+      ) : openImageData ? (
+        <Modal title={openImageData.name} onClose={closeImage} returnFocusTo={imageTriggerRef.current}>
+          <img
+            className="note-image-viewer"
+            src={`data:${openImageData.mime};base64,${openImageData.data}`}
+            alt={openImageData.name}
           />
-        </div>
+        </Modal>
       ) : null}
       {imageMenu ? (
         <>
@@ -731,9 +1185,12 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
             aria-hidden="true"
           />
           <div
+            ref={imageMenuRef}
             className="context-menu-content"
             role="menu"
             aria-label="Image options"
+            tabIndex={-1}
+            onKeyDown={onImageMenuKeyDown}
             style={{
               position: 'fixed',
               left: menuLeft,
@@ -759,7 +1216,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
             >
               Save to device
             </button>
-            {imageMenu?.hasSize ? (
+            {imageMenu?.hasSize && !disabled ? (
               <button type="button" className="context-menu-item" role="menuitem" onClick={resetImageSize}>
                 Reset size
               </button>

@@ -5,8 +5,10 @@
 // travels from A to B and is withdrawn on destroy.
 
 import assert from 'node:assert/strict'
+import { test } from 'node:test'
 import * as Y from 'yjs'
 import { createPresence, colorForPerson } from '../src/presence.ts'
+import { presenceLabels, LABEL_ACTIVE_MS, LABEL_ON_CLASS } from '../src/presence-labels.ts'
 import { EditorState } from '@codemirror/state'
 import { yCollab, yRemoteSelections } from 'y-codemirror.next'
 
@@ -266,5 +268,128 @@ console.log('PASS presence')
   a.destroy()
   b.destroy()
 }
+
+function connectPresence(context, options = {}) {
+  context.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const a = new Y.Doc()
+  const b = new Y.Doc()
+  const text = a.getText('md')
+  text.insert(0, 'hello')
+  Y.applyUpdate(b, Y.encodeStateAsUpdate(a))
+  let connected = true
+  const packets = []
+  const receiver = createPresence(b, options)
+  const sender = createPresence(a, {
+    throttleMs: 5,
+    heartbeatMs: 20,
+    onPresence(update) {
+      packets.push(update)
+      if (connected) receiver.apply(update)
+    }
+  })
+  context.after(() => {
+    sender.destroy()
+    receiver.destroy()
+    a.destroy()
+    b.destroy()
+  })
+  sender.setUser('Alice', 'alice')
+  sender.setFocused(true)
+  const cursor = {
+    anchor: Y.createRelativePositionFromTypeIndex(text, 1),
+    head: Y.createRelativePositionFromTypeIndex(text, 3)
+  }
+  sender.awareness.setLocalStateField('cursor', cursor)
+  return {
+    sender,
+    receiver,
+    cursor,
+    tick: (ms) => context.mock.timers.tick(ms),
+    packets,
+    remoteState: () => receiver.awareness.getStates().get(a.clientID),
+    disconnect: () => {
+      connected = false
+    }
+  }
+}
+
+test('blur clears a collaborator selection immediately and stops refreshing it', (context) => {
+  const { sender, cursor, tick, packets, remoteState } = connectPresence(context)
+  tick(5)
+  assert.equal(remoteState().user.name, 'Alice')
+  assert.deepEqual(remoteState().user, { name: 'Alice', ...colorForPerson('alice') })
+  assert.ok(Y.compareRelativePositions(remoteState().cursor.anchor, cursor.anchor))
+  assert.ok(Y.compareRelativePositions(remoteState().cursor.head, cursor.head))
+
+  sender.setFocused(false)
+  assert.equal(remoteState().cursor, null)
+  const count = packets.length
+  tick(65)
+  assert.equal(packets.length, count)
+
+  sender.setFocused(true)
+  sender.awareness.setLocalStateField('cursor', cursor)
+  tick(5)
+  assert.ok(remoteState().cursor)
+  sender.destroy()
+  assert.equal(remoteState(), undefined)
+})
+
+test('a disconnected cursor expires while fresh heartbeats keep it visible', (context) => {
+  const { remoteState, disconnect, tick } = connectPresence(context, { cursorTimeoutMs: 90 })
+  tick(5)
+  for (let i = 0; i < 5; i++) {
+    tick(15)
+    tick(5)
+    assert.ok(remoteState().cursor)
+  }
+  disconnect()
+  tick(90)
+  assert.equal(remoteState()?.cursor ?? null, null)
+})
+
+test('typing refreshes label activity even when relative cursor positions stay the same', (context) => {
+  const { sender, receiver, tick, remoteState } = connectPresence(context)
+  const classes = new Set()
+  const info = {
+    textContent: 'Alice',
+    classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)) }
+  }
+  const bounds = () => ({ top: 0 })
+  const caret = {
+    querySelector: () => info,
+    getBoundingClientRect: bounds,
+    style: { backgroundColor: colorForPerson('alice').color }
+  }
+  globalThis.getComputedStyle = () => ({ fontSize: '16px' })
+  const view = {
+    dom: { querySelectorAll: () => [caret] },
+    scrollDOM: { getBoundingClientRect: bounds },
+    requestMeasure({ read, write }) {
+      write(read(view))
+    }
+  }
+  const labels = presenceLabels(receiver.awareness).create(view)
+  context.after(() => {
+    labels.destroy()
+    delete globalThis.getComputedStyle
+  })
+
+  tick(5)
+  const before = remoteState()
+  assert.equal(classes.has(LABEL_ON_CLASS), false, 'moving a cursor does not show its label')
+  sender.markTyping()
+  tick(5)
+  const active = remoteState()
+  assert.deepEqual(active.cursor, before.cursor)
+  assert.notEqual(active.typing, before.typing)
+  assert.equal(classes.has(LABEL_ON_CLASS), true)
+  tick(10)
+  tick(5)
+  assert.equal(remoteState().typing, active.typing, 'heartbeats do not refresh label activity')
+  tick(LABEL_ACTIVE_MS)
+  assert.ok(remoteState().cursor)
+  assert.equal(classes.has(LABEL_ON_CLASS), false)
+})
 
 console.log('PASS presence regressions')

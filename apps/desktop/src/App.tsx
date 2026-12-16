@@ -1,6 +1,6 @@
 import { isSelfOrDescendant, fallbackSelection, sortSiblings, validateFolderName } from './folderTree'
 import * as Tooltip from '@radix-ui/react-tooltip'
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Group, Panel, Separator } from 'react-resizable-panels'
 import * as Y from 'yjs'
 import * as b4a from 'b4a'
@@ -11,7 +11,7 @@ import { SettingsDialog } from './components/SettingsDialog'
 import { BackupNotifier } from './screens/backup/BackupNotifier'
 import { UpdateBanner } from './components/UpdateBanner'
 import { UpdateRequired } from './components/UpdateRequired'
-import { NoteEditor, NoteEditorHandle } from './components/NoteEditor'
+import type { NoteEditorHandle, NoteWritingStats } from './components/NoteEditor'
 import { TextInputDialog } from './ui/TextInputDialog'
 import { ConfirmDialog } from './ui/ConfirmDialog'
 import { TypeConfirmDialog } from './ui/TypeConfirmDialog'
@@ -41,8 +41,9 @@ import { AiWriteApprovalPrompt } from './screens/ai/AiWriteApprovalPrompt'
 import { useToasts } from './hooks/useToasts'
 import { errorMessages, userMessage } from './labels'
 import { appliedKeys, allSettingValues, useSetting } from './settings-runtime'
-import { setSetting } from './settings-store'
+import { getSetting, setSetting } from './settings-store'
 import { settingsFor, settingsSchema } from '@peernotes/shared/settings'
+import { headingLineFor, splitWikilinkTarget } from '@peernotes/shared/note-info'
 import { Modal } from './components/Modal'
 import { Folder, Note, NoteSummary, Space, Person } from './types'
 import { TitleBar } from './shell/TitleBar'
@@ -54,7 +55,6 @@ import { StatusBar, type StatusDevice } from './shell/StatusBar'
 import {
   DEFAULT_PANEL_LAYOUTS,
   isNoteSort,
-  normalizePanelSizes,
   readStoredLayout,
   readStoredPanelLayouts,
   sortNotes,
@@ -183,6 +183,7 @@ function AppInner() {
   const restoringAtStartRef = useRef(false)
   const [editorMode, setEditorMode] = useState<EditorMode>('live')
   const [editorContext, setEditorContext] = useState<EditorContext | null>(null)
+  const [writingStats, setWritingStats] = useState<NoteWritingStats | null>(null)
   const [showToolbar] = useSetting<boolean>('editor.toolbar')
   const [openIn] = useSetting<EditorMode>('editor.openIn')
   const [confirmDelete] = useSetting<boolean>('notes.confirmDelete')
@@ -216,6 +217,7 @@ function AppInner() {
   const [dragPayload, setDragPayload] = useState<DragPayload>(null)
   const [dropTarget, setDropTarget] = useState<DropTarget>(null)
   const [pendingLink, setPendingLink] = useState<string | null>(null)
+  const [pendingWikilink, setPendingWikilink] = useState<{ target: string; name: string; spaceId: string } | null>(null)
 
   const titleRef = useRef(title)
   titleRef.current = title
@@ -239,11 +241,11 @@ function AppInner() {
   errorRef.current = errorMsg
   const titleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const titleInputRef = useRef<HTMLInputElement>(null)
-  // Set right before a freshly-created note is opened; loadNote then focuses and
-  // selects the "Untitled" title so typing replaces it instead of appending.
-  const titleSelectPendingRef = useRef(false)
-  // Quick capture (global hotkey): focus the editor body instead of the title.
-  const editorFocusPendingRef = useRef(false)
+  const titleSelectPendingRef = useRef<{ spaceId: string; noteId: string } | null>(null)
+  // Explicit navigation runs after the destination editor restores its position.
+  const pendingJumpRef = useRef<
+    ({ spaceId: string; noteId: string } & ({ heading: string } | { line: number })) | null
+  >(null)
   const quickNoteRef = useRef<() => void>(() => {})
 
   const editorRef = useRef<NoteEditorHandle | null>(null)
@@ -547,7 +549,7 @@ function AppInner() {
         const note = await call<Note>('notes.get', { spaceId, noteId })
         // A late result for a note that is no longer selected must not replace
         // the open note.
-        if (noteIdRef.current !== noteId) return null
+        if (spaceIdRef.current !== spaceId || noteIdRef.current !== noteId) return null
         setSelectedNote(note)
         setTitle(note.name)
         titleNoteIdRef.current = note.noteId
@@ -556,8 +558,8 @@ function AppInner() {
         bodyDirtyRef.current = saveQueue.hasUnsent(noteId)
         setError(null)
         return note
-      } catch (e) {
-        setSelectedNote(null)
+      } catch {
+        if (spaceIdRef.current === spaceId && noteIdRef.current === noteId) setSelectedNote(null)
         return null
       }
     },
@@ -683,6 +685,7 @@ function AppInner() {
       await flush()
       navRef.current = { entries: [], index: -1, suppress: false }
       spaceIdRef.current = spaceId
+      setPendingWikilink(null)
       ++folderRequest.current
       ++noteRequest.current
       ++spaceNoteRequest.current
@@ -698,14 +701,6 @@ function AppInner() {
       setSelectedNoteId(null)
       setSelectedNote(null)
       setTitle('')
-    },
-    [flush]
-  )
-
-  const selectNote = useCallback(
-    async (noteId: string) => {
-      await flush()
-      setSelectedNoteId(noteId)
     },
     [flush]
   )
@@ -881,22 +876,20 @@ function AppInner() {
     loadNote(selectedSpaceId, selectedNoteId)
   }, [selectedSpaceId, selectedNoteId, loadNote, setError])
 
-  // Focus + select the title of a freshly-created note once it has loaded (the
-  // title input only renders once `selectedNote` is set by loadNote). Selecting
-  // the "Untitled" title means typing replaces it instead of appending.
-  useEffect(() => {
-    if (!titleSelectPendingRef.current || !selectedNote) return
-    titleSelectPendingRef.current = false
-    if (editorFocusPendingRef.current) {
-      editorFocusPendingRef.current = false
-      requestAnimationFrame(() => requestAnimationFrame(() => editorRef.current?.focus()))
-      return
-    }
-    requestAnimationFrame(() => {
-      titleInputRef.current?.focus()
-      titleInputRef.current?.select()
-    })
-  }, [selectedNote])
+  // Focus + select the title as soon as the new note's input is mounted.
+  const pendingTitle = titleSelectPendingRef.current
+  const focusNewNoteTitle =
+    pendingTitle !== null &&
+    pendingTitle.spaceId === selectedSpaceId &&
+    pendingTitle.noteId === selectedNoteId &&
+    pendingTitle.noteId === selectedNote?.noteId
+  useLayoutEffect(() => {
+    const input = titleInputRef.current
+    if (!focusNewNoteTitle || !input) return
+    titleSelectPendingRef.current = null
+    input.focus()
+    input.select()
+  }, [focusNewNoteTitle])
 
   // Catch missed push events without transferring the full document history.
   useEffect(() => {
@@ -1065,7 +1058,6 @@ function AppInner() {
     if (nav.entries.length > 100) nav.entries.shift()
     nav.index = nav.entries.length - 1
     setNavTick((t) => t + 1)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedNoteId])
 
   // "Open notes in" applies when a note is opened.
@@ -1073,6 +1065,17 @@ function AppInner() {
     if (selectedNoteId) setEditorMode(openIn)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedNoteId])
+
+  // Wait for the new note's preferred mode so entering Reading doesn't lose the jump.
+  useEffect(() => {
+    const pending = pendingJumpRef.current
+    if (!pending || selectedSpaceId !== pending.spaceId || selectedNote?.noteId !== pending.noteId) return
+    const editor = editorRef.current
+    if (editorMode !== openIn || editor?.spaceId !== pending.spaceId || editor.noteId !== pending.noteId) return
+    pendingJumpRef.current = null
+    const line = 'heading' in pending ? headingLineFor(selectedNote.body, pending.heading) : pending.line
+    if (line !== null) editor.scrollToLine(line)
+  }, [editorMode, openIn, selectedNote, selectedSpaceId])
 
   async function goInHistory(delta: -1 | 1) {
     const nav = navRef.current
@@ -1091,6 +1094,8 @@ function AppInner() {
     () => ({
       space: !!selectedSpace,
       note: !!selectedNote,
+      writable,
+      reading: editorMode === 'reading',
       editable: !!selectedNote && writable && editorMode !== 'reading',
       navBack: navRef.current.index > 0,
       navForward: navRef.current.index < navRef.current.entries.length - 1,
@@ -1178,8 +1183,16 @@ function AppInner() {
       if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
       // Formatting needs the editor to have focus (not the title box).
       if (getCommand(commandId)?.when === 'editable' && !editorRef.current?.hasFocus()) return
-      // Editing keys must not fire while typing in a text field.
-      if (commandId === 'note.delete' && isEditableTarget()) return
+      if (
+        commandId === 'note.delete' &&
+        (isEditableTarget() || document.activeElement?.closest('button.peernotes-img-wrap, button.pn-attachment-open'))
+      )
+        return
+      if (
+        (commandId === 'note.delete' || commandId === 'note.rename') &&
+        document.activeElement?.closest('.folder-item[role="treeitem"]')
+      )
+        return
       if (!run(commandId)) return
       e.preventDefault()
       e.stopPropagation()
@@ -1188,7 +1201,7 @@ function AppInner() {
     return () => window.removeEventListener('keydown', onKey, true)
   }, [keymap])
 
-  // F6 cycles focus between the panes: sidebar → note list → editor.
+  // F6 and Shift+F6 cycle focus between visible panes.
   useEffect(() => {
     const PANE_SELECTORS = ['.sidebar', '.notes-column', '.editor-column', '.right-panel']
     function onF6(e: KeyboardEvent) {
@@ -1196,14 +1209,15 @@ function AppInner() {
       if (e.ctrlKey || e.altKey || e.metaKey) return
       // While a dialog or menu is open, its layer owns the keys.
       if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return
-      const panes = PANE_SELECTORS.map((sel) => document.querySelector(sel)).filter(
-        (el): el is HTMLElement => el !== null
+      const panes = PANE_SELECTORS.map((sel) => document.querySelector<HTMLElement>(sel)).filter(
+        (el): el is HTMLElement => el !== null && el.getClientRects().length > 0
       )
       if (panes.length === 0) return
       e.preventDefault()
-      const index = panes.findIndex((p) => p.contains(document.activeElement))
-      const next = panes[(index + 1 + panes.length) % panes.length]
-      next.focus()
+      const direction = e.shiftKey ? -1 : 1
+      let index = panes.findIndex((pane) => pane.contains(document.activeElement))
+      if (index === -1 && e.shiftKey) index = 0
+      panes[(index + direction + panes.length) % panes.length].focus()
     }
     window.addEventListener('keydown', onF6, true)
     return () => window.removeEventListener('keydown', onF6, true)
@@ -1280,6 +1294,12 @@ function AppInner() {
     registerCommand('mode.live', () => setEditorMode('live'))
     registerCommand('mode.source', () => setEditorMode('source'))
     registerCommand('mode.reading', toggleEditorMode)
+    registerCommand('editor.toggleFocus', () => {
+      void setSetting('editor.focusMode', !getSetting<boolean>('editor.focusMode'))
+    })
+    registerCommand('editor.toggleTypewriter', () => {
+      void setSetting('editor.typewriterScrolling', !getSetting<boolean>('editor.typewriterScrolling'))
+    })
     // Sidebar / View menu. In Focus, the sidebar toggle leaves Focus first.
     registerCommand('sidebar.toggle', () => {
       if (layout === 'focus') {
@@ -1537,7 +1557,7 @@ function AppInner() {
     }
   }
 
-  async function createNoteIn(folderId: string, opts: { newTab?: boolean } = {}) {
+  async function createNoteIn(folderId: string, opts: { newTab?: boolean; focusBody?: boolean } = {}) {
     if (!selectedSpaceId || !writable) return
     const spaceId = selectedSpaceId
     await flush()
@@ -1551,7 +1571,7 @@ function AppInner() {
       await selectFolder(folderId)
       await loadNotes(spaceId, folderId)
       void loadSpaceNotes(spaceId)
-      titleSelectPendingRef.current = true
+      if (!opts.focusBody) titleSelectPendingRef.current = { spaceId, noteId }
       await openNoteInTabs(noteId, { newTab: opts.newTab ?? true })
       addToast({
         message: 'New note created.',
@@ -1624,7 +1644,7 @@ function AppInner() {
     }
   }
 
-  async function createNote(opts: { newTab?: boolean } = {}) {
+  async function createNote(opts: { newTab?: boolean; focusBody?: boolean } = {}) {
     if (!selectedSpaceId || !writable) return
     const folderId = await resolveWriteFolder()
     if (!folderId) return
@@ -1633,34 +1653,57 @@ function AppInner() {
 
   // Updated every render so the event listener always sees fresh state.
   quickNoteRef.current = () => {
-    editorFocusPendingRef.current = true
-    run('note.new', { ignoreWhen: true })
-    // If no note was created (no space / read-only), do not leak the flag.
-    window.setTimeout(() => {
-      editorFocusPendingRef.current = false
-    }, 4000)
+    void createNote({ focusBody: true })
   }
 
-  /** Open the note named `target` (a `[[wikilink]]`), creating it if missing. */
-  async function openWikilink(target: string) {
-    if (!selectedSpaceId || !writable) return
-    const name = (target.split('#')[0] ?? '').trim()
-    if (!name) return
+  /** Scroll the open note to the heading named `heading`, if it has one. */
+  function jumpToHeading(heading: string) {
+    const line = headingLineFor(editorRef.current?.getText() ?? '', heading)
+    if (line !== null) editorRef.current?.scrollToLine(line)
+  }
+
+  /**
+   * Open the note named `target` (a `[[wikilink]]`, optionally `Note#Heading`
+   * or `#Heading`), asking before creating a missing note.
+   */
+  async function openWikilink(target: string, confirmed = false) {
+    if (!selectedSpaceId) return
+    const { page, heading } = splitWikilinkTarget(target)
+    const name = page.trim()
+    if (!name) {
+      if (heading) jumpToHeading(heading)
+      return
+    }
     try {
       const all = await call<NoteSummary[]>('notes.list', { spaceId: selectedSpaceId })
+      if (spaceIdRef.current !== selectedSpaceId) return
       const match = all.find((n) => !n.deleted && (n.name || '').toLowerCase() === name.toLowerCase())
       if (match) {
+        if (match.noteId === noteIdRef.current) {
+          if (heading) jumpToHeading(heading)
+          return
+        }
+        pendingJumpRef.current = heading ? { spaceId: selectedSpaceId, noteId: match.noteId, heading } : null
         await openNoteInTabs(match.noteId)
         return
       }
+      if (!writable) {
+        addToast({ message: `There’s no note called “${name}”.` })
+        return
+      }
+      if (!confirmed) {
+        setPendingWikilink({ target, name, spaceId: selectedSpaceId })
+        return
+      }
       const folderId = await resolveWriteFolder()
-      if (!folderId) return
+      if (!folderId || spaceIdRef.current !== selectedSpaceId) return
       const { noteId } = await call<{ noteId: string }>('notes.createText', {
         spaceId: selectedSpaceId,
         folderId,
         name,
         text: ''
       })
+      if (spaceIdRef.current !== selectedSpaceId) return
       await selectFolder(folderId)
       await loadNotes(selectedSpaceId, folderId)
       void loadSpaceNotes(selectedSpaceId)
@@ -1927,6 +1970,7 @@ function AppInner() {
         void moveFolderToParent(payload.folderId, folderId)
       }
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- Keep the drop handler stable across renders that leave the drag state and folder tree unchanged.
     [dragPayload, handleDragEnd, writable, isFolderDescendant]
   )
 
@@ -1951,6 +1995,7 @@ function AppInner() {
       if (!payload || payload.kind !== 'folder' || !writable) return
       void moveFolderToParent(payload.folderId, null)
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- Keep the root drop handler stable while the drag state and write access are unchanged.
     [dragPayload, handleDragEnd, writable]
   )
 
@@ -2211,7 +2256,18 @@ function AppInner() {
   )
 
   const handleSelectNoteFromPalette = useCallback(
-    async (noteId: string) => {
+    async (noteId: string, query?: string) => {
+      const spaceId = spaceIdRef.current
+      if (spaceId && query) {
+        const hit = await call<{ matchLine?: number }>('notes.get', { spaceId, noteId, query }).catch(() => null)
+        if (spaceIdRef.current !== spaceId) return
+        const line = hit?.matchLine
+        if (line !== undefined) {
+          const editor = editorRef.current
+          if (editor?.spaceId === spaceId && editor.noteId === noteId) editor.scrollToLine(line)
+          else pendingJumpRef.current = { spaceId, noteId, line }
+        }
+      }
       await openNoteInTabs(noteId)
     },
     [openNoteInTabs]
@@ -2461,6 +2517,7 @@ function AppInner() {
                       note={selectedNote}
                       title={title}
                       titleInputRef={titleInputRef}
+                      focusTitle={focusNewNoteTitle}
                       onTitleChange={onTitleChange}
                       onTitleBlur={flushTitle}
                       onTitleKeyDown={(e) => {
@@ -2488,6 +2545,7 @@ function AppInner() {
                       infoActive={rightOpen}
                       onToggleInfo={toggleRightPanel}
                       onContext={setEditorContext}
+                      onWritingStats={setWritingStats}
                       onRunCommand={(c, a) => editorRef.current?.run(c, a)}
                       onInsertImage={insertImageFromToolbar}
                       showToolbar={showToolbar !== false}
@@ -2542,9 +2600,17 @@ function AppInner() {
 
                 <StatusBar
                   saveStatus={saveStatus}
+                  spaceId={selectedSpaceId}
                   devices={devices}
                   note={selectedNote}
                   mode={editorMode}
+                  writingStats={
+                    writingStats &&
+                    writingStats.noteId === selectedNote?.noteId &&
+                    writingStats.spaceId === selectedSpaceId
+                      ? writingStats
+                      : null
+                  }
                   onRetry={flush}
                   phraseSaved={account ? account.phraseSaved : null}
                   onSavePhrase={() => {
@@ -2779,6 +2845,23 @@ function AppInner() {
         confirmLabel={spaceConfirm?.action === 'leave' ? 'Leave' : 'Delete'}
         onConfirm={performSpaceConfirm}
         onCancel={() => setSpaceConfirm(null)}
+      />
+
+      <ConfirmDialog
+        open={pendingWikilink?.spaceId === selectedSpaceId}
+        title={pendingWikilink ? `Create note “${pendingWikilink.name}”?` : 'Create note'}
+        message={null}
+        confirmLabel="Create"
+        tone="primary"
+        onConfirm={() => {
+          const pending = pendingWikilink
+          setPendingWikilink(null)
+          if (pending && pending.spaceId === selectedSpaceId) void openWikilink(pending.target, true)
+        }}
+        onCancel={() => {
+          setPendingWikilink(null)
+          editorRef.current?.focus()
+        }}
       />
 
       <ConfirmDialog

@@ -236,13 +236,17 @@ class AccountManager {
     for (const ch of this.channels) {
       try {
         ch.channel.close()
-      } catch {}
+      } catch {
+        // Channel close failure can leave an account channel attached.
+      }
     }
     this.channels.clear()
     if (this.discovery) {
       try {
         this.discovery.destroy()
-      } catch {}
+      } catch {
+        // A synchronous failure can leave discovery active until swarm shutdown.
+      }
       this.discovery = null
     }
     this.presence.clear()
@@ -253,7 +257,9 @@ class AccountManager {
     if (this.discovery) {
       try {
         this.discovery.destroy()
-      } catch {}
+      } catch {
+        // A synchronous failure can leave the old topic active after rejoining.
+      }
       this.discovery = null
     }
     if (this.hasSeed) {
@@ -273,7 +279,9 @@ class AccountManager {
     for (const ch of this.channels) {
       try {
         ch.channel.close()
-      } catch {}
+      } catch {
+        // An old account channel may remain open after the rejoin.
+      }
     }
     this.channels.clear()
     for (const conn of this.core.conns) this.attach(conn)
@@ -346,16 +354,22 @@ class AccountManager {
     const entry = space._registryEntry
     try {
       await space.close()
-    } catch {}
+    } catch {
+      // Space resources may remain open while registry cleanup proceeds.
+    }
     if (space.member) {
       try {
         await space.member.close()
-      } catch {}
+      } catch {
+        // The pairing member may remain active after the space is dropped.
+      }
     }
     if (space.discovery) {
       try {
         await space.discovery.destroy()
-      } catch {}
+      } catch {
+        // Space discovery may remain active until the swarm closes.
+      }
       space.discovery = null
     }
     if (entry) {
@@ -411,7 +425,7 @@ class AccountManager {
   async verifyPhrase({ words }) {
     const typed = A.wordsToSeed(words) // throws INVALID_PHRASE with the offending word
     const seed = this.seed
-    let ok = false
+    let ok
     try {
       ok = typed.byteLength === seed.byteLength && b4a.equals(typed, seed)
     } finally {
@@ -746,7 +760,9 @@ class AccountManager {
     const close = () => {
       try {
         conn.destroy()
-      } catch {}
+      } catch {
+        // A failed destroy can leave the blocked connection open.
+      }
     }
     const timer = setTimeout(close, ERASE_GRACE_MS)
     conn.once('close', () => clearTimeout(timer))
@@ -827,7 +843,9 @@ class AccountManager {
       if (this.isBlocked(conn)) {
         try {
           conn.destroy()
-        } catch {}
+        } catch {
+          // A failed destroy can leave a removed device connected.
+        }
       }
     }
   }
@@ -1074,7 +1092,9 @@ class AccountManager {
       if (!person || person.status !== 'active' || person.displayName === name) continue
       try {
         await space.write('member.update', { person: person.personId, displayName: name })
-      } catch {}
+      } catch {
+        // This space may retain the old display name.
+      }
     }
   }
 
@@ -1157,7 +1177,9 @@ class AccountManager {
         this.data.lastSeen[ch.writer] = pres.lastSeen
         try {
           this.save()
-        } catch {}
+        } catch {
+          // The last-seen update remains in memory if the save fails.
+        }
       }
       this.changed('presence')
     }

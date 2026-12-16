@@ -17,11 +17,21 @@
 
 import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { defaultKeymap, indentWithTab } from '@codemirror/commands'
-import { indentOnInput } from '@codemirror/language'
+import { ensureSyntaxTree, getIndentUnit, indentOnInput, syntaxTree } from '@codemirror/language'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
-import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
+import { insertNewlineContinueMarkup, markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { languages } from '@codemirror/language-data'
-import { Compartment, EditorState, Prec, type Extension, type Text } from '@codemirror/state'
+import {
+  Compartment,
+  countColumn,
+  EditorState,
+  MapMode,
+  Prec,
+  type Extension,
+  type Text,
+  type Transaction,
+  type TransactionSpec
+} from '@codemirror/state'
 import {
   crosshairCursor,
   drawSelection,
@@ -30,47 +40,106 @@ import {
   highlightSpecialChars,
   keymap,
   rectangularSelection,
-  ViewPlugin
+  ViewPlugin,
+  type ViewUpdate
 } from '@codemirror/view'
-import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next'
+import type { SyntaxNode } from '@lezer/common'
+import { yCollab, ySyncAnnotation, yUndoManagerKeymap } from 'y-codemirror.next'
 import * as Y from 'yjs'
+import type { EditorPosition } from '../position.ts'
 import { autoformat } from './autoformat.ts'
-import { computeContext } from './context.ts'
-import type { EditorContext } from './context.ts'
+import { computeContext, type EditorContext, type ReportedContext } from './context.ts'
+import { highlightSyntax } from './live-preview-scan.ts'
 import { frontMatterExtension } from './front-matter-parser.ts'
-import { livePreview, nextRetryDelay, refreshAttachmentsEffect, setWebImagesEffect } from './live-preview.ts'
+import { writingStatisticsReporting, type WritingStatistics } from './writing-statistics.ts'
+import {
+  calloutFolds,
+  attachmentCacheField,
+  livePreview,
+  nextRetryDelay,
+  openAttachmentLink,
+  openEmbedAction,
+  refreshAttachmentsEffect,
+  refreshEmbedsEffect,
+  setWebImagesEffect,
+  type LivePreviewOptions
+} from './live-preview.ts'
 import { toggledTaskBox } from './live-preview-plan.ts'
 import { spellCheckExtension } from './spellcheck.ts'
 import { sourceModeExtensions } from './live-preview-theme.ts'
-import { renderMarkdown } from './markdown.ts'
-import { renderDiagrams } from './mermaid-render.ts'
+import { renderMarkdown, type EmbedResolvers } from './markdown.ts'
+import { mountReadingDiagrams, observeDiagramTheme, renderDiagrams } from './mermaid-render.ts'
 import { slashCompletion } from './slash.ts'
-import { wikilinkCompletion, type TitleProvider } from './wikilink-complete.ts'
+import { wikilinkCompletion, type HeadingProvider, type TitleProvider } from './wikilink-complete.ts'
 import {
   imagePasteAndDrop,
   insertImageFile,
+  pendingStatuses,
+  plainPasteKeymap,
+  readingPhotoCard,
+  removePendingImage,
+  retryPendingImage,
   setOriginalImagesEffect,
+  smartPaste,
   type ImageFile,
+  type InsertAttachmentCallback,
   type InsertImageCallback
 } from './paste.ts'
 import { beginImageResize, runFormatCommand, setImageSize, tableKeymap } from './commands.ts'
-import { createPresence, decodeBase64, type Presence } from './presence.ts'
+import { createPresence, type Presence } from './presence.ts'
 import { presenceLabels } from './presence-labels.ts'
 import {
   applyTypography,
   defaultTypography,
   focusParagraph,
+  focusSentence,
   typewriterScrolling,
-  type Typography
+  type Typography,
+  type WritingFocus
 } from './mobile-typography.ts'
-import { findMarks, NoteFind, type FindDirection, type FindResult } from './note-find.ts'
-import { readingLineAtTop, watchReadingScroll, type ScrollDirection } from './reading-scroll.ts'
+import { findMarks, NoteFind, type FindDirection, type FindOptions, type FindResult } from './note-find.ts'
+import { bindReadingFootnotes } from './reading-footnotes.ts'
+import { bindWikilinkHover, type WikilinkNote } from './wikilink-hover.ts'
+import { readingLineAtTop, readingOutlineLine, watchReadingScroll, type ScrollDirection } from './reading-scroll.ts'
 
 /** The Y.Text field inside the Y.Doc that holds the note body. */
 const MD_KEY = 'md'
 
 /** Debounce (ms) for re-rendering reading mode on text changes. */
 const READING_REFRESH_MS = 100
+
+const codeCopyTimers = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout>>()
+
+export async function copyReadingCode(
+  button: HTMLButtonElement,
+  copyInHost?: (text: string) => Promise<boolean>
+): Promise<void> {
+  const status = button.nextElementSibling
+  if (!status || button.dataset.pnCopyCode === undefined) return
+  let copied = false
+  try {
+    const text = JSON.parse(button.dataset.pnCopyCode) as string
+    if (copyInHost) copied = await copyInHost(text)
+    else {
+      await navigator.clipboard.writeText(text)
+      copied = true
+    }
+  } catch {
+    copied = false
+  }
+  clearTimeout(codeCopyTimers.get(button))
+  const feedback = copied ? 'Copied' : 'Copy failed'
+  button.textContent = feedback
+  status.textContent = feedback
+  codeCopyTimers.set(
+    button,
+    setTimeout(() => {
+      button.textContent = 'Copy'
+      status.textContent = ''
+      codeCopyTimers.delete(button)
+    }, 1500)
+  )
+}
 
 /** A Reading checkbox's source location is valid only for the rendered document. */
 export function toggleReadingTask(
@@ -98,9 +167,16 @@ export interface EditorOptions {
   /** Installs the mobile WebView presentation and its host-driven controls. */
   mobile?: boolean
   onFindResult?: (result: FindResult) => void
+  findTitleElement?: () => HTMLElement | null
   onReadingScroll?: (direction: ScrollDirection) => void
+  /** Caret line in edit modes or the visible heading in Reading. */
+  onOutlinePositionChange?: (line: number) => void
+  onCodeWrap?: (line: number, wrapped: boolean) => void
+  onCopyText?: (text: string) => Promise<boolean>
   /** Initial mode. Defaults to 'live'. */
   mode?: EditorMode
+  /** Opt in to checking local transactions that empty a populated body. */
+  allowBodyClear?: (transaction: Transaction) => boolean
   /**
    * Called with the full note text after it changes (typing, setText,
    * remote edits). Fired on a microtask — the Y.Text observer runs inside
@@ -120,13 +196,19 @@ export interface EditorOptions {
    * return a fresh list. Without it `[[` has no menu.
    */
   getNoteTitles?: TitleProvider
+  getNoteHeadings?: HeadingProvider
+  onPickImage?: () => void
+  onPickAttachment?: () => void
+  /** Load the destination for desktop wikilink previews. */
+  loadWikilinkPreview?: (target: string) => Promise<WikilinkNote | null>
   /**
    * Called when the cursor context (list kind and depth, heading, code,
    * selection, undo/redo availability) changes. Fired from an updateListener
    * at most once per animation frame, and only when the value changed
    * (shallow compare).
    */
-  onContext?: (ctx: EditorContext) => void
+  onContext?: (ctx: ReportedContext) => void
+  onWritingStats?: (stats: WritingStatistics) => void
   /**
    * Called with a base64 awareness update whenever the local cursor/selection
    * changes. Hosts forward it through the core presence channel.
@@ -138,11 +220,14 @@ export interface EditorOptions {
    * syncing (a placeholder is shown and retried on `refreshAttachments`).
    */
   resolveAttachment?: (hash: string) => Promise<string | null>
+  /** Look up an attachment by file name in the current space. */
+  resolveAttachmentName?: EmbedResolvers['resolveAttachmentName']
   /**
    * Called for each image pasted or dropped into the editor after scaling.
    * Return the attachment hash that will be written into the document.
    */
   onInsertImage?: InsertImageCallback
+  onInsertAttachment?: InsertAttachmentCallback
   /**
    * Keep pasted/dropped images at original resolution. Default false: large
    * images are scaled to 2560 px on the long side and re-encoded as JPEG/WebP.
@@ -153,6 +238,17 @@ export interface EditorOptions {
    * CodeMirror's built-in `spellcheck="false"` behaviour unchanged.
    */
   spellCheck?: boolean
+}
+
+export function bodyClearFilter(allow: (transaction: Transaction) => boolean): Extension {
+  return EditorState.changeFilter.of(
+    (transaction) =>
+      !transaction.docChanged ||
+      transaction.changes.newLength > 0 ||
+      // This change has already happened in Yjs and must reach CodeMirror.
+      !!transaction.annotation(ySyncAnnotation) ||
+      allow(transaction)
+  )
 }
 
 export interface CreateEditorParams {
@@ -176,11 +272,14 @@ export interface EditorHandle {
   setText(text: string): void
   /** The current note text. */
   getText(): string
+  setWrappedCodeLines(lines: number[]): void
   /** Switch between 'live', 'source' and 'reading'. */
   setMode(mode: EditorMode): void
   setTypography(typography: Typography): void
-  find(query: string, direction: FindDirection): void
-  closeFind(): void
+  setWritingModes(focus: WritingFocus | null, typewriter: boolean): void
+  find(query: string, direction: FindDirection, options?: FindOptions, title?: string): void
+  replaceFind(replacement: string, all: boolean): void
+  closeFind(restoreFocus?: boolean): void
   /** Focus the editor (or the reading pane in reading mode). */
   focus(): void
   /** Tear the editor down. Destroys the internal Y.Doc if it owns one. */
@@ -221,12 +320,16 @@ export interface EditorHandle {
    * lands mid-composition. Hosts should prefer this over `Y.applyUpdate`.
    */
   applyRemoteUpdate(update: Uint8Array, origin?: unknown): void
+  /** Merge a refreshed document in place if it includes the editor's current history. */
+  mergeReloadState(doc: Y.Doc, origin?: unknown): boolean
   /**
    * Retry resolving any missing `attachment:<hash>` references and refresh the
    * reading pane placeholders. Called by hosts when attachment data may have
    * arrived (e.g. after sync).
    */
   refreshAttachments(): void
+  /** Refresh embeds after the space's attachment names or note titles change. */
+  refreshEmbeds(): void
   /** Insert a host-provided image through the same pending/scaling/upload path. */
   insertImageFile(file: ImageFile): void
   /** Remove every `!(attachment:<hash>)` reference from the document. */
@@ -237,8 +340,8 @@ export interface EditorHandle {
   setReadOnly(value: boolean): void
   /** Move the selection to the start of `line` (1-based) and scroll it into view. */
   scrollToLine(line: number): void
-  getScrollTop(): number
-  restoreScrollTop(top: number): void
+  getPosition(): EditorPosition
+  restorePosition(position: EditorPosition): void
   topVisibleLine(): number
   /** Remove a stored `|W` / `|WxH` size suffix from the image at `pos`. */
   resetImageSize(pos: number): void
@@ -252,13 +355,17 @@ export interface EditorHandle {
  * (Yjs' UndoManager provides undo) and without autocompletion.
  */
 function baseExtensions(hooks: {
+  undoManager: Y.UndoManager
   getTitles: () => TitleProvider | undefined
   margins: { top: number; bottom: number }
+  getNoteHeadings?: HeadingProvider
+  onPickImage?: () => void
+  onPickAttachment?: () => void
 }): Extension[] {
   return [
     // `/` insert menu and `[[` note-title menu (both do their own filtering).
     autocompletion({
-      override: [slashCompletion(), wikilinkCompletion(hooks.getTitles)],
+      override: [slashCompletion(hooks), wikilinkCompletion(hooks.getTitles, hooks.getNoteHeadings)],
       icons: false,
       defaultKeymap: true,
       closeOnBlur: true
@@ -266,7 +373,23 @@ function baseExtensions(hooks: {
     // Room for overlays (mobile toolbar) when scrolling the caret into view.
     EditorView.scrollMargins.of(() => ({ top: hooks.margins.top, bottom: hooks.margins.bottom })),
     keepCaretVisible(),
-    highlightSpecialChars(),
+    highlightSpecialChars({
+      render(code, description, placeholder) {
+        const span = document.createElement('span')
+        if (code === 13) {
+          // A retained CR belongs to the line ending and takes up no space.
+          span.hidden = true
+        } else {
+          span.className = 'cm-specialChar'
+          span.textContent = placeholder
+          if (description !== null) {
+            span.title = description
+            span.setAttribute('aria-label', description)
+          }
+        }
+        return span
+      }
+    }),
     drawSelection(),
     dropCursor(),
     EditorState.allowMultipleSelections.of(true),
@@ -275,19 +398,283 @@ function baseExtensions(hooks: {
     rectangularSelection(),
     crosshairCursor(),
     highlightSelectionMatches(),
-    keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, indentWithTab]),
+    keymap.of([
+      ...closeBracketsKeymap,
+      ...defaultKeymap,
+      ...searchKeymap.filter(({ scope }) => scope !== 'editor search-panel'),
+      indentWithTab
+    ]),
     EditorView.lineWrapping
   ]
 }
 
+const quotePrefix = /^(?:[ \t]*>[ \t]?)*/
+
+function listLine(doc: Text, item: SyntaxNode) {
+  const from = item.getChild('ListMark')!.from
+  const line = doc.lineAt(from)
+  const prefix = doc.sliceString(line.from, from)
+  const quote = quotePrefix.exec(prefix)![0]
+  const text = doc.sliceString(from, line.to).replace(/\r$/, '')
+  const [, marker, gap] = /^([-+*]|\d+[.)])([ \t]*)/.exec(text)!
+  const task = /^\[[ xX]\](?:[ \t]+|$)/.exec(text.slice(marker.length + gap.length))?.[0] ?? ''
+  return { item, from, line, prefix, quote, marker, gap, task, text }
+}
+
+function listLineAt(state: EditorState, pos: number) {
+  const line = state.doc.lineAt(pos)
+  const quote = quotePrefix.exec(line.text)![0]
+  const from = line.from + quote.length + /^[ \t]*/.exec(line.text.slice(quote.length))![0].length
+  const tree = ensureSyntaxTree(state, line.to) ?? syntaxTree(state)
+  const item = listItemAtMarker(tree, from)
+  return item && listLine(state.doc, item)
+}
+
+function listItemAtMarker(tree: ReturnType<typeof syntaxTree>, from: number): SyntaxNode | null {
+  for (let node: SyntaxNode | null = tree.resolveInner(from, 1); node; node = node.parent) {
+    if (node.name === 'ListItem' && node.getChild('ListMark')?.from === from) return node
+  }
+  return null
+}
+
+function parentListItem(item: SyntaxNode): SyntaxNode | null {
+  for (let node = item.parent; node && node.name !== 'Blockquote'; node = node.parent) {
+    if (node.name === 'ListItem') return node
+  }
+  return null
+}
+
+function orderedMarks(doc: Text, list: SyntaxNode) {
+  return list.getChildren('ListItem').map((item) => {
+    const mark = item.getChild('ListMark')!
+    return { item, from: mark.from, to: mark.to - 1, number: Number(doc.sliceString(mark.from, mark.to - 1)) }
+  })
+}
+
+function nextListMarker(doc: Text, item: SyntaxNode, marker: string): string {
+  if (item.parent?.name !== 'OrderedList') return marker
+  const marks = orderedMarks(doc, item.parent)
+  const repeated = marks.length > 1 && marks.every((mark) => mark.number === 1)
+  return String(repeated ? 1 : Number(marker.slice(0, -1)) + 1) + marker.slice(-1)
+}
+
+function continueList({ state, dispatch }: EditorView): boolean {
+  const { main, ranges } = state.selection
+  if (state.readOnly || ranges.length !== 1 || !main.empty) return false
+  const list = listLineAt(state, main.head)
+  if (!list) return false
+
+  const { doc } = state
+  const { item, from, line, quote, marker, gap, task, text } = list
+  const end = from + (marker + gap + task).trimEnd().length
+  if (main.head < end) return false
+  let change: { from: number; to: number; insert: string } | undefined
+  if (text.trimEnd() === (marker + gap + task).trimEnd()) {
+    const parent = parentListItem(item)
+    let insert = quote.trimEnd()
+    if (parent) {
+      const outer = listLine(doc, parent)
+      const next = nextListMarker(doc, parent, outer.marker)
+      insert = outer.prefix + next + (outer.gap || ' ') + (outer.task ? '[ ] ' : '')
+    }
+    change = { from: line.from, to: from + text.length, insert }
+  } else if (item.parent?.name === 'OrderedList') {
+    // Reuse CodeMirror's continuation layout and calculate numbering from the whole old list.
+    insertNewlineContinueMarkup({
+      state,
+      dispatch(tr) {
+        tr.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
+          if (inserted.lines === 1) return
+          const next = nextListMarker(doc, item, marker)
+          const checkbox = task ? '[ ] ' : ''
+          const insert = inserted.toString().replace(/\d+[.)]([ \t]*)$/, (_, space) => next + space + checkbox)
+          change = { from, to, insert }
+        }, true)
+      }
+    })
+  }
+  if (!change) return false
+  dispatch(
+    state.update({
+      changes: change,
+      selection: { anchor: change.from + change.insert.length },
+      scrollIntoView: true,
+      userEvent: 'input.list'
+    })
+  )
+  return true
+}
+
+type ListIndent = { from: number; to: number; column: number; base: number }
+
+function shiftListBody(doc: Text, item: SyntaxNode, delta: number, indents: Map<number, ListIndent>) {
+  if (!delta) return
+  const { line, quote, prefix, marker, gap } = listLine(doc, item)
+  const depth = (quote.match(/>/g) ?? []).length
+  const leading = new RegExp('^((?:[ \\t]*>[ \\t]?){' + depth + '})([ \\t]*)(?=\\S)')
+  const contentColumn = countColumn(prefix + marker + gap, 4)
+  for (let number = line.number + 1, last = doc.lineAt(item.to).number; number <= last; number++) {
+    const body = doc.line(number)
+    const match = leading.exec(body.text)
+    if (!match || countColumn(match[0], 4) < contentColumn) continue
+    const from = body.from + match[1].length
+    const indent = indents.get(from) ?? {
+      from,
+      to: body.from + match[0].length,
+      column: countColumn(match[0], 4),
+      base: countColumn(match[1], 4)
+    }
+    indent.column += delta
+    indents.set(from, indent)
+  }
+}
+
+function listIndentChanges(indents: Map<number, ListIndent>) {
+  return [...indents.values()].map(({ from, to, column, base }) => ({
+    from,
+    to,
+    insert: ' '.repeat(Math.max(0, column - base))
+  }))
+}
+
+function changeListNesting({ state, dispatch }: EditorView, outdent: boolean): boolean {
+  const { main, ranges } = state.selection
+  if (
+    state.readOnly ||
+    ranges.length !== 1 ||
+    state.doc.lineAt(main.from).number !== state.doc.lineAt(main.to).number
+  ) {
+    return false
+  }
+  const list = listLineAt(state, main.from)
+  if (!list) return false
+
+  const { doc } = state
+  const { item, from, line, prefix, quote, marker, gap } = list
+  const relative = outdent ? parentListItem(item) : item.prevSibling
+  if (relative?.name !== 'ListItem' && !quote) return false
+
+  const quoteColumn = countColumn(quote, 4)
+  let column = Math.max(quoteColumn, countColumn(prefix, 4) + getIndentUnit(state) * (outdent ? -1 : 1))
+  let next = marker
+  if (relative?.name === 'ListItem') {
+    const outer = listLine(doc, relative)
+    column = countColumn(outdent ? outer.prefix : outer.prefix + outer.marker + (outer.gap || ' '), 4)
+    if (item.parent?.name === 'OrderedList') {
+      const neighbor = outdent ? relative : relative.lastChild?.lastChild
+      const neighborList = neighbor?.parent
+      const sibling =
+        neighbor?.name === 'ListItem' && neighborList?.name === 'OrderedList' ? listLine(doc, neighbor) : null
+      next =
+        sibling && sibling.marker.slice(-1) === marker.slice(-1)
+          ? nextListMarker(doc, sibling.item, sibling.marker)
+          : '1' + marker.slice(-1)
+    }
+  }
+  const indent = ' '.repeat(Math.max(0, column - quoteColumn))
+  if (quote + indent === prefix && next === marker) return false
+
+  const indents = new Map<number, ListIndent>()
+  const delta = countColumn(quote + indent + next + gap, 4) - countColumn(prefix + marker + gap, 4)
+  shiftListBody(doc, item, delta, indents)
+  dispatch(
+    state.update({
+      changes: [
+        { from: line.from + quote.length, to: from, insert: indent },
+        ...(next === marker ? [] : [{ from, to: from + marker.length, insert: next }]),
+        ...listIndentChanges(indents)
+      ],
+      scrollIntoView: true,
+      userEvent: 'input.list'
+    })
+  )
+  return true
+}
+
+function renumberOrderedLists(tr: Transaction): TransactionSpec | readonly TransactionSpec[] {
+  if (!tr.docChanged || !['input', 'delete'].some((event) => tr.isUserEvent(event))) return tr
+  const { startState, newDoc, changes } = tr
+  const oldDoc = startState.doc
+  let oldTree: ReturnType<typeof syntaxTree> | undefined
+  const oldLists = new Map<number, SyntaxNode>()
+  changes.iterChanges((from, to, _fromB, _toB, inserted) => {
+    const first = oldDoc.lineAt(from)
+    const last = oldDoc.lineAt(to)
+    const removedMarker = tr.isUserEvent('delete') && /\d+[.)]/.test(oldDoc.sliceString(from, to))
+    if (!removedMarker && !tr.isUserEvent('input.list') && inserted.lines === 1 && first.number === last.number) return
+    const before = (oldTree ??= ensureSyntaxTree(startState, oldDoc.length) ?? syntaxTree(startState))
+    before.iterate({
+      from: first.from,
+      to: last.to,
+      enter: ({ node, name }) => {
+        if (name === 'OrderedList' && (node.to < before.length || before.length === oldDoc.length)) {
+          oldLists.set(node.from, node)
+        }
+      }
+    })
+  })
+  if (!oldLists.size) return tr
+
+  // Check both complete sequences because the first changed line can precede a custom marker.
+  const end = Math.max(...[...oldLists.values()].map((list) => changes.mapPos(list.to, 1)))
+  const tree = ensureSyntaxTree(tr.state, end)
+  if (!tree) return tr
+  const numberChanges = []
+  const indents = new Map<number, ListIndent>()
+  const handled = new Set<number>()
+  for (const oldList of oldLists.values()) {
+    const oldMarks = orderedMarks(oldDoc, oldList)
+    const firstNumber = oldMarks[0].number
+    if (!oldMarks.every(({ number }, i) => number === firstNumber + i)) continue
+
+    const retained = new Set(
+      oldMarks.flatMap(({ from }) => {
+        const pos = changes.mapPos(from, 1, MapMode.TrackAfter)
+        return pos === null ? [] : [pos]
+      })
+    )
+    let list: SyntaxNode | null = null
+    for (const from of retained) {
+      const item = listItemAtMarker(tree, from)
+      if (item?.parent?.name === 'OrderedList') {
+        list = item.parent
+        break
+      }
+    }
+    if (!list || handled.has(list.from)) continue
+    // Removing a separator can join distinct lists, each with its own numbering.
+    const start = changes.mapPos(oldList.from, -1)
+    const end = changes.mapPos(oldList.to, 1)
+    const newMarks = orderedMarks(newDoc, list).filter(({ from }) => from >= start && from < end)
+    if (oldMarks.length === newMarks.length && newMarks.every(({ from }) => retained.has(from))) continue
+    handled.add(list.from)
+    for (const [index, { item, from, to, number }] of newMarks.entries()) {
+      if (number === firstNumber + index) continue
+      const insert = String(firstNumber + index)
+      numberChanges.push({ from, to, insert })
+      shiftListBody(newDoc, item, insert.length - (to - from), indents)
+    }
+  }
+
+  if (!numberChanges.length) return tr
+  return [tr, { changes: [...numberChanges, ...listIndentChanges(indents)], sequential: true }]
+}
+
+export function listEditing(): Extension {
+  return [
+    Prec.high(
+      keymap.of([
+        { key: 'Enter', run: continueList },
+        { key: 'Tab', run: (view) => changeListNesting(view, false), shift: (view) => changeListNesting(view, true) }
+      ])
+    ),
+    EditorState.transactionFilter.of(renumberOrderedLists)
+  ]
+}
+
 /** Mode-specific look: live preview, or plain source (also used while reading). */
-function modeExtensions(
-  mode: EditorMode,
-  mobile: boolean,
-  webImages: boolean,
-  resolveAttachment?: (hash: string) => Promise<string | null>
-): Extension {
-  return mode === 'live' ? livePreview({ mobile, webImages, resolveAttachment }) : sourceModeExtensions(mobile)
+function modeExtensions(mode: EditorMode, options: LivePreviewOptions): Extension {
+  return mode === 'live' ? livePreview(options) : sourceModeExtensions(options.mobile === true)
 }
 
 /**
@@ -306,39 +693,49 @@ function ensureReadingBaseStyles(): void {
     // A full-width table stretches across the page instead of scrolling.
     ':where(.peernotes-reading) :where(table.table-full){display:table;width:100%}',
     ':where(.peernotes-reading) :where(img,video,svg){max-width:100%;height:auto}',
-    ':where(.peernotes-reading) :where(.peernotes-mermaid){display:block;margin:12px 0;overflow-x:auto;text-align:center}',
-    ':where(.peernotes-reading) :where(.peernotes-mermaid) :where(svg){max-width:none;height:auto}',
+    ':where(.peernotes-reading) :where(.peernotes-mermaid){display:block;max-width:100%;margin:12px 0;overflow-x:auto;text-align:center}',
+    ':where(.peernotes-reading) :where(.peernotes-mermaid-graphic){margin-inline:auto}',
     ':where(.peernotes-reading) :where(.peernotes-mermaid-failed,.peernotes-mermaid-pending){text-align:left}',
-    ':where(.peernotes-reading) :where(.peernotes-mermaid-pending){opacity:.6}',
+    ':where(.peernotes-reading) :where(.peernotes-mermaid-pending,.peernotes-mermaid-stale .peernotes-mermaid-graphic){opacity:.6}',
     ':where(.peernotes-reading) :where(.peernotes-mermaid-error){font-size:.85em;color:var(--pn-danger,var(--danger,#cf222e));margin-top:4px}',
     ':where(.peernotes-reading) :where(.image-blocked){display:inline-block;max-width:100%;padding:1px 10px;border:1px dashed currentColor;border-radius:10px;opacity:.7;font-size:.85em}'
   ].join('\n')
   document.head.appendChild(style)
 }
 
-/**
- * Re-scroll the caret into view when the visual viewport resizes (the soft
- * keyboard opening on Android / iOS shrinks it without resizing the layout).
- */
-/** Report focus changes to presence so the heartbeat only runs while active. */
+/** Window deactivation can leave the editor's DOM element focused. */
 function presenceFocus(presence: Presence): Extension {
   return ViewPlugin.fromClass(
     class {
-      private readonly view: EditorView
+      private readonly window: Window | null
+      private readonly onBlur = () => presence.setFocused(false)
+      private readonly onFocus: () => void
+
       constructor(view: EditorView) {
-        this.view = view
-        presence.setFocused(view.hasFocus)
+        this.window = view.dom.ownerDocument.defaultView
+        this.onFocus = () => {
+          if (view.hasFocus) view.dispatch({})
+        }
+        this.window?.addEventListener('blur', this.onBlur)
+        this.window?.addEventListener('focus', this.onFocus)
       }
+
       update(update: { view: { hasFocus: boolean } }) {
         presence.setFocused(update.view.hasFocus)
       }
+
       destroy() {
-        presence.setFocused(false)
+        this.window?.removeEventListener('blur', this.onBlur)
+        this.window?.removeEventListener('focus', this.onFocus)
       }
     }
   )
 }
 
+/**
+ * Re-scroll the caret into view when the visual viewport resizes (the soft
+ * keyboard opening on Android / iOS shrinks it without resizing the layout).
+ */
 function keepCaretVisible(): Extension {
   return ViewPlugin.fromClass(
     class {
@@ -367,8 +764,7 @@ function keepCaretVisible(): Extension {
   )
 }
 
-/** Field-by-field comparison for the cursor context (all fields are primitives). */
-function contextEqual(a: EditorContext, b: EditorContext): boolean {
+function contextEqual(a: ReportedContext, b: ReportedContext): boolean {
   return (
     a.hasSelection === b.hasSelection &&
     a.list === b.list &&
@@ -376,7 +772,12 @@ function contextEqual(a: EditorContext, b: EditorContext): boolean {
     a.heading === b.heading &&
     a.inCode === b.inCode &&
     a.canUndo === b.canUndo &&
-    a.canRedo === b.canRedo
+    a.canRedo === b.canRedo &&
+    a.bodyFocused === b.bodyFocused &&
+    Object.keys(a.formatting).length === Object.keys(b.formatting).length &&
+    (Object.keys(a.formatting) as (keyof EditorContext['formatting'])[]).every(
+      (id) => a.formatting[id] === b.formatting[id]
+    )
   )
 }
 
@@ -384,11 +785,11 @@ function contextEqual(a: EditorContext, b: EditorContext): boolean {
  * Report the cursor context via `onContext` whenever it changes, coalescing
  * updates within one animation frame so a burst of transactions costs one call.
  */
-function contextReporting(undo: Y.UndoManager, onContext?: (ctx: EditorContext) => void): Extension {
+function contextReporting(undo: Y.UndoManager, onContext?: (ctx: ReportedContext) => void): Extension {
   if (!onContext) return []
   return ViewPlugin.fromClass(
     class {
-      private last: EditorContext | null = null
+      private last: ReportedContext | null = null
       private raf = 0
       private disposed = false
       private readonly view: EditorView
@@ -396,8 +797,15 @@ function contextReporting(undo: Y.UndoManager, onContext?: (ctx: EditorContext) 
         this.view = view
         this.schedule()
       }
-      update(): void {
-        this.schedule()
+      update(update: ViewUpdate): void {
+        if (
+          update.docChanged ||
+          update.focusChanged ||
+          !update.startState.selection.main.eq(update.state.selection.main) ||
+          syntaxTree(update.startState) !== syntaxTree(update.state)
+        ) {
+          this.schedule()
+        }
       }
       destroy(): void {
         this.disposed = true
@@ -408,7 +816,7 @@ function contextReporting(undo: Y.UndoManager, onContext?: (ctx: EditorContext) 
         this.raf = requestAnimationFrame(() => {
           this.raf = 0
           if (this.disposed) return
-          const ctx = computeContext(this.view.state, undo)
+          const ctx = { ...computeContext(this.view.state, undo), bodyFocused: this.view.hasFocus }
           if (this.last && contextEqual(this.last, ctx)) return
           this.last = ctx
           onContext(ctx)
@@ -419,6 +827,7 @@ function contextReporting(undo: Y.UndoManager, onContext?: (ctx: EditorContext) 
 }
 
 export class Editor implements EditorHandle {
+  private positionRestore = 0
   readonly view: EditorView
   private readonly parent: HTMLElement
   private readonly ydoc: Y.Doc
@@ -426,23 +835,36 @@ export class Editor implements EditorHandle {
   private readonly ytext: Y.Text
   private readonly undoManager: Y.UndoManager
   private readonly readingEl: HTMLDivElement
+  private wrappedCodeLines = new Set<number>()
   private readonly mobile: boolean
   private readonly noteFind?: NoteFind
   private readonly readingScroll?: ReturnType<typeof watchReadingScroll>
+  private readonly onOutlinePositionChange?: (line: number) => void
+  private readingOutlineTop = 0
+  private readonly onReadingOutlineScroll = () => {
+    if (this.readingEl.scrollTop !== this.readingOutlineTop) this.reportReadingOutline()
+  }
   private readonly typographyCompartment = new Compartment()
-  private typography = defaultTypography
+  private writingFocus: WritingFocus | null = null
+  private typewriter = false
   private findRefreshQueued = false
   private readonly modeCompartment = new Compartment()
   private readonly spellCheckCompartment = new Compartment()
   private readonly readOnlyCompartment = new Compartment()
   private readonly presenceClassCompartment = new Compartment()
-  private readonly observer: () => void
+  private readonly observer: (event: Y.YTextEvent) => void
   private readonly presence: Presence
+  private readonly readingFootnotes: ReturnType<typeof bindReadingFootnotes>
+  private readonly wikilinkHover?: ReturnType<typeof bindWikilinkHover>
   private readonly onReadingClick: (event: MouseEvent) => void
   private onChange: ((text: string) => void) | undefined
-  private onContext: ((ctx: EditorContext) => void) | undefined
+  private onContext: ((ctx: ReportedContext) => void) | undefined
   private webImages: boolean
   private titleProvider: TitleProvider | undefined
+  private embedTitles = new Map<string, string>()
+  private embedTitleRequest = 0
+  private hasEmbeds = false
+  private readonly embedResolvers: EmbedResolvers
   private showCursors: boolean
   private readonly margins = { top: 0, bottom: 0 }
   private readonly remoteQueue: { update: Uint8Array; origin: unknown }[] = []
@@ -451,7 +873,7 @@ export class Editor implements EditorHandle {
   private mode: EditorMode
   private readingTimer: ReturnType<typeof setTimeout> | null = null
   private readingTaskDoc?: Text
-  private readingGeneration = 0
+  private stopReadingDiagramTheme?: () => void
   private notifyQueued = false
   private destroyed = false
   private readonly resolveAttachment?: (hash: string) => Promise<string | null>
@@ -466,8 +888,13 @@ export class Editor implements EditorHandle {
 
     const options = params.options ?? {}
     this.onChange = options.onChange
+    this.onOutlinePositionChange = options.onOutlinePositionChange
     this.onContext = options.onContext
     this.resolveAttachment = options.resolveAttachment
+    this.embedResolvers = {
+      resolveAttachmentName: options.resolveAttachmentName,
+      resolveNoteTitle: (name) => this.embedTitles.get(name.trim().toLowerCase())
+    }
     this.parent = params.parent
     this.mode = options.mode ?? 'live'
     this.webImages = options.webImages === true
@@ -477,7 +904,7 @@ export class Editor implements EditorHandle {
     if (this.mobile) {
       this.parent.classList.add('pn-mobile-editor')
       this.parent.classList.toggle('pn-source', this.mode === 'source')
-      applyTypography(this.parent, this.typography)
+      applyTypography(this.parent, defaultTypography)
     }
 
     // --- Yjs side ------------------------------------------------------
@@ -490,11 +917,7 @@ export class Editor implements EditorHandle {
     this.undoManager = new Y.UndoManager(this.ytext)
 
     // --- Presence / live cursors --------------------------------------------
-    this.presence = createPresence(this.ydoc, {
-      onPresence: options.onPresence,
-      throttleMs: 100,
-      heartbeatMs: 15000
-    })
+    this.presence = createPresence(this.ydoc, { onPresence: options.onPresence })
     this.showCursors = true
 
     // --- CodeMirror side ----------------------------------------------------
@@ -506,47 +929,74 @@ export class Editor implements EditorHandle {
       state: EditorState.create({
         doc: this.ytext.toString(),
         extensions: [
-          ...baseExtensions({ getTitles: () => this.titleProvider, margins: this.margins }),
+          // y-codemirror uses raw Y.Text offsets. Split only on LF so CRLF
+          // retains both characters, including in updates received after binding.
+          // CodeMirror inserts LF when typing, so edited notes may have mixed endings.
+          EditorState.lineSeparator.of('\n'),
+          calloutFolds,
+          ...baseExtensions({
+            undoManager: this.undoManager,
+            getTitles: () => this.titleProvider,
+            margins: this.margins,
+            getNoteHeadings: options.getNoteHeadings,
+            onPickImage: options.onPickImage,
+            onPickAttachment: options.onPickAttachment
+          }),
+          listEditing(),
           markdown({
             base: markdownLanguage,
             codeLanguages: languages,
-            extensions: [frontMatterExtension],
-            // The paste rule (autoformat) is the only URL-over-selection
+            extensions: [frontMatterExtension, highlightSyntax],
+            // Smart paste is the only URL-over-selection
             // handler; the built-in one also rewrites `www.` / `mailto:`.
             pasteURLAsLink: false
           }),
-          // Automatic writing: list continuation is provided by markdown()'s
-          // Enter/Backspace keymap above; these are the input rules and the
-          // paste-URL-over-a-selection handler.
-          autoformat(),
-          // Image paste/drop: runs before the default paste handler so that
-          // non-image clipboard data still falls through to autoformat / CM.
+          autoformat(this.undoManager),
+          Prec.high(smartPaste(this.undoManager)),
+          ...(this.mobile ? [] : [Prec.high(keymap.of(plainPasteKeymap))]),
           Prec.high(
-            imagePasteAndDrop({ onInsertImage: options.onInsertImage, originalImages: options.originalImages })
+            imagePasteAndDrop({
+              onInsertImage: options.onInsertImage,
+              onInsertAttachment: options.onInsertAttachment,
+              originalImages: options.originalImages,
+              undoManager: this.undoManager,
+              onPendingChange: () => {
+                if (this.mode === 'reading') this.scheduleReadingRender()
+              }
+            })
           ),
           // Yjs undo owns Ctrl+Z / Ctrl+Y (no CodeMirror history extension is
           // installed); give it priority over the default keymap.
           Prec.high(keymap.of(yUndoManagerKeymap)),
           // Table cell navigation; each binding falls through outside a table.
           Prec.high(keymap.of(tableKeymap)),
+          options.allowBodyClear ? bodyClearFilter(options.allowBodyClear) : [],
           yCollab(this.ytext, this.presence.awareness, { undoManager: this.undoManager }),
           this.presenceClassCompartment.of(EditorView.editorAttributes.of({ class: 'peernotes-show-cursors' })),
           presenceLabels(this.presence.awareness),
           presenceFocus(this.presence),
-          this.modeCompartment.of(modeExtensions(this.mode, this.mobile, this.webImages, this.resolveAttachment)),
+          this.modeCompartment.of(modeExtensions(this.mode, this.liveOptions())),
           this.spellCheckCompartment.of(spellCheckExtension(spellCheckOn)),
           this.readOnlyCompartment.of(EditorState.readOnly.of(false)),
-          ...(this.mobile
+          this.typographyCompartment.of([]),
+          EditorView.contentAttributes.of({ 'aria-label': 'Note body' }),
+          ...(options.onFindResult
             ? [
                 findMarks,
-                this.typographyCompartment.of([]),
-                EditorView.contentAttributes.of({ 'aria-label': 'Note body' }),
                 EditorView.updateListener.of((update) => {
                   if (update.docChanged && this.mode !== 'reading') this.scheduleFindRefresh()
                 })
               ]
             : []),
-          contextReporting(this.undoManager, this.onContext)
+          ...(this.onOutlinePositionChange
+            ? [
+                EditorView.updateListener.of(({ docChanged, selectionSet }) => {
+                  if (this.mode !== 'reading' && (docChanged || selectionSet)) this.reportCaretLine()
+                })
+              ]
+            : []),
+          contextReporting(this.undoManager, this.onContext),
+          options.onWritingStats ? writingStatisticsReporting(options.onWritingStats) : []
         ]
       })
     })
@@ -563,20 +1013,72 @@ export class Editor implements EditorHandle {
     this.readingEl.style.overflow = 'auto'
     // Focusable via focus() only, not in the tab order.
     this.readingEl.tabIndex = -1
-    if (this.mobile) {
+    if (this.onOutlinePositionChange) {
+      this.readingEl.addEventListener('scroll', this.onReadingOutlineScroll, { passive: true })
+    }
+    if (options.onFindResult) {
       this.noteFind = new NoteFind(
         this.view,
         this.readingEl,
         () => this.mode === 'reading',
-        options.onFindResult ?? (() => {})
+        options.onFindResult,
+        options.findTitleElement,
+        this.undoManager
       )
-      if (options.onReadingScroll) {
-        this.readingScroll = watchReadingScroll(this.readingEl, options.onReadingScroll)
-      }
+    }
+    if (this.mobile && options.onReadingScroll) {
+      this.readingScroll = watchReadingScroll(this.readingEl, options.onReadingScroll)
     }
 
+    this.readingFootnotes = bindReadingFootnotes(this.readingEl, this.mobile)
+    if (options.loadWikilinkPreview && !this.mobile) {
+      this.wikilinkHover = bindWikilinkHover(this.parent, this.view, () => this.mode, options.loadWikilinkPreview, {
+        ...this.embedResolvers,
+        imageUrl: (hash) =>
+          this.view.state.field(attachmentCacheField, false)?.get(hash)?.url ??
+          this.readingEl.querySelector<HTMLImageElement>(`img[data-peernotes-attachment="${hash}"]`)?.src
+      })
+    }
+    this.readingEl.addEventListener(
+      'toggle',
+      (event) => {
+        const details = event.target
+        if (details instanceof HTMLDetailsElement && details.hasAttribute('data-callout-fold')) {
+          details.firstElementChild?.setAttribute('aria-expanded', String(details.open))
+        }
+      },
+      true
+    )
     this.onReadingClick = (event: MouseEvent) => {
+      if (this.readingFootnotes.click(event)) return
+      if (openEmbedAction(event) || (this.mobile && openAttachmentLink(event))) return
       const target = event.target
+      const wrap = target instanceof Element ? target.closest<HTMLButtonElement>('button[data-pn-wrap-code]') : null
+      if (wrap) {
+        const line = Number(wrap.dataset.pnWrapCode)
+        const wrapped = !this.wrappedCodeLines.has(line)
+        if (wrapped) this.wrappedCodeLines.add(line)
+        else this.wrappedCodeLines.delete(line)
+        wrap.closest('.pn-code-block')?.classList.toggle('pn-code-wrapped', wrapped)
+        wrap.setAttribute('aria-pressed', String(wrapped))
+        options.onCodeWrap?.(line, wrapped)
+        return
+      }
+      const copy = target instanceof Element ? target.closest<HTMLButtonElement>('button[data-pn-copy-code]') : null
+      if (copy) {
+        void copyReadingCode(copy, options.onCopyText)
+        return
+      }
+      if (target instanceof HTMLElement && target.dataset.pnRetryImage) {
+        event.preventDefault()
+        retryPendingImage(this.view, target.dataset.pnRetryImage)
+        return
+      }
+      if (target instanceof HTMLElement && target.dataset.pnPendingImage) {
+        event.preventDefault()
+        removePendingImage(this.view, target.dataset.pnPendingImage)
+        return
+      }
       if (this.mobile && target instanceof HTMLInputElement && target.dataset.pnTask) {
         if (toggleReadingTask(this.view, this.readingTaskDoc, target.dataset.pnTask)) {
           // Toggling a marker keeps all source locations valid for the next tap.
@@ -586,15 +1088,12 @@ export class Editor implements EditorHandle {
       }
       const a = target instanceof Element ? target.closest('a') : null
       if (!a) {
-        const img =
-          target instanceof HTMLElement
-            ? target.closest<HTMLElement>('.pn-attachment-open, img.peernotes-reading-image')
-            : null
+        const img = target instanceof HTMLElement ? target.closest<HTMLElement>('.pn-attachment-open') : null
         if (img?.dataset.peernotesAttachment) {
           event.preventDefault()
           this.readingEl.dispatchEvent(
             new CustomEvent('peernotes:open-image', {
-              detail: { hash: img.dataset.peernotesAttachment },
+              detail: { hash: img.dataset.peernotesAttachment, trigger: img },
               bubbles: true
             })
           )
@@ -625,8 +1124,9 @@ export class Editor implements EditorHandle {
     this.readingEl.addEventListener('click', this.onReadingClick)
 
     // --- Text-change fan-out: onChange + reading refresh ----------------------
-    this.observer = () => {
+    this.observer = (event) => {
       if (this.destroyed) return
+      if (event.transaction.local && this.view.hasFocus) this.presence.markTyping()
       if (this.onChange && !this.notifyQueued) {
         this.notifyQueued = true
         queueMicrotask(() => {
@@ -635,10 +1135,13 @@ export class Editor implements EditorHandle {
         })
       }
       if (this.mode === 'reading') this.scheduleReadingRender()
+      if (!this.hasEmbeds) this.loadEmbedTitles()
     }
     this.ytext.observe(this.observer)
+    this.loadEmbedTitles()
 
     if (this.mode === 'reading') this.enterReading()
+    else this.reportCaretLine()
   }
 
   getText(): string {
@@ -658,6 +1161,8 @@ export class Editor implements EditorHandle {
   setMode(mode: EditorMode): void {
     if (this.mode === mode) return
     const prev = this.mode
+    const position = prev === 'reading' || mode === 'reading' ? this.getPosition() : undefined
+    this.wikilinkHover?.clear()
     this.mode = mode
     if (this.mobile) this.parent.classList.toggle('pn-source', mode === 'source')
     if (prev === 'reading') this.exitReading()
@@ -665,38 +1170,52 @@ export class Editor implements EditorHandle {
     // Reconfigure only when the live <-> source/reading flavour changed.
     if ((prev === 'live') !== (mode === 'live')) {
       this.view.dispatch({
-        effects: this.modeCompartment.reconfigure(
-          modeExtensions(mode, this.mobile, this.webImages, this.resolveAttachment)
-        )
+        effects: this.modeCompartment.reconfigure(modeExtensions(mode, this.liveOptions()))
       })
     }
-    if (this.mobile) {
+    if (mode !== 'reading') this.reportCaretLine()
+    if (this.mobile || ((this.writingFocus || this.typewriter) && (prev === 'reading') !== (mode === 'reading'))) {
       this.updateTypographyExtensions()
-      if (prev === 'reading') this.noteFind?.refresh()
     }
+    if (position) {
+      if (mode === 'reading') this.restorePosition(position, this.noteFind ? { revealFind: true } : undefined)
+      else this.restorePosition(position, { keepSelectionInView: true })
+    }
+    if (prev === 'reading') this.noteFind?.refresh(true)
   }
 
   setTypography(typography: Typography): void {
     if (this.destroyed || !this.mobile) return
-    const { focus, typewriter } = this.typography
-    this.typography = typography
     applyTypography(this.parent, typography)
-    if (focus !== typography.focus || typewriter !== typography.typewriter) this.updateTypographyExtensions()
+    this.setWritingModes(typography.focus ? 'paragraph' : null, typography.typewriter)
     this.view.requestMeasure()
   }
 
-  find(query: string, direction: FindDirection): void {
-    if (!this.destroyed) this.noteFind?.search(query, direction)
+  setWritingModes(focus: WritingFocus | null, typewriter: boolean): void {
+    if (this.destroyed || (focus === this.writingFocus && typewriter === this.typewriter)) return
+    this.writingFocus = focus
+    this.typewriter = typewriter
+    this.updateTypographyExtensions()
   }
 
-  closeFind(): void {
-    if (!this.destroyed) this.noteFind?.close()
+  find(query: string, direction: FindDirection, options?: FindOptions, title?: string): void {
+    if (!this.destroyed) this.noteFind?.search(query, direction, options, title)
+  }
+
+  replaceFind(replacement: string, all: boolean): void {
+    if (!this.destroyed) this.noteFind?.replace(replacement, all)
+  }
+
+  closeFind(restoreFocus?: boolean): void {
+    if (!this.destroyed) this.noteFind?.close(restoreFocus)
   }
 
   private updateTypographyExtensions(): void {
     const extensions: Extension[] = []
-    if (this.mode !== 'reading' && this.typography.typewriter) extensions.push(typewriterScrolling)
-    if (this.mode !== 'reading' && this.typography.focus) extensions.push(focusParagraph)
+    if (this.mode !== 'reading') {
+      if (this.typewriter) extensions.push(typewriterScrolling)
+      if (this.writingFocus) extensions.push(this.writingFocus === 'sentence' ? focusSentence : focusParagraph)
+    }
     this.view.dispatch({ effects: this.typographyCompartment.reconfigure(extensions) })
   }
 
@@ -725,6 +1244,49 @@ export class Editor implements EditorHandle {
 
   setNoteTitles(provider: TitleProvider | null): void {
     this.titleProvider = provider ?? undefined
+    this.loadEmbedTitles()
+  }
+
+  private liveOptions(): LivePreviewOptions {
+    return {
+      ...this.embedResolvers,
+      mobile: this.mobile,
+      webImages: this.webImages,
+      undoManager: this.undoManager,
+      resolveAttachment: this.resolveAttachment
+    }
+  }
+
+  private loadEmbedTitles(): void {
+    this.hasEmbeds = this.getText().includes('![[')
+    if (!this.hasEmbeds) return
+    const request = ++this.embedTitleRequest
+    const provider = this.titleProvider
+    void Promise.resolve()
+      .then(() => provider?.() ?? [])
+      .then((titles) => {
+        if (this.destroyed || request !== this.embedTitleRequest) return
+        const next = new Map(titles.map((title) => [title.trim().toLowerCase(), title]))
+        if (
+          next.size === this.embedTitles.size &&
+          [...next].every(([key, title]) => this.embedTitles.get(key) === title)
+        )
+          return
+        this.embedTitles = next
+        this.redrawEmbeds()
+      })
+      .catch(() => {})
+  }
+
+  private redrawEmbeds(): void {
+    if (this.mode === 'live') this.view.dispatch({ effects: refreshEmbedsEffect.of() })
+    if (this.mode === 'reading') this.scheduleReadingRender()
+  }
+
+  refreshEmbeds(): void {
+    if (this.destroyed) return
+    this.loadEmbedTitles()
+    if (this.hasEmbeds) this.redrawEmbeds()
   }
 
   setScrollMargins(margins: { top?: number; bottom?: number }): void {
@@ -748,6 +1310,21 @@ export class Editor implements EditorHandle {
     Y.applyUpdate(this.ydoc, update, origin)
   }
 
+  mergeReloadState(doc: Y.Doc, origin: unknown = 'peernotes-remote'): boolean {
+    if (this.destroyed) return false
+    // A membership reload can revoke deletions as well as inserts.
+    if (!Y.snapshotContainsUpdate(Y.snapshot(doc), Y.encodeStateAsUpdate(this.ydoc))) return false
+
+    // Queued live updates can predate the refresh and include rejected edits.
+    this.remoteQueue.length = 0
+    if (this.remoteTimer !== null) {
+      clearTimeout(this.remoteTimer)
+      this.remoteTimer = null
+    }
+    this.applyRemoteUpdate(Y.encodeStateAsUpdate(doc), origin)
+    return true
+  }
+
   private scheduleRemoteFlush(): void {
     if (this.remoteTimer !== null) clearTimeout(this.remoteTimer)
     this.remoteTimer = setTimeout(() => {
@@ -760,7 +1337,7 @@ export class Editor implements EditorHandle {
   }
 
   focus(): void {
-    if (this.mode === 'reading') this.readingEl.focus()
+    if (this.mode === 'reading') this.readingEl.focus({ preventScroll: true })
     else this.view.focus()
   }
 
@@ -783,8 +1360,12 @@ export class Editor implements EditorHandle {
     this.remoteQueue.length = 0
     this.view.contentDOM.removeEventListener('compositionend', this.onCompositionEnd)
     this.ytext.unobserve(this.observer)
+    this.stopReadingDiagramTheme?.()
     this.readingEl.removeEventListener('click', this.onReadingClick)
+    this.noteFind?.destroy()
     this.readingScroll?.destroy()
+    this.wikilinkHover?.destroy()
+    this.readingEl.removeEventListener('scroll', this.onReadingOutlineScroll)
     this.readingEl.remove()
     this.view.destroy()
     this.undoManager.destroy()
@@ -797,33 +1378,67 @@ export class Editor implements EditorHandle {
   private enterReading(): void {
     // Attach first: diagrams pick their theme from the pane's background.
     if (!this.readingEl.isConnected) this.parent.appendChild(this.readingEl)
-    this.renderReading()
-    this.readingScroll?.reset()
     // CodeMirror's base theme sets `display: flex !important`, so a plain inline
     // `display: none` loses; the editor would stay visible above the reading pane.
     this.view.dom.style.setProperty('display', 'none', 'important')
+    this.renderReading()
+    this.stopReadingDiagramTheme = observeDiagramTheme(this.readingEl, () => {
+      void renderDiagrams(this.readingEl, this.mobile)
+    })
+    this.readingScroll?.reset()
   }
 
   private exitReading(): void {
+    this.stopReadingDiagramTheme?.()
+    this.stopReadingDiagramTheme = undefined
     this.readingScroll?.reset()
     this.readingPlaceholders.clear()
     this.readingEl.remove()
+    this.readingFootnotes.clear()
+    this.readingEl.replaceChildren()
     this.view.dom.style.removeProperty('display')
     this.view.requestMeasure()
   }
 
+  setWrappedCodeLines(lines: number[]): void {
+    this.wrappedCodeLines = new Set(lines)
+    if (this.mode === 'reading') this.renderReading()
+  }
+
   private renderReading(): void {
+    this.readingFootnotes.clear()
+    this.wikilinkHover?.clear()
     const doc = this.view.state.doc
     const active = this.readingEl.ownerDocument.activeElement
     const activeTask =
       doc === this.readingTaskDoc && active instanceof HTMLInputElement && this.readingEl.contains(active)
         ? active.dataset.pnTask
         : undefined
-    this.readingEl.innerHTML = renderMarkdown(doc.toString(), {
+    const content = this.readingEl.ownerDocument.createElement('template')
+    content.innerHTML = renderMarkdown(doc.toString(), {
+      ...this.embedResolvers,
       webImages: this.webImages,
       mobileReading: this.mobile,
-      editableTasks: this.mobile && !this.view.state.readOnly
+      wrappedCodeLines: this.wrappedCodeLines,
+      // Line anchors let scrollToLine / topVisibleLine work in Reading mode.
+      lineAnchors: true,
+      editableTasks: this.mobile && !this.view.state.readOnly,
+      editablePendingImages: !this.view.state.readOnly,
+      pendingImageStatuses: pendingStatuses(this.view.state)
     }).html
+    if (this.wikilinkHover) {
+      content.content.querySelectorAll<HTMLAnchorElement>('a[data-wikilink]').forEach((link) => {
+        link.href = '#'
+        link.setAttribute('aria-keyshortcuts', 'Control+Enter Meta+Enter')
+      })
+    }
+    for (const placeholder of Array.from(content.content.querySelectorAll<HTMLElement>('[data-pn-active-upload]'))) {
+      const card = readingPhotoCard(this.view, placeholder.dataset.pnActiveUpload!, () =>
+        this.readingEl.focus({ preventScroll: true })
+      )
+      if (card) placeholder.replaceWith(card)
+    }
+    mountReadingDiagrams(this.readingEl, content.content)
     this.readingTaskDoc = doc
     if (activeTask) {
       this.readingEl.querySelector<HTMLInputElement>(`[data-pn-task="${activeTask}"]`)?.focus({ preventScroll: true })
@@ -831,13 +1446,8 @@ export class Editor implements EditorHandle {
     this.noteFind?.refresh()
     this.indexReadingPlaceholders()
     this.fillAttachmentPlaceholders()
-    // Late diagram results from an older render, or after leaving Reading
-    // mode, are dropped.
-    const generation = ++this.readingGeneration
-    void renderDiagrams(
-      this.readingEl,
-      () => !this.destroyed && this.mode === 'reading' && generation === this.readingGeneration
-    )
+    void renderDiagrams(this.readingEl, this.mobile)
+    this.reportReadingOutline()
   }
 
   private indexReadingPlaceholders(): void {
@@ -884,7 +1494,7 @@ export class Editor implements EditorHandle {
       const img = document.createElement('img')
       img.className = 'peernotes-reading-image'
       img.src = url
-      const caption = el.closest('figure')?.querySelector('figcaption')?.textContent
+      const caption = el.dataset.pnEmbedImage ?? el.closest('figure')?.querySelector('figcaption')?.textContent
       img.alt = caption ?? el.textContent ?? ''
       img.loading = 'lazy'
       img.dataset.peernotesAttachment = hash
@@ -898,17 +1508,14 @@ export class Editor implements EditorHandle {
         img.style.aspectRatio = height === undefined ? '' : `${width} / ${height}`
         img.style.maxWidth = '100%'
       }
-      if (this.mobile) {
-        const button = document.createElement('button')
-        button.type = 'button'
-        button.className = 'pn-attachment-open'
-        button.dataset.peernotesAttachment = hash
-        button.setAttribute('aria-label', caption ? `Open image: ${caption}` : 'Open image')
-        button.appendChild(img)
-        el.replaceWith(button)
-      } else {
-        el.replaceWith(img)
-      }
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className =
+        el.dataset.pnEmbedImage === undefined ? 'pn-attachment-open' : 'pn-attachment-open pn-embed-image'
+      button.dataset.peernotesAttachment = hash
+      button.setAttribute('aria-label', caption ? `Open image: ${caption}` : 'Open image')
+      button.appendChild(img)
+      el.replaceWith(button)
     }
   }
 
@@ -942,7 +1549,7 @@ export class Editor implements EditorHandle {
   setReadOnly(value: boolean): void {
     if (this.destroyed || this.view.state.readOnly === value) return
     this.view.dispatch({ effects: this.readOnlyCompartment.reconfigure(EditorState.readOnly.of(value)) })
-    if (this.mobile && this.mode === 'reading') this.renderReading()
+    if (this.mode === 'reading') this.renderReading()
   }
 
   setOriginalImages(value: boolean): void {
@@ -971,32 +1578,88 @@ export class Editor implements EditorHandle {
     })
   }
 
+  private reportCaretLine(): void {
+    const { state } = this.view
+    this.onOutlinePositionChange?.(state.doc.lineAt(state.selection.main.head).number)
+  }
+
+  private reportReadingOutline(): void {
+    this.readingOutlineTop = this.readingEl.scrollTop
+    this.onOutlinePositionChange?.(readingOutlineLine(this.readingEl))
+  }
+
   scrollToLine(line: number): void {
     if (this.destroyed) return
-    if (this.mobile && this.mode === 'reading') {
-      const blocks = this.readingEl.querySelectorAll<HTMLElement>('[data-pn-line]')
-      let target = blocks[0]
-      for (const block of Array.from(blocks)) {
-        if (Number(block.dataset.pnLine) > line) break
-        target = block
+    this.positionRestore++
+    if (this.mode === 'reading') {
+      this.scrollReadingToLine(line)
+      // A heading near the end may be unable to align with the top of the pane.
+      this.readingOutlineTop = this.readingEl.scrollTop
+      this.onOutlinePositionChange?.(line)
+    } else {
+      runFormatCommand(this.view, 'scrollToLine', String(Math.max(1, line)))
+    }
+  }
+
+  private scrollReadingToLine(line: number): void {
+    const blocks = this.readingEl.querySelectorAll<HTMLElement>('[data-pn-line]')
+    let target = blocks[0]
+    for (const block of Array.from(blocks)) {
+      if (Number(block.dataset.pnLine) > line) break
+      target = block
+    }
+    target?.scrollIntoView({ block: 'start', inline: 'nearest' })
+  }
+
+  getPosition(): EditorPosition {
+    const { anchor, head } = this.view.state.selection.main
+    return { line: this.topVisibleLine(), anchor, head }
+  }
+
+  restorePosition(position: EditorPosition, options?: { keepSelectionInView?: boolean; revealFind?: boolean }): void {
+    if (this.destroyed) return
+    const restore = ++this.positionRestore
+    const { doc } = this.view.state
+    const line = Math.min(position.line, doc.lines)
+    const anchor = Math.min(position.anchor, doc.length)
+    const head = Math.min(position.head, doc.length)
+    const win = this.view.dom.ownerDocument.defaultView
+    if (this.mode === 'reading') {
+      this.view.dispatch({ selection: { anchor, head } })
+      const scroll = () => {
+        if (this.destroyed || restore !== this.positionRestore) return
+        if (line === 1) this.readingEl.scrollTop = 0
+        else this.scrollReadingToLine(line)
+        // Reveal an active match after restoring the viewport, including on Android's next frame.
+        if (options?.revealFind) this.noteFind?.refresh(true)
+        this.readingScroll?.reset()
+        if (this.onOutlinePositionChange) this.reportReadingOutline()
       }
-      target?.scrollIntoView({ block: 'start', inline: 'nearest' })
+      // Android moves the title into the new scroll surface after changing modes.
+      if (this.mobile && win) win.requestAnimationFrame(scroll)
+      else scroll()
       return
     }
-    runFormatCommand(this.view, 'scrollToLine', String(Math.max(1, line)))
-  }
-
-  getScrollTop(): number {
-    return (this.mode === 'reading' ? this.readingEl : this.view.scrollDOM).scrollTop
-  }
-
-  restoreScrollTop(top: number): void {
-    const scroller = this.mode === 'reading' ? this.readingEl : this.view.scrollDOM
-    scroller.scrollTop = top
+    this.view.dispatch({
+      selection: { anchor, head },
+      effects: EditorView.scrollIntoView(doc.line(line).from, { y: 'start', yMargin: 0 })
+    })
+    if (!options?.keepSelectionInView) return
+    const selection = this.view.state.selection
+    // CodeMirror measures and scrolls the newly visible editor on its next frame.
+    win?.requestAnimationFrame(() => {
+      const { view } = this
+      if (this.destroyed || restore !== this.positionRestore || view.state.selection !== selection) return
+      const caret = view.coordsAtPos(head)
+      const scroller = view.scrollDOM
+      const top = scroller.getBoundingClientRect().top + scroller.clientTop
+      if (caret && caret.bottom > top && caret.top < top + scroller.clientHeight) return
+      view.dispatch({ selection: { anchor: view.state.doc.line(this.topVisibleLine()).from } })
+    })
   }
 
   topVisibleLine(): number {
-    if (this.mobile && this.mode === 'reading') return readingLineAtTop(this.readingEl)
+    if (this.mode === 'reading') return readingLineAtTop(this.readingEl)
     const { scrollDOM, state } = this.view
     const top = scrollDOM.getBoundingClientRect().top + scrollDOM.clientTop
     const block = this.view.lineBlockAtHeight(top - this.view.documentTop)

@@ -51,7 +51,9 @@ async function writePersisted(on: boolean): Promise<void> {
   if (base === '') return
   try {
     await LegacyFileSystem.writeAsStringAsync(base + PREFERENCES_FILE, JSON.stringify({ enabled: on }))
-  } catch {}
+  } catch {
+    // The toggle stays in memory for this session.
+  }
 }
 
 // ---- in-memory state + listeners -------------------------------------------
@@ -66,7 +68,9 @@ async function setState(on: boolean): Promise<void> {
     [...listeners].map(async (cb) => {
       try {
         await cb(on)
-      } catch {}
+      } catch {
+        // A failed listener may leave the worklet running after Pause.
+      }
     })
   )
 }
@@ -162,10 +166,14 @@ export async function stopForegroundService(): Promise<void> {
   if (Platform.OS !== 'android') return
   try {
     await notifee.stopForegroundService()
-  } catch {}
+  } catch {
+    // The service may still be running after a failed stop.
+  }
   try {
     await notifee.cancelNotification(NOTIFICATION_ID)
-  } catch {}
+  } catch {
+    // A failed cancellation may leave the sync notification visible.
+  }
 }
 
 /**

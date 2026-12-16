@@ -86,7 +86,8 @@ export function createCoreToolDispatcher(coreDispatcher: Dispatcher): Dispatcher
   async function getNote(p: ToolParams): Promise<CoreResult> {
     const res = await rpc('notes.get', { spaceId: p.spaceId, noteId: p.noteId })
     if (!res.ok) return res
-    const { ydoc, ...rest } = res.result as Record<string, unknown> // the Yjs state is binary noise for an AI client
+    const { ydoc, ...rest } = res.result as Record<string, unknown>
+    void ydoc // the Yjs state is binary noise for an AI client
     return ok(rest)
   }
 
@@ -400,7 +401,7 @@ export function createCoreToolDispatcher(coreDispatcher: Dispatcher): Dispatcher
           if (deny) return deny
         }
         return await fn(p)
-      } catch (err) {
+      } catch {
         return fail('INTERNAL', 'Internal error')
       }
     }

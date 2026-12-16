@@ -63,7 +63,7 @@ export class ActivityLog {
   }
 
   finish(_outcome?: { ok?: boolean; errorCode?: string }): void {
-    // no-op for the default in-memory log
+    void _outcome // The in-memory log does not store outcomes.
   }
 
   flush(): Promise<void> {
@@ -74,13 +74,6 @@ export class ActivityLog {
 export interface FileActivityLogOptions {
   rotateAtBytes?: number
   keep?: number
-}
-
-interface PendingActivityEntry {
-  time: string
-  tool: string
-  spaceId?: string
-  start: number
 }
 
 function spaceShortHash(spaceId: string | undefined): string | undefined {

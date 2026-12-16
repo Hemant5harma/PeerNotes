@@ -119,11 +119,41 @@ function wrapPlan(text: string, sel: Range, mark: string): FormatPlan {
   }
 }
 
-/** Fenced block for a multi-line selection; plain backticks otherwise. */
+function inlineCodePlan(text: string, sel: Range): FormatPlan {
+  if (sel.from === sel.to) return wrapPlan(text, sel, '`')
+  const { from, to } = sel
+  const selected = text.slice(from, to)
+  const span = /^(`+)([^`].*?[^`]|[^`])\1$/.exec(selected)
+  if (span && !span[2].match(/`+/g)?.some((run) => run.length === span[1].length)) {
+    const padded = /^ .* $/.test(span[2]) && /\S/.test(span[2])
+    return unwrapPlan(from, to, span[1].length + Number(padded), true)
+  }
+
+  const longest = (selected.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 0)
+  const padded = /[^ ]/.test(selected) && (longest > 0 || /^ .* $/.test(selected))
+  const padding = Number(padded && text[from - 1] === ' ' && text[to] === ' ')
+  const left = runLength(text, from - padding, -1, '`')
+  const right = runLength(text, to + padding, 1, '`')
+  if (left > longest && left === right) return unwrapPlan(from, to, left + padding, false)
+
+  // CommonMark strips one space at each end of a padded code span.
+  const fence = '`'.repeat(longest + 1)
+  const opening = fence + (padded ? ' ' : '')
+  const closing = (padded ? ' ' : '') + fence
+  return {
+    changes: [
+      { from, to: from, insert: opening },
+      { from: to, to, insert: closing }
+    ],
+    selection: { anchor: from + opening.length, head: to + opening.length }
+  }
+}
+
+/** Fenced block for a multi-line selection; inline code otherwise. */
 function codePlan(text: string, sel: Range): FormatPlan {
   const first = lineBounds(text, sel.from)
   const last = lineBounds(text, sel.to)
-  if (first.from === last.from) return wrapPlan(text, sel, '`')
+  if (first.from === last.from) return inlineCodePlan(text, sel)
   const fenceOpen = text.slice(first.from, first.to) === '```'
   const fenceClose = text.slice(last.from, last.to) === '```'
   if (fenceOpen && fenceClose && last.from > first.from) {
@@ -137,6 +167,19 @@ function codePlan(text: string, sel: Range): FormatPlan {
       selection: { anchor: first.from, head: first.from + contentLen }
     }
   }
+  // Selection sits just inside a fenced block (as left by wrapping): remove the fences.
+  const before = first.from > 0 ? lineBounds(text, first.from - 1) : null
+  const after = last.to < text.length ? lineBounds(text, last.to + 1) : null
+  if (before && after && text.slice(before.from, before.to) === '```' && text.slice(after.from, after.to) === '```') {
+    const shift = first.from - before.from
+    return {
+      changes: [
+        { from: before.from, to: first.from, insert: '' },
+        { from: last.to, to: after.to, insert: '' }
+      ],
+      selection: { anchor: sel.from - shift, head: sel.to - shift }
+    }
+  }
   return {
     changes: [
       { from: first.from, to: first.from, insert: '```\n' },
@@ -146,8 +189,8 @@ function codePlan(text: string, sel: Range): FormatPlan {
   }
 }
 
-function lineBounds(text: string, pos: number): Range {
-  const start = text.lastIndexOf('\n', pos - 1) + 1
+export function lineBounds(text: string, pos: number): Range {
+  const start = pos === 0 ? 0 : text.lastIndexOf('\n', pos - 1) + 1
   let end = text.indexOf('\n', pos)
   if (end === -1) end = text.length
   return { from: start, to: end }
@@ -178,11 +221,13 @@ function linesPlan(text: string, sel: Range, fn: (line: string) => string): Form
   const first = lineBounds(text, sel.from)
   const last = lineBounds(text, sel.to)
   const changes: TextChange[] = []
+  // Over several lines, blank lines between paragraphs stay blank.
+  const multiline = first.from !== last.from
   let pos = first.from
   while (pos <= last.from) {
     const b = lineBounds(text, pos)
     const line = text.slice(b.from, b.to)
-    const next = fn(line)
+    const next = multiline && line.trim() === '' ? line : fn(line)
     if (next !== line) changes.push({ from: b.from, to: b.to, insert: next })
     if (b.to >= text.length) break
     pos = b.to + 1
@@ -227,6 +272,7 @@ export function planFormat(doc: string, sel: Range, kind: FormatKind): FormatPla
 /** Apply `planFormat` to the view's main selection as one transaction. */
 export function applyFormat(view: EditorView, kind: FormatKind): void {
   const { state } = view
+  if (state.readOnly) return
   const main = state.selection.main
   const plan = planFormat(state.doc.toString(), { from: main.from, to: main.to }, kind)
   if (plan.changes.length === 0) return

@@ -114,7 +114,8 @@ settingsRegistrySchema.parse(settingsSchema)
     const entry = settingsSchema[key]
     assert(entry.default === fallback && entry.scope === 'device', key + ' has a device-local default')
     assert(entry.control === 'stepper' && entry.category === 'Appearance', key + ' is an Appearance stepper')
-    assert(entry.platforms.length === 1 && entry.platforms[0] === 'mobile', key + ' is mobile-only')
+    const platforms = key === 'appearance.mobileTextSize' ? ['mobile'] : ['desktop', 'mobile']
+    assert(JSON.stringify(entry.platforms) === JSON.stringify(platforms), key + ' has the expected platforms')
     assert(JSON.stringify(entry.allowedValues) === JSON.stringify(stops), key + ' has the approved steps')
     assert(
       stops.every((value) => isValidSettingValue(entry, value)),
@@ -128,8 +129,14 @@ settingsRegistrySchema.parse(settingsSchema)
     const entry = settingsSchema[key]
     assert(entry.type === 'boolean' && entry.default === false && entry.scope === 'device', key + ' defaults off')
     assert(entry.control === 'toggle' && entry.category === 'Editor', key + ' is an Editor toggle')
-    assert(entry.platforms.length === 1 && entry.platforms[0] === 'mobile', key + ' is mobile-only')
+    assert(entry.platforms.includes('desktop') && entry.platforms.includes('mobile'), key + ' is shared')
   }
+  const focusUnit = settingsSchema['editor.focusUnit']
+  assert(focusUnit.default === 'paragraph' && focusUnit.scope === 'device', 'focus stays on paragraphs by default')
+  assert(
+    isValidSettingValue(focusUnit, 'sentence') && !isValidSettingValue(focusUnit, 'line'),
+    'desktop focus accepts sentences or paragraphs'
+  )
   const font = settingsSchema['appearance.writingFont']
   assert(font.scope === 'synced', 'writing font keeps its synced scope')
   assert(font.platforms.includes('desktop') && font.platforms.includes('mobile'), 'both platforms show writing font')

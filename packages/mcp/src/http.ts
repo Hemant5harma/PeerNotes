@@ -297,10 +297,14 @@ export async function startMcpHttp(options: StartMcpHttpOptions): Promise<McpHtt
       res.on('close', () => {
         try {
           transport.close()
-        } catch {}
+        } catch {
+          // The response has closed and server cleanup still runs.
+        }
         try {
           mcp.server.close()
-        } catch {}
+        } catch {
+          // The response has closed, but server cleanup may be incomplete.
+        }
       })
 
       await mcp.server.connect(transport)

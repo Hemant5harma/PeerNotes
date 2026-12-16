@@ -15,6 +15,7 @@ const MAX_SEGMENT = 120
 function sanitizeSegment(segment) {
   let s = String(segment).normalize('NFC')
   // Control characters and the characters Windows forbids in file names.
+  // eslint-disable-next-line no-control-regex -- Strip control characters from exported filenames.
   s = s.replace(/[\u0000-\u001f\u007f<>:"|?*\\/]/g, '_')
   // Windows silently strips trailing dots and spaces; leading spaces are trouble too.
   s = s.replace(/^\s+/, '').replace(/[. ]+$/, '')

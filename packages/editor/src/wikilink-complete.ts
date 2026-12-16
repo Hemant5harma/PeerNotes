@@ -1,10 +1,17 @@
 // `[[` note-title autocomplete. Ranking and the insertion
-// edit are pure (test/wikilink.test.mjs); `wikilinkCompletion()` is the
+// edit are pure (test/slash.test.mjs); `wikilinkCompletion()` is the
 // CodeMirror glue.
 
 import type { Completion, CompletionContext, CompletionResult } from '@codemirror/autocomplete'
+import {
+  escapeWikilinkPart,
+  extractHeadings,
+  unescapeWikilinkPart,
+  wikilinkDelimiter
+} from '../../shared/src/note-info.ts'
 
 export type TitleProvider = () => Promise<readonly string[]> | readonly string[]
+export type HeadingProvider = (title: string, currentText: string) => ReturnType<TitleProvider>
 
 /** Lower-case, accent-stripped form used for matching. */
 export function normalizeTitle(s: string): string {
@@ -56,57 +63,70 @@ export function hasExactTitle(query: string, titles: readonly string[]): boolean
 }
 
 /**
- * The edit that completes a link: replace `[from, to)` (the typed query) with
- * `title]]`, also swallowing an existing `]]` right after the caret (auto-closed
- * brackets). Returns the new text for the range, how many extra chars after
- * `to` to replace and the caret offset.
+ * Replace the full title or heading, even when the caret is in the middle.
+ * A following heading or alias keeps its original text and closing brackets.
  */
 export function wikilinkInsertion(
   title: string,
-  following: string
+  following: string,
+  inHeading = false
 ): { insert: string; extraTo: number; cursor: number } {
-  const hasClose = following.startsWith(']]')
-  return { insert: `${title}]]`, extraTo: hasClose ? 2 : 0, cursor: title.length + 2 }
+  const escaped = escapeWikilinkPart(title)
+  const suffix = /^(?:\\[^\r\n]|[^[\]\\\r\n])*\]\]/.exec(following)?.[0]
+  if (suffix) {
+    const delimiter = wikilinkDelimiter(suffix, inHeading ? '|' : '#|')
+    if (delimiter !== -1) return { insert: escaped, extraTo: delimiter, cursor: escaped.length }
+  }
+  return { insert: escaped + ']]', extraTo: suffix?.length ?? 0, cursor: escaped.length + 2 }
 }
 
-const WIKI_TRIGGER_RE = /\[\[([^\[\]|#\n]*)$/
+const WIKI_TRIGGER_RE = /(?<!\\)(?:\\\\)*\[\[((?:\\[^\r\n]|[^[\]|#\\\r\n])*)(?:#((?:\\[^\r\n]|[^[\]|\\\r\n])*))?$/
 
-/** Completion source for `[[`. `getTitles` is read on every trigger. */
-export function wikilinkCompletion(getTitles: () => TitleProvider | undefined) {
+/** Completion source for [[ and [[Note#. */
+export function wikilinkCompletion(getTitles: () => TitleProvider | undefined, getHeadings?: HeadingProvider) {
   return async (context: CompletionContext): Promise<CompletionResult | null> => {
+    if (context.state.readOnly) return null
     const line = context.state.doc.lineAt(context.pos)
     const before = line.text.slice(0, context.pos - line.from)
-    const m = WIKI_TRIGGER_RE.exec(before)
-    if (!m) return null
-    const provider = getTitles()
-    if (!provider) return null
-    let titles: readonly string[]
+    const match = WIKI_TRIGGER_RE.exec(before)
+    if (!match) return null
+    const inHeading = match[2] !== undefined
+    const raw = inHeading ? match[2] : match[1]
+    const query = unescapeWikilinkPart(raw)
+    const from = context.pos - raw.length
+    let names: readonly string[] | undefined
     try {
-      titles = await provider()
+      if (inHeading) {
+        const title = unescapeWikilinkPart(match[1]).trim()
+        const currentText = context.state.doc.toString()
+        names = title
+          ? await getHeadings?.(title, currentText)
+          : extractHeadings(currentText).map((heading) => heading.text)
+      } else names = await getTitles()?.()
     } catch {
       return null
     }
-    const query = m[1]
-    const from = line.from + before.length - query.length
+    if (!names) return null
     const apply =
-      (title: string) => (view: import('@codemirror/view').EditorView, _c: Completion, f: number, t: number) => {
-        const following = view.state.sliceDoc(t, t + 2)
-        const ins = wikilinkInsertion(title, following)
+      (name: string) => (view: import('@codemirror/view').EditorView, _c: Completion, f: number, t: number) => {
+        if (view.state.readOnly) return
+        const following = view.state.sliceDoc(t, view.state.doc.lineAt(t).to)
+        const ins = wikilinkInsertion(name, following, inHeading)
         view.dispatch({
           changes: { from: f, to: t + ins.extraTo, insert: ins.insert },
           selection: { anchor: f + ins.cursor },
           userEvent: 'input.complete'
         })
       }
-    const options: Completion[] = rankTitles(query, titles).map((title, idx) => ({
-      label: title,
+    const options: Completion[] = rankTitles(query, names).map((name, idx) => ({
+      label: name,
       type: 'text',
       boost: -idx,
-      apply: apply(title)
+      apply: apply(name)
     }))
     const trimmed = query.trim()
-    if (trimmed !== '' && !hasExactTitle(trimmed, titles)) {
-      options.push({ label: `Create '${trimmed}'`, type: 'text', boost: -10_000, apply: apply(trimmed) })
+    if (!inHeading && trimmed !== '' && !hasExactTitle(trimmed, names)) {
+      options.push({ label: "Create '" + trimmed + "'", type: 'text', boost: -10_000, apply: apply(trimmed) })
     }
     if (options.length === 0) return null
     return { from, options, filter: false }

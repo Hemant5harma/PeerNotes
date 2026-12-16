@@ -28,8 +28,8 @@ const TEXT_SIZES: Record<string, { zoom: number; editorPx: number }> = {
 }
 
 const LINE_WIDTHS: Record<string, string> = {
-  narrow: 'calc(70ch + 64px)',
-  wide: 'calc(100ch + 64px)'
+  narrow: 'calc(70ch + 2 * var(--editor-margins, 16px))',
+  wide: 'calc(100ch + 2 * var(--editor-margins, 16px))'
 }
 
 // Theme: <html data-theme> (family) + <html data-mode> (variant). The main
@@ -61,6 +61,14 @@ registerSetting('appearance.writingFont', (v) => {
   root().style.setProperty('--pn-font', WRITING_FONTS[String(v)] ?? WRITING_FONTS.sans)
 })
 
+registerSetting('appearance.lineSpacing', (v) => {
+  root().style.setProperty('--editor-line-spacing', String(v))
+})
+
+registerSetting('appearance.margins', (v) => {
+  root().style.setProperty('--editor-margins', `${v}px`)
+})
+
 registerSetting('appearance.lineWidth', (v) => {
   root().dataset.lineWidth = String(v)
   root().style.setProperty('--editor-line-width', LINE_WIDTHS[String(v)] ?? LINE_WIDTHS.narrow)
@@ -75,11 +83,20 @@ registerSetting('editor.toolbar', (v) => {
   root().dataset.toolbar = v === false ? 'off' : 'on'
 })
 
+registerSetting('editor.focusMode', (v) => {
+  root().dataset.focusMode = v === true ? 'on' : 'off'
+})
+
+registerSetting('editor.focusUnit', (v) => {
+  root().dataset.focusUnit = String(v)
+})
+
+registerSetting('editor.typewriterScrolling', (v) => {
+  root().dataset.typewriterScrolling = v === true ? 'on' : 'off'
+})
+
 registerSetting('editor.spellCheck', (v) => {
   root().dataset.spellCheck = v === true ? 'on' : 'off'
-  document
-    .querySelectorAll('input.editor-title-input')
-    .forEach((el) => el.setAttribute('spellcheck', String(v === true)))
 })
 
 // Spelling languages (device): the main process applies them to the spell

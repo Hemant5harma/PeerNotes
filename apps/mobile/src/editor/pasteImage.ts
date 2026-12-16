@@ -55,20 +55,13 @@ export async function pasteImageFromClipboard(
   }
 }
 
-/**
- * Boolean variant used by the ＋ panel: resolves to `true` when an image was
- * found and sent, `false` when the clipboard holds no image (the panel then
- * tells the user there is nothing to paste). Failures are reported through
- * the optional `onError` and also resolve to `false`.
- */
+/** Reports the clipboard outcome so the Insert sheet can show one message. */
 export async function insertImageFromClipboard(
-  postToWeb: (type: string, payload: object) => void,
-  onError?: (message: string) => void
-): Promise<boolean> {
+  postToWeb: (type: string, payload: object) => void
+): Promise<'inserted' | 'empty' | 'failed'> {
   try {
-    return await readClipboardImage(postToWeb)
+    return (await readClipboardImage(postToWeb)) ? 'inserted' : 'empty'
   } catch {
-    onError?.('Couldn\u2019t paste image.')
-    return false
+    return 'failed'
   }
 }

@@ -18,6 +18,7 @@ import {
   IMAGE_HANDLE_DIRECTIONS,
   ImageWidget,
   attachmentCacheField,
+  buildPreview,
   livePreview
 } from '../src/live-preview.ts'
 
@@ -27,10 +28,16 @@ const URL2 = 'data:image/png;base64,BBBB'
 
 // A view whose attachment cache is filled the real way: the resolver plugin
 // looks the hash up and dispatches the cache effect.
-async function viewWithCache(cached) {
+async function viewWithCache(cached, doc = `![pic](attachment:${HASH})`) {
   let state = EditorState.create({
-    doc: `![pic](attachment:${HASH})`,
-    extensions: [markdown({ base: markdownLanguage }), livePreview({ resolveAttachment: async () => cached })]
+    doc,
+    extensions: [
+      markdown({ base: markdownLanguage }),
+      livePreview({
+        resolveAttachment: async () => cached,
+        resolveAttachmentName: (name) => (name === 'pic.png' ? { hash: HASH, name, mime: 'image/png' } : undefined)
+      })
+    ]
   })
   ensureSyntaxTree(state, state.doc.length, 5000)
   state = state.update({}).state
@@ -87,7 +94,33 @@ try {
   wrapper.click()
   assert.equal(view.state.doc.toString(), '- [ ] Tickets')
   host.className = ''
-  assert.equal(new CheckboxWidget(false, 2).toDOM(view).className, 'peernotes-checkbox')
+  const desktop = new CheckboxWidget(false, 2).toDOM(view)
+  assert.equal(desktop.className, 'peernotes-checkbox')
+  // Regression: a desktop viewer's click must not tick a read-only task.
+  desktop.listeners.click[0]({ preventDefault() {} })
+  assert.equal(view.state.doc.toString(), '- [ ] Tickets', 'desktop read-only checkbox does not toggle')
+
+  // Regression: a read-only image cannot be drag-resized.
+  const imageView = { state: view.state, dom: { dispatchEvent() {} } }
+  const image = new ImageWidget('https://example.com/a.png', 'web').toDOM(imageView)
+  const handle = image.querySelector('.peernotes-img-handle')
+  const down = (shiftKey = false) =>
+    image.listeners.pointerdown[0]({
+      target: { closest: () => handle },
+      pointerId: 1,
+      clientX: 0,
+      clientY: 0,
+      shiftKey,
+      preventDefault() {},
+      stopPropagation() {}
+    })
+  handle.hasPointerCapture = () => true
+  image.querySelector('img').getBoundingClientRect = () => ({ width: 100, height: 50 })
+  down()
+  assert.ok(!image.classList.contains('resizing'), 'read-only drag does not start')
+  imageView.state = EditorState.create({ doc: '- [ ] Tickets' })
+  down()
+  assert.ok(image.classList.contains('resizing'), 'editable drag still starts')
 } finally {
   uninstall()
 }
@@ -146,6 +179,17 @@ try {
     'sanity: the resolver filled the cache'
   )
 
+  await check('Live wiki image embeds load their attachment data at the requested size', async () => {
+    const view = await viewWithCache(URL1, '![[pic.png|80x40]]')
+    const { decorations } = buildPreview({ ...view, hasFocus: false })
+    let markup
+    decorations.between(0, view.state.doc.length, (_from, _to, decoration) => {
+      if (decoration.spec.widget?.markup) markup = decoration.spec.widget.markup
+    })
+    assert.match(markup, /<img src="data:image\/png;base64,AAAA" alt="pic\.png"/)
+    assert.match(markup, /width:80px;.*aspect-ratio:80\/40/)
+  })
+
   await check('(a) resolved attachment: wrapper holds one <img> then the 8 handles', () => {
     const dom = new AttachmentImageWidget(HASH, 'pic', URL1).toDOM(emptyView)
     assert.ok(dom.classList.contains('peernotes-img-wrap'))
@@ -157,6 +201,25 @@ try {
     assert.equal(imgs[0].src, URL1)
     assert.equal(imgs[0].alt, 'pic')
     assert.equal(handleCount(dom), IMAGE_HANDLE_DIRECTIONS.length)
+  })
+
+  await check('Live attachment images expose a named button and send it as the viewer trigger', () => {
+    const events = []
+    const view = { ...emptyView, dom: { dispatchEvent: (event) => events.push(event) } }
+    const button = new AttachmentImageWidget(HASH, 'diagram', URL1).toDOM(view)
+    assert.equal(button.tagName, 'BUTTON')
+    assert.equal(button.getAttribute('type'), 'button')
+    assert.equal(button.getAttribute('aria-label'), 'Open image: diagram')
+    const previousElement = globalThis.Element
+    globalThis.Element = button.constructor
+    try {
+      button.listeners.click[0]({ target: button, preventDefault() {} })
+    } finally {
+      if (previousElement === undefined) delete globalThis.Element
+      else globalThis.Element = previousElement
+    }
+    assert.equal(events[0].type, 'peernotes:open-image')
+    assert.equal(events[0].detail.trigger, button)
   })
 
   await check('(b) URL only from the attachment cache still renders the <img>', () => {
@@ -224,6 +287,53 @@ try {
     assert.equal(events[0].detail.removePos, 0, 'remove receives the selected Markdown occurrence')
   })
 
+  await check('Desktop Reading: scrollToLine scrolls the block holding the line', () => {
+    const { editor, pane } = readingEditor(async () => null)
+    const scrolled = []
+    const blocks = [1, 4, 9].map((line) => {
+      const el = fakeDocument.createElement('p')
+      el.dataset.pnLine = String(line)
+      el.scrollIntoView = () => scrolled.push(line)
+      return pane.appendChild(el)
+    })
+    pane.querySelectorAll = (selector) => (selector === '[data-pn-line]' ? blocks : [])
+    let dispatched = false
+    Object.assign(editor, { mobile: false, view: { dispatch: () => (dispatched = true) } })
+    editor.scrollToLine(6)
+    assert.deepEqual(scrolled, [4], 'the block starting at or before line 6')
+    assert.equal(dispatched, false, 'the hidden editor is not moved')
+  })
+
+  await check('Restoring a Reading position reports the outline after revealing the active find match', () => {
+    const { editor, pane } = readingEditor(async () => null)
+    const lines = []
+    const heading = fakeDocument.createElement('h2')
+    heading.dataset.pnLine = '3'
+    heading.getBoundingClientRect = () => ({ top: 120 - pane.scrollTop, bottom: 140 - pane.scrollTop })
+    pane.scrollTop = 0
+    pane.getBoundingClientRect = () => ({ top: 0, bottom: 100 })
+    pane.querySelectorAll = () => [heading]
+    Object.assign(editor, {
+      positionRestore: 0,
+      view: {
+        dom: { ownerDocument: { defaultView: null } },
+        state: EditorState.create({ doc: '# Start\n\n## Match' }),
+        dispatch() {}
+      },
+      noteFind: {
+        refresh(reveal) {
+          assert.equal(reveal, true)
+          pane.scrollTop = 110
+        }
+      },
+      onOutlinePositionChange: (line) => lines.push(line)
+    })
+
+    editor.restorePosition({ line: 1, anchor: 0, head: 0 }, { revealFind: true })
+    assert.deepEqual(lines, [3])
+    assert.equal(editor.readingOutlineTop, 110)
+  })
+
   await check('Reading refresh skips already resolved images', async () => {
     let reads = 0
     const { editor, pane, addPlaceholder } = readingEditor(async () => {
@@ -236,7 +346,9 @@ try {
     await Promise.resolve()
     const img = pane.querySelector('img')
     assert.equal(img.src, URL1)
-    assert.equal(img.dataset.peernotesAttachment, HASH, 'image clicks still have the hash')
+    assert.equal(img.parentElement.tagName, 'BUTTON')
+    assert.equal(img.parentElement.getAttribute('aria-label'), 'Open image')
+    assert.equal(img.parentElement.dataset.peernotesAttachment, HASH)
 
     editor.refreshAttachments()
     await Promise.resolve()

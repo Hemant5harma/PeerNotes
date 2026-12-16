@@ -2,7 +2,7 @@
 # PeerNotes server installer — see docs/self-hosting/server.md.
 set -euo pipefail
 
-VERSION="${PEERNOTES_VERSION:-0.1.1}"
+VERSION="${PEERNOTES_VERSION:-0.2.0}"
 NODE_DIST_URL="https://nodejs.org/dist/latest-v24.x"
 
 OPT_DIR="/opt/peernotes"

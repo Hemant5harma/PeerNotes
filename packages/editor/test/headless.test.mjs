@@ -2,10 +2,14 @@
 // the markdown reading renderer's web-image gate, and attachment resolution.
 
 import assert from 'node:assert/strict'
+import { test } from 'node:test'
 import { EditorState } from '@codemirror/state'
+import { ySyncAnnotation } from 'y-codemirror.next'
+import { bodyClearFilter } from '../src/editor.ts'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { syntaxTree, ensureSyntaxTree } from '@codemirror/language'
 import { frontMatterExtension } from '../src/front-matter-parser.ts'
+import { buildEditorHtml } from '../build-html.mjs'
 import { renderMarkdown } from '../src/markdown.ts'
 import {
   AttachmentImageWidget,
@@ -16,6 +20,23 @@ import {
   refreshAttachmentsEffect
 } from '../src/live-preview.ts'
 import { isPreviewableImageUrl } from '../src/live-preview-plan.ts'
+
+test('whole-body deletion requires an explicit focused edit or an applied Yjs update', () => {
+  let focused = false
+  const state = EditorState.create({
+    doc: 'Keep this note',
+    selection: { anchor: 0, head: 14 },
+    extensions: bodyClearFilter((transaction) => focused && transaction.isUserEvent('delete'))
+  })
+  const changes = { from: 0, to: state.doc.length }
+  assert.equal(state.update({ changes, userEvent: 'delete.selection' }).newDoc.toString(), 'Keep this note')
+  focused = true
+  assert.equal(state.update({ changes }).newDoc.toString(), 'Keep this note')
+  assert.equal(state.update({ changes, userEvent: 'delete.selection' }).newDoc.length, 0)
+  focused = false
+  assert.equal(state.update({ changes: { from: 0, to: 5 } }).newDoc.toString(), 'this note')
+  assert.equal(state.update({ changes, annotations: ySyncAnnotation.of({}) }).newDoc.length, 0)
+})
 
 function names(doc, extensions) {
   const state = EditorState.create({ doc, extensions: [markdown({ base: markdownLanguage, extensions })] })
@@ -46,6 +67,36 @@ assert.ok(unclosed.includes('HorizontalRule') && unclosed.includes('ATXHeading1'
 
 // Not at the top: a --- block is not front matter.
 assert.ok(!names('hello\n\n---\na: b\n---\n', [frontMatterExtension]).includes('FrontMatter'))
+
+const ruledNote = '---\n# Title\n\nKeep this.\n\n---\nTail'
+
+test('the Live syntax tree keeps the heading between horizontal rules', () => {
+  const nodes = names(ruledNote, [frontMatterExtension])
+  assert.ok(!nodes.includes('FrontMatter'))
+  assert.ok(nodes.includes('ATXHeading1'))
+})
+
+test('Reading keeps the body between horizontal rules', () => {
+  const { frontMatter, html } = renderMarkdown(ruledNote)
+  assert.equal(frontMatter, null)
+  assert.match(html, /<h1[^>]*>Title<\/h1>/)
+  assert.match(html, /<p>Keep this\.<\/p>/)
+  assert.match(html, /<p>Tail<\/p>/)
+})
+
+test('Reading still parses regular and empty front matter', () => {
+  const { frontMatter, html } = renderMarkdown('---\r\n# comment\r\ntitle: Example\r\ntags: [a, b]\r\n---\r\n# After')
+  assert.deepEqual(frontMatter, { title: 'Example', tags: ['a', 'b'] })
+  assert.match(html, /<h1[^>]*>After<\/h1>/)
+  assert.deepEqual(renderMarkdown('---\n---\n# After').frontMatter, {})
+})
+
+test('Reading preserves deeply nested front matter as a string and renders the body', () => {
+  const items = '['.repeat(5000) + 'value' + ']'.repeat(5000)
+  const { frontMatter, html } = renderMarkdown('---\nitems: ' + items + '\n---\n# After')
+  assert.equal(frontMatter?.items, items)
+  assert.match(html, /<h1[^>]*>After<\/h1>/)
+})
 
 // --- Reading mode: remote images are blocked unless allowed ------------------
 const md = '![alt](https://tracker.example.com/p.png) ![d](data:image/png;base64,AAAA)'
@@ -181,9 +232,32 @@ assert.ok(!inlineAlt.includes('alt="**bold** text|120"'), 'raw inline-markup alt
 // Fenced code supplies a line anchor after front matter, only on mobile.
 {
   const fenced = '---\nfoo: bar\n---\n\nIntro\n\n```js\nconst next = 1\n```\n\nNext'
-  assert.match(renderMarkdown(fenced, { mobileReading: true }).html, /<pre data-pn-line="7"><code/)
-  assert.match(renderMarkdown(fenced).html, /<pre><code/)
+  assert.match(renderMarkdown(fenced, { mobileReading: true }).html, /<pre data-pn-line="7" tabindex="0"><code/)
+  assert.match(renderMarkdown(fenced).html, /<pre tabindex="0"><code/)
 }
+
+test('Reading attaches the exact fence source to a Copy button and skips diagrams', () => {
+  const source = '  const text = "<&>";\n\tconsole.log(text)  \n\n'
+  for (const lang of ['js', 'unknown', '']) {
+    const html = renderMarkdown('```' + lang + '\n' + source + '```').html
+    const data = /<button type="button" class="pn-code-copy" aria-label="Copy code" data-pn-copy-code="([^"]*)"/.exec(
+      html
+    )?.[1]
+    assert.ok(data, lang)
+    const entities = { '&quot;': '"', '&amp;': '&', '&lt;': '<', '&gt;': '>', '&#39;': "'" }
+    assert.equal(JSON.parse(data.replace(/&(?:quot|amp|lt|gt|#39);/g, (entity) => entities[entity])), source)
+    if (lang === 'js') assert.match(html, /hljs-keyword/)
+  }
+  assert.match(renderMarkdown('```\n```').html, /data-pn-copy-code="&quot;&quot;"/)
+  assert.doesNotMatch(renderMarkdown('```mermaid\ngraph TD\n```').html, /pn-code-copy/)
+})
+
+test('Desktop Reading offers Copy on indented code and preserves the source', () => {
+  const { html } = renderMarkdown('    <example>\n    second line', { lineAnchors: true })
+  assert.match(html, /<pre data-pn-line="1" tabindex="0"><code>&lt;example&gt;\nsecond line/)
+  assert.match(html, /aria-label="Copy code" data-pn-copy-code="&quot;&lt;example&gt;\\nsecond line\\n&quot;"/)
+  assert.doesNotMatch(html, /pn-code-wrap/)
+})
 
 // --- Image size in reading mode --------------------------------------------
 const h64 = 'a'.repeat(64)
@@ -275,15 +349,13 @@ assert.equal(sizedWidget.eq(new AttachmentImageWidget(h64, 'pic|200', null)), tr
     '<p>A[note <em>emphasis</em> and ![[missing</p>\n'
   )
 
-  const html = renderMarkdown(
-    'A[^1] and [[Note#Part|alias]] and ![[pic.png]] [^ x] [[a]] [^]\n\n[^1]: def [^2] ok'
-  ).html
+  const html = renderMarkdown('A[^1] and [[Note#Part|alias]] and ![[pic.png]] [^ x] [[a]] [^]').html
   assert.equal(
     html,
     '<p>A[^1] and <a class="wikilink" data-wikilink="Note#Part" data-wikilink-heading="Part">alias</a> and ' +
-      '<span class="embed embed-image" data-embed="pic.png">pic.png</span> [^ x] ' +
-      '<a class="wikilink" data-wikilink="a">a</a> [^]</p>\n<p>[^1]: def [^2] ok</p>\n',
-    'footnote refs and wikilinks render as before'
+      '<span class="pn-embed-card">Not found: pic.png</span> [^ x] ' +
+      '<a class="wikilink" data-wikilink="a">a</a> [^]</p>\n',
+    'unresolved footnotes stay literal alongside wikilinks'
   )
   console.log(`PASS 200 KB unclosed footnote and wikilink runs (${times.join(' / ')} ms)`)
 }
@@ -306,3 +378,90 @@ for (const s of [
 }
 assert.equal(renderMarkdown('[==hi== y](https://x.y)').html, '<p><a href="https://x.y"><mark>hi</mark> y</a></p>\n')
 console.log('PASS custom inline syntax inside link labels')
+
+test('Desktop Reading keeps source anchors and wraps tables in a focusable scroll region', () => {
+  const body = '---\na: 1\n---\n# Title\n\n![pic](x.png)\n\n| a |\n| ---: |\n| 1 |'
+  const html = renderMarkdown(body, { lineAnchors: true }).html
+  assert.match(html, /<h1 data-pn-line="4">Title<\/h1>/)
+  assert.match(html, /<p data-pn-line="6">/)
+  assert.doesNotMatch(html, /<figure/)
+  assert.match(
+    html,
+    /<div class="pn-table-scroll" tabindex="0" role="region" aria-label="Horizontally scrollable table">\s*<table data-pn-line="8">/
+  )
+  assert.match(html, /<td style="text-align:right">1<\/td>/)
+  assert.doesNotMatch(renderMarkdown(body).html, /data-pn-line|pn-table-scroll/)
+})
+
+test('Reading applies inline math delimiter rules to equations, prices, and ticker symbols', () => {
+  const html = renderMarkdown('$2+2$ and $x$th').html
+  assert.equal((html.match(/class="katex-mathml"/g) ?? []).length, 2)
+  assert.equal((html.match(/class="katex-html" aria-hidden="true"/g) ?? []).length, 2)
+
+  for (const literal of ['$5 and $10', '$AAPL/$MSFT', '$ x$', '$x $', '$x$2']) {
+    assert.equal(renderMarkdown(literal).html, '<p>' + literal + '</p>\n')
+  }
+  assert.equal(renderMarkdown(String.raw`\$5 and \$x$`).html, '<p>$5 and $x$</p>\n')
+  assert.equal(renderMarkdown(String.raw`$x\$`).html, '<p>$x$</p>\n')
+})
+
+test('Reading display math interrupts paragraphs at the current list indentation', () => {
+  assert.match(renderMarkdown('Intro\n$$\nx^2\n$$').html, /<p>Intro<\/p>\n<div class="math-block">/)
+  const html = renderMarkdown('- Intro\n  $$\n  x^2\n  $$\n- Next').html
+  assert.match(html, /<li>Intro\s*<div class="math-block">/)
+  assert.match(html, /<\/div>\s*<\/li>\s*<li>Next<\/li>/)
+})
+
+test('Reading keeps unclosed display math inside its list item or quote', () => {
+  const list = renderMarkdown('- $$\n  x^2\n- Next\n  $$\n  y^2\n  $$').html
+  assert.match(list, /<li>\$\$\nx\^2<\/li>\s*<li>Next\s*<div class="math-block">/)
+  assert.equal((list.match(/class="math-block"/g) ?? []).length, 1)
+
+  const quote = renderMarkdown('> $$\n> x^2\n$$\n\nafter').html
+  assert.doesNotMatch(quote, /class="math-block"/)
+  assert.match(quote, /\$\$\nx\^2\n\$\$<\/p>/)
+  assert.match(quote, /<p>after<\/p>/)
+
+  const dedented = renderMarkdown('- $$\n  x^2\n$$\n\nAfter').html
+  assert.doesNotMatch(dedented, /class="math-block"/)
+  assert.match(dedented, /<p>After<\/p>/)
+})
+
+test('Reading display math preserves an escaped dollar next to its closing delimiter', () => {
+  for (const markdown of [String.raw`$$x\$$$`, String.raw`Before $$x\$$$ after`]) {
+    const html = renderMarkdown(markdown).html
+    assert.match(html, /class="katex-mathml"/)
+    assert.match(html, /application\/x-tex">x\\\$<\/annotation>/)
+    assert.doesNotMatch(html, /katex-error/)
+  }
+  const unclosed = renderMarkdown(String.raw`$$x\$$`).html
+  assert.equal(unclosed, '<p>$$x$$</p>\n')
+})
+
+test('Reading display math anchors point to the opening source line', () => {
+  const markdown = '---\ntitle: Example\n---\n\n$$ x^2 $$'
+  for (const options of [{ lineAnchors: true }, { mobileReading: true }]) {
+    assert.match(renderMarkdown(markdown, options).html, /<div class="math-block" data-pn-line="5">/)
+    assert.match(renderMarkdown(markdown, { ...options, math: false }).html, /<pre data-pn-line="5"><code/)
+  }
+  assert.doesNotMatch(renderMarkdown(markdown).html, /data-pn-line/)
+})
+
+test('Reading shows the source of invalid equations with KaTeX error styling', () => {
+  const html = renderMarkdown('$x^{$\n\n$$\nx^{\n$$\n\nAfter').html
+  assert.equal((html.match(/class="katex-error"[^>]*style="color:[^"]+"[^>]*>x\^\{<\/span>/g) ?? []).length, 2)
+  assert.match(html, /<p>After<\/p>/)
+})
+
+test('Android WebView bundles the KaTeX MathML hiding rule and only WOFF2 fonts', () => {
+  const html = buildEditorHtml('')
+  const css = Array.from(html.matchAll(/<style>([\s\S]*?)<\/style>/g), (match) => match[1]).join('\n')
+  assert.ok(/\.katex \.katex-mathml\s*\{[^}]*clip-path:\s*inset\(50%\)[^}]*position:\s*absolute/.test(css))
+  const fonts = css.match(/@font-face\s*\{[^}]*font-family:\s*KaTeX_[^}]*\}/g) ?? []
+  assert.ok(fonts.length > 1)
+  for (const font of fonts) {
+    const sources = [...font.matchAll(/url\(([^)]+)\)/g)]
+    assert.equal(sources.length, 1, font.slice(0, font.indexOf('src:')))
+    assert.match(sources[0][1], /^"data:font\/woff2;base64,d09GMg[A-Za-z0-9+/=]*"$/)
+  }
+})

@@ -23,6 +23,21 @@ function folderPath(folderId, byId) {
   return parts.join('/')
 }
 
+test('Markdown import preserves the body between horizontal rules', async function (t) {
+  const content = '---\n# Title\n\nKeep this.\n\n---\nTail'
+  const notes = []
+  const core = {
+    foldersList: async () => [],
+    noteCreate: async ({ name, update }) => {
+      const doc = new Y.Doc()
+      Y.applyUpdate(doc, b4a.from(update, 'base64'))
+      notes.push({ name, text: doc.getText('md').toString() })
+    }
+  }
+  await ie.importMarkdownFolder(core, 'space', [{ name: 'Rule.md', content }])
+  t.alike(notes, [{ name: 'Rule', text: content }])
+})
+
 test('export space with nested folders and import into fresh space', async function (t) {
   t.timeout(60000)
 
@@ -37,14 +52,14 @@ test('export space with nested folders and import into fresh space', async funct
   const { folderId: workId } = await core.folderCreate({ spaceId, name: 'Work', order: 'a0' })
   const { folderId: projectId } = await core.folderCreate({ spaceId, parentId: workId, name: 'Projects', order: 'a0' })
 
-  const { noteId: aId } = await core.noteCreate({
+  await core.noteCreate({
     spaceId,
     folderId: projectId,
     name: 'Idea A',
     order: 'a0',
     update: yjsUpdate('Alpha body')
   })
-  const { noteId: bId } = await core.noteCreate({
+  await core.noteCreate({
     spaceId,
     folderId: projectId,
     name: 'Idea B',

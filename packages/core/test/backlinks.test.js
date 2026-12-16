@@ -1,15 +1,7 @@
 const test = require('brittle')
 const tmp = require('test-tmp')
-const b4a = require('b4a')
-const Y = require('yjs')
 const SpacesCore = require('../lib/core')
 const createDispatcher = require('../lib/dispatcher')
-
-function yjsUpdate(text) {
-  const doc = new Y.Doc()
-  doc.getText('md').insert(0, text)
-  return b4a.toString(Y.encodeStateAsUpdate(doc), 'base64')
-}
 
 async function setupSpace(core) {
   await core.ensurePersonalSpace({ seed: false })

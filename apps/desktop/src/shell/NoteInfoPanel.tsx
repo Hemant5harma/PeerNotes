@@ -20,12 +20,13 @@ import type { NoteEditorHandle } from '../components/NoteEditor'
 import type { Note, Person, Space } from '../types'
 import type { StatusDevice } from './StatusBar'
 import {
+  escapeWikilinkPart,
   extractAttachmentRefs,
   extractHeadings,
   extractWikilinks,
-  wordCount,
-  type HeadingInfo
+  wordCount
 } from '@peernotes/shared/note-info'
+import { headingAtLine, watchNoteInfo } from './note-outline'
 
 interface BacklinkInfo {
   noteId: string
@@ -152,16 +153,19 @@ function formatDeviceDot(id: string | undefined) {
   return { background: deviceColorFor(id || '') }
 }
 
-function useNoteText(editorRef: React.RefObject<NoteEditorHandle | null>, note: Note | null) {
-  const [text, setText] = useState(note?.body ?? '')
+function useNoteInfo(editorRef: React.RefObject<NoteEditorHandle | null>, spaceId: string | null, note: Note | null) {
+  const [text, setText] = useState<string>()
+  const [line, setLine] = useState(0)
+  const noteId = note?.noteId
   useEffect(() => {
-    setText(editorRef.current?.getText() ?? note?.body ?? '')
-    const id = setInterval(() => {
-      setText(editorRef.current?.getText() ?? note?.body ?? '')
-    }, 500)
-    return () => clearInterval(id)
-  }, [note?.noteId, editorRef])
-  return text
+    const editor = editorRef.current
+    if (editor && editor.noteId === noteId && editor.spaceId === (spaceId ?? undefined)) {
+      return watchNoteInfo(editor, setText, setLine)
+    }
+    setText(undefined)
+    setLine(0)
+  }, [editorRef, spaceId, noteId])
+  return { text: text ?? note?.body ?? '', line }
 }
 
 export function NoteInfoPanel({
@@ -184,13 +188,27 @@ export function NoteInfoPanel({
   devices
 }: NoteInfoPanelProps) {
   const { add: addToast } = useToasts()
-  const text = useNoteText(editorRef, note)
+  const { text, line } = useNoteInfo(editorRef, spaceId, note)
   const headings = useMemo(() => extractHeadings(text), [text])
   const wikilinks = useMemo(() => extractWikilinks(text), [text])
   const attachmentHashes = useMemo(() => extractAttachmentRefs(text), [text])
   const wordCountValue = useMemo(() => wordCount(text), [text])
 
   const [collapsed, setCollapsed] = useState<Set<SectionKey>>(readCollapsed)
+  const outlineRef = useRef<HTMLDivElement>(null)
+  const activeHeadingRef = useRef<HTMLButtonElement>(null)
+  const activeHeading = headingAtLine(headings, line)
+  const outlineCollapsed = collapsed.has('outline')
+
+  useEffect(() => {
+    const outline = outlineRef.current
+    const active = activeHeadingRef.current
+    if (!outline || !active) return
+    const item = active.getBoundingClientRect()
+    const pane = outline.getBoundingClientRect()
+    if (item.top < pane.top) outline.scrollTop += item.top - pane.top
+    else if (item.bottom > pane.bottom) outline.scrollTop += item.bottom - pane.bottom
+  }, [activeHeading, headings, outlineCollapsed])
   const [error, setError] = useState<string | null>(null)
   const [backlinks, setBacklinks] = useState<BacklinkInfo[]>([])
   const [attachments, setAttachments] = useState<AttachmentInfo[]>([])
@@ -348,23 +366,6 @@ export function NoteInfoPanel({
 
   const showMembers = space?.kind !== 'personal' && members.length > 0
 
-  const sectionCount = (key: SectionKey) => {
-    switch (key) {
-      case 'outline':
-        return headings.length
-      case 'links':
-        return linkedNotes.length
-      case 'attachments':
-        return attachments.length
-      case 'history':
-        return history.length
-      case 'members':
-        return members.length
-      default:
-        return 0
-    }
-  }
-
   function onOpenAttachment(info: AttachmentInfo) {
     if (!spaceId) return
     // For images we need the full data URL; for other files the metadata is enough.
@@ -390,7 +391,7 @@ export function NoteInfoPanel({
 
   if (!note) {
     return (
-      <aside className="right-panel" aria-label="About this note">
+      <aside className="right-panel" aria-label="About this note" tabIndex={-1}>
         <div className="right-panel-empty">No note selected.</div>
       </aside>
     )
@@ -398,7 +399,7 @@ export function NoteInfoPanel({
 
   return (
     <>
-      <aside className="right-panel" aria-label="About this note">
+      <aside className="right-panel" aria-label="About this note" tabIndex={-1}>
         {error ? <div className="right-panel-error">{error}</div> : null}
 
         {headings.length > 0 ? (
@@ -406,12 +407,26 @@ export function NoteInfoPanel({
             title="Outline"
             icon={<List size={14} />}
             count={headings.length}
-            collapsed={collapsed.has('outline')}
+            collapsed={outlineCollapsed}
             onToggle={() => toggleSection('outline')}
           >
-            <div className="right-panel-outline">
+            <div className="right-panel-outline" ref={outlineRef}>
               {headings.map((h) => (
-                <OutlineItem key={`${h.line}-${h.text}`} heading={h} editorRef={editorRef} />
+                <button
+                  key={`${h.line}-${h.text}`}
+                  type="button"
+                  ref={h.line === activeHeading ? activeHeadingRef : undefined}
+                  className="right-panel-outline-item"
+                  style={{ paddingLeft: `${8 + (h.level - 1) * 12}px` }}
+                  aria-label={`Heading ${h.level}: ${h.text}`}
+                  aria-current={h.line === activeHeading ? 'location' : undefined}
+                  onClick={() => {
+                    editorRef.current?.scrollToLine(h.line)
+                    editorRef.current?.focus()
+                  }}
+                >
+                  {h.text}
+                </button>
               ))}
             </div>
           </Section>
@@ -430,7 +445,7 @@ export function NoteInfoPanel({
                 <button
                   key={`${item.direction}-${item.name}-${idx}`}
                   className="right-panel-link"
-                  onClick={() => onOpenWikilink(item.name)}
+                  onClick={() => onOpenWikilink(escapeWikilinkPart(item.name))}
                 >
                   <span
                     className="right-panel-avatar"
@@ -654,37 +669,6 @@ function Section({
           {children}
         </div>
       ) : null}
-    </div>
-  )
-}
-
-function OutlineItem({
-  heading,
-  editorRef
-}: {
-  heading: HeadingInfo
-  editorRef: React.RefObject<NoteEditorHandle | null>
-}) {
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      className="right-panel-outline-item"
-      style={{ paddingLeft: `${(heading.level - 1) * 12}px` }}
-      aria-label={`Heading ${heading.level}: ${heading.text}`}
-      onClick={() => {
-        editorRef.current?.scrollToLine(heading.line)
-        editorRef.current?.focus()
-      }}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
-          editorRef.current?.scrollToLine(heading.line)
-          editorRef.current?.focus()
-        }
-      }}
-    >
-      {heading.text}
     </div>
   )
 }

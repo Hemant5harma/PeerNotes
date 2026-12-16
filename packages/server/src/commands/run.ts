@@ -152,7 +152,9 @@ export async function run(args: RunArgs = {}, ctx: RunContext = {}): Promise<Run
             .then(() => {
               try {
                 fs.rmSync(p.lock, { force: true })
-              } catch {}
+              } catch {
+                // The finalizer retries lock removal.
+              }
               resolve({ code })
             })
             .catch(() => {
@@ -183,7 +185,9 @@ export async function run(args: RunArgs = {}, ctx: RunContext = {}): Promise<Run
     if (acquired && fs.existsSync(p.lock)) {
       try {
         fs.rmSync(p.lock, { force: true })
-      } catch {}
+      } catch {
+        // A failed removal may leave the instance lock behind.
+      }
     }
   }
 }

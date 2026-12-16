@@ -342,7 +342,7 @@ function firstFileText(pkgDir, entries, re) {
 }
 
 export function readLicenceFiles(pkgDir) {
-  let entries = []
+  let entries
   try {
     entries = fs.readdirSync(pkgDir)
   } catch {
@@ -379,7 +379,7 @@ export function resolvePackageDir(fromDir, name, stopDir) {
 export function collectOwnedRoots(repoRoot) {
   const roots = [{ dir: repoRoot, rel: 'root' }]
   for (const group of ['packages', 'apps']) {
-    let entries = []
+    let entries
     try {
       entries = fs.readdirSync(path.join(repoRoot, group))
     } catch {
@@ -406,7 +406,7 @@ export function walkProduction(rootDir, stopDir = rootDir) {
   const errors = []
   const walked = new Set()
 
-  let manifest = null
+  let manifest
   try {
     manifest = readJson(path.join(rootDir, 'package.json'))
   } catch {
@@ -433,10 +433,12 @@ export function walkProduction(rootDir, stopDir = rootDir) {
         let ownedDir = linked
         try {
           ownedDir = fs.realpathSync(linked)
-        } catch {}
+        } catch {
+          // Use the resolved package path if canonicalization fails.
+        }
         if (walked.has(ownedDir)) continue
         walked.add(ownedDir)
-        let ownedManifest = null
+        let ownedManifest
         try {
           ownedManifest = readJson(path.join(ownedDir, 'package.json'))
         } catch {
@@ -455,7 +457,7 @@ export function walkProduction(rootDir, stopDir = rootDir) {
         if (!optional) errors.push({ name, from: path.relative(rootDir, fromDir) || '.' })
         continue
       }
-      let pkg = null
+      let pkg
       try {
         pkg = readJson(path.join(resolved, 'package.json'))
       } catch {
@@ -802,8 +804,8 @@ export function checkOwnedMetadata(repoRoot) {
   const urls = []
   for (const root of collectOwnedRoots(repoRoot)) {
     const relFile = root.rel === 'root' ? 'package.json' : `${root.rel}/package.json`
-    let manifest = null
-    let text = null
+    let manifest
+    let text
     try {
       text = fs.readFileSync(path.join(root.dir, 'package.json'), 'utf8')
       manifest = JSON.parse(text)

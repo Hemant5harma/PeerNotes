@@ -18,7 +18,9 @@ export function getStorageDir(): string {
   if (p.startsWith('file://')) p = p.slice('file://'.length)
   try {
     p = decodeURIComponent(p)
-  } catch {}
+  } catch {
+    // The path keeps its original spelling if decoding fails.
+  }
   while (p.endsWith('/')) p = p.slice(0, -1)
   return p + '/peernotes'
 }

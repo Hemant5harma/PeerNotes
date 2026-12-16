@@ -20,6 +20,8 @@
 // once against a deliberately broken fixture to prove it can fail.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { test } from 'node:test'
+import { chordFromEvent } from '../src/shortcuts.ts'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -191,7 +193,8 @@ function checkShortcuts(shortcutMap, handled) {
   return problems
 }
 // Merge the shared shortcut registry with the keymap the desktop keyboard handler really uses.
-const keymap = desktopCommands.buildKeymap()
+const keymap = desktopCommands.buildKeymap(false)
+const macKeymap = desktopCommands.buildKeymap(true)
 const fromKeymap = Object.fromEntries([...keymap].map(([chord, id]) => [id, { key: chord }]))
 assert.deepEqual(
   checkShortcuts({ ...sharedShortcuts.defaultShortcuts, ...fromKeymap }, handlers),
@@ -220,7 +223,7 @@ for (const chord of ['Ctrl+T', 'Ctrl+W', 'Ctrl+Tab', 'Ctrl+Shift+Tab', 'Ctrl+1',
   assert.ok(keymap.has(chord), chord + ' is bound on desktop')
 }
 // chord <-> command mapping the keyboard handler relies on
-const press = (key, mods = {}) => desktopCommands.chordForEvent({ key, ...mods })
+const press = (key, mods = {}) => desktopCommands.chordForEvent({ key, ...mods }, false)
 assert.equal(keymap.get(press('n', { ctrlKey: true })), 'note.new')
 assert.equal(keymap.get(press('N', { ctrlKey: true, shiftKey: true })), 'folder.new')
 assert.equal(keymap.get(press('b', { ctrlKey: true })), 'fmt.bold')
@@ -228,6 +231,27 @@ assert.equal(keymap.get(press('ArrowLeft', { altKey: true })), 'nav.back')
 assert.equal(keymap.get(press('1', { ctrlKey: true, altKey: true, code: 'Digit1' })), 'fmt.h1')
 assert.equal(keymap.get(press('Delete')), 'note.delete')
 assert.equal(keymap.get(press(',', { ctrlKey: true })), 'settings.open')
+// Regression: on macOS Cmd stands in for Ctrl (Cmd+B bolds), and labels say Cmd.
+assert.equal(macKeymap.get(desktopCommands.chordForEvent({ key: 'b', metaKey: true }, true)), 'fmt.bold')
+assert.equal(
+  macKeymap.get(desktopCommands.chordForEvent({ key: 'N', metaKey: true, shiftKey: true }, true)),
+  'folder.new'
+)
+assert.equal(desktopCommands.chordForEvent({ key: 'b', metaKey: true }, false), 'Cmd+B', 'Windows key stays separate')
+assert.equal(desktopCommands.shortcutLabel('note.new', true), 'Cmd+N')
+assert.equal(desktopCommands.shortcutLabel('note.new', false), 'Ctrl+N')
+{
+  const name = 'the daily note uses Ctrl/Cmd+Shift+D and leaves Ctrl/Cmd+D to the editor'
+  for (const mac of [false, true]) {
+    const modifier = mac ? { metaKey: true } : { ctrlKey: true }
+    const plain = desktopCommands.chordForEvent({ key: 'd', ...modifier }, mac)
+    const shifted = desktopCommands.chordForEvent({ key: 'D', shiftKey: true, ...modifier }, mac)
+    const map = mac ? macKeymap : keymap
+    assert.equal(map.has(plain), false, name)
+    assert.equal(map.get(shifted), 'daily.open', name)
+    assert.equal(desktopCommands.shortcutLabel('daily.open', mac), mac ? 'Cmd+Shift+D' : 'Ctrl+Shift+D', name)
+  }
+}
 // shortcut hints typed by hand in the UI must equal a registry shortcut
 const registryChords = new Set(
   shared
@@ -267,6 +291,22 @@ assert.deepEqual(missingIcons, [], 'every command icon is mapped')
 
 // ---------- (d) settings ----------
 const shown = sharedSettings.settingsFor('desktop').map((e) => e.key)
+for (const key of [
+  'appearance.lineSpacing',
+  'appearance.margins',
+  'editor.focusMode',
+  'editor.focusUnit',
+  'editor.typewriterScrolling'
+]) {
+  assert.ok(shown.includes(key), 'desktop exposes the writing setting: ' + key)
+}
+assert.equal(keymap.get('Ctrl+Shift+F'), 'search.full')
+assert.equal(keymap.get('Ctrl+Alt+Shift+F'), 'editor.toggleFocus')
+assert.equal(
+  desktopCommands.settingShortcutLabel('editor.focusMode'),
+  desktopCommands.shortcutLabel('editor.toggleFocus')
+)
+assert.equal(keymap.get('Ctrl+Alt+T'), 'editor.toggleTypewriter')
 const applied = store.appliedKeys()
 assert.ok(shown.length >= 8, 'desktop shows a meaningful number of settings (' + shown.length + ')')
 assert.deepEqual(sharedSettings.missingApplies(shown, new Set(applied)), [], 'every shown setting has an applier')
@@ -314,7 +354,7 @@ for (const gone of [
 // every shown setting has labels, help, a control and human option labels (no raw values)
 for (const e of sharedSettings.settingsFor('desktop')) {
   assert.ok(e.label.length > 0 && e.description.length > 0, 'label and help: ' + e.key)
-  assert.ok(['segmented', 'cards', 'toggle', 'dots', 'multiselect'].includes(e.control), 'control: ' + e.key)
+  assert.ok(['segmented', 'cards', 'toggle', 'dots', 'multiselect', 'stepper'].includes(e.control), 'control: ' + e.key)
   assert.ok(!/[a-z]+\.[A-Za-z]+/.test(e.label + e.description), 'no raw key in the text of ' + e.key)
   if (e.type === 'enum') {
     for (const opt of e.options) assert.ok(e.optionLabels && e.optionLabels[opt], `human label for ${e.key}=${opt}`)
@@ -336,7 +376,13 @@ assert.equal(store.getSetting('appearance.layout'), undefined, 'removed keys fro
 
 for (const entry of sharedSettings.settingsFor('desktop')) {
   const values =
-    entry.type === 'boolean' ? [false, true] : entry.type === 'stringList' ? [[], ['en-US']] : [...entry.options]
+    entry.type === 'boolean'
+      ? [false, true]
+      : entry.type === 'stringList'
+        ? [[], ['en-US']]
+        : entry.type === 'number'
+          ? entry.allowedValues
+          : [...entry.options]
   const seen = new Set()
   for (const v of values) {
     await store.setSetting(entry.key, v)
@@ -456,3 +502,68 @@ console.log(
     shown.length +
     ' settings)'
 )
+
+test('Writing Focus and Replace use distinct shortcuts', () => {
+  for (const mac of [false, true]) {
+    const map = desktopCommands.buildKeymap(mac)
+    const mod = mac ? { metaKey: true } : { ctrlKey: true }
+    const replace = mac ? { key: 'f', code: 'KeyF', altKey: true } : { key: 'h', code: 'KeyH' }
+    assert.equal(map.has(desktopCommands.chordForEvent({ ...mod, ...replace }, mac)), false)
+    const focus = { ...mod, key: mac ? '\u00cf' : 'F', code: 'KeyF', altKey: true, shiftKey: true }
+    assert.equal(map.get(desktopCommands.chordForEvent(focus, mac)), 'editor.toggleFocus')
+  }
+})
+
+test('macOS shortcuts preserve Control text bindings and Option-arrow word movement', () => {
+  const map = desktopCommands.buildKeymap(true)
+  for (const key of ['b', 'n', 'k']) {
+    assert.equal(map.has(desktopCommands.chordForEvent({ key, ctrlKey: true }, true)), false)
+  }
+  for (const [key, command] of [
+    ['ArrowLeft', 'nav.back'],
+    ['ArrowRight', 'nav.forward']
+  ]) {
+    assert.equal(map.has(desktopCommands.chordForEvent({ key, altKey: true }, true)), false)
+    assert.equal(map.get(desktopCommands.chordForEvent({ key, altKey: true, metaKey: true }, true)), command)
+  }
+})
+
+test('the shortcut recorder preserves Shift on letter chords', () => {
+  assert.equal(chordFromEvent({ key: 'N', metaKey: true, shiftKey: true }), 'Cmd+Shift+N')
+})
+
+test('the palette hides mutations for viewers and writing controls in Reading', () => {
+  const mutations = [
+    'note.new',
+    'folder.new',
+    'note.pin',
+    'note.rename',
+    'note.move',
+    'note.delete',
+    'tab.new',
+    'daily.open'
+  ]
+  const writing = ['editor.toggleFocus', 'editor.toggleTypewriter']
+  for (const id of [...mutations, ...writing, 'mode.reading', 'note.export'])
+    desktopCommands.registerCommand(id, () => {})
+  const context = {
+    space: true,
+    note: true,
+    editable: false,
+    navBack: false,
+    navForward: false,
+    spaceAdmin: false,
+    writable: false,
+    reading: false
+  }
+  const titles = (ctx) => new Map(desktopCommands.availableCommands(ctx).map(({ id, title }) => [id, title]))
+  const viewer = titles(context)
+  for (const id of mutations) assert.equal(viewer.has(id), false, id)
+  assert.equal(viewer.has('note.export'), true)
+  const reading = titles({ ...context, writable: true, reading: true })
+  for (const id of mutations) assert.equal(reading.has(id), true, id)
+  for (const id of writing) assert.equal(reading.has(id), false, id)
+  assert.equal(reading.get('mode.reading'), 'Toggle Reading mode')
+  const editing = titles({ ...context, writable: true, editable: true })
+  for (const id of writing) assert.equal(editing.has(id), true, id)
+})

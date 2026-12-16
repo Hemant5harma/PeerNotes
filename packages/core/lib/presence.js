@@ -141,7 +141,9 @@ class Presence extends EventEmitter {
     for (const entry of [...this.channels]) {
       try {
         entry.channel.close()
-      } catch {}
+      } catch {
+        // A failed close can leave a presence channel attached.
+      }
     }
     this.channels.clear()
     this.removeAllListeners()

@@ -2,11 +2,18 @@ import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } 
 import { BackHandler } from 'react-native'
 import { useUpdaterLifecycle } from './updates'
 
-export type Route = { key: number; name: string; params?: any }
+type RouteParams = Record<string, unknown> & {
+  key?: React.Key
+  spaceId?: string
+  folderId?: string | null
+  noteId?: string
+}
+
+export type Route = { key: number; name: string; params?: RouteParams }
 
 let nextRouteKey = 0
 
-function makeRoute(name: string, params: any = {}): Route {
+function makeRoute(name: string, params: RouteParams = {}): Route {
   return { key: nextRouteKey++, name, params }
 }
 
@@ -23,10 +30,10 @@ type BeforePopFn = () => Promise<boolean>
 type NavContextValue = {
   stack: Route[]
   current: Route
-  push: (name: string, params?: any, from?: Route) => Promise<void>
+  push: (name: string, params?: RouteParams, from?: Route) => Promise<void>
   pop: () => Promise<void>
-  replace: (name: string, params?: any) => Promise<void>
-  reset: (name: string, params?: any) => Promise<void>
+  replace: (name: string, params?: RouteParams) => Promise<void>
+  reset: (name: string, params?: RouteParams) => Promise<void>
   registerBackHandler: (handler: BackHandlerFn, layer?: BackLayer) => () => void
   registerBeforePop: (handler: BeforePopFn) => () => void
 }
@@ -59,7 +66,7 @@ export function NavProvider({ initial, children }: { initial: string; children: 
   const overlayBackHandlers = useRef<BackHandlerFn[]>([])
   const beforePopHandlers = useRef<BeforePopFn[]>([])
 
-  const pushInternal = useCallback((name: string, params: any, from?: Route) => {
+  const pushInternal = useCallback((name: string, params: RouteParams, from?: Route) => {
     const route = makeRoute(name, params)
     setStack((prev) => (from && prev.at(-1) !== from ? prev : [...prev, route]))
   }, [])
@@ -68,12 +75,12 @@ export function NavProvider({ initial, children }: { initial: string; children: 
     setStack((prev) => (prev.length > 1 ? prev.slice(0, -1) : prev))
   }, [])
 
-  const replaceInternal = useCallback((name: string, params: any = {}) => {
+  const replaceInternal = useCallback((name: string, params: RouteParams = {}) => {
     const route = makeRoute(name, params)
     setStack((prev) => [...prev.slice(0, -1), route])
   }, [])
 
-  const resetInternal = useCallback((name: string, params: any = {}) => {
+  const resetInternal = useCallback((name: string, params: RouteParams = {}) => {
     setStack([makeRoute(name, params)])
   }, [])
 
@@ -110,7 +117,7 @@ export function NavProvider({ initial, children }: { initial: string; children: 
   }, [])
 
   const push = useCallback(
-    async (name: string, params: any = {}, from?: Route) => {
+    async (name: string, params: RouteParams = {}, from?: Route) => {
       if (from && activeRoute.current !== from) return
       if (await runBeforePop()) pushInternal(name, params, from)
     },
@@ -122,14 +129,14 @@ export function NavProvider({ initial, children }: { initial: string; children: 
   }, [runBeforePop, popInternal])
 
   const replace = useCallback(
-    async (name: string, params: any = {}) => {
+    async (name: string, params: RouteParams = {}) => {
       if (await runBeforePop()) replaceInternal(name, params)
     },
     [runBeforePop, replaceInternal]
   )
 
   const reset = useCallback(
-    async (name: string, params: any = {}) => {
+    async (name: string, params: RouteParams = {}) => {
       if (await runBeforePop()) resetInternal(name, params)
     },
     [runBeforePop, resetInternal]

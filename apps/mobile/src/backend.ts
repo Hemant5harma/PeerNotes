@@ -28,7 +28,7 @@ export class ApiError extends Error {
 export type CallOptions = { timeoutMs?: number }
 
 type PendingRequest = {
-  resolve: (result: any) => void
+  resolve: (result: unknown) => void
   reject: (err: ApiError) => void
   timer: ReturnType<typeof setTimeout>
 }
@@ -41,8 +41,8 @@ export class Backend {
 
   private seq = 0
   private pending = new Map<number, PendingRequest>()
-  private listeners = new Map<string, Set<(data?: any) => void>>()
-  private anyListeners = new Set<(name: string, data?: any) => void>()
+  private listeners = new Map<string, Set<(data?: unknown) => void>>()
+  private anyListeners = new Set<(name: string, data?: unknown) => void>()
   private storageDir: string | null = null
   private restarting = false
   private startPromise: Promise<void> | null = null
@@ -69,7 +69,9 @@ export class Backend {
       this.worklet = null
       try {
         stale.terminate()
-      } catch {}
+      } catch {
+        // A stale worklet may still hold the storage lock.
+      }
     }
 
     this.storageDir = storageDir
@@ -100,7 +102,7 @@ export class Backend {
     await this.call('app.init', { storageDir })
   }
 
-  call<T = any>(method: string, params: object = {}, opts: CallOptions = {}): Promise<T> {
+  call<T = unknown>(method: string, params: object = {}, opts: CallOptions = {}): Promise<T> {
     const worklet = this.worklet
     if (worklet === null) {
       return Promise.reject(new ApiError('INTERNAL', 'Backend not started'))
@@ -118,7 +120,7 @@ export class Backend {
       }, timeoutMs)
 
       this.pending.set(id, {
-        resolve: resolve as (result: any) => void,
+        resolve: resolve as (result: unknown) => void,
         reject,
         timer
       })
@@ -140,7 +142,9 @@ export class Backend {
         this.worklet = null
         try {
           worklet.terminate()
-        } catch {}
+        } catch {
+          // The old worklet may still hold the storage lock.
+        }
       }
 
       await this.start(this.storageDir)
@@ -150,7 +154,7 @@ export class Backend {
   }
 
   /** Named backend event listener. Returns an unsubscribe function. */
-  on(name: string, cb: (data?: any) => void): () => void {
+  on(name: string, cb: (data?: unknown) => void): () => void {
     let set = this.listeners.get(name)
     if (set === undefined) {
       set = new Set()
@@ -163,7 +167,7 @@ export class Backend {
   }
 
   /** Listener for every backend event. Returns an unsubscribe function. */
-  onEvent(cb: (name: string, data?: any) => void): () => void {
+  onEvent(cb: (name: string, data?: unknown) => void): () => void {
     this.anyListeners.add(cb)
     return () => {
       this.anyListeners.delete(cb)
@@ -174,11 +178,12 @@ export class Backend {
     if (msg === null || typeof msg !== 'object') return
 
     if (msg.t === 'res' && Number.isInteger(msg.id)) {
-      const pending = this.pending.get(msg.id)
+      const id = msg.id as number
+      const pending = this.pending.get(id)
       if (pending === undefined) return
 
       clearTimeout(pending.timer)
-      this.pending.delete(msg.id)
+      this.pending.delete(id)
 
       if (msg.ok === true) {
         pending.resolve(msg.result)
@@ -190,7 +195,7 @@ export class Backend {
     }
 
     if (msg.t === 'evt') {
-      this.emit(msg.name, msg.data)
+      this.emit(msg.name as string, msg.data)
     }
   }
 
@@ -209,19 +214,23 @@ export class Backend {
     }
   }
 
-  private emit(name: string, data?: any): void {
+  private emit(name: string, data?: unknown): void {
     const set = this.listeners.get(name)
     if (set !== undefined) {
       for (const cb of set) {
         try {
           cb(data)
-        } catch {}
+        } catch {
+          // Other named listeners still receive the event.
+        }
       }
     }
     for (const cb of this.anyListeners) {
       try {
         cb(name, data)
-      } catch {}
+      } catch {
+        // Other global listeners still receive the event.
+      }
     }
   }
 }

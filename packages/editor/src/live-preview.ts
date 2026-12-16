@@ -1,67 +1,51 @@
 // CodeMirror live-preview extension (Obsidian-style "Live Preview").
 //
-// Three layers, all driven by data that is computed outside CodeMirror where
-// possible:
-//
-//   1. scanField (StateField, rebuilt on doc change): the pure
-//      {@link scanDecorations} spans (live-preview-scan.ts) mapped to
-//      class-only mark/line decorations. Also keeps the raw spans, which the
-//      plugin reuses for the constructs Lezer's GFM grammar lacks
-//      (wikilinks, embeds, ==highlight==).
-//   2. livePreviewPlugin (ViewPlugin, rebuilt on doc / selection / viewport /
-//      syntax-tree change): walks the Lezer Markdown tree over the visible
-//      ranges only and emits (a) Decoration.replace to hide syntax markers of
-//      constructs the selection does NOT touch (see live-preview-plan.ts for
-//      the rule), (b) widgets (checkbox, bullet, rule, image) and (c) line /
-//      mark decorations (blockquote bar, code blocks, links, strikethrough).
-//      Every replace is confined to a single line.
-//   3. Ctrl/Cmd+click on a link dispatches a bubbling DOM CustomEvent on the
-//      editor DOM (`peernotes:open-link` {href} / `peernotes:open-wikilink`
-//      {target}); hosts decide what to do with it. A plain click just places
-//      the caret, which reveals the raw syntax.
-//
-// Block-level constructs (GFM tables, the front-matter "Properties" chip) are
-// block widgets, which CodeMirror only accepts from a StateField, so they live
-// in blockField (layer 4) rather than the plugin. Hidden ranges and widgets are
-// also exposed through EditorView.atomicRanges so the caret never rests inside
-// invisible syntax. While an IME composition is running the plugin only maps
-// its decorations and rebuilds after compositionend.
-//
-// Styling lives in live-preview-theme.ts (EditorView.theme), so both hosts get
-// it automatically. Task toggling dispatches an ordinary document change, which
-// yCollab turns into a Yjs edit just like typing.
+// The live syntax tree drives visible inline decorations and block widgets.
+// Marker replacements are atomic, and reveal their source near the selection.
 
 import { syntaxTree } from '@codemirror/language'
 import {
   Facet,
+  MapMode,
+  Prec,
   StateEffect,
   StateField,
+  type ChangeDesc,
   type EditorState,
   type Extension,
   type Range,
   type Text,
   type TransactionSpec
 } from '@codemirror/state'
-import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
-import type { SyntaxNode } from '@lezer/common'
 import {
-  calloutHeader,
+  Decoration,
+  EditorView,
+  ViewPlugin,
+  WidgetType,
+  keymap,
+  type DecorationSet,
+  type ViewUpdate
+} from '@codemirror/view'
+import { TreeFragment, type ChangedRange, type SyntaxNode } from '@lezer/common'
+import {
   CALLOUT_ICONS,
   frontMatterTouched,
-  imageHost,
   imagePlaceholderText,
   isRemoteImageUrl,
   renderCellHtml,
   scanFrontMatter,
-  scanMermaidBlocks,
   scanTables,
+  mermaidFromSyntax,
+  tableFromSyntax,
   type CalloutKind,
   type FrontMatterBlock,
   type MermaidBlock,
   type TableBlock,
+  type TableCell,
   type TableMeta
 } from './live-preview-blocks.ts'
 import { yUndoManagerKeymap } from 'y-codemirror.next'
+import type { UndoManager } from 'yjs'
 import {
   MIN_COLUMN_WIDTH,
   planMoveColumn,
@@ -73,27 +57,46 @@ import {
   type TableOp
 } from './table-edit.ts'
 import type { FormatPlan } from './format.ts'
+import { findMarks, findRangesIn, markTableCellMatches, type FindRange } from './note-find.ts'
 import {
   cachedDiagram,
   diagramHeight,
   fillDiagram,
   fillPending,
+  observeDiagramTheme,
   pickTheme,
   rememberHeight,
-  renderDiagram
+  renderDiagram,
+  type DiagramResult,
+  type DiagramTheme
 } from './mermaid-render.ts'
 import {
-  frontMatterEnd,
-  FRONT_MATTER_RE,
-  livePreviewClasses,
-  scanDecorations,
-  type DecorationSpec
+  nodeSource,
+  parsedCallout,
+  parseLiveMarkdown,
+  syntaxDecorations,
+  taskBox,
+  type DecorationSpec,
+  type LiveSyntax
 } from './live-preview-scan.ts'
+import {
+  decodeMarkdownText,
+  embedTarget,
+  previewImage,
+  renderEmbedSource,
+  renderPreviewCell,
+  resolveEmbedAttachment,
+  type EmbedResolvers,
+  type LiveFootnote,
+  type PreviewReferences
+} from './markdown.ts'
+import { inlineMath, MathWidget, type LiveMath } from './live-preview-math.ts'
 import {
   highlightMarkers,
   isAttachmentUrl,
   isPreviewableImageUrl,
-  linkAtOffset,
+  linkAtPosition,
+  parsedLink,
   selectionTouches,
   toggledTaskBox,
   wikilinkMarkers,
@@ -130,41 +133,16 @@ function decorationFor(spec: Pick<DecorationSpec, 'type' | 'class'>): Decoration
   return deco
 }
 
-interface ScanState {
-  specs: DecorationSpec[]
-  decorations: DecorationSet
-}
-
-const EMPTY_SCAN: ScanState = { specs: [], decorations: Decoration.none }
-
-function buildScan(doc: Text): ScanState {
-  if (doc.length === 0) return EMPTY_SCAN
-  const specs = scanDecorations(doc.toString())
-  if (specs.length === 0) return EMPTY_SCAN
-  const ranges: Range<Decoration>[] = []
-  for (const spec of specs) {
-    const deco = decorationFor(spec)
-    // Line decorations are zero-length and sit at the line start (the
-    // scanner guarantees `from` is a line start for every line spec); mark
-    // decorations cover the scanned span.
-    ranges.push(spec.type === 'line' ? deco.range(spec.from) : deco.range(spec.from, spec.to))
-  }
-  return { specs, decorations: Decoration.set(ranges, true) }
-}
-
-const scanField = StateField.define<ScanState>({
-  create: (state) => buildScan(state.doc),
-  // Recompute on doc changes; selection-only transactions keep the set.
-  update: (value, tr) => (tr.docChanged ? buildScan(tr.state.doc) : value),
-  provide: (field) => EditorView.decorations.from(field, (value) => value.decorations)
-})
-
 // ---------------------------------------------------------------------------
 // Options state: web images
 // ---------------------------------------------------------------------------
 
 /** Effect that switches remote (http/https) image previews on or off. */
 export const setWebImagesEffect = StateEffect.define<boolean>()
+
+const tableUndo = Facet.define<Pick<UndoManager, 'stopCapturing'>>()
+const mobileLinks = Facet.define<boolean, boolean>({ combine: (values) => values[0] ?? false })
+const mathEnabled = Facet.define<boolean, boolean>({ combine: (values) => values[0] ?? true })
 
 const webImagesInit = Facet.define<boolean, boolean>({ combine: (v) => (v.length ? v[0] : false) })
 
@@ -191,6 +169,9 @@ const attachmentCacheEffect = StateEffect.define<{ hash: string; url: string | n
 
 /** Effect that tells the resolver to retry any currently-missing entries. */
 export const refreshAttachmentsEffect = StateEffect.define<void>()
+export const refreshEmbedsEffect = StateEffect.define<void>()
+
+const embedResolversFacet = Facet.define<EmbedResolvers, EmbedResolvers>({ combine: (values) => values[0] ?? {} })
 
 /**
  * Bounded automatic retry schedule for an attachment lookup that has failed
@@ -262,20 +243,30 @@ export class AttachmentResolverPlugin {
     const cache = update.state.field(attachmentCacheField)
     const view = update.view
     if ((view as unknown as { destroyed?: boolean }).destroyed) return
-    const doc = view.state.doc
-    const tree = syntaxTree(view.state)
+    const { tree, references } = view.state.field(blockField).scan.syntax
+    const read = (from: number, to: number) => view.state.sliceDoc(from, to)
+    const embedResolvers = update.state.facet(embedResolversFacet)
     for (const { from, to } of view.visibleRanges) {
       tree.iterate({
         from,
         to,
         enter: (ref) => {
-          if (ref.name !== 'Image') return
-          const urlNode = ref.node.getChild('URL')
-          if (!urlNode) return
-          const url = doc.sliceString(urlNode.from, urlNode.to).replace(/^<|>$/g, '')
-          if (!isAttachmentUrl(url)) return
-          const hash = url.slice('attachment:'.length)
-          if (cache.has(hash) || this.pending.has(hash)) return
+          let hash: string | undefined
+          if (ref.name === 'Image') {
+            const image = previewImage(nodeSource(ref.node, read), references)
+            if (image && isAttachmentUrl(image.url)) hash = image.url.slice('attachment:'.length)
+          } else if (ref.name === 'Embed') {
+            let source = read(ref.from, ref.to)
+            for (let parent = ref.node.parent; parent; parent = parent.parent) {
+              if (parent.name !== 'TableCell' && parent.name !== 'TableHeader') continue
+              // Remove the table's pipe escapes before interpreting the wiki link.
+              source = source.replace(/\\\|/g, '|')
+              break
+            }
+            const attachment = resolveEmbedAttachment(embedTarget(source), embedResolvers)
+            if (attachment?.mime.startsWith('image/')) hash = attachment.hash
+          }
+          if (!hash || cache.has(hash) || this.pending.has(hash)) return
           this.pending.add(hash)
           this.lookup(view, resolver, hash)
         }
@@ -353,10 +344,45 @@ const attachmentResolver = ViewPlugin.fromClass(AttachmentResolverPlugin)
 /** Focus changes reach the block field through this effect (exported for tests). */
 export const setFocusEffect = StateEffect.define<boolean>()
 
+const setCalloutFold = StateEffect.define<{ from: number; expanded: boolean }>()
+
+// The editor keeps this field across mode switches for the lifetime of the note.
+export const calloutFolds = StateField.define<ReadonlyMap<number, boolean>>({
+  create: () => new Map(),
+  update(value, tr) {
+    const effects = tr.effects.filter((effect) => effect.is(setCalloutFold))
+    if ((!tr.docChanged || !value.size) && !effects.length) return value
+    const next = new Map<number, boolean>()
+    for (const [from, expanded] of value) {
+      const pos = tr.changes.mapPos(from, 1, MapMode.TrackAfter)
+      if (pos !== null) next.set(pos, expanded)
+    }
+    for (const {
+      value: { from, expanded }
+    } of effects)
+      next.set(from, expanded)
+    return next
+  }
+})
+
+interface FoldableCallout {
+  marker: number
+  body: Span
+  expanded: boolean
+}
+
+function calloutExpanded(folds: ReadonlyMap<number, boolean>, callout: FoldableCallout): boolean {
+  return folds.get(callout.marker) ?? callout.expanded
+}
+
 interface BlockScan {
+  syntax: LiveSyntax
   frontMatter: FrontMatterBlock | null
   tables: TableBlock[]
+  scannedTables: TableBlock[]
   diagrams: MermaidBlock[]
+  math: LiveMath[]
+  callouts: FoldableCallout[]
 }
 
 interface BlockState {
@@ -368,35 +394,177 @@ interface BlockState {
   covered: readonly Span[]
 }
 
-function scanBlocks(doc: Text): BlockScan {
+function mapScannedTables(scan: BlockScan, changes: ChangeDesc, doc: Text, next: Text): TableBlock[] | undefined {
+  if (scan.tables.some((table) => changes.touchesRange(table.blockFrom, table.to))) return
+  const prose = /^[\p{L}\p{M}\p{N} .,!?'"\u2019-]*$/u
+  let proseOnly = true
+  changes.iterChangedRanges((from, to, fromB, toB) => {
+    if (!proseOnly) return
+    const line = doc.lineAt(from)
+    // Keep paragraph starts, delimiter candidates and block markers out of the reuse path.
+    const prefix = /^ {0,3}\p{L}/u.exec(doc.sliceString(line.from, from))
+    if (!prefix) {
+      proseOnly = false
+      return
+    }
+    const node = scan.syntax.tree.resolve(line.from + prefix[0].length, -1)
+    proseOnly =
+      node.name === 'Paragraph' &&
+      node.parent?.name === 'Document' &&
+      to <= line.to &&
+      !line.text.includes('|') &&
+      !line.text.includes('<') &&
+      prose.test(doc.sliceString(from, to)) &&
+      prose.test(next.sliceString(fromB, toB))
+  })
+  if (!proseOnly) return
+  return scan.scannedTables.map((table) => {
+    const offset = changes.mapPos(table.blockFrom, 1) - table.blockFrom
+    if (!offset) return table
+    const moveCell = (cell: TableCell) => ({ ...cell, from: cell.from + offset, to: cell.to + offset })
+    return {
+      ...table,
+      blockFrom: table.blockFrom + offset,
+      from: table.from + offset,
+      to: table.to + offset,
+      header: table.header.map(moveCell),
+      rows: table.rows.map((row) => row.map(moveCell))
+    }
+  })
+}
+
+function scanBlocks(
+  doc: Text,
+  fragments: readonly TreeFragment[] = [],
+  previousMath: readonly Span[] = [],
+  cachedTables?: TableBlock[]
+): BlockScan {
   const text = doc.toString()
-  return { frontMatter: scanFrontMatter(text), tables: scanTables(text), diagrams: scanMermaidBlocks(text) }
+  const syntax = parseLiveMarkdown(text, fragments, previousMath)
+  const read = (from: number, to: number) => text.slice(from, to)
+  const lineAt = (pos: number) => doc.lineAt(pos)
+  let frontMatter: FrontMatterBlock | null = null
+  const tables: TableBlock[] = []
+  const diagrams: MermaidBlock[] = []
+  const callouts: FoldableCallout[] = []
+  const quotedHeadings = new Set<number>()
+  for (const node of syntax.blocks) {
+    if (node.name === 'FrontMatter') frontMatter = scanFrontMatter(text)
+    else if (node.name === 'Blockquote') {
+      const header = parsedCallout(node, read)
+      if (!header?.fold) continue
+      const from = lineAt(header.markerFrom).to
+      callouts.push({ marker: header.markerFrom, body: { from, to: node.to }, expanded: header.fold === '+' })
+    } else if (node.parent?.name !== 'Document' && (node.name === 'Table' || node.name === 'SetextHeading2')) {
+      const table = tableFromSyntax(node, read, lineAt)
+      if (table?.editable === false) {
+        if (node.name === 'SetextHeading2') quotedHeadings.add(table.from)
+        else tables.push(table)
+      }
+    } else if (node.name === 'FencedCode') {
+      const diagram = mermaidFromSyntax(node, read, lineAt)
+      if (diagram) diagrams.push(diagram)
+    }
+  }
+  // Share the row boundaries used by structural edits of editable tables.
+  const scannedTables = cachedTables ?? scanTables(text, quotedHeadings)
+  tables.push(...scannedTables)
+  const math: LiveMath[] = []
+  if (text.includes('$')) {
+    syntax.tree.iterate({
+      enter(ref) {
+        if (ref.name === 'Table') return false
+        if (ref.name === 'DisplayMath') {
+          const block = syntax.mathBlocks.get(ref.from)!
+          math.push({ ...block, block: true, display: true })
+        } else if (ref.name === 'InlineDisplayMath' || (ref.name === 'InlineMath' && lineAt(ref.from).to < ref.to)) {
+          math.push(inlineMath(ref.node, read))
+        }
+      }
+    })
+  }
+  return { frontMatter, tables, scannedTables, diagrams, math, callouts, syntax }
 }
 
 function buildBlocks(
   state: EditorState,
   scan: BlockScan,
-  focused: boolean
+  focused: boolean,
+  tableChange?: { changes: ChangeDesc; inverse: ChangeDesc; previous: ReadonlyMap<number, TableBlock> }
 ): Pick<BlockState, 'decorations' | 'covered'> {
   const selection: readonly Span[] = focused ? state.selection.ranges : []
   const ranges: Range<Decoration>[] = []
   const covered: Span[] = []
+  const folds = state.field(calloutFolds)
+  const folded: Span[] = []
+  for (const callout of scan.callouts) {
+    const { from, to } = callout.body
+    if (to <= from || calloutExpanded(folds, callout) || from < (folded.at(-1)?.to ?? 0)) continue
+    ranges.push(Decoration.replace({}).range(from, to))
+    folded.push(callout.body)
+  }
+  const hidden = (pos: number) => folded.some(({ from, to }) => pos > from && pos <= to)
+  covered.push(...folded)
   const fm = scan.frontMatter
   if (fm && !frontMatterTouched(selection, fm)) {
     const widget = new FrontMatterWidget(fm, state.sliceDoc(fm.from, fm.to))
     ranges.push(Decoration.replace({ widget, block: true }).range(fm.from, fm.to))
     covered.push(fm)
   }
+  const embeds = embedRenderOptions(state)
+  const marks = state.field(findMarks, false)
   for (const table of scan.tables) {
+    if (hidden(table.blockFrom)) continue
     // Tables stay drawn while the caret is in them: their cells are edited in
     // place (see TableWidget), so the markdown source never shows here.
-    ranges.push(Decoration.replace({ widget: new TableWidget(table), block: true }).range(table.blockFrom, table.to))
+    const previous =
+      tableChange &&
+      (tableChange.previous.get(tableChange.inverse.mapPos(table.blockFrom, 1)) ??
+        tableChange.previous.get(tableChange.inverse.mapPos(table.blockFrom, -1)))
+    const widget = new TableWidget(
+      table,
+      state.field(webImagesField),
+      scan.syntax.references,
+      scan.syntax.footnotes,
+      embeds,
+      state.facet(mobileLinks),
+      state.readOnly,
+      state.selection.ranges.some(({ from, to }) => from <= table.blockFrom && to >= table.to),
+      marks,
+      previous && tableChange && previous.source !== table.source
+        ? { table: previous, changes: tableChange.changes }
+        : undefined
+    )
+    ranges.push(Decoration.replace({ widget, block: true }).range(table.blockFrom, table.to))
     covered.push({ from: table.blockFrom, to: table.to })
   }
   for (const diagram of scan.diagrams) {
-    if (selectionTouches(selection, diagram.from, diagram.to)) continue
-    ranges.push(Decoration.replace({ widget: new MermaidWidget(diagram), block: true }).range(diagram.from, diagram.to))
-    covered.push(diagram)
+    if (hidden(diagram.from)) continue
+    const editing = selectionTouches(selection, diagram.from, diagram.to)
+    const widget = new MermaidWidget(diagram, editing, !state.readOnly)
+    if (editing) {
+      ranges.push(Decoration.widget({ widget, block: true, side: 1 }).range(diagram.to))
+    } else {
+      ranges.push(Decoration.replace({ widget, block: true }).range(diagram.from, diagram.to))
+      covered.push(diagram)
+    }
+  }
+  if (state.facet(mathEnabled)) {
+    for (const formula of scan.math) {
+      if (folded.some(({ from, to }) => formula.from < to && from < formula.to)) continue
+      const editing = !state.readOnly && selectionTouches(selection, formula.from, formula.to)
+      if (editing) {
+        if (formula.display) {
+          const widget = new MathWidget(formula, false)
+          const end = state.doc.lineAt(formula.to).to
+          ranges.push(Decoration.widget({ widget, block: true, side: 1 }).range(end))
+        }
+      } else {
+        const widget = new MathWidget(formula, !state.readOnly)
+        ranges.push(Decoration.replace({ widget, block: formula.block }).range(formula.from, formula.to))
+        if (formula.block) covered.push(formula)
+      }
+    }
   }
   return { decorations: Decoration.set(ranges, true), covered }
 }
@@ -409,15 +577,66 @@ const blockField = StateField.define<BlockState>({
   update(value, tr) {
     let focused = value.focused
     for (const e of tr.effects) if (e.is(setFocusEffect)) focused = e.value
-    if (!tr.docChanged && !tr.selection && focused === value.focused) return value
-    const scan = tr.docChanged ? scanBlocks(tr.state.doc) : value.scan
-    return { focused, scan, ...buildBlocks(tr.state, scan, focused) }
+    const webImagesChanged = tr.startState.field(webImagesField, false) !== tr.state.field(webImagesField)
+    const foldsChanged = tr.startState.field(calloutFolds, false) !== tr.state.field(calloutFolds)
+    const mathChanged = tr.startState.facet(mathEnabled) !== tr.state.facet(mathEnabled)
+    const mobileLinksChanged = tr.startState.facet(mobileLinks) !== tr.state.facet(mobileLinks)
+    const readOnlyChanged = tr.startState.readOnly !== tr.state.readOnly
+    const findChanged =
+      value.scan.tables.length > 0 && tr.startState.field(findMarks, false) !== tr.state.field(findMarks, false)
+    const tableEmbedsChanged =
+      tr.effects.some((e) => e.is(refreshEmbedsEffect) || e.is(attachmentCacheEffect)) &&
+      value.scan.tables.some((table) => table.source.includes('![['))
+    if (
+      !tr.docChanged &&
+      !tr.selection &&
+      focused === value.focused &&
+      !webImagesChanged &&
+      !tableEmbedsChanged &&
+      !foldsChanged &&
+      !mathChanged &&
+      !mobileLinksChanged &&
+      !readOnlyChanged &&
+      !findChanged
+    ) {
+      return value
+    }
+    let scan = value.scan
+    let cachedTables: TableBlock[] | undefined
+    if (tr.docChanged) {
+      const changes: ChangedRange[] = []
+      tr.changes.iterChangedRanges((fromA, toA, fromB, toB) => changes.push({ fromA, toA, fromB, toB }))
+      const previousMath = [...scan.syntax.mathBlocks.values()].map(({ from, to }) => ({
+        from: tr.changes.mapPos(from, 1),
+        to: tr.changes.mapPos(to, -1)
+      }))
+      cachedTables = mapScannedTables(scan, tr.changes, tr.startState.doc, tr.state.doc)
+      scan = scanBlocks(
+        tr.state.doc,
+        TreeFragment.applyChanges(scan.syntax.fragments, changes),
+        previousMath,
+        cachedTables
+      )
+    }
+    const tableChange =
+      tr.docChanged && !cachedTables && value.scan.tables.length
+        ? {
+            changes: tr.changes,
+            inverse: tr.changes.invertedDesc,
+            previous: new Map(value.scan.tables.map((table) => [table.blockFrom, table]))
+          }
+        : undefined
+    return { focused, scan, ...buildBlocks(tr.state, scan, focused, tableChange) }
   },
   provide: (field) => [
     EditorView.decorations.from(field, (value) => value.decorations),
     EditorView.atomicRanges.of((view) => view.state.field(field).decorations)
   ]
 })
+
+export function liveMarkdownTree(state: EditorState) {
+  return state.field(blockField, false)?.scan.syntax.tree
+}
 
 // ---------------------------------------------------------------------------
 // Widgets
@@ -437,32 +656,40 @@ export class CheckboxWidget extends WidgetType {
     return other.checked === this.checked && other.boxOffset === this.boxOffset
   }
   toDOM(view: EditorView): HTMLElement {
-    const el = document.createElement('span')
-    el.className = 'peernotes-checkbox' + (this.checked ? ' peernotes-checkbox-checked' : '')
+    const target = document.createElement('button')
+    target.type = 'button'
     const mobile = view.dom.parentElement?.classList.contains('pn-mobile-editor')
-    const target = mobile ? document.createElement('span') : el
-    target.setAttribute('role', 'checkbox')
-    target.setAttribute('aria-checked', String(this.checked))
+    const visual = mobile ? document.createElement('span') : target
+    visual.className = 'peernotes-checkbox' + (this.checked ? ' peernotes-checkbox-checked' : '')
+    if (this.checked) visual.textContent = '✓'
     if (mobile) {
       target.className = 'peernotes-checkbox-target'
-      target.tabIndex = 0
-      target.setAttribute('aria-label', this.checked ? 'Mark task incomplete' : 'Mark task complete')
-      el.setAttribute('aria-hidden', 'true')
-      target.appendChild(el)
-      target.addEventListener('keydown', (event) => {
-        if (event.key === ' ' || event.key === 'Enter') {
-          event.preventDefault()
-          event.stopPropagation()
-          if (!event.repeat) target.click()
-        }
-      })
+      target.style.cssText = 'border:0;background:none;color:inherit'
+      visual.setAttribute('aria-hidden', 'true')
+      target.appendChild(visual)
+    } else {
+      target.style.padding = '0'
+      target.style.fontFamily = 'inherit'
+      if (!this.checked) target.style.background = 'none'
     }
-    if (this.checked) el.textContent = '✓'
+    target.setAttribute('role', 'checkbox')
+    target.setAttribute('aria-checked', String(this.checked))
+    target.setAttribute('aria-label', this.checked ? 'Mark task incomplete' : 'Mark task complete')
+    target.setAttribute('aria-disabled', String(view.state.readOnly))
+    target.tabIndex = 0
+    target.addEventListener('keydown', (event) => {
+      if (event.key === ' ' || event.key === 'Enter') {
+        event.preventDefault()
+        event.stopPropagation()
+        if (!event.repeat) target.click()
+      }
+    })
     // Keep the caret where it is (no jump into the raw syntax).
     target.addEventListener('mousedown', (e) => e.preventDefault())
     target.addEventListener('click', (e) => {
       e.preventDefault()
-      if (mobile && view.state.readOnly) return
+      // readOnly only blocks typing; code-driven changes must check it themselves.
+      if (view.state.readOnly) return
       const pos = view.posAtDOM(target) + this.boxOffset
       const box = view.state.doc.sliceString(pos, pos + 3)
       const next = toggledTaskBox(box)
@@ -503,7 +730,6 @@ class RuleWidget extends WidgetType {
 
 const MIN_IMAGE_SIZE = 32
 const MAX_IMAGE_HEIGHT = 10000
-const HANDLE_NAMES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 
 function contentWidth(view: EditorView): number {
   const rect = view.contentDOM.getBoundingClientRect()
@@ -550,7 +776,7 @@ type ImageAnchor = 'start' | 'end'
 // When `anchor` is given, prefer the side that matches it (start → node.from,
 // end → node.to), then fall back to the default order.
 function findImageNode(state: EditorState, pos: number, anchor?: ImageAnchor): SyntaxNode | null {
-  const tree = syntaxTree(state)
+  const tree = state.field(blockField, false)?.scan.syntax.tree ?? syntaxTree(state)
   if (anchor) {
     const order = anchor === 'end' ? ([-1, 1] as const) : ([1, -1] as const)
     for (const side of order) {
@@ -575,10 +801,12 @@ export function attachmentImageRange(state: EditorState, pos: number, hash: stri
   if (!hash || !Number.isInteger(pos) || pos < 0 || pos >= state.doc.length) return null
   const node = findImageNode(state, pos, 'start')
   if (!node || node.from !== pos) return null
-  const urlNode = node.getChild('URL')
-  if (!urlNode) return null
-  const url = state.doc.sliceString(urlNode.from, urlNode.to).replace(/^<|>$/g, '')
-  if (!isAttachmentUrl(url) || url.slice('attachment:'.length) !== hash) return null
+  const references = state.field(blockField, false)?.scan.syntax.references
+  const image = previewImage(
+    nodeSource(node, (from, to) => state.sliceDoc(from, to)),
+    references
+  )
+  if (!image || !isAttachmentUrl(image.url) || image.url.slice('attachment:'.length) !== hash) return null
   return { from: node.from, to: node.to }
 }
 
@@ -725,6 +953,7 @@ function attachResizeHandlers(wrap: HTMLElement, img: HTMLElement, view: EditorV
   const onCancel = () => restore()
 
   const onDown = (e: PointerEvent) => {
+    if (view.state.readOnly) return
     const target = e.target as HTMLElement | null
     const handleEl = target?.closest<HTMLElement>('.peernotes-img-handle')
     if (!handleEl) return
@@ -845,9 +1074,14 @@ export class AttachmentImageWidget extends WidgetType {
     const cache = view.state.field(attachmentCacheField)
     const entry = cache.get(this.hash)
     const url = this.url ?? entry?.url ?? null
+    const mobile = view.dom.parentElement?.classList.contains('pn-mobile-editor')
+    const wrap = document.createElement(mobile ? 'span' : 'button')
+    wrap.className = 'peernotes-img-wrap'
+    if (!mobile) {
+      wrap.setAttribute('type', 'button')
+      wrap.setAttribute('aria-label', this.alt ? `Open image: ${this.alt}` : 'Open image')
+    }
     if (url) {
-      const wrap = document.createElement('span')
-      wrap.className = 'peernotes-img-wrap'
       const img = document.createElement('img')
       img.className = 'peernotes-image peernotes-attachment-image'
       img.src = url
@@ -867,8 +1101,7 @@ export class AttachmentImageWidget extends WidgetType {
       attachResizeHandlers(wrap, img, view, this.anchor)
       return wrap
     }
-    const wrap = document.createElement('span')
-    wrap.className = 'peernotes-img-wrap peernotes-attachment-placeholder peernotes-image-blocked'
+    wrap.classList.add('peernotes-attachment-placeholder', 'peernotes-image-blocked')
     const inner = document.createElement('span')
     inner.className = 'peernotes-attachment-placeholder-inner'
     inner.textContent = 'Image not available yet'
@@ -900,12 +1133,15 @@ export class AttachmentImageWidget extends WidgetType {
     ;(dom as HTMLElement & { __pnResizeCleanup?: ResizeCleanup }).__pnResizeCleanup?.()
   }
   ignoreEvent(event: Event): boolean {
-    return isHandleTarget(event)
+    const target = event.target
+    return isHandleTarget(event) || (target instanceof HTMLElement && !!target.closest('button.peernotes-img-wrap'))
   }
   private attachOpenHandlers(wrap: HTMLElement, view: EditorView): void {
     const openImage = (e: Event) => {
       e.preventDefault()
-      view.dom.dispatchEvent(new CustomEvent('peernotes:open-image', { detail: { hash: this.hash }, bubbles: true }))
+      view.dom.dispatchEvent(
+        new CustomEvent('peernotes:open-image', { detail: { hash: this.hash, trigger: wrap }, bubbles: true })
+      )
     }
     wrap.addEventListener('click', (e) => {
       if (isHandleTarget(e)) return
@@ -1010,6 +1246,148 @@ class CalloutHeadWidget extends WidgetType {
   }
 }
 
+class CalloutToggleWidget extends WidgetType {
+  readonly title: string
+  readonly expanded: boolean
+  constructor(title: string, expanded: boolean) {
+    super()
+    this.title = title
+    this.expanded = expanded
+  }
+  eq(other: CalloutToggleWidget): boolean {
+    return other.title === this.title && other.expanded === this.expanded
+  }
+  updateDOM(button: HTMLElement): boolean {
+    button.setAttribute('aria-expanded', String(this.expanded))
+    button.setAttribute('aria-label', this.title)
+    return true
+  }
+  toDOM(view: EditorView): HTMLElement {
+    const button = view.dom.ownerDocument.createElement('button')
+    button.type = 'button'
+    button.className = 'peernotes-callout-toggle'
+    this.updateDOM(button)
+    button.addEventListener('click', () => {
+      const { state } = view
+      const marker = view.posAtDOM(button)
+      const callout = state.field(blockField).scan.callouts.find((item) => item.marker === marker)
+      if (!callout) return
+      const expanded = !calloutExpanded(state.field(calloutFolds), callout)
+      const { from, to } = callout.body
+      const selection = !expanded && selectionTouches(state.selection.ranges, from, to) ? { anchor: from } : undefined
+      view.dispatch({ effects: setCalloutFold.of({ from: marker, expanded }), selection })
+    })
+    return button
+  }
+}
+
+function jumpsToFootnote(event: MouseEvent, view: EditorView): boolean {
+  return (
+    event.ctrlKey ||
+    event.metaKey ||
+    event.detail === 0 ||
+    view.dom.parentElement?.classList.contains('pn-mobile-editor') === true
+  )
+}
+
+function jumpToFootnote(view: EditorView, label: string): void {
+  const { scan } = view.state.field(blockField)
+  const note = scan.syntax.footnotes.get(label)
+  if (!note) return
+  const folds = view.state.field(calloutFolds)
+  const effects = scan.callouts
+    .filter(
+      (callout) => note.from > callout.body.from && note.from <= callout.body.to && !calloutExpanded(folds, callout)
+    )
+    .map((callout) => setCalloutFold.of({ from: callout.marker, expanded: true }))
+  view.dispatch({ effects, selection: { anchor: note.from }, scrollIntoView: true })
+  view.focus()
+}
+
+class FootnoteRefWidget extends WidgetType {
+  readonly label: string
+  readonly number: number
+  constructor(label: string, number: number) {
+    super()
+    this.label = label
+    this.number = number
+  }
+  eq(other: FootnoteRefWidget): boolean {
+    return other.label === this.label && other.number === this.number
+  }
+  toDOM(view: EditorView): HTMLElement {
+    const button = view.dom.ownerDocument.createElement('button')
+    button.type = 'button'
+    button.className = 'peernotes-footnote-ref'
+    button.textContent = String(this.number)
+    button.setAttribute('aria-label', `Go to footnote ${this.number}`)
+    button.addEventListener('mousedown', (event) => event.preventDefault())
+    button.addEventListener('click', (event) => {
+      if (jumpsToFootnote(event, view)) jumpToFootnote(view, this.label)
+      else {
+        view.dispatch({ selection: { anchor: view.posAtDOM(button) + 1 } })
+        view.focus()
+      }
+    })
+    return button
+  }
+}
+
+function attachmentAnchor(target: EventTarget | null) {
+  const link = (target as Element | null)?.closest?.('a')
+  const href = link?.getAttribute('href')
+  if (link && href && isAttachmentUrl(href)) return { link, hash: href.slice('attachment:'.length) }
+}
+
+export function openAttachmentLink(event: MouseEvent): boolean {
+  const attachment = attachmentAnchor(event.target)
+  if (!attachment) return false
+  const { link, hash } = attachment
+  event.preventDefault()
+  link.dispatchEvent(
+    new CustomEvent('peernotes:open-attachment', {
+      detail: { hash },
+      bubbles: true
+    })
+  )
+  return true
+}
+
+export function openEmbedAction(event: MouseEvent): boolean {
+  if (!(event.target instanceof Element)) return false
+  const button = event.target.closest<HTMLButtonElement>('button.pn-embed-card, button.pn-embed-image')
+  if (!button) return false
+  const { wikilink, pnOpenAttachment, peernotesAttachment } = button.dataset
+  const type = wikilink ? 'open-wikilink' : pnOpenAttachment ? 'open-attachment' : 'open-image'
+  const detail = wikilink ? { target: wikilink } : { hash: pnOpenAttachment ?? peernotesAttachment }
+  event.preventDefault()
+  button.dispatchEvent(new CustomEvent(`peernotes:${type}`, { detail, bubbles: true }))
+  return true
+}
+
+class EmbedWidget extends WidgetType {
+  readonly markup: string
+  constructor(markup: string) {
+    super()
+    this.markup = markup
+  }
+  eq(other: EmbedWidget): boolean {
+    return this.markup === other.markup
+  }
+  toDOM(view: EditorView): HTMLElement {
+    const wrap = view.dom.ownerDocument.createElement('span')
+    wrap.innerHTML = this.markup
+    wrap.addEventListener('click', openEmbedAction)
+    wrap.addEventListener('click', openAttachmentLink)
+    return wrap
+  }
+}
+
+function embedRenderOptions(state: EditorState): EmbedResolvers {
+  const cache = state.field(attachmentCacheField)
+  return { ...state.facet(embedResolversFacet), imageUrl: (hash) => cache.get(hash)?.url }
+}
+
 /**
  * A GFM table drawn as a real `<table>` whose cells are edited in place.
  * Around it: column resize grips, drag handles to move rows and columns (a
@@ -1018,21 +1396,98 @@ class CalloutHeadWidget extends WidgetType {
  */
 class TableWidget extends WidgetType {
   readonly table: TableBlock
-  constructor(table: TableBlock) {
+  private readonly webImages: boolean
+  private readonly references: PreviewReferences
+  private readonly referenceKey: string
+  private readonly footnotes: ReadonlyMap<string, LiveFootnote>
+  private readonly embedCells = new Map<string, string>()
+  private readonly readOnly: boolean
+  private readonly selected: boolean
+  private readonly findMarks: DecorationSet | undefined
+  private readonly findRanges: readonly FindRange[]
+  private readonly useAttachmentLinks: boolean
+  private readonly previous?: { table: TableBlock; changes: ChangeDesc }
+  constructor(
+    table: TableBlock,
+    webImages: boolean,
+    references: PreviewReferences,
+    footnotes: ReadonlyMap<string, LiveFootnote>,
+    embeds: EmbedResolvers,
+    useAttachmentLinks: boolean,
+    readOnly: boolean,
+    selected: boolean,
+    marks: DecorationSet | undefined,
+    previous?: { table: TableBlock; changes: ChangeDesc }
+  ) {
     super()
     this.table = table
+    this.readOnly = readOnly
+    this.selected = selected
+    this.findMarks = marks
+    this.findRanges = findRangesIn(marks, table.blockFrom, table.to)
+    this.useAttachmentLinks = useAttachmentLinks
+    this.previous = previous
+    this.webImages = webImages
+    this.references = references
+    this.footnotes = footnotes
+    this.referenceKey = JSON.stringify([references, Array.from(footnotes, ([label, note]) => [label, note.number])])
+    if (table.source.includes('![[')) {
+      for (const row of [table.header, ...table.rows]) {
+        for (const { text } of row) {
+          if (text.includes('![[') && !this.embedCells.has(text)) {
+            this.embedCells.set(
+              text,
+              renderCellHtml(text, webImages, references, footnotes, embeds, this.useAttachmentLinks)
+            )
+          }
+        }
+      }
+    }
+  }
+  private cellHtml(text: string): string {
+    return (
+      this.embedCells.get(text) ??
+      renderCellHtml(text, this.webImages, this.references, this.footnotes, undefined, this.useAttachmentLinks)
+    )
+  }
+  private markCell(el: HTMLElement, cell: TableCell | undefined): void {
+    markTableCellMatches(el, cell?.text ?? '', cellFindRanges(this.findMarks, cell))
   }
   eq(other: TableWidget): boolean {
-    return other.table.source === this.table.source
+    const offset = other.table.blockFrom - this.table.blockFrom
+    return (
+      other.table.source === this.table.source &&
+      other.table.editable === this.table.editable &&
+      other.readOnly === this.readOnly &&
+      other.selected === this.selected &&
+      other.webImages === this.webImages &&
+      other.useAttachmentLinks === this.useAttachmentLinks &&
+      other.referenceKey === this.referenceKey &&
+      other.findRanges.length === this.findRanges.length &&
+      this.findRanges.every(({ from, to, active }, i) => {
+        const next = other.findRanges[i]
+        return from + offset === next.from && to + offset === next.to && active === next.active
+      }) &&
+      other.embedCells.size === this.embedCells.size &&
+      [...this.embedCells].every(([text, html]) => other.embedCells.get(text) === html)
+    )
   }
   get estimatedHeight(): number {
-    return (this.table.rows.length + 1) * 32 + 54
+    return (this.table.rows.length + 1) * 32
   }
   toDOM(view: EditorView): HTMLElement {
     const t = this.table
     const wrap = document.createElement('div')
     wrap.className = 'peernotes-table-wrap'
-    wrap.classList.toggle('pn-mobile-table', view.dom.parentElement?.classList.contains('pn-mobile-editor') === true)
+    wrap.dataset.editable = String(t.editable !== false)
+    this.updateChrome(wrap)
+    const mobile = view.dom.parentElement?.classList.contains('pn-mobile-editor') === true
+    wrap.classList.toggle('pn-mobile-table', mobile)
+    const scroll = mobile ? document.createElement('div') : wrap
+    if (mobile) {
+      scroll.className = 'pn-table-scroll'
+      wrap.appendChild(scroll)
+    }
     const table = document.createElement('table')
     table.className = 'peernotes-table'
     const cols = t.align.length
@@ -1040,9 +1495,9 @@ class TableWidget extends WidgetType {
       for (let c = 0; c < cols; c++) {
         const cell = document.createElement(tag)
         // Each cell is edited in place; the source is never shown.
-        cell.setAttribute('contenteditable', 'plaintext-only')
-        // renderCellHtml escapes the text before adding any markup.
-        cell.innerHTML = renderCellHtml(cells[c]?.text ?? '')
+        this.updateCellEditability(cell, mobile)
+        cell.innerHTML = this.cellHtml(cells[c]?.text ?? '')
+        this.markCell(cell, cells[c])
         const align = t.align[c]
         if (align) cell.style.textAlign = align
         tr.appendChild(cell)
@@ -1052,68 +1507,152 @@ class TableWidget extends WidgetType {
     fill(thead, t.header, 'th')
     const tbody = table.createTBody()
     for (const row of t.rows) fill(tbody.insertRow(), row, 'td')
-    wrap.appendChild(table)
+    scroll.appendChild(table)
     applyTableSizing(table, t.meta, cols)
+    wrap.addEventListener('mousedown', (event) => {
+      if (
+        (mobile && attachmentAnchor(event.target)) ||
+        ((event.target as HTMLElement | null)?.dataset?.pnLiveFootnote && jumpsToFootnote(event, view))
+      ) {
+        event.preventDefault()
+      }
+    })
+    wrap.addEventListener('click', (event) => {
+      const label = (event.target as HTMLElement | null)?.dataset?.pnLiveFootnote
+      if (!label) return
+      if (jumpsToFootnote(event, view)) jumpToFootnote(view, label)
+      else if (t.editable !== false) (event.target as HTMLElement).closest<HTMLElement>('th,td')?.focus()
+    })
+    wrap.addEventListener('click', openEmbedAction)
+    if (mobile) wrap.addEventListener('click', openAttachmentLink)
+    if (t.editable === false) {
+      if (mobile) watchTableLayout(wrap, scroll)
+      return wrap
+    }
     const overlay = document.createElement('div')
     overlay.className = 'peernotes-table-overlay'
-    wrap.appendChild(overlay)
+    scroll.appendChild(overlay)
     const actions = document.createElement('div')
     actions.className = 'peernotes-table-actions'
-    for (const [op, label] of [
-      ['addRowEnd', '+ Row'],
-      ['addColumnEnd', '+ Column'],
-      ['toggleFull', t.meta.full ? 'Fit to text' : 'Full width']
-    ] as const) {
-      const btn = document.createElement('button')
-      btn.type = 'button'
-      btn.className = 'peernotes-table-action'
-      btn.dataset.op = op
-      btn.textContent = label
-      actions.appendChild(btn)
-    }
+    const handle = document.createElement('button')
+    handle.type = 'button'
+    handle.className = 'peernotes-table-action peernotes-cell-handle'
+    handle.textContent = mobile ? '⋯' : 'Cell options'
+    handle.setAttribute('aria-label', mobile ? 'Table options' : 'Cell options')
+    handle.setAttribute('aria-haspopup', 'menu')
+    handle.setAttribute('aria-expanded', 'false')
+    handle.hidden = true
+    actions.appendChild(handle)
     wrap.appendChild(actions)
     bindTableCells(wrap, view)
     bindTableChrome(wrap, view)
-    watchTableLayout(wrap)
+    if (mobile) {
+      handle.setAttribute('aria-keyshortcuts', 'Alt+ArrowDown')
+      bindMobileTable(wrap, scroll, handle, view)
+    } else {
+      for (const [op, label] of [
+        ['addRowEnd', '+ Row'],
+        ['addColumnEnd', '+ Column'],
+        ['toggleFull', t.meta.full ? 'Fit to text' : 'Full width']
+      ] as const) {
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = 'peernotes-table-action'
+        btn.dataset.op = op
+        btn.textContent = label
+        actions.appendChild(btn)
+      }
+    }
+    watchTableLayout(wrap, mobile ? scroll : undefined)
     return wrap
   }
-  updateDOM(dom: HTMLElement): boolean {
+  updateDOM(dom: HTMLElement, _view: EditorView, previousWidget: TableWidget): boolean {
     // Same shape: refresh the cells in place so the cell being typed in keeps
     // its focus and caret. A new row or column rebuilds the table.
     const t = this.table
     const table = dom.querySelector('table')
     const cols = t.align.length
-    if (!table || table.rows.length !== t.rows.length + 1) return false
+    if (!table || table.rows.length !== t.rows.length + 1 || dom.dataset.editable !== String(t.editable !== false))
+      return false
     for (let r = 0; r < table.rows.length; r++) {
       const tr = table.rows[r]
       if (tr.cells.length !== cols) return false
     }
+    this.updateChrome(dom)
+    const previous = this.previous?.table.source === previousWidget?.table.source ? this.previous : undefined
     for (let r = 0; r < table.rows.length; r++) {
       const cells = r === 0 ? t.header : t.rows[r - 1]
       for (let c = 0; c < cols; c++) {
         const el = table.rows[r].cells[c]
+        this.updateCellEditability(el, dom.classList.contains('pn-mobile-table'))
         const text = cells[c]?.text ?? ''
-        if (el.ownerDocument.activeElement === el) {
+        if (!this.readOnly && el.ownerDocument.activeElement === el) {
           // Only an undo or a remote edit gets here with different text.
-          if ((el.textContent ?? '').trim() !== unescapeCell(text).trim()) {
-            el.textContent = unescapeCell(text)
-            placeCaret(el, false)
+          const before = el.textContent ?? ''
+          const after = unescapeCell(text)
+          if (before.trim() !== after.trim()) {
+            const oldCell = (r === 0 ? previous?.table.header : previous?.table.rows[r - 1])?.[c]
+            const newCell = cells[c]
+            const selection = el.ownerDocument.getSelection()
+            const map = (node: Node | null, offset: number) => {
+              const pos = cellSelectionOffset(el, node, offset)
+              if (pos === null) return null
+              return previous && oldCell && newCell && before === unescapeCell(oldCell.text)
+                ? mapCellOffset(previous.changes, oldCell, newCell, pos)
+                : Math.min(pos, after.length)
+            }
+            const anchor = selection && map(selection.anchorNode, selection.anchorOffset)
+            const head = selection && map(selection.focusNode, selection.focusOffset)
+            el.textContent = after
+            const target = el.firstChild ?? el
+            if (anchor !== null && head !== null) selection?.setBaseAndExtent(target, anchor, target, head)
           }
         } else {
-          el.innerHTML = renderCellHtml(text)
+          const html = this.cellHtml(text)
+          if (el.innerHTML !== html) el.innerHTML = html
         }
+        this.markCell(el, cells[c])
         el.style.textAlign = t.align[c] ?? ''
       }
     }
-    applyTableSizing(table, t.meta, cols)
+    const resize = tableResizes.get(dom)
+    if (resize && (this.readOnly || resize.source !== t.source)) resize.cancel()
+    if (!tableResizes.has(dom)) applyTableSizing(table, t.meta, cols)
     const full = dom.querySelector<HTMLElement>('.peernotes-table-action[data-op="toggleFull"]')
     if (full) full.textContent = t.meta.full ? 'Fit to text' : 'Full width'
     layoutTableOverlay(dom)
     return true
   }
+  private updateCellEditability(cell: HTMLElement, mobile: boolean): void {
+    if (this.table.editable === false) return
+    if (this.readOnly) {
+      cell.removeAttribute('contenteditable')
+      cell.removeAttribute('aria-keyshortcuts')
+    } else if (!cell.hasAttribute('contenteditable')) {
+      cell.setAttribute('contenteditable', 'plaintext-only')
+      const mod = /Mac/.test(cell.ownerDocument.defaultView?.navigator.platform ?? '') ? 'Meta' : 'Control'
+      const menu = mobile ? 'Shift+F10 Alt+ArrowDown' : 'Shift+F10'
+      cell.setAttribute('aria-keyshortcuts', `${menu} ${mod}+Alt+ArrowDown ${mod}+Alt+ArrowRight`)
+    }
+  }
+
+  private updateChrome(dom: HTMLElement): void {
+    dom.classList.toggle('peernotes-table-selected', this.selected)
+    if (this.readOnly || this.table.editable === false) {
+      dom.removeAttribute('data-table-chrome')
+      tableLongPresses.get(dom)?.()
+      if (openMenu?.wrap === dom) openMenu.close()
+    } else dom.setAttribute('data-table-chrome', '')
+  }
+
   destroy(dom: HTMLElement): void {
+    tableResizes.get(dom)?.cancel()
+    tableLongPresses.get(dom)?.()
+    if (openMenu?.wrap === dom) openMenu.close()
     tableObservers.get(dom)?.disconnect()
     tableObservers.delete(dom)
+    mobileTableCleanup.get(dom)?.()
+    mobileTableCleanup.delete(dom)
   }
   ignoreEvent(): boolean {
     return true
@@ -1129,7 +1668,7 @@ function applyTableSizing(table: HTMLTableElement, meta: TableMeta, cols: number
   }
   while (group.children.length > cols) group.lastElementChild!.remove()
   while (group.children.length < cols) group.appendChild(document.createElement('col'))
-  const mobile = table.parentElement?.classList.contains('pn-mobile-table')
+  const mobile = table.parentElement?.classList.contains('pn-table-scroll')
   const widths = Array.from({ length: cols }, (_, c) => {
     const width = meta.widths[c]
     return width != null && mobile ? Math.max(TABLE_TOUCH_SIZE, width) : (width ?? null)
@@ -1144,19 +1683,85 @@ function applyTableSizing(table: HTMLTableElement, meta: TableMeta, cols: number
 }
 
 const tableObservers = new WeakMap<HTMLElement, ResizeObserver>()
+const tableResizes = new WeakMap<HTMLElement, { source: string; cancel: () => void }>()
+const tableLongPresses = new WeakMap<HTMLElement, () => void>()
+const mobileTableCleanup = new WeakMap<HTMLElement, () => void>()
 const TABLE_TOUCH_SIZE = 48
 const TABLE_RESIZE_STEP = 8
+const TABLE_LONG_PRESS_MS = 500
 
 /** Keep the grips and handles on the column and row borders as the table changes size. */
-function watchTableLayout(wrap: HTMLElement): void {
+function watchTableLayout(wrap: HTMLElement, scroll?: HTMLElement): void {
   const table = wrap.querySelector('table')
   if (!table) return
+  const showOverflow = () => {
+    if (!scroll) return
+    wrap.classList.toggle('pn-table-scroll-left', scroll.scrollLeft > 1)
+    wrap.classList.toggle('pn-table-scroll-right', scroll.scrollLeft + scroll.clientWidth < scroll.scrollWidth - 1)
+  }
+  const layout = () => {
+    layoutTableOverlay(wrap)
+    showOverflow()
+  }
+  scroll?.addEventListener('scroll', showOverflow)
   if (typeof ResizeObserver !== 'undefined') {
-    const ro = new ResizeObserver(() => layoutTableOverlay(wrap))
+    const ro = new ResizeObserver(layout)
     ro.observe(table)
+    ro.observe(wrap)
+    if (scroll) ro.observe(scroll)
     tableObservers.set(wrap, ro)
   }
-  requestAnimationFrame(() => layoutTableOverlay(wrap))
+  requestAnimationFrame(layout)
+}
+
+function bindMobileTable(wrap: HTMLElement, scroll: HTMLElement, button: HTMLButtonElement, view: EditorView): void {
+  const viewport = window.visualViewport ?? window
+  let cell: HTMLElement | null = null
+  const revealCell = () => {
+    if (!cell || cell !== wrap.ownerDocument.activeElement) return
+    const bounds = cell.getBoundingClientRect()
+    const left = scroll.getBoundingClientRect().left + scroll.clientLeft
+    const right = left + scroll.clientWidth
+    if (bounds.left < left) scroll.scrollLeft += bounds.left - left
+    else if (bounds.right > right) scroll.scrollLeft += Math.min(bounds.right - right, bounds.left - left)
+  }
+  wrap.addEventListener('focusin', (e) => {
+    const target = e.target as HTMLElement | null
+    const focused = target?.closest<HTMLElement>('th,td')
+    if (!focused || focused !== target || view.state.readOnly) return
+    cell = focused
+    if (!wrap.classList.contains('pn-table-active')) {
+      wrap.classList.add('pn-table-active')
+      layoutTableOverlay(wrap)
+    }
+    revealCell()
+    viewport.addEventListener('resize', revealCell)
+  })
+  wrap.addEventListener('focusout', (e) => {
+    if (e.target === cell) viewport.removeEventListener('resize', revealCell)
+    const next = e.relatedTarget as Node | null
+    if (wrap.contains(next) || (openMenu?.wrap === wrap && openMenu.el.contains(next))) return
+    cell = null
+    wrap.classList.remove('pn-table-active')
+  })
+  wrap.addEventListener('keydown', (e) => {
+    if (
+      e.defaultPrevented ||
+      e.target !== cell ||
+      !e.altKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.shiftKey ||
+      e.key !== 'ArrowDown'
+    )
+      return
+    e.preventDefault()
+    openCellHandleMenu(view, wrap, button)
+  })
+  mobileTableCleanup.set(wrap, () => {
+    viewport.removeEventListener('resize', revealCell)
+    if (openMenu?.wrap === wrap) openMenu.close()
+  })
 }
 
 /**
@@ -1186,20 +1791,19 @@ export function layoutTableOverlay(wrap: HTMLElement): void {
   ) => {
     let el = overlay.children[n] as HTMLElement | undefined
     if (!el || el.className !== className) {
-      const fresh = document.createElement(mobile ? 'button' : 'div')
+      const fresh = document.createElement('button')
+      fresh.type = 'button'
       fresh.className = className
-      if (mobile) {
-        ;(fresh as HTMLButtonElement).type = 'button'
-        fresh.setAttribute('aria-haspopup', 'menu')
-        if (className === 'peernotes-col-resize') fresh.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight')
-      }
+      fresh.setAttribute('aria-haspopup', 'menu')
+      fresh.setAttribute('aria-expanded', 'false')
+      if (className === 'peernotes-col-resize') fresh.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight')
       if (el) overlay.replaceChild(fresh, el)
       else overlay.appendChild(fresh)
       el = fresh
     }
     n++
     el.dataset[key] = String(index)
-    if (mobile) el.setAttribute('aria-label', label)
+    el.setAttribute('aria-label', label)
     el.title = title
     el.style.left = `${left}px`
     el.style.top = `${top}px`
@@ -1215,9 +1819,7 @@ export function layoutTableOverlay(wrap: HTMLElement): void {
       'col',
       c,
       `Resize column ${c + 1}`,
-      mobile
-        ? 'Drag or use arrow keys to resize. Double-click to reset widths. Enter for options.'
-        : 'Drag to resize the column. Double-click to reset widths.',
+      'Drag or use arrow keys to resize. Double-click to reset widths. Enter for options.',
       tx + th.offsetLeft + th.offsetWidth - (mobile ? TABLE_TOUCH_SIZE : last ? 8 : 4),
       mobile ? ty - TABLE_TOUCH_SIZE : ty,
       mobile ? TABLE_TOUCH_SIZE : 8,
@@ -1252,67 +1854,122 @@ export function layoutTableOverlay(wrap: HTMLElement): void {
   while (overlay.children.length > n) overlay.lastElementChild!.remove()
 }
 
-/** Run a whole-table plan from the table chrome; optionally focus a cell after. */
+function dispatchTableAction(view: EditorView, spec: TransactionSpec): void {
+  if (view.state.readOnly) return
+  const undo = view.state.facet(tableUndo)[0]
+  undo?.stopCapturing()
+  try {
+    view.dispatch({ ...spec, userEvent: 'input.table' })
+  } finally {
+    undo?.stopCapturing()
+  }
+}
+
+/** Run a table plan from the table chrome; optionally focus a cell after. */
 function dispatchTablePlan(
   view: EditorView,
   from: number,
   plan: FormatPlan | null,
   focus?: { row: number; col: number; select?: boolean }
 ): void {
-  if (!plan) return
-  view.dispatch({ changes: plan.changes, userEvent: 'input.table' })
+  if (!plan || view.state.readOnly) return
+  if (plan.changes.length) dispatchTableAction(view, { changes: plan.changes })
   if (focus) focusTableCell(view, from, focus.row, focus.col, focus.select ?? false)
+}
+
+function targetCellHandle(wrap: HTMLElement, cell: HTMLElement): HTMLButtonElement | null {
+  const handle = wrap.querySelector<HTMLButtonElement>('.peernotes-cell-handle')
+  if (!handle) return null
+  const { row, col } = cellPosition(cell)
+  handle.dataset.row = String(row)
+  handle.dataset.col = String(col)
+  handle.setAttribute('aria-label', `Cell options for row ${row + 1}, column ${col + 1}`)
+  handle.hidden = false
+  return handle
+}
+
+function openCellHandleMenu(view: EditorView, wrap: HTMLElement, handle: HTMLElement, trigger = handle): void {
+  if (handle.hidden || openMenu?.trigger === trigger) return
+  const rect = trigger.getBoundingClientRect()
+  openTableMenu(
+    view,
+    wrap,
+    Number(handle.dataset.row),
+    Number(handle.dataset.col),
+    rect.right,
+    rect.bottom,
+    undefined,
+    trigger
+  )
+}
+
+function startCellLongPress(e: PointerEvent, wrap: HTMLElement, handle: HTMLElement, open: () => void): void {
+  tableLongPresses.get(wrap)?.()
+  const cancel = () => {
+    clearTimeout(timer)
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) handle.removeEventListener(type, cancel)
+    handle.removeEventListener('pointermove', move)
+    tableLongPresses.delete(wrap)
+  }
+  const move = (event: PointerEvent) => {
+    if (Math.hypot(event.clientX - e.clientX, event.clientY - e.clientY) >= 5) cancel()
+  }
+  const timer = setTimeout(() => {
+    cancel()
+    open()
+  }, TABLE_LONG_PRESS_MS)
+  tableLongPresses.set(wrap, cancel)
+  handle.setPointerCapture(e.pointerId)
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) handle.addEventListener(type, cancel)
+  handle.addEventListener('pointermove', move)
 }
 
 /** Resize grips, row/column drag handles, the cell menu and the action buttons. */
 export function bindTableChrome(wrap: HTMLElement, view: EditorView): void {
+  const mobile = wrap.classList.contains('pn-mobile-table')
+  let longPressHandled = false
   wrap.addEventListener('mousedown', (e) => {
     const target = e.target as HTMLElement | null
     if (target?.closest('a') && (e.ctrlKey || e.metaKey)) return
-    if (view.state.readOnly) {
-      e.preventDefault()
-      return
-    }
-    const action = target?.closest<HTMLElement>('.peernotes-table-action')
-    // A click on a cell focuses it for editing (the browser does that).
-    if (!action) return
-    e.preventDefault()
-    const t = currentTable(wrap, view)
-    if (!t) return
-    const op = action.dataset.op as TableOp
-    const doc = view.state.doc.toString()
-    if (op === 'addRowEnd') {
-      dispatchTablePlan(view, t.blockFrom, planTableOp(doc, t.blockFrom, op, { row: 0, col: 0 }), {
-        row: t.rows.length + 1,
-        col: 0
-      })
-    } else if (op === 'addColumnEnd') {
-      dispatchTablePlan(view, t.blockFrom, planTableOp(doc, t.blockFrom, op, { row: 0, col: 0 }), {
-        row: 0,
-        col: t.align.length,
-        select: true
-      })
-    } else dispatchTablePlan(view, t.blockFrom, planTableOp(doc, t.blockFrom, op, { row: 0, col: 0 }))
+    if (view.state.readOnly || target?.closest('.peernotes-table-action')) e.preventDefault()
   })
 
-  // Pointer gestures are handled below. Native buttons also send a click with
-  // detail 0 for keyboard and assistive technology activation.
   wrap.addEventListener('click', (e) => {
-    if (!wrap.classList.contains('pn-mobile-table') || e.detail !== 0 || view.state.readOnly) return
-    const handle = e.target as HTMLElement
-    if (handle.classList.contains('peernotes-col-resize')) openGripMenu(view, wrap, handle, 'resize')
-    else if (handle.classList.contains('peernotes-col-handle')) openGripMenu(view, wrap, handle, 'col')
-    else if (handle.classList.contains('peernotes-row-handle')) openGripMenu(view, wrap, handle, 'row')
+    if (view.state.readOnly) return
+    const target = e.target as HTMLElement
+    const action = target.closest<HTMLElement>('.peernotes-table-action')
+    if (action?.classList.contains('peernotes-cell-handle')) {
+      if (longPressHandled && e.detail !== 0) {
+        longPressHandled = false
+        return
+      }
+      if (mobile && openMenu?.trigger === action) {
+        openMenu.close()
+        action.focus({ preventScroll: true })
+      } else openCellHandleMenu(view, wrap, action)
+      return
+    }
+    if (action?.dataset.op) {
+      const t = currentTable(wrap, view)
+      if (!t) return
+      const op = action.dataset.op as TableOp
+      const plan = planTableOp(view.state.doc.toString(), t.blockFrom, op, { row: 0, col: 0 })
+      if (op === 'addRowEnd') dispatchTablePlan(view, t.blockFrom, plan, { row: t.rows.length + 1, col: 0 })
+      else if (op === 'addColumnEnd') {
+        dispatchTablePlan(view, t.blockFrom, plan, { row: 0, col: t.align.length, select: true })
+      } else dispatchTablePlan(view, t.blockFrom, plan)
+      return
+    }
+    // Pointer drags handle release themselves. Enter, Space and assistive technology use native click.
+    if (e.detail !== 0) return
+    if (target.classList.contains('peernotes-col-resize')) openGripMenu(view, wrap, target, 'resize')
+    else if (target.classList.contains('peernotes-col-handle')) openGripMenu(view, wrap, target, 'col')
+    else if (target.classList.contains('peernotes-row-handle')) openGripMenu(view, wrap, target, 'row')
   })
 
   wrap.addEventListener('keydown', (e) => {
     const handle = e.target as HTMLElement
-    if (
-      !wrap.classList.contains('pn-mobile-table') ||
-      view.state.readOnly ||
-      !handle.classList.contains('peernotes-col-resize')
-    )
-      return
+    if (view.state.readOnly || !handle.classList.contains('peernotes-col-resize')) return
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
     e.preventDefault()
     e.stopPropagation()
@@ -1332,21 +1989,38 @@ export function bindTableChrome(wrap: HTMLElement, view: EditorView): void {
   })
 
   wrap.addEventListener('contextmenu', (e) => {
-    const cell = (e.target as HTMLElement | null)?.closest<HTMLElement>('th,td')
-    if (!cell || view.state.readOnly) return
+    const target = e.target as HTMLElement | null
+    if (view.state.readOnly) return
+    const handle = target?.closest<HTMLElement>('.peernotes-cell-handle')
+    if (handle) {
+      e.preventDefault()
+      if ((e as PointerEvent).pointerType === 'touch') longPressHandled = true
+      openCellHandleMenu(view, wrap, handle)
+      return
+    }
+    if (wrap.classList.contains('pn-mobile-table') && (e as PointerEvent).pointerType === 'touch') return
+    const cell = target?.closest<HTMLElement>('th,td')
+    if (!cell) return
     e.preventDefault()
     const { row, col } = cellPosition(cell)
-    openTableMenu(view, wrap, row, col, e.clientX, e.clientY)
+    openTableMenu(view, wrap, row, col, e.clientX, e.clientY, undefined, cell)
   })
 
   wrap.addEventListener('pointerdown', (e) => {
     const target = e.target as HTMLElement | null
     if (!target || view.state.readOnly || e.button !== 0) return
+    longPressHandled = false
     if (target.classList.contains('peernotes-col-resize')) startColumnResize(e, wrap, view, Number(target.dataset.col))
     else if (target.classList.contains('peernotes-col-handle'))
       startHandleDrag(e, wrap, view, 'col', Number(target.dataset.col))
     else if (target.classList.contains('peernotes-row-handle'))
       startHandleDrag(e, wrap, view, 'row', Number(target.dataset.row))
+    else if (target.classList.contains('peernotes-cell-handle') && e.pointerType === 'touch') {
+      startCellLongPress(e, wrap, target, () => {
+        longPressHandled = true
+        openCellHandleMenu(view, wrap, target)
+      })
+    }
   })
 }
 
@@ -1363,49 +2037,73 @@ function resizeTableColumn(wrap: HTMLElement, view: EditorView, col: number, dir
 function startColumnResize(e: PointerEvent, wrap: HTMLElement, view: EditorView, col: number): void {
   const table = wrap.querySelector('table')
   const t = currentTable(wrap, view)
-  if (!table || !t) return
+  if (!table || !t || tableResizes.has(wrap)) return
   e.preventDefault()
   const grip = e.target as HTMLElement
   grip.setPointerCapture(e.pointerId)
-  const header = table.rows[0]
-  const start = Array.from(header.cells, (th) => th.getBoundingClientRect().width)
+  const start = Array.from(table.rows[0].cells, (th) => th.getBoundingClientRect().width)
   const startX = e.clientX
   const mobile = wrap.classList.contains('pn-mobile-table')
   const min = mobile ? TABLE_TOUCH_SIZE : MIN_COLUMN_WIDTH
-  let dragging = false
-  let widths = start.slice()
+  let widths: number[] | undefined
   wrap.classList.add('peernotes-table-resizing')
+
+  const cleanup = () => {
+    grip.removeEventListener('pointermove', move)
+    grip.removeEventListener('pointerup', finish)
+    grip.removeEventListener('pointercancel', cancelPointer)
+    grip.removeEventListener('lostpointercapture', cancelPointer)
+    if (grip.hasPointerCapture(e.pointerId)) grip.releasePointerCapture(e.pointerId)
+    wrap.classList.remove('peernotes-table-resizing')
+    tableResizes.delete(wrap)
+  }
+  const restore = () => {
+    applyTableSizing(table, t.meta, start.length)
+    layoutTableOverlay(wrap)
+  }
+  const cancel = () => {
+    cleanup()
+    if (widths) restore()
+  }
+  const cancelPointer = (ev: PointerEvent) => {
+    if (ev.pointerId === e.pointerId) cancel()
+  }
+  const movedWidths = (dx: number) => {
+    const next = start.slice()
+    next[col] = Math.max(min, start[col] + dx)
+    return next
+  }
   const move = (ev: PointerEvent) => {
-    if (mobile && !dragging && Math.abs(ev.clientX - startX) < 5) return
-    dragging = true
-    widths = start.slice()
-    widths[col] = Math.max(min, start[col] + ev.clientX - startX)
+    if (ev.pointerId !== e.pointerId) return
+    if (view.state.readOnly) return cancel()
+    const dx = ev.clientX - startX
+    if (!widths && Math.abs(dx) < 5) return
+    widths = movedWidths(dx)
     applyTableSizing(table, { widths, full: t.meta.full }, start.length)
     layoutTableOverlay(wrap)
   }
   const finish = (ev: PointerEvent) => {
-    grip.removeEventListener('pointermove', move)
-    grip.removeEventListener('pointerup', finish)
-    grip.removeEventListener('pointercancel', finish)
-    wrap.classList.remove('peernotes-table-resizing')
+    if (ev.pointerId !== e.pointerId) return
+    cleanup()
     const now = currentTable(wrap, view)
-    if (!now) return
-    if (mobile && !dragging && ev.type === 'pointerup') {
-      openGripMenu(view, wrap, grip, 'resize')
+    if (!now || now.source !== t.source || view.state.readOnly) {
+      if (widths) restore()
       return
     }
-    if (mobile && (ev.type === 'pointercancel' || view.state.readOnly)) {
-      applyTableSizing(table, now.meta, now.align.length)
-      layoutTableOverlay(wrap)
+    if (!widths) {
+      if (mobile) openGripMenu(view, wrap, grip, 'resize')
       return
     }
-    const plan = planSetWidths(view.state.doc.toString(), now.blockFrom, widths)
-    if (plan) dispatchTablePlan(view, now.blockFrom, plan)
-    else applyTableSizing(table, now.meta, now.align.length)
+    const next = movedWidths(ev.clientX - startX)
+    const plan = next[col] === start[col] ? null : planSetWidths(view.state.doc.toString(), now.blockFrom, next)
+    if (plan?.changes.length) dispatchTablePlan(view, now.blockFrom, plan)
+    else restore()
   }
+  tableResizes.set(wrap, { source: t.source, cancel })
   grip.addEventListener('pointermove', move)
   grip.addEventListener('pointerup', finish)
-  grip.addEventListener('pointercancel', finish)
+  grip.addEventListener('pointercancel', cancelPointer)
+  grip.addEventListener('lostpointercapture', cancelPointer)
 }
 
 /**
@@ -1429,6 +2127,9 @@ function startHandleDrag(
   const startY = e.clientY
   let dragging = false
   let target = index
+  const cellHandle = wrap.querySelector<HTMLElement>('.peernotes-cell-handle')
+  const onFocusedCell = cellHandle && !cellHandle.hidden && Number(cellHandle.dataset[kind]) === index
+  let longPress: ReturnType<typeof setTimeout> | undefined
   const marker = document.createElement('div')
   marker.className = 'peernotes-table-drop'
   // Where the item would land: the row/column under the pointer.
@@ -1462,21 +2163,18 @@ function startHandleDrag(
         height: `${tr.offsetHeight}px`
       })
     }
-    if (!marker.isConnected) wrap.appendChild(marker)
+    if (!marker.isConnected) overlay.parentElement?.appendChild(marker)
   }
   const move = (ev: PointerEvent) => {
     if (!dragging && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return
+    clearTimeout(longPress)
     dragging = true
     wrap.classList.add('peernotes-table-dragging')
     target = pick(ev)
     showMarker()
   }
   const up = (ev: PointerEvent) => {
-    handle.removeEventListener('pointermove', move)
-    handle.removeEventListener('pointerup', up)
-    handle.removeEventListener('pointercancel', cancel)
-    wrap.classList.remove('peernotes-table-dragging')
-    marker.remove()
+    cancel()
     if (view.state.readOnly) return
     if (!dragging) {
       openGripMenu(view, wrap, handle, kind)
@@ -1490,25 +2188,36 @@ function startHandleDrag(
     else dispatchTablePlan(view, t.blockFrom, planMoveRow(doc, t.blockFrom, index, target))
   }
   const cancel = () => {
+    clearTimeout(longPress)
+    if (tableLongPresses.get(wrap) === cancel) tableLongPresses.delete(wrap)
     handle.removeEventListener('pointermove', move)
     handle.removeEventListener('pointerup', up)
     handle.removeEventListener('pointercancel', cancel)
+    handle.removeEventListener('lostpointercapture', cancel)
     wrap.classList.remove('peernotes-table-dragging')
     marker.remove()
+  }
+  if (e.pointerType === 'touch' && onFocusedCell) {
+    tableLongPresses.get(wrap)?.()
+    tableLongPresses.set(wrap, cancel)
+    longPress = setTimeout(() => {
+      cancel()
+      openCellHandleMenu(view, wrap, cellHandle, handle)
+    }, TABLE_LONG_PRESS_MS)
   }
   handle.addEventListener('pointermove', move)
   handle.addEventListener('pointerup', up)
   handle.addEventListener('pointercancel', cancel)
+  handle.addEventListener('lostpointercapture', cancel)
 }
 
-let openMenu: { el: HTMLElement; close: () => void } | null = null
+let openMenu: { el: HTMLElement; wrap: HTMLElement; trigger?: HTMLElement; close: () => void } | null = null
 
 function openGripMenu(view: EditorView, wrap: HTMLElement, handle: HTMLElement, kind: 'row' | 'col' | 'resize'): void {
   const rect = handle.getBoundingClientRect()
   const row = kind === 'row' ? Number(handle.dataset.row) : 0
   const col = kind === 'row' ? 0 : Number(handle.dataset.col)
-  const trigger = wrap.classList.contains('pn-mobile-table') ? handle : undefined
-  openTableMenu(view, wrap, row, col, rect.right, rect.bottom, kind, trigger)
+  openTableMenu(view, wrap, row, col, rect.right, rect.bottom, kind, handle)
 }
 
 /**
@@ -1526,14 +2235,16 @@ function openTableMenu(
   trigger?: HTMLElement
 ): void {
   if (view.state.readOnly) return
-  openMenu?.close()
   const t = currentTable(wrap, view)
   if (!t) return
+  openMenu?.close()
   const cols = t.align.length
   const body = row > 0
+  const mobile = wrap.classList.contains('pn-mobile-table')
   const menu = document.createElement('div')
   menu.className = 'peernotes-table-menu'
   menu.setAttribute('role', 'menu')
+  menu.setAttribute('aria-label', (mobile && trigger?.getAttribute('aria-label')) || 'Table options')
   type Item = { label: string; danger?: boolean; checked?: boolean } & (
     { op: TableOp; focus?: { row: number; col: number } } | { resize: number }
   )
@@ -1571,6 +2282,7 @@ function openTableMenu(
   }
   if (focus !== 'resize') {
     const tableItems: Item[] = [{ label: 'Full width', op: 'toggleFull', checked: t.meta.full }]
+    if (!focus) tableItems.push({ label: 'Format table', op: 'format' })
     if (t.meta.widths.some((w) => w !== null)) tableItems.push({ label: 'Reset column widths', op: 'resetWidths' })
     groups.push(tableItems)
     const deletes: Item[] = []
@@ -1584,74 +2296,145 @@ function openTableMenu(
     for (const item of items) {
       const btn = document.createElement('button')
       btn.type = 'button'
+      btn.tabIndex = -1
       btn.setAttribute('role', item.checked === undefined ? 'menuitem' : 'menuitemcheckbox')
       if (item.checked !== undefined) btn.setAttribute('aria-checked', String(item.checked))
       btn.className = item.danger ? 'peernotes-table-menu-item danger' : 'peernotes-table-menu-item'
       btn.textContent = (item.checked ? '✓ ' : '') + item.label
       btn.addEventListener('mousedown', (ev) => ev.preventDefault())
       btn.addEventListener('click', () => {
+        restoreFocus()
         close()
         if (view.state.readOnly) return
         if ('resize' in item) {
           resizeTableColumn(wrap, view, col, item.resize)
-          trigger?.focus({ preventScroll: true })
           return
         }
         const now = currentTable(wrap, view)
         if (!now) return
         const plan = planTableOp(view.state.doc.toString(), now.blockFrom, item.op, { row, col })
-        dispatchTablePlan(view, now.blockFrom, plan, item.focus)
-        if (!item.focus) trigger?.focus({ preventScroll: true })
+        const next =
+          item.focus ??
+          (focus
+            ? undefined
+            : {
+                row: row + Number(item.op === 'moveRowDown') - Number(item.op === 'moveRowUp'),
+                col: col + Number(item.op === 'moveColumnRight') - Number(item.op === 'moveColumnLeft')
+              })
+        dispatchTablePlan(view, now.blockFrom, plan, next)
+        if (trigger && !trigger.isConnected && !next) focusTableCell(view, now.blockFrom, row, col, false)
       })
       menu.appendChild(btn)
     }
   })
 
+  wrap.classList.add('peernotes-table-menu-open')
+  if (trigger?.getAttribute('aria-haspopup') === 'menu') trigger.setAttribute('aria-expanded', 'true')
   view.dom.appendChild(menu)
-  // Keep the menu on screen.
-  const rect = menu.getBoundingClientRect()
-  const left = Math.max(4, Math.min(x, window.innerWidth - rect.width - 4))
-  const top = y + rect.height > window.innerHeight - 4 ? Math.max(4, y - rect.height) : y
-  menu.style.left = `${left}px`
-  menu.style.top = `${top}px`
-  ;(menu.querySelector('button') as HTMLButtonElement | null)?.focus({ preventScroll: true })
+  // The keyboard can leave the visual viewport smaller than the layout viewport.
+  const viewport = mobile ? window.visualViewport : null
+  const positionMenu = () => {
+    const minX = viewport?.offsetLeft ?? 0
+    const minY = viewport?.offsetTop ?? 0
+    const maxX = minX + (viewport?.width ?? window.innerWidth)
+    const maxY = minY + (viewport?.height ?? window.innerHeight)
+    if (viewport?.height) menu.style.maxHeight = `${viewport.height - 8}px`
+    const anchor = mobile && trigger?.hasAttribute('aria-haspopup') ? trigger.getBoundingClientRect() : null
+    const anchorX = anchor ? (focus ? anchor.right : anchor.left) : x
+    const anchorY = anchor?.bottom ?? y
+    const rect = menu.getBoundingClientRect()
+    const left = Math.max(minX + 4, Math.min(anchorX, maxX - rect.width - 4))
+    const top = Math.max(minY + 4, anchorY + rect.height > maxY - 4 ? anchorY - rect.height : anchorY)
+    menu.style.left = `${left}px`
+    menu.style.top = `${mobile ? Math.max(minY + 4, Math.min(top, maxY - rect.height - 4)) : top}px`
+  }
+  positionMenu()
 
   const onDown = (ev: Event) => {
-    if (!menu.contains(ev.target as Node)) close()
+    const target = ev.target as Node
+    if (!menu.contains(target) && !(mobile && trigger?.contains(target))) close()
+  }
+  const restoreFocus = () => {
+    if (trigger?.isConnected) trigger.focus({ preventScroll: true })
   }
   const onKey = (ev: KeyboardEvent) => {
     if (ev.key === 'Escape') {
       ev.preventDefault()
+      ev.stopPropagation()
+      restoreFocus()
       close()
-      trigger?.focus({ preventScroll: true })
       return
     }
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
       ev.preventDefault()
       const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('button'))
+      ev.stopPropagation()
       const i = items.indexOf(document.activeElement as HTMLButtonElement)
       const next = ev.key === 'ArrowDown' ? (i + 1) % items.length : (i - 1 + items.length) % items.length
       items[next]?.focus()
     }
   }
-  const close = () => {
-    menu.remove()
-    document.removeEventListener('pointerdown', onDown, true)
-    document.removeEventListener('keydown', onKey, true)
-    window.removeEventListener('blur', close)
-    view.scrollDOM.removeEventListener('scroll', close)
-    if (openMenu?.el === menu) openMenu = null
+  const onFocusOut = (e: FocusEvent) => {
+    const next = e.relatedTarget as Node | null
+    if (menu.contains(next) || (!mobile && !next)) return
+    close()
+    if (mobile && !wrap.contains(next)) wrap.classList.remove('pn-table-active')
   }
+  const close = () => {
+    if (openMenu?.el !== menu) return
+    openMenu = null
+    menu.removeEventListener('focusout', onFocusOut)
+    menu.remove()
+    wrap.classList.remove('peernotes-table-menu-open')
+    if (trigger?.getAttribute('aria-haspopup') === 'menu') trigger.setAttribute('aria-expanded', 'false')
+    document.removeEventListener('pointerdown', onDown, true)
+    window.removeEventListener('blur', close)
+    view.scrollDOM.removeEventListener('scroll', onScroll)
+    viewport?.removeEventListener('resize', positionMenu)
+    viewport?.removeEventListener('scroll', positionMenu)
+    menu.removeEventListener('keydown', onKey)
+    if (mobile) {
+      // Outside taps can dismiss the menu before their focus change takes effect.
+      queueMicrotask(() => {
+        if (!wrap.contains(wrap.ownerDocument.activeElement) && openMenu?.wrap !== wrap)
+          wrap.classList.remove('pn-table-active')
+      })
+    }
+  }
+  // Moving focus to the mobile menu can close the keyboard and scroll the editor.
+  const onScroll = mobile ? positionMenu : close
   document.addEventListener('pointerdown', onDown, true)
-  document.addEventListener('keydown', onKey, true)
   window.addEventListener('blur', close)
-  view.scrollDOM.addEventListener('scroll', close)
-  openMenu = { el: menu, close }
+  view.scrollDOM.addEventListener('scroll', onScroll)
+  openMenu = { el: menu, wrap, trigger, close }
+  viewport?.addEventListener('resize', positionMenu)
+  viewport?.addEventListener('scroll', positionMenu)
+  menu.addEventListener('focusout', onFocusOut)
+  menu.addEventListener('keydown', onKey)
+  menu.querySelector('button')?.focus({ preventScroll: true })
 }
 
 /** Source text of a cell as the user edits it (escaped pipes shown plain). */
 function unescapeCell(text: string): string {
   return text.replace(/\\\|/g, '|')
+}
+
+function cellSelectionOffset(el: HTMLElement, node: Node | null, offset: number): number | null {
+  if (!node || !el.contains(node)) return null
+  const range = el.ownerDocument.createRange()
+  range.selectNodeContents(el)
+  range.setEnd(node, offset)
+  return range.toString().length
+}
+
+function mapCellOffset(changes: ChangeDesc, before: TableCell, after: TableCell, offset: number): number {
+  // Convert between editable cell offsets and Markdown offsets for escaped pipes.
+  for (const match of before.text.matchAll(/\\\|/g)) {
+    if (match.index >= offset) break
+    offset++
+  }
+  const sourceOffset = changes.mapPos(before.from + offset, -1) - after.from
+  return unescapeCell(after.text.slice(0, Math.max(0, sourceOffset))).length
 }
 
 function placeCaret(el: HTMLElement, selectAll: boolean): void {
@@ -1665,7 +2448,7 @@ function placeCaret(el: HTMLElement, selectAll: boolean): void {
 }
 
 /**
- * The table a widget currently shows, rescanned from the document. Null while the view
+ * The table a widget currently shows. Null while the view
  * is redrawing the widget: a focused cell that is being removed fires focusout during
  * the view's update, when posAtDOM can no longer place the old widget and throws.
  */
@@ -1677,7 +2460,11 @@ export function currentTable(wrap: HTMLElement, view: Pick<EditorView, 'state' |
   } catch {
     return null
   }
-  return tableAt(view.state.doc.toString(), pos)
+  const scan = view.state.field(blockField, false)?.scan
+  if (!scan) return tableAt(view.state.doc.toString(), pos)
+  return (
+    scan.scannedTables.find((table) => table.editable !== false && pos >= table.blockFrom && pos <= table.to) ?? null
+  )
 }
 
 function cellPosition(el: HTMLElement): { row: number; col: number } {
@@ -1690,15 +2477,19 @@ function cellText(t: TableBlock | null, row: number, col: number): string {
 }
 
 /** Focus cell (`row`, `col`) of the table widget that starts at `from`. */
-function focusTableCell(view: EditorView, from: number, row: number, col: number, selectAll: boolean): void {
+function focusTableCell(view: EditorView, from: number, row: number, col: number, selectAll: boolean): boolean {
   for (const w of Array.from(view.contentDOM.querySelectorAll<HTMLElement>('.peernotes-table-wrap'))) {
     if (view.posAtDOM(w) !== from) continue
-    const el = w.querySelector('table')?.rows[row]?.cells[col]
-    if (!el) return
+    const table = w.querySelector('table')
+    if (!table) return false
+    const cells = table.rows[Math.min(row, table.rows.length - 1)]?.cells
+    const el = cells?.[Math.min(col, cells.length - 1)]
+    if (!el || !el.hasAttribute('contenteditable')) return false
     el.focus()
     placeCaret(el, selectAll)
-    return
+    return true
   }
+  return false
 }
 
 /** Leave the table: caret just before (`up`) or after it, in the editor. */
@@ -1707,7 +2498,9 @@ function leaveTable(view: EditorView, t: TableBlock, up: boolean): void {
   ;(view.contentDOM.ownerDocument.activeElement as HTMLElement | null)?.blur()
   view.focus()
   // A table at the very start or end of the note gets a line to land on.
-  if (up && t.blockFrom === 0)
+  if (view.state.readOnly) {
+    view.dispatch({ selection: { anchor: up ? Math.max(0, t.blockFrom - 1) : Math.min(doc.length, t.to + 1) } })
+  } else if (up && t.blockFrom === 0)
     view.dispatch({ changes: { from: 0, insert: '\n' }, selection: { anchor: 0 }, scrollIntoView: true })
   else if (!up && t.to >= doc.length)
     view.dispatch({
@@ -1727,16 +2520,39 @@ function runCellOp(
   next: { row: number; col: number; select: boolean }
 ): void {
   const t = currentTable(wrap, view)
-  if (!t) return
+  if (!t || view.state.readOnly) return
   const plan = planTableOp(view.state.doc.toString(), t.blockFrom, op, at)
-  if (!plan) return
-  view.dispatch({ changes: plan.changes, userEvent: 'input.table' })
-  focusTableCell(view, t.blockFrom, next.row, next.col, next.select)
+  dispatchTablePlan(view, t.blockFrom, plan, next)
+}
+
+function cellFindRanges(marks: DecorationSet | undefined, cell?: TableCell): FindRange[] {
+  if (!cell) return []
+  return findRangesIn(marks, cell.from, cell.to)
+    .filter(({ from, to }) => (from === to ? from >= cell.from && from <= cell.to : from < cell.to && to > cell.from))
+    .map(({ from, to, active }) => ({
+      from: Math.max(from, cell.from) - cell.from,
+      to: Math.min(to, cell.to) - cell.from,
+      active
+    }))
+}
+
+function markEditedCell(view: EditorView, el: HTMLElement, t: TableBlock | null, row: number, col: number): void {
+  const cell = (row === 0 ? t?.header : t?.rows[row - 1])?.[col]
+  markTableCellMatches(el, cell?.text ?? '', cellFindRanges(view.state.field(findMarks, false), cell))
 }
 
 /** In-place cell editing: typing writes the cell's source; keys move between cells. */
 function bindTableCells(wrap: HTMLElement, view: EditorView): void {
-  const cellOf = (e: Event) => (e.target as HTMLElement | null)?.closest<HTMLElement>('th,td') ?? null
+  const cellOf = (e: Event) => {
+    const target = e.target as HTMLElement | null
+    if (
+      target?.closest('button[data-pn-live-footnote], button.pn-embed-card, button.pn-embed-image') ||
+      attachmentAnchor(target)
+    ) {
+      return null
+    }
+    return target?.closest<HTMLElement>('th,td') ?? null
+  }
   // Typing in a cell belongs to the cell: keep these events from reaching the
   // editor's own handlers (its keymap, paste and input handling), which would
   // act on the note instead. Our handlers below run first, on the wrapper.
@@ -1765,21 +2581,46 @@ function bindTableCells(wrap: HTMLElement, view: EditorView): void {
       el.blur()
       return
     }
+    targetCellHandle(wrap, el)
     // Show the cell's markdown while it is being edited.
     const { row, col } = cellPosition(el)
-    const raw = unescapeCell(cellText(currentTable(wrap, view), row, col))
-    if (el.textContent !== raw) {
+    const t = currentTable(wrap, view)
+    const raw = unescapeCell(cellText(t, row, col))
+    if (el.textContent !== raw || el.querySelector('mark.pn-find-match')) {
       el.textContent = raw
       placeCaret(el, false)
     }
+    markEditedCell(view, el, t, row, col)
   })
   wrap.addEventListener('focusout', (e) => {
+    if (!wrap.contains(e.relatedTarget as Node | null) && openMenu?.wrap !== wrap) {
+      const handle = wrap.querySelector<HTMLButtonElement>('.peernotes-cell-handle')
+      if (handle) handle.hidden = true
+    }
     const el = cellOf(e)
     if (!el || !el.isConnected) return
     const t = currentTable(wrap, view)
     if (!t) return // the widget is being redrawn; its new cells render themselves
     const { row, col } = cellPosition(el)
-    el.innerHTML = renderCellHtml(cellText(t, row, col))
+    el.innerHTML = renderCellHtml(
+      cellText(t, row, col),
+      view.state.field(webImagesField),
+      view.state.field(blockField).scan.syntax.references,
+      view.state.field(blockField).scan.syntax.footnotes,
+      embedRenderOptions(view.state),
+      view.state.facet(mobileLinks)
+    )
+    markEditedCell(view, el, t, row, col)
+  })
+  // Android can send a deletion beforeinput from a cell without a usable keydown.
+  wrap.addEventListener('beforeinput', (event) => {
+    const e = event as InputEvent
+    if (view.state.readOnly || e.isComposing) return
+    const backward = e.inputType === 'deleteContentBackward'
+    if (!backward && e.inputType !== 'deleteContentForward') return
+    const el = cellOf(e)
+    const t = el && currentTable(wrap, view)
+    if (el && t && selectFromCellEdge(view, t, el, backward)) e.preventDefault()
   })
   wrap.addEventListener('input', (e) => {
     const el = cellOf(e)
@@ -1817,8 +2658,28 @@ function bindTableCells(wrap: HTMLElement, view: EditorView): void {
       yUndoManagerKeymap[redo ? 1 : 0].run?.(view)
       return
     }
+    if (mod && e.altKey && !e.shiftKey && (key === 'ArrowDown' || key === 'ArrowRight')) {
+      handled()
+      if (key === 'ArrowDown') runCellOp(wrap, view, 'addRow', { row, col }, { row: row + 1, col, select: false })
+      else runCellOp(wrap, view, 'addColumn', { row, col }, { row, col: col + 1, select: row === 0 })
+      return
+    }
     if (mod || e.altKey) return
-    if (key === 'Tab') {
+    if (view.state.readOnly) {
+      if (key === 'Enter' || key === 'Tab') handled()
+      return
+    }
+    if (key === 'ContextMenu' || (key === 'F10' && e.shiftKey)) {
+      handled()
+      const handle = targetCellHandle(wrap, el)
+      if (handle) openCellHandleMenu(view, wrap, handle)
+    } else if (
+      !e.shiftKey &&
+      (key === 'Backspace' || key === 'Delete') &&
+      selectFromCellEdge(view, t, el, key === 'Backspace')
+    ) {
+      handled()
+    } else if (key === 'Tab') {
       handled()
       if (e.shiftKey) {
         if (col > 0) focusTableCell(view, t.blockFrom, row, col - 1, false)
@@ -1836,22 +2697,21 @@ function bindTableCells(wrap: HTMLElement, view: EditorView): void {
         if (plan) {
           ;(el.ownerDocument.activeElement as HTMLElement | null)?.blur()
           view.focus()
-          view.dispatch({
+          dispatchTableAction(view, {
             changes: plan.changes,
             selection: plan.selection,
-            scrollIntoView: true,
-            userEvent: 'input.table'
+            scrollIntoView: true
           })
         }
       } else runCellOp(wrap, view, 'addRow', { row, col }, { row: row + 1, col, select: false })
     } else if (key === 'Escape') {
       handled()
       leaveTable(view, t, false)
-    } else if (key === 'ArrowDown' && !e.shiftKey) {
+    } else if (key === 'ArrowDown' && !e.shiftKey && !hasVisualLine(el, false)) {
       handled()
       if (row < last) focusTableCell(view, t.blockFrom, row + 1, col, false)
       else leaveTable(view, t, false)
-    } else if (key === 'ArrowUp' && !e.shiftKey) {
+    } else if (key === 'ArrowUp' && !e.shiftKey && !hasVisualLine(el, true)) {
       handled()
       if (row > 0) focusTableCell(view, t.blockFrom, row - 1, col, false)
       else leaveTable(view, t, true)
@@ -1859,47 +2719,233 @@ function bindTableCells(wrap: HTMLElement, view: EditorView): void {
   })
 }
 
-/**
- * A ```` ```mermaid ```` fence drawn as its diagram. A mousedown puts the caret on the first
- * source line, which reveals the fence for editing.
- */
+function cellCaret(cell: HTMLElement) {
+  const selection = cell.ownerDocument.getSelection()
+  if (!selection?.rangeCount || !selection.isCollapsed) return null
+  const range = selection.getRangeAt(0)
+  return cell.contains(range.startContainer) ? range : null
+}
+
+function hasVisualLine(cell: HTMLElement, up: boolean): boolean {
+  const selection = cell.ownerDocument.getSelection()
+  if (selection?.anchorNode && !selection.isCollapsed && cell.contains(selection.anchorNode)) return true
+  const caret = cellCaret(cell)
+  if (!caret) return false
+  const contents = cell.ownerDocument.createRange()
+  contents.selectNodeContents(cell)
+  const lines = Array.from(contents.getClientRects()).filter((rect) => rect.bottom > rect.top)
+  const current =
+    Array.from(caret.getClientRects()).find((rect) => rect.bottom > rect.top) ??
+    (caret.startOffset === 0 ? lines[0] : lines.at(-1))
+  if (!current) return false
+  const middle = (current.top + current.bottom) / 2
+  return lines.some((rect) => (up ? rect.bottom <= middle : rect.top >= middle))
+}
+
+function atCellEdge(cell: HTMLElement, start: boolean): boolean {
+  const caret = cellCaret(cell)
+  if (!caret) return false
+  const rest = cell.ownerDocument.createRange()
+  rest.selectNodeContents(cell)
+  if (start) rest.setEnd(caret.startContainer, caret.startOffset)
+  else rest.setStart(caret.startContainer, caret.startOffset)
+  return rest.toString() === ''
+}
+
+function selectFromCellEdge(view: EditorView, table: TableBlock, cell: HTMLElement, backward: boolean): boolean {
+  const { row, col } = cellPosition(cell)
+  if (backward ? row !== 0 || col !== 0 : row !== table.rows.length || col !== table.align.length - 1) return false
+  if (!atCellEdge(cell, backward)) return false
+  cell.blur()
+  view.focus()
+  selectTable(view, table)
+  return true
+}
+
+function selectTable(view: EditorView, table: TableBlock): void {
+  view.dispatch({
+    selection: { anchor: table.blockFrom, head: table.to },
+    scrollIntoView: true,
+    effects: EditorView.announce.of(view.state.phrase('Table selected'))
+  })
+}
+
+function deleteAtTableEdge(view: EditorView, backward: boolean): boolean {
+  const { state } = view
+  const { main, ranges } = state.selection
+  if (state.readOnly || ranges.length !== 1) return false
+  let adjacent = main.head
+  if (main.empty) {
+    const { from, to, number } = state.doc.lineAt(main.head)
+    if (backward && main.head === from && number > 1) adjacent = state.doc.line(number - 1).to
+    if (!backward && main.head === to && number < state.doc.lines) adjacent = state.doc.line(number + 1).from
+  }
+  let table: TableBlock | undefined
+  state
+    .field(blockField)
+    .decorations.between(Math.min(main.from, adjacent), Math.max(main.to, adjacent), (_, __, deco) => {
+      const widget = deco.spec.widget
+      if (!(widget instanceof TableWidget)) return
+      const t = widget.table
+      const edge = backward ? t.to : t.blockFrom
+      if (main.empty ? edge === main.head || edge === adjacent : t.blockFrom === main.from && t.to === main.to)
+        table = t
+    })
+  if (!table) return false
+  if (!main.empty) {
+    dispatchTableAction(view, {
+      changes: { from: table.blockFrom, to: table.to },
+      selection: { anchor: table.blockFrom },
+      scrollIntoView: true
+    })
+  } else if (backward && main.head !== table.to) {
+    if (!focusTableCell(view, table.blockFrom, table.rows.length, table.align.length - 1, false)) {
+      view.dispatch({ selection: { anchor: table.to }, scrollIntoView: true })
+    }
+  } else selectTable(view, table)
+  return true
+}
+
+/** A Mermaid fence drawn in place or previewed below its source. */
 export class MermaidWidget extends WidgetType {
+  // Keep the last SVG across widget replacements, keyed by the opening fence
+  // position so it follows edits elsewhere in the note.
+  static readonly history = ViewPlugin.define(() => ({
+    drawn: new Map<number, { source: string; theme: DiagramTheme; svg: string }>(),
+    update(update: ViewUpdate) {
+      if (!update.docChanged) return
+      const mapped: typeof this.drawn = new Map()
+      for (const [pos, diagram] of this.drawn) {
+        const next = update.changes.mapPos(pos, 1, MapMode.TrackAfter)
+        if (next !== null) mapped.set(next, diagram)
+      }
+      this.drawn = mapped
+    }
+  }))
+
+  private static readonly cleanup = new WeakMap<HTMLElement, () => void>()
+
   readonly block: MermaidBlock
-  constructor(block: MermaidBlock) {
+  private readonly editing: boolean
+  private readonly editable: boolean
+
+  constructor(block: MermaidBlock, editing = false, editable = true) {
     super()
     this.block = block
+    this.editing = editing
+    this.editable = editable
   }
+
   eq(other: MermaidWidget): boolean {
-    return other.block.source === this.block.source
+    return (
+      other.block.source === this.block.source &&
+      other.editing === this.editing &&
+      other.editable === this.editable &&
+      other.block.to - other.block.from === this.block.to - this.block.from &&
+      other.block.sourceFrom - other.block.from === this.block.sourceFrom - this.block.from
+    )
   }
+
   get estimatedHeight(): number {
     return diagramHeight(this.block.source, 'default') ?? diagramHeight(this.block.source, 'dark') ?? 200
   }
+
   toDOM(view: EditorView): HTMLElement {
-    const source = this.block.source
+    const { source, from, to, sourceFrom } = this.block
     const wrap = document.createElement('div')
-    const theme = pickTheme(view.dom)
-    const hit = cachedDiagram(source, theme)
-    if (hit) {
-      fillDiagram(wrap, source, hit)
-    } else {
-      fillPending(wrap, source)
-      void renderDiagram(source, theme).then((result) => {
-        fillDiagram(wrap, source, result)
+    wrap.className = 'peernotes-mermaid-widget'
+    if (this.editing) wrap.classList.add('peernotes-mermaid-widget-editing')
+    const diagram = document.createElement('div')
+    wrap.appendChild(diagram)
+    const history = view.plugin(MermaidWidget.history)
+    let latest = history?.drawn.get(from)
+    if (latest) fillDiagram(diagram, source, latest)
+    else if (!this.editing) fillPending(diagram, source)
+
+    let mounted = true
+    let generation = 0
+    let stopTheme: (() => void) | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const redraw = (debounce: boolean) => {
+      clearTimeout(timer)
+      timer = undefined
+      const theme = pickTheme(view.dom)
+      const width = diagram.clientWidth || 0
+      const request = ++generation
+      const isCurrent = () => mounted && wrap.isConnected && generation === request
+      const remember = (validSource: string, svg: string) => {
+        latest = { source: validSource, theme, svg }
+        history?.drawn.set(view.posAtDOM(wrap) - (this.editing ? to - from : 0), latest)
+      }
+      const show = (result: DiagramResult) => {
+        fillDiagram(diagram, source, result, latest?.svg)
         rememberHeight(wrap, source, theme)
-        // Only a widget still on screen needs its new height measured.
-        if (wrap.isConnected) view.requestMeasure()
-      })
+        view.requestMeasure()
+      }
+      const apply = (result: DiagramResult | undefined) => {
+        if (!result || !isCurrent()) return
+        if ('svg' in result) remember(source, result.svg)
+        show(result)
+        if ('error' in result && latest && latest.theme !== theme && latest.source !== source) {
+          const validSource = latest.source
+          void renderDiagram(validSource, theme, width, isCurrent).then((fallback) => {
+            if (!fallback || !('svg' in fallback) || !isCurrent()) return
+            remember(validSource, fallback.svg)
+            show(result)
+          })
+        }
+      }
+      const hit = cachedDiagram(source, theme, width)
+      const render = () => {
+        timer = undefined
+        void renderDiagram(source, theme, width, isCurrent).then(apply)
+      }
+      if (hit) apply(hit)
+      else if (debounce) timer = setTimeout(render, 300)
+      else render()
     }
-    const rel = this.block.sourceFrom - this.block.from
-    wrap.addEventListener('mousedown', (e) => {
-      e.preventDefault()
-      const start = view.posAtDOM(wrap)
-      view.dispatch({ selection: { anchor: Math.min(start + rel, view.state.doc.length) } })
-      view.focus()
+    // CodeMirror attaches the widget after toDOM returns.
+    queueMicrotask(() => {
+      if (!mounted || !wrap.isConnected) return
+      redraw(this.editing)
+      stopTheme = observeDiagramTheme(view.dom, () => redraw(timer !== undefined))
     })
+    MermaidWidget.cleanup.set(wrap, () => {
+      mounted = false
+      clearTimeout(timer)
+      stopTheme?.()
+    })
+
+    if (!this.editing && this.editable) {
+      const enterEdit = () => {
+        if (view.state.readOnly) return
+        const start = view.posAtDOM(wrap)
+        view.dispatch({
+          selection: { anchor: Math.min(start + sourceFrom - from, view.state.doc.length) },
+          scrollIntoView: true
+        })
+        view.focus()
+      }
+      const edit = document.createElement('button')
+      edit.type = 'button'
+      edit.className = 'peernotes-mermaid-edit'
+      edit.textContent = 'Edit'
+      edit.setAttribute('aria-label', 'Edit diagram')
+      edit.addEventListener('click', enterEdit)
+      wrap.appendChild(edit)
+      if (!view.dom.parentElement?.classList.contains('pn-mobile-editor')) {
+        wrap.classList.add('peernotes-mermaid-widget-clickable')
+        diagram.addEventListener('click', enterEdit)
+      }
+    }
     return wrap
   }
+
+  destroy(dom: HTMLElement): void {
+    MermaidWidget.cleanup.get(dom)?.()
+    MermaidWidget.cleanup.delete(dom)
+  }
+
   ignoreEvent(): boolean {
     return true
   }
@@ -1944,6 +2990,22 @@ class FrontMatterWidget extends WidgetType {
   }
 }
 
+class InlineTextWidget extends WidgetType {
+  readonly text: string
+  constructor(text: string) {
+    super()
+    this.text = text
+  }
+  eq(other: InlineTextWidget): boolean {
+    return other.text === this.text
+  }
+  toDOM(): HTMLElement {
+    const span = document.createElement('span')
+    span.textContent = this.text
+    return span
+  }
+}
+
 const hideDeco = Decoration.replace({})
 const bulletDeco = Decoration.replace({ widget: new BulletWidget() })
 const ruleDeco = Decoration.replace({ widget: new RuleWidget() })
@@ -1956,29 +3018,24 @@ const linkDeco = Decoration.mark({ class: 'peernotes-link' })
 
 const HEADING_RE = /^ATXHeading[1-6]$/
 
-/** Front-matter end offset (0 when the note has none). */
-function frontMatterOffset(doc: Text): number {
-  const first = doc.line(1)
-  if (!FRONT_MATTER_RE.test(first.text) || doc.lines < 3) return 0
-  const end = frontMatterEnd(doc.toString(), first.to + 1)
-  return end === -1 ? 0 : end
-}
-
 interface PreviewBuild {
   decorations: DecorationSet
   /** The hide / replace subset: ranges the caret must skip over. */
   atomic: DecorationSet
 }
 
-function buildPreview(view: EditorView): PreviewBuild {
+export function buildPreview(view: Pick<EditorView, 'state' | 'visibleRanges' | 'hasFocus'>): PreviewBuild {
   const state = view.state
   const webImages = state.field(webImagesField)
-  const covered = state.field(blockField).covered
+  const math = state.facet(mathEnabled)
+  const { covered, scan } = state.field(blockField)
+  const { tree, references, footnotes } = scan.syntax
+  const folds = state.field(calloutFolds)
   const doc = state.doc
   // Like Obsidian, an unfocused editor reveals nothing: a freshly opened note
   // has its caret at 0, which would otherwise show the first heading's `#`.
   const selection: readonly Span[] = view.hasFocus ? state.selection.ranges : []
-  const fmEnd = frontMatterOffset(doc)
+  const read = (from: number, to: number) => doc.sliceString(from, to)
   const out: Range<Decoration>[] = []
   const atomic: Range<Decoration>[] = []
   const seen = new Set<string>()
@@ -1991,31 +3048,41 @@ function buildPreview(view: EditorView): PreviewBuild {
     out.push(range)
     if (key.charCodeAt(0) === 104 /* h */ || key.charCodeAt(0) === 114 /* r */) atomic.push(range)
   }
+  const embeds = embedRenderOptions(state)
   const touches = (from: number, to: number) => selectionTouches(selection, from, to)
   const touchesLine = (pos: number) => {
     const line = doc.lineAt(pos)
     return touches(line.from, line.to)
   }
+  const mobile = state.facet(mobileLinks)
   const hide = (from: number, to: number) => {
-    if (to > from && from >= fmEnd) add(`h${from}:${to}`, hideDeco.range(from, to))
+    while (from < to) {
+      const end = Math.min(to, doc.lineAt(from).to)
+      if (end > from) add(`h${from}:${end}`, hideDeco.range(from, end))
+      from = end + 1
+    }
   }
   const replaceWith = (from: number, to: number, deco: Decoration, tag: string) => {
-    if (to > from && from >= fmEnd) add(`r${from}:${to}:${tag}`, deco.range(from, to))
+    if (to > from && doc.lineAt(from).to >= to) add(`r${from}:${to}:${tag}`, deco.range(from, to))
   }
   const lineClass = (pos: number, cls: string) =>
     add(`l${pos}:${cls}`, decorationFor({ type: 'line', class: cls }).range(pos))
 
-  const tree = syntaxTree(state)
   for (const visible of view.visibleRanges) {
     tree.iterate({
       from: visible.from,
       to: visible.to,
       enter: (ref) => {
-        if (ref.to <= fmEnd) return false
         const name = ref.name
         const node = ref.node
 
-        if (name === 'FrontMatter') return false
+        if (name === 'FrontMatter' || name === 'Table' || name === 'LinkReference') return false
+        if (name !== 'SetextHeading1' && name !== 'SetextHeading2') {
+          for (const spec of syntaxDecorations(node, read, (pos) => doc.lineAt(pos))) {
+            if (spec.type === 'line') lineClass(spec.from, spec.class)
+            else add(`m${spec.from}:${spec.to}:${spec.class}`, decorationFor(spec).range(spec.from, spec.to))
+          }
+        }
 
         if (name === 'SetextHeading1' || name === 'SetextHeading2') {
           // Text line(s) are styled like ATX headings; the `===` / `---`
@@ -2057,6 +3124,14 @@ function buildPreview(view: EditorView): PreviewBuild {
         }
 
         switch (name) {
+          case 'InlineMath': {
+            if (math && (state.readOnly || !touches(ref.from, ref.to)) && doc.lineAt(ref.from).to >= ref.to) {
+              const widget = new MathWidget(inlineMath(node, read), !state.readOnly)
+              replaceWith(ref.from, ref.to, Decoration.replace({ widget }), 'math')
+            }
+            return false
+          }
+
           case 'Emphasis':
           case 'StrongEmphasis':
           case 'InlineCode':
@@ -2074,7 +3149,29 @@ function buildPreview(view: EditorView): PreviewBuild {
 
           case 'Link': {
             const marks = node.getChildren('LinkMark')
-            if (!node.getChild('URL') || marks.length < 2) return // `[[wiki]]` etc.: not a real link
+            const link = parsedLink(node, read, references)
+            if (marks.length < 2 || !link) return
+            const lineEnd = doc.lineAt(ref.from).to
+            if (
+              link.kind === 'external' &&
+              isAttachmentUrl(link.href) &&
+              !touches(ref.from, ref.to) &&
+              (mobile || ref.to <= lineEnd)
+            ) {
+              const markup = renderPreviewCell(
+                read(ref.from, ref.to),
+                webImages,
+                references,
+                undefined,
+                undefined,
+                mobile
+              )
+              const widget = new EmbedWidget(markup)
+              replaceWith(ref.from, Math.min(ref.to, lineEnd), Decoration.replace({ widget }), 'attachment')
+              // View decorations can replace text only within a line.
+              if (ref.to > lineEnd) hide(lineEnd + 1, ref.to)
+              return false
+            }
             if (marks[1].from > marks[0].to) add(`k${ref.from}`, linkDeco.range(marks[0].to, marks[1].from))
             if (!touches(ref.from, ref.to)) {
               hide(marks[0].from, marks[0].to)
@@ -2083,13 +3180,81 @@ function buildPreview(view: EditorView): PreviewBuild {
             return
           }
 
+          case 'Autolink':
+          case 'URL': {
+            if (!parsedLink(node, read, references)) return
+            const url = name === 'Autolink' ? node.getChild('URL') : node
+            if (!url) return
+            add(`k${ref.from}`, linkDeco.range(url.from, url.to))
+            if (!touches(ref.from, ref.to)) {
+              hide(ref.from, url.from)
+              hide(url.to, ref.to)
+            }
+            return false
+          }
+
+          case 'CRLFHardBreak':
+            if (read(ref.from + 1, ref.from + 2) !== '\r') return false
+          // fall through
+          case 'Escape':
+          case 'HardBreak':
+            if (!touchesLine(ref.from) && read(ref.from, ref.from + 1) === '\\') hide(ref.from, ref.from + 1)
+            return false
+
+          case 'Entity': {
+            if (!touchesLine(ref.from)) {
+              const source = read(ref.from, ref.to)
+              const decoded = decodeMarkdownText(source)
+              if (decoded !== source) {
+                replaceWith(ref.from, ref.to, Decoration.replace({ widget: new InlineTextWidget(decoded) }), 'entity')
+              }
+            }
+            return false
+          }
+
+          case 'FootnoteReference': {
+            const label = read(ref.from + 2, ref.to - 1)
+            const note = footnotes.get(label)
+            if (note?.number && !touches(ref.from, ref.to)) {
+              replaceWith(
+                ref.from,
+                ref.to,
+                Decoration.replace({ widget: new FootnoteRefWidget(label, note.number) }),
+                'fn'
+              )
+            }
+            return false
+          }
+
+          case 'Embed': {
+            if (!touches(ref.from, ref.to)) {
+              const widget = new EmbedWidget(renderEmbedSource(read(ref.from, ref.to), embeds))
+              replaceWith(ref.from, ref.to, Decoration.replace({ widget }), 'embed')
+            }
+            return false
+          }
+
+          case 'FootnoteDefinition': {
+            const first = doc.lineAt(Math.max(ref.from, visible.from)).number
+            const last = doc.lineAt(Math.min(ref.to, visible.to)).number
+            for (let n = first; n <= last; n++) lineClass(doc.line(n).from, 'peernotes-footnote-definition')
+            return // The definition can contain math and embed widgets.
+          }
+
+          case 'WikiLink':
+          case 'Highlight': {
+            if (touches(ref.from, ref.to)) return false
+            const markers =
+              name === 'Highlight' ? highlightMarkers(ref) : wikilinkMarkers(read(ref.from, ref.to), ref.from)
+            for (const marker of markers) hide(marker.from, marker.to)
+            return false
+          }
+
           case 'Image': {
-            const urlNode = node.getChild('URL')
-            if (!urlNode) return false
-            const url = doc.sliceString(urlNode.from, urlNode.to).replace(/^<|>$/g, '')
-            if (!isPreviewableImageUrl(url)) return false
-            const marks = node.getChildren('LinkMark')
-            const alt = marks.length >= 2 ? doc.sliceString(marks[0].to, marks[1].from) : ''
+            const parsed = previewImage(nodeSource(node, read), references)
+            if (!parsed) return false
+            const { url, alt } = parsed
+            if (!isPreviewableImageUrl(url) && !isRemoteImageUrl(url) && /^[\w+.-]+:/.test(url)) return false
             const blocked = isRemoteImageUrl(url) && !webImages
             let widget: WidgetType
             if (!touches(ref.from, ref.to)) {
@@ -2125,20 +3290,20 @@ function buildPreview(view: EditorView): PreviewBuild {
 
           case 'ListMark': {
             const item = node.parent
-            if (!item || item.parent?.name !== 'BulletList') return false
-            const task = item.getChild('Task')
-            const box = task?.getChild('TaskMarker')
+            if (!item) return false
+            const box = taskBox(item, read)
             if (box) {
-              if (!touches(ref.from, box.to)) {
+              const from = doc.lineAt(ref.from).from === doc.lineAt(box.from).from ? ref.from : box.from
+              if (!touches(from, box.to)) {
                 const checked = /[xX]/.test(doc.sliceString(box.from, box.to))
                 replaceWith(
-                  ref.from,
+                  from,
                   box.to,
-                  Decoration.replace({ widget: new CheckboxWidget(checked, box.from - ref.from) }),
+                  Decoration.replace({ widget: new CheckboxWidget(checked, box.from - from) }),
                   `cb${checked}`
                 )
               }
-            } else if (!touches(ref.from, ref.to)) {
+            } else if (item.parent?.name === 'BulletList' && !touches(ref.from, ref.to)) {
               replaceWith(ref.from, ref.to, bulletDeco, 'bullet')
             }
             return false
@@ -2150,19 +3315,24 @@ function buildPreview(view: EditorView): PreviewBuild {
           }
 
           case 'Blockquote': {
-            const head = doc.lineAt(ref.from)
-            const callout = calloutHeader(head.text)
+            const callout = parsedCallout(node, read)
+            const head = doc.lineAt(callout?.markerFrom ?? ref.from)
             const first = doc.lineAt(Math.max(ref.from, visible.from)).number
             const last = doc.lineAt(Math.min(ref.to, visible.to)).number
             if (callout) {
-              // Every line of the block is tinted (the first line's classes come
-              // from the scanner); the header line gets an icon off-selection.
+              // Tint the body and show the header icon off the cursor line.
               const body = `peernotes-callout peernotes-callout-body peernotes-callout-${callout.type}`
               for (let n = first; n <= last; n++) if (n !== head.number) lineClass(doc.line(n).from, body)
-              if (head.number >= first && head.number <= last && !touchesLine(head.from)) {
+              const showHead = head.number >= first && head.number <= last
+              if (showHead && callout.fold) {
+                const expanded = folds.get(callout.markerFrom) ?? callout.fold === '+'
+                const button = new CalloutToggleWidget(callout.title || callout.defaultTitle, expanded)
+                add(`w${callout.markerFrom}`, Decoration.widget({ widget: button, side: -1 }).range(callout.markerFrom))
+              }
+              if (showHead && !touchesLine(head.from)) {
                 replaceWith(
-                  head.from + callout.markerFrom,
-                  head.from + callout.markerTo,
+                  callout.markerFrom,
+                  callout.markerTo,
                   Decoration.replace({
                     widget: new CalloutHeadWidget(callout.kind, callout.title ? '' : callout.defaultTitle)
                   }),
@@ -2223,31 +3393,7 @@ function buildPreview(view: EditorView): PreviewBuild {
     }
   }
 
-  // Constructs outside the Lezer GFM grammar come from the scanner.
-  for (const spec of scanState(state).specs) {
-    if (spec.type !== 'mark') continue
-    const cls = spec.class
-    if (
-      cls !== livePreviewClasses.wikilink &&
-      cls !== livePreviewClasses.embed &&
-      cls !== livePreviewClasses.highlight
-    ) {
-      continue
-    }
-    if (!view.visibleRanges.some((r) => spec.from <= r.to && spec.to >= r.from)) continue
-    if (touches(spec.from, spec.to)) continue
-    const markers =
-      cls === livePreviewClasses.highlight
-        ? highlightMarkers(spec)
-        : wikilinkMarkers(doc.sliceString(spec.from, spec.to), spec.from)
-    for (const m of markers) hide(m.from, m.to)
-  }
-
   return { decorations: Decoration.set(out, true), atomic: Decoration.set(atomic, true) }
-}
-
-function scanState(state: EditorState): ScanState {
-  return state.field(scanField)
 }
 
 class LivePreviewPlugin {
@@ -2264,8 +3410,12 @@ class LivePreviewPlugin {
   }
 
   update(update: ViewUpdate): void {
-    const relevantEffect = (e: StateEffect<any>) =>
-      e.is(setWebImagesEffect) || e.is(attachmentCacheEffect) || e.is(refreshAttachmentsEffect)
+    const relevantEffect = (e: StateEffect<unknown>) =>
+      e.is(setWebImagesEffect) ||
+      e.is(attachmentCacheEffect) ||
+      e.is(refreshAttachmentsEffect) ||
+      e.is(refreshEmbedsEffect) ||
+      e.is(setCalloutFold)
     const effectsChanged = update.transactions.some((tr) => tr.effects.some(relevantEffect))
     if (!(
       update.docChanged ||
@@ -2274,6 +3424,9 @@ class LivePreviewPlugin {
       update.viewportChanged ||
       effectsChanged ||
       this.dirty ||
+      update.startState.readOnly !== update.state.readOnly ||
+      update.startState.facet(mobileLinks) !== update.state.facet(mobileLinks) ||
+      update.startState.facet(mathEnabled) !== update.state.facet(mathEnabled) ||
       syntaxTree(update.startState) !== syntaxTree(update.state)
     )) {
       return
@@ -2322,13 +3475,30 @@ const livePreviewPlugin = ViewPlugin.fromClass(LivePreviewPlugin, {
 // Layer 3: Ctrl/Cmd+click opens links
 // ---------------------------------------------------------------------------
 
+export function liveLinkAt(view: EditorView, pos: number) {
+  const { tree, references } = view.state.field(blockField).scan.syntax
+  return linkAtPosition(tree, (from, to) => view.state.sliceDoc(from, to), references, pos)
+}
+
 const linkClicks = EditorView.domEventHandlers({
   mousedown(event, view) {
     if (!(event.ctrlKey || event.metaKey) || event.button !== 0) return false
     const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
     if (pos === null) return false
-    const line = view.state.doc.lineAt(pos)
-    const link = linkAtOffset(line.text, pos - line.from)
+    const { tree, footnotes } = view.state.field(blockField).scan.syntax
+    if (footnotes.size) {
+      const before = tree.resolveInner(pos, -1)
+      const ref = before.name === 'FootnoteReference' ? before : tree.resolveInner(pos, 1)
+      if (ref.name === 'FootnoteReference') {
+        const label = view.state.sliceDoc(ref.from + 2, ref.to - 1)
+        if (footnotes.has(label)) {
+          event.preventDefault()
+          jumpToFootnote(view, label)
+          return true
+        }
+      }
+    }
+    const link = liveLinkAt(view, pos)
     if (!link) return false
     event.preventDefault()
     const detail = link.kind === 'external' ? { href: link.href } : { target: link.target }
@@ -2342,10 +3512,13 @@ const linkClicks = EditorView.domEventHandlers({
   }
 })
 
-export interface LivePreviewOptions {
+export interface LivePreviewOptions extends EmbedResolvers {
   mobile?: boolean
+  /** Render TeX equations in Live mode. Defaults to true. */
+  math?: boolean
   /** Preview `![](http(s)://…)` images. Default false (privacy: a placeholder chip is shown). */
   webImages?: boolean
+  undoManager?: Pick<UndoManager, 'stopCapturing'>
   /**
    * Resolve `attachment:<hash>` references used in `![alt](attachment:<hash>)`.
    * Returns a displayable `data:` URL, or `null` when the attachment is missing.
@@ -2365,13 +3538,24 @@ export { isAttachmentUrl } from './live-preview-plan.ts'
  */
 export function livePreview(options: LivePreviewOptions = {}): Extension {
   return [
+    mobileLinks.of(options.mobile === true),
+    mathEnabled.of(options.math !== false),
+    options.undoManager ? tableUndo.of(options.undoManager) : [],
+    Prec.highest(
+      keymap.of([
+        { key: 'Delete', run: (view) => deleteAtTableEdge(view, false) },
+        { key: 'Backspace', run: (view) => deleteAtTableEdge(view, true) }
+      ])
+    ),
     webImagesInit.of(options.webImages === true),
     webImagesField,
     attachmentResolverFacet.of(options.resolveAttachment ?? null),
+    embedResolversFacet.of(options),
     attachmentCacheField,
     attachmentResolver,
-    scanField,
+    calloutFolds,
     blockField,
+    MermaidWidget.history,
     livePreviewPlugin,
     // Hidden markers and widgets are atomic: the caret skips over them.
     EditorView.atomicRanges.of((view) => view.plugin(livePreviewPlugin)?.atomic ?? Decoration.none),

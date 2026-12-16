@@ -2,9 +2,9 @@
 // route of the nav stack, so a screen unmounts when another is pushed and
 // mounts again on the way back — local useState is lost on the return. This
 // module keeps the small bits worth restoring (the last search query, Today's
-// selected date, each note's editor mode and applied scrollTo jumps) in module-level
+// selected date, editor mode and position, and applied scrollTo jumps) in module-level
 // state that lives for the app run only; nothing is persisted to disk.
-// Pure data, no imports — node tests can load this file directly.
+import type { EditorPosition } from '@peernotes/editor/position'
 
 // Last query typed on the Search screen ('' = fresh search).
 let lastSearchQuery = ''
@@ -31,8 +31,9 @@ function remember<V>(map: Map<string, V>, key: string, value: V, cap: number): v
   }
 }
 
-const EDITOR_MODE_CAP = 200
+const EDITOR_NOTE_CAP = 200
 const editorModes = new Map<string, string>()
+const editorCodeWrap = new Map<string, Set<number>>()
 
 export function getLastSearchQuery(): string {
   return lastSearchQuery
@@ -49,7 +50,20 @@ export function getEditorMode<M extends string>(spaceId: string, noteId: string)
 }
 
 export function setEditorMode(spaceId: string, noteId: string, mode: string): void {
-  remember(editorModes, `${spaceId}:${noteId}`, mode, EDITOR_MODE_CAP)
+  remember(editorModes, `${spaceId}:${noteId}`, mode, EDITOR_NOTE_CAP)
+}
+
+export function getWrappedCodeLines(spaceId: string, noteId: string): number[] {
+  return Array.from(editorCodeWrap.get(`${spaceId}:${noteId}`) ?? [])
+}
+
+export function setCodeWrap(spaceId: string, noteId: string, line: number, wrapped: boolean): void {
+  const key = `${spaceId}:${noteId}`
+  const lines = editorCodeWrap.get(key) ?? new Set<number>()
+  if (wrapped) lines.add(line)
+  else lines.delete(line)
+  if (lines.size) remember(editorCodeWrap, key, lines, EDITOR_NOTE_CAP)
+  else editorCodeWrap.delete(key)
 }
 
 // A scrollTo from the editor's route params must fire only the first time
@@ -57,14 +71,16 @@ export function setEditorMode(spaceId: string, noteId: string, mode: string): vo
 // the image viewer or History must not yank the user back to that line.
 const scrollApplied = new Set<string>()
 let resumeScrolls = new WeakMap<object, Set<string>>()
-let editorScrollPositions = new WeakMap<object, number>()
+let routePositions = new WeakMap<object, EditorPosition>()
+const notePositions = new Map<string, EditorPosition>()
 
-export function getEditorScrollPosition(route: object): number | undefined {
-  return editorScrollPositions.get(route)
+export function getEditorPosition(spaceId: string, noteId: string, route?: object): EditorPosition | undefined {
+  return route ? routePositions.get(route) : notePositions.get(`${spaceId}:${noteId}`)
 }
 
-export function setEditorScrollPosition(route: object, scrollTop: number): void {
-  editorScrollPositions.set(route, scrollTop)
+export function setEditorPosition(route: object, spaceId: string, noteId: string, position: EditorPosition): void {
+  routePositions.set(route, position)
+  remember(notePositions, `${spaceId}:${noteId}`, position, EDITOR_NOTE_CAP)
 }
 
 // Returns true when the key was not applied before (and records it).
@@ -90,7 +106,9 @@ export function __resetScreenMemory(): void {
   lastSearchQuery = ''
   todayDates = new WeakMap()
   editorModes.clear()
+  editorCodeWrap.clear()
   scrollApplied.clear()
   resumeScrolls = new WeakMap()
-  editorScrollPositions = new WeakMap()
+  routePositions = new WeakMap()
+  notePositions.clear()
 }

@@ -1,3 +1,4 @@
+import { DEFAULT_KEYBOARD_TOOLS } from '@peernotes/shared/format-toolbar'
 // @peernotes/shared — settings registry schema.
 //
 // One schema drives everything: the Settings UI is generated from it (search
@@ -193,7 +194,7 @@ export const settingsSchema = {
     default: 1.6,
     allowedValues: [1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2],
     control: 'stepper',
-    platforms: ['mobile'],
+    platforms: ['desktop', 'mobile'],
     scope: 'device',
     category: 'Appearance',
     label: 'Line spacing',
@@ -206,7 +207,7 @@ export const settingsSchema = {
     default: 16,
     allowedValues: [12, 16, 20, 24, 32],
     control: 'stepper',
-    platforms: ['mobile'],
+    platforms: ['desktop', 'mobile'],
     scope: 'device',
     category: 'Appearance',
     label: 'Margins',
@@ -270,7 +271,7 @@ export const settingsSchema = {
     type: 'boolean',
     default: false,
     control: 'toggle',
-    platforms: ['mobile'],
+    platforms: ['desktop', 'mobile'],
     scope: 'device',
     category: 'Editor',
     label: 'Typewriter scrolling',
@@ -294,9 +295,7 @@ export const settingsSchema = {
   'editor.keyboardTools': {
     key: 'editor.keyboardTools',
     type: 'stringList',
-    // More options (+) stays first and Hide keyboard last; this is the order of the tools between them.
-    // Same as DEFAULT_KEYBOARD_TOOLS in format-toolbar.ts.
-    default: ['checklist', 'bullet', 'heading', 'photo', 'undo'],
+    default: [...DEFAULT_KEYBOARD_TOOLS],
     control: 'multiselect',
     platforms: ['mobile'],
     scope: 'device',
@@ -310,11 +309,25 @@ export const settingsSchema = {
     type: 'boolean',
     default: false,
     control: 'toggle',
-    platforms: ['mobile'],
+    platforms: ['desktop', 'mobile'],
     scope: 'device',
     category: 'Editor',
     label: 'Focus mode',
     description: 'Dim the rest of the note while you write.',
+    mcp: 'write'
+  },
+  'editor.focusUnit': {
+    key: 'editor.focusUnit',
+    type: 'enum',
+    default: 'paragraph',
+    options: ['paragraph', 'sentence'],
+    optionLabels: { paragraph: 'Paragraph', sentence: 'Sentence' },
+    control: 'segmented',
+    platforms: ['desktop'],
+    scope: 'device',
+    category: 'Editor',
+    label: 'Focus on',
+    description: 'Choose what stays undimmed when Focus mode is on.',
     mcp: 'write'
   },
   'editor.showCursors': {

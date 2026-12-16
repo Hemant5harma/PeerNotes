@@ -1,7 +1,8 @@
 // Image paste/drop helper tests (no DOM required).
 
 import assert from 'node:assert/strict'
-import { EditorState } from '@codemirror/state'
+import { test } from 'node:test'
+import { EditorState, StateEffect } from '@codemirror/state'
 import {
   clampPos,
   extractImageFiles,
@@ -125,9 +126,11 @@ assert.equal(clampPos(3, 0), 0)
 
 // --- failing decode + stale position -------------------------------------------
 
-function fakeView(text) {
+function fakeView(text, options = {}) {
+  const extensions = imagePasteAndDrop(options)
   const view = {
-    state: EditorState.create({ doc: text, extensions: [imagePasteAndDrop({})] }),
+    handlers: extensions.find((extension) => extension.domEventHandlers)?.domEventHandlers,
+    state: EditorState.create({ doc: text, extensions }),
     dispatch(spec) {
       view.state = view.state.update(spec).state
     }
@@ -162,5 +165,54 @@ await handlePastedFiles(okView, [badFile], -5, async () => ({
 }))
 assert.equal([...pendingStatuses(okView.state).values()][0], 'uploading')
 process.off('unhandledRejection', onUnhandled)
+
+test('dropping a file stores it and inserts its link at the mapped drop position', async () => {
+  const file = new File(['PDF'], 'report.pdf', { type: 'application/pdf' })
+  let finish
+  const view = fakeView('before after', {
+    onInsertAttachment: (received) => {
+      assert.equal(received, file)
+      return new Promise((resolve) => {
+        finish = resolve
+      })
+    }
+  })
+  view.posAtCoords = () => 7
+  const dataTransfer = { types: ['Files'], files: [file], items: [] }
+  const over = Object.assign(new Event('dragover', { cancelable: true }), { dataTransfer })
+  view.handlers.dragover?.(over, view)
+  assert.equal(over.defaultPrevented, true)
+  assert.equal(dataTransfer.dropEffect, 'copy')
+  const drop = Object.assign(new Event('drop', { cancelable: true }), { dataTransfer })
+  assert.equal(view.handlers.drop(drop, view), true)
+  assert.equal(drop.defaultPrevented, true)
+  view.dispatch({ changes: { from: 0, insert: 'New ' }, selection: { anchor: 0 } })
+  finish(hash)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(view.state.doc.toString(), 'New before [report.pdf](attachment:' + hash + ')after')
+  assert.equal(view.state.selection.main.head, 0)
+})
+
+test('pasting an untyped file inserts an attachment and read-only notes reject it', async () => {
+  const file = new File(['archive'], 'archive.zip')
+  const files = []
+  const view = fakeView('', {
+    onInsertAttachment: async (received) => {
+      files.push(received)
+      return hash
+    }
+  })
+  const paste = () =>
+    Object.assign(new Event('paste', { cancelable: true }), {
+      clipboardData: { files: [], items: [{ kind: 'file', type: '', getAsFile: () => file }] }
+    })
+  assert.equal(view.handlers.paste(paste(), view), true)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(view.state.doc.toString(), '[archive.zip](attachment:' + hash + ')')
+  view.dispatch({ effects: StateEffect.appendConfig.of(EditorState.readOnly.of(true)) })
+  view.handlers.paste(paste(), view)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(files, [file])
+})
 
 console.log('PASS paste.test.mjs')

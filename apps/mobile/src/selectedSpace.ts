@@ -31,7 +31,9 @@ async function writeFile(text: string): Promise<void> {
   if (base === '') return
   try {
     await LegacyFileSystem.writeAsStringAsync(base + SELECTED_SPACE_FILE, text)
-  } catch {}
+  } catch {
+    // The current space stays selected in memory.
+  }
 }
 
 let current: string | null = null

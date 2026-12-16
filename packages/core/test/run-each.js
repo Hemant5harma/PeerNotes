@@ -14,7 +14,7 @@ function resolveRunner() {
   try {
     pkgPath = require.resolve('brittle/package.json')
   } catch (err) {
-    throw new Error(`cannot resolve "brittle" (is packages/core installed?): ${err.message}`)
+    throw new Error(`cannot resolve "brittle" (is packages/core installed?): ${err.message}`, { cause: err })
   }
   const pkg = require(pkgPath)
   const bin = pkg.bin && (typeof pkg.bin === 'string' ? pkg.bin : pkg.bin['brittle-node'])

@@ -59,7 +59,12 @@ export function missingHandlers(): CommandId[] {
 
 // --- `when` context -----------------------------------------------------------
 
-export type CommandContext = Record<CommandWhen, boolean> & { spaceOwner?: boolean; sharedSpace?: boolean }
+export type CommandContext = Record<CommandWhen, boolean> & {
+  spaceOwner?: boolean
+  sharedSpace?: boolean
+  writable?: boolean
+  reading?: boolean
+}
 
 let context: CommandContext = {
   space: false,
@@ -83,9 +88,22 @@ export function whenSatisfied(command: Command, ctx: CommandContext = context): 
   return !command.when || ctx[command.when]
 }
 
+const spaceMutations = new Set<CommandId>([
+  'note.new',
+  'folder.new',
+  'note.pin',
+  'note.rename',
+  'note.move',
+  'note.delete',
+  'tab.new',
+  'daily.open'
+])
+
 /** Commands to offer in the palette: desktop, handled, and `when` satisfied. */
 export function availableCommands(ctx: CommandContext = context): Command[] {
   return desktopCommands().filter((c) => {
+    if (ctx.writable === false && spaceMutations.has(c.id)) return false
+    if (ctx.reading && (c.id === 'editor.toggleFocus' || c.id === 'editor.toggleTypewriter')) return false
     if (['space.share', 'members.open', 'space.delete', 'space.leave'].includes(c.id) && ctx.sharedSpace === false)
       return false
     if (c.id === 'space.delete' && !ctx.spaceOwner) return false
@@ -119,17 +137,30 @@ export const runCommand = run
 // --- keyboard -------------------------------------------------------------------
 
 /** Normalized shortcut chord -> command id, for desktop-available commands only. */
-export function buildKeymap(): Map<string, CommandId> {
+export function buildKeymap(mac: boolean = isMacPlatform()): Map<string, CommandId> {
   const map = new Map<string, CommandId>()
   for (const command of desktopCommands()) {
-    if (command.shortcut) map.set(normalizeKey(command.shortcut), command.id)
+    const shortcut = shortcutLabel(command.id, mac)
+    if (shortcut) map.set(normalizeKey(shortcut), command.id)
   }
   return map
 }
 
-/** "Ctrl+N" for a command, or '' when it has none (for tooltips and menus). */
-export function shortcutLabel(id: CommandId): string {
-  return getCommand(id)?.shortcut ?? ''
+/** True on macOS, where Cmd plays the role that Ctrl has in the shortcut registry. */
+export function isMacPlatform(): boolean {
+  return typeof navigator !== 'undefined' && /^mac/i.test(navigator.platform ?? '')
+}
+
+/** "Ctrl+N" ("Cmd+N" on macOS) for a command, or '' when it has none (for tooltips and menus). */
+export function shortcutLabel(id: CommandId, mac: boolean = isMacPlatform()): string {
+  const shortcut = getCommand(id)?.shortcut ?? ''
+  if (!mac) return shortcut
+  if (id === 'nav.back' || id === 'nav.forward') return `Cmd+${shortcut}`
+  return shortcut.replace(/\bCtrl\b/, 'Cmd')
+}
+
+export function settingShortcutLabel(key: string): string {
+  return key === 'editor.focusMode' ? shortcutLabel('editor.toggleFocus') : ''
 }
 
 const KEY_ALIASES: Record<string, string> = {
@@ -150,17 +181,21 @@ const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta'])
  * Turn a keyboard event into a normalized chord ("Ctrl+N", "Del", ...), or null
  * when the event is not a usable shortcut (a lone modifier, or no key).
  */
-export function chordForEvent(e: {
-  ctrlKey?: boolean
-  metaKey?: boolean
-  shiftKey?: boolean
-  altKey?: boolean
-  key?: string
-  code?: string
-}): string | null {
+export function chordForEvent(
+  e: {
+    ctrlKey?: boolean
+    metaKey?: boolean
+    shiftKey?: boolean
+    altKey?: boolean
+    key?: string
+    code?: string
+  },
+  mac: boolean = isMacPlatform()
+): string | null {
   const key = (e.key ?? '').trim()
   if (key === '' || MODIFIER_KEYS.has(key)) return null
 
+  if (mac && e.ctrlKey) return null
   const parts: string[] = []
   if (e.ctrlKey) parts.push('Ctrl')
   if (e.metaKey) parts.push('Cmd')
@@ -171,6 +206,8 @@ export function chordForEvent(e: {
   // by physical key so Ctrl+Alt+1 works everywhere.
   let main = KEY_ALIASES[key] ?? (key.length === 1 ? key.toUpperCase() : key)
   if (e.altKey && e.code && /^Digit[0-9]$/.test(e.code)) main = e.code.slice(5)
+  // Option+Shift can change the character in the Writing Focus chord.
+  if (e.altKey && (mac ? e.metaKey : e.ctrlKey) && e.code === 'KeyF' && e.shiftKey) main = 'F'
   parts.push(main)
   return parts.join('+')
 }

@@ -1,6 +1,6 @@
 {
   "name": "@peernotes/shared",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "description": "TypeScript shared by the desktop and mobile UIs (no React Native / DOM imports)",
   "license": "Apache-2.0",

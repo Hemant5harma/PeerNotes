@@ -36,7 +36,9 @@ function fsyncDir(dir) {
     if (fd !== undefined) {
       try {
         fs.closeSync(fd)
-      } catch {}
+      } catch {
+        // A failed close can leak the directory descriptor.
+      }
     }
   }
 }
@@ -50,8 +52,10 @@ function readJson(file, fallback) {
     if (err.name === 'SyntaxError') {
       try {
         fs.renameSync(file, file + '.corrupt-' + Date.now())
-      } catch {}
-      throw new Error('corrupt')
+      } catch {
+        // The corrupt file can remain in place if quarantine fails.
+      }
+      throw new Error('corrupt', { cause: err })
     }
     throw err
   }

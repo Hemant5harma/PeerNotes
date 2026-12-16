@@ -37,6 +37,7 @@ function resolveDataDir(args: ConnectArgs, ctx: ConnectContext): string {
 }
 
 export function buildConnectInfo(cfg: ServerConfig, token?: string, opts?: { json?: boolean }): ConnectInfo {
+  void opts // Retain the options argument for existing callers.
   const publicHost = cfg.mcp.allowedHosts.find((h) => !isLoopbackHost(h))
 
   let url: string
@@ -79,7 +80,7 @@ export async function run(args: ConnectArgs = {}, ctx: ConnectContext = {}): Pro
     if (token === '') {
       throw new Error('token file is empty')
     }
-  } catch (err) {
+  } catch {
     console.error(`No MCP token found at ${p.mcpToken}. Run \`peernotes-server token rotate\` to create one.`)
     return 1
   }

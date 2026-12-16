@@ -6,6 +6,190 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+
+### Added
+
+- Desktop shows live word and selection counts, character counts, and reading time in the status bar.
+- Desktop adds line spacing, margins, sentence and paragraph focus, and typewriter scrolling for writing notes.
+- Android shows common editing actions in a short keyboard toolbar with reorder and hide controls in Settings.
+- Android opens the same Insert sheet from the keyboard toolbar and the note menu.
+- Android supports hardware shortcuts for formatting, lists, Find, Undo and Redo, with a shortcut list in the note menu.
+- Android lets you move between the title and body with the keyboard.
+
+### Changed
+
+- The desktop Daily note shortcut is now Ctrl+Shift+D (Cmd+Shift+D on macOS).
+
+### Fixed
+
+- Desktop keeps the current editor view on reload and protects note bodies from unexpected clears.
+- Delete and F2 act on the focused folder in the desktop sidebar.
+- New desktop notes put the cursor in the title.
+- The desktop image viewer keeps keyboard focus in the dialog and returns it to the image on close.
+- Live Preview and table commands leave display math alone.
+- Live tables render with trailing spaces on the divider or Windows line endings.
+- One-column tables in blockquotes keep their rows in Live Preview.
+- Find highlights matches inside Live table cells and scrolls them into view.
+- The Add Row and Add Column shortcuts work from a focused Live table cell.
+- Live tables keep short words together and scroll sideways only when needed.
+- Typing in prose is faster in large notes with Live tables.
+- Undoing a slash command preserves the text you typed before it.
+- Pasting a link whose label is a URL keeps the link's original destination.
+- Pasting formatted text keeps literal Markdown markers and dollar signs as text.
+- Block slash commands stay inside the quote or list item where you use them.
+- Desktop Reading matches Live's heading sizes, link and highlight colours, completed tasks, and line width.
+- Reading keeps headings visible below an unfinished Mermaid fence.
+- Live hides front matter in notes that start with a UTF-8 byte order mark.
+- Empty checklist items show a checkbox in Live and Reading.
+- Mermaid previews fit better in notes, follow light and dark mode, and centre the Edit button in Live.
+- Desktop Reading adds a Copy button to indented code blocks.
+- Android finishes typing before saving and leaving a note.
+- Android recovers unsaved note edits the next time you open the note.
+- Android keeps a note open while attachments are being added and preserves special characters in file names.
+- Android offers a retry when the editor cannot finish reloading.
+- Escape closes Find when its search field is focused on Android.
+- TalkBack stays in Details when the sheet covers the editor on Android.
+- Android gives image upload Retry and Remove buttons larger touch targets and visible keyboard focus.
+- Writing Focus uses Ctrl+Alt+Shift+F (Cmd+Alt+Shift+F on macOS), leaving Replace on its own shortcut.
+- On macOS, Option+Left and Option+Right move by word, Cmd+Option+Left and Cmd+Option+Right navigate note history, and Control text shortcuts work in the editor. The desktop shortcut recorder also keeps Shift.
+- On desktop, Escape closes editor suggestions and table menus before closing Find.
+- Desktop Find matches keep their highlight colours in Writing Focus.
+- F6 and Shift+F6 move between visible desktop panes in both directions, including Note Info.
+- Desktop note titles honor the saved spellcheck setting when opened.
+- The desktop command palette hides write actions in read-only spaces, labels the Reading toggle, and hides writing controls in Reading.
+- The macOS formatting toolbar shows Cmd+Shift+Z for Redo.
+- The save indicator shows Unsaved changes while edits wait to be saved.
+- Spellcheck stays responsive in notes with many dollar signs and skips numeric math such as `$2+2$`.
+- Desktop screen readers announce the note editor by name.
+- Desktop and Android remember your place in each note and keep it when switching between Reading and editing.
+- Desktop and Android can find text in note titles and bodies in every mode, with match counts, search options, and body replacement while editing.
+- Collaborator names appear briefly after typing and while you hover over their caret.
+- Desktop and Android clear collaborator cursors when they leave the editor and quickly hide disconnected cursors.
+- Live tables keep your caret and selection in place when a collaborator edits the same cell.
+- Live table controls appear on the table you are using.
+- Live tables have a cell menu for rows, columns, alignment, and formatting. Open it with a right-click, Shift+F10, or a long-press on the cell options button.
+- Live table buttons work with Enter and Space.
+- Up and Down move through wrapped text before leaving a Live table cell.
+- Live column widths save on drag release. Cancelling restores the previous widths, and read-only notes block resizing and row creation.
+- Undo reverses each Live table action separately.
+- Delete and Backspace select a Live table before deleting it. Backspace on the following line enters the last cell.
+- Inactive Live tables use paragraph spacing.
+- Desktop and Android ask before creating a note from a missing wikilink.
+- Desktop previews linked notes on Ctrl/Cmd-hover or after a short hover in Reading mode.
+- Desktop Live mode shows a Ctrl/Cmd-click hint when you click a link without a modifier.
+- The desktop outline follows the current section while editing or reading and keeps the active heading in view.
+- The desktop note info panel updates when the note changes instead of rereading it twice a second.
+- Desktop supports dropping or pasting files into notes and opens their attachment cards in Live and Reading.
+- Android tables wrap at word boundaries and scroll sideways in Live and Reading. Live shows table controls while editing a cell and keeps that cell in view.
+- Android shows one message when Paste image cannot read the clipboard or finds no image.
+- Android checklists have larger checkbox targets and dim completed items in Live and Reading.
+- Android Reading code blocks keep Copy inside the block and remember which blocks you wrap.
+- The Android Reading toolbar hides again when you scroll down after tapping to show it.
+- Android draft titles leave out Markdown formatting.
+- On Android tablets, Details opens beside the editor.
+- Android shows a thumbnail and upload progress for each picked photo, with Retry and Remove when an upload fails.
+- Android opens file attachment links from Reading and Live.
+- Android keeps peer edits that arrive while the editor reloads.
+- Desktop and Android: Reading and Live show numbered footnotes and let you jump to their definitions.
+- Desktop and Android: foldable callouts open and close independently in Reading and Live.
+- Desktop and Android show images, file cards, and note links for wiki embeds in Reading and Live.
+- Desktop and Android preserve formatting when pasting rich text into notes.
+- Desktop uses Ctrl+Shift+V (Cmd+Shift+V on macOS) to paste plain text.
+- Pasting a URL over selected text creates a link even when the label or URL contains special characters.
+- Undo reverses a text paste in one step without undoing nearby typing.
+- Enter moves an empty nested list item up one level and ends a top-level list without leaving spaces.
+- Typing task shortcuts creates checked or unchecked tasks, with or without a bullet prefix.
+- Enter starts an unchecked task after a completed task in ordered and unordered lists.
+- Tab aligns nested items with the parent text and keeps indentation inside blockquotes.
+- Undo or an immediate Backspace restores the exact text typed before autoformat.
+- Autoformat preserves all cursors when typing with multiple selections.
+- Inserting or deleting items keeps sequential ordered lists numbered and preserves custom numbering.
+- Inline Code keeps backticks in the selection by using a longer fence.
+- Heading, quote and list commands format the first line when it’s blank.
+- Dividers inserted after text leave a blank line so the text stays a paragraph.
+- The slash menu stays closed inside code and front matter.
+- The slash menu opens file pickers for images and attachments and adds note links, math blocks, Mermaid diagrams, headings 4–6 and footnotes.
+- Note link completion preserves existing aliases and headings, handles special characters in titles and suggests headings.
+- Desktop and Android formatting bars show the styles applied to the cursor or selection, including mixed selections.
+- The Android keyboard bar shows body formatting controls only while editing the note body.
+- The editor recognises indented code blocks and keeps the prose after inline code in the normal formatting bar.
+- Live mode opens complete link destinations and supports reference links.
+- Live mode shows checkboxes for ordered tasks, and Reading keeps non-task markers as text.
+- Live mode recognises nested callouts, and Reading preserves their escaped text and entities.
+- Live mode keeps code literal and continues previewing after malformed backtick fences.
+- Live mode renders quoted tables and uses the same inline formatting as Reading in cells.
+- Live image previews recognise escaped URLs and sizes written with inline formatting.
+- Live wikilinks show the page name when the alias is blank or the target includes a heading.
+- Live mode preserves links and highlights inside emphasis and renders multiline highlights.
+- Live mode formats headings in quotes and lists and hides Markdown hard-break markers.
+- Live mode recognises tags after quote markers and non-breaking spaces.
+- Live mode displays literal HTML and decodes entities when the cursor is elsewhere.
+- Live mode previews closed Mermaid diagrams in quotes and lists and keeps headings visible after an unfinished diagram.
+- Live mode updates visible formatting faster when typing in long notes.
+- Live mode renders equations on desktop and Android and previews display equations while you edit them.
+- Reading mode renders equations once with the correct fonts on desktop and Android.
+- Reading mode keeps prices, ticker symbols and escaped dollar signs as text.
+- Display equations can follow text directly or appear in lists. Unclosed equations stay as text,
+  and escaped dollar signs inside equations render correctly.
+- Jumping to a display equation in Reading mode scrolls to its opening line.
+- Desktop and Android: Reading styles tables, callouts, quotes, links, tags, and highlighted code for light and dark themes.
+- Desktop and Android: wide tables and code scroll inside the note, and text wraps in fixed-width table columns.
+- Desktop and Android: fenced code blocks in Reading have a Copy button.
+- Mermaid syntax errors show a short message, and Live mode keeps the last valid diagram visible.
+- Live mode shows Mermaid diagrams below their source as you type and offers an Edit button.
+- Mermaid diagrams update when the app switches between light and dark.
+- Switching notes skips queued Mermaid renders for the previous note.
+- Reading updates keep unchanged Mermaid diagrams on screen, even in notes with many diagrams.
+- Wide Mermaid diagrams scroll within the note, and Gantt charts use the note column width.
+- On Android, tap a Mermaid diagram in Reading to pan and zoom full screen.
+- Desktop and Android show local saves separately from the open note’s sync status.
+- Desktop: undo and redo survive open-note reloads when the refreshed note includes the current edits.
+- On desktop, Ctrl+D (Cmd+D on macOS) selects the next occurrence in the editor.
+- Desktop: viewers of a read-only space can no longer tick tasks, resize images or reset
+  an image's size in Live mode. No formatting command or table key edits a read-only
+  note on any platform.
+- Desktop: viewers of a read-only space can follow `[[links]]` to notes that exist.
+- Desktop: `[[Note#Heading]]` and `[[#Heading]]` links scroll to the heading.
+- Desktop: the Outline in the note info panel scrolls the note in Reading mode.
+- The Bold, Italic and Code buttons (desktop toolbar and Android keyboard bar) now act
+  like Ctrl+B, Ctrl+I and Ctrl+Shift+C: a caret inside a word formats the word, and
+  Italic on bold text no longer removes the bold. Pressing Code again removes the code
+  fences it added.
+- Making several paragraphs tasks or headings no longer adds `- [ ]` or `#` to the
+  blank lines between them.
+- macOS: shortcuts work with Cmd (Cmd+B, Cmd+N, ...), and tooltips show Cmd.
+- Desktop: clicking an image that has not finished syncing says so, and clicking it
+  again tries again.
+- Desktop: the image menu works with the keyboard (arrow keys, Esc), and Esc closes the
+  image viewer.
+- Android: leaving a note saves the last body edits, including composed text,
+  and warns if the editor does not finish saving.
+- Android: delayed title updates no longer erase characters while typing.
+- Android: leaving a note waits for a pending rename and warns if it fails.
+- Editing a Live table cell no longer corrupts notes with Windows line endings.
+- Live tables stop before headings and other blocks and keep rows with no pipes.
+- Concurrent cell edits and row insertions keep changes in the intended cells.
+- Clearing the first cell keeps the other cells in their columns.
+- Editing table rows or columns keeps collaborator edits elsewhere in the table.
+- Adding rows keeps the note compact, even when the table contains long cells.
+- Resizing or moving table columns leaves extra cells hidden and preserves their text.
+- Resizing, formatting and moving table columns preserve code spans with escaped pipes.
+- Live tables inside list items keep their indentation when edited.
+- Tab and Shift-Tab in Source mode move between table cells without reformatting. Tab adds only the next cell on short rows.
+- Format Table aligns wide characters, emoji and combining marks, and limits padding for long cells.
+- Live mode recognises table width comments across blank lines, as Reading mode does.
+- Notes that start with a horizontal rule keep their text in Live, Reading, previews, and Markdown imports.
+- Reading opens notes with deeply nested properties and shows those values as text.
+- Failed image uploads and pasted images that couldn't be read show a working retry button.
+- Reopened notes show a removable message for interrupted image uploads.
+- Android: late upload replies cannot attach the wrong photo after the editor reloads.
+- Android: picked photos appear in selection order, with the caret after the last photo.
+- Read-only notes reject image inserts and upload completions.
+- Undo removes an uploaded image in one step.
+- Backspace and Delete remove the entire pending image and cancel its upload.
+- Pasted images use the original paste location even if the caret moves during decoding.
+
 ## [0.1.1] - 2026-12-06
 
 ### Added

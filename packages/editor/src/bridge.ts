@@ -6,11 +6,15 @@
 // protocol used by the React Native WebView.
 
 import * as Y from 'yjs'
+import { draftTitle, type EmbedAttachment } from './markdown.ts'
+import { parseEditorPosition } from '../position.ts'
 import { createEditor } from './editor.ts'
 import type { EditorHandle, EditorMode } from './editor.ts'
 import { isFormatCommand, runFormatCommand } from './commands.ts'
-import type { EditorContext } from './context.ts'
-import { setOriginalImagesEffect, type ImageFile, type InsertImageCallback } from './paste.ts'
+import type { ReportedContext } from './context.ts'
+import { hasPendingUploads, setOriginalImagesEffect, type ImageFile, type InsertImageCallback } from './paste.ts'
+import { bindMobileEditorKeys } from './mobile-keyboard.ts'
+import { slashInsertion } from './slash.ts'
 import { defaultTypography, type Typography } from './mobile-typography.ts'
 
 export type BridgeMessageType =
@@ -21,25 +25,36 @@ export type BridgeMessageType =
   | 'theme'
   | 'typography'
   | 'find'
+  | 'openFind'
   | 'findClose'
+  | 'findReplace'
+  | 'findShortcut'
   | 'findResult'
   | 'scrollDir'
+  | 'codeWrap'
   | 'keptPosition'
   | 'draftState'
   | 'toolbar'
   | 'webImages'
   | 'insets'
   | 'noteTitles'
+  | 'noteHeadings'
+  | 'noteHeadingsResult'
+  | 'pickPhoto'
+  | 'pickFile'
   | 'focus'
   | 'blur'
   | 'ready'
   | 'openWikilink'
   | 'openLink'
+  | 'copyText'
+  | 'copyTextResult'
   | 'context'
   | 'resolveAttachment'
   | 'attachmentData'
   | 'attachmentsChanged'
   | 'openImage'
+  | 'openAttachment'
   | 'insertImage'
   | 'insertImageResult'
   | 'imageMenu'
@@ -50,7 +65,7 @@ export type BridgeMessageType =
 
 export interface BridgeMessage {
   type: BridgeMessageType
-  payload: any
+  payload: unknown
   nonce?: number
 }
 
@@ -73,25 +88,36 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'theme',
   'typography',
   'find',
+  'openFind',
   'findClose',
+  'findReplace',
+  'findShortcut',
   'findResult',
   'scrollDir',
+  'codeWrap',
   'keptPosition',
   'draftState',
   'toolbar',
   'webImages',
   'insets',
   'noteTitles',
+  'noteHeadings',
+  'noteHeadingsResult',
+  'pickPhoto',
+  'pickFile',
   'focus',
   'blur',
   'ready',
   'openWikilink',
   'openLink',
+  'copyText',
+  'copyTextResult',
   'context',
   'resolveAttachment',
   'attachmentData',
   'attachmentsChanged',
   'openImage',
+  'openAttachment',
   'insertImage',
   'insertImageResult',
   'imageMenu',
@@ -116,20 +142,23 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
 
  Direction: RN host → editor (call bridge.receive(data))
  ---------------------------------------------------------
-  open      { stateB64?: string, textB64?: string, pendingUpdates?: string[], draft?: boolean }
+  open      { stateB64?: string, textB64?: string, pendingUpdates?: string[], draft?: boolean, wrappedCodeLines?: number[] }
                                              Open a note. stateB64 is the backend's
                                              Yjs state (preferred: edits then merge
                                              with backend history); textB64 (UTF-8
                                              text) is a legacy fallback.
                                              pendingUpdates are unsaved local
                                              deltas replayed after a reload.
+                                             wrappedCodeLines are the source lines of
+                                             code blocks wrapped in Reading.
   applyRemote { updateB64: string }            Apply a remote Yjs update.
   command   { name: string, arg?: string }     Known names:
                                              - mode:live|source|reading
                                              - readonly:true|false
-                                             - flush   (emit pending localUpdate now)
-                                             - prepareReload (freeze, flush after IME,
-                                               then acknowledge with reloadReady)
+                                             - flush (commit IME and emit pending localUpdate;
+                                               arg 'leave' also freezes input)
+                                             - prepareReload (freeze and flush after IME)
+                                             - cancelLeave / cancelReload (cancel preparation and unlock)
                                              - focus, blur
                                              - bold, italic, heading, list,
                                                checklist, link, code, undo, redo
@@ -144,6 +173,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
                                              - removeImage { arg: hash, pos: Markdown offset }
                                              - insertImage { arg: JSON ImageFile }
                                               - scrollToLine { arg: line } (1-based)
+                                              - restorePosition { arg: JSON }
                                               - getKeptPosition (sample the visible Markdown line)
                                               - resetImageSize { arg: pos }
                                               - startImageResize { arg: pos }
@@ -157,10 +187,11 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
   typography { font: 'serif'|'sans'|'mono', sizeSp: number, lineHeight: number,
                marginsDp: number, typewriter: boolean, focus: boolean }
                                              Apply WebView typography. Reading adds 1 sp and 0.1 leading.
-  find      { query: string, direction: 'next'|'prev'|'none' }
-                                             Highlight literal case-insensitive matches and reveal the current one.
-                                             A changed query starts at the first match (last for 'prev').
-  findClose {}                               Clear the query, matches and current match.
+  find      { query: string, direction: 'next'|'prev'|'none', title?: string,
+              caseSensitive?: boolean, wholeWord?: boolean, regex?: boolean }
+                                             Highlight matches and reveal the current one.
+  findReplace { replacement: string, all: boolean } Replace the current or all body matches.
+  findClose { restoreFocus?: boolean }        Clear the query and optionally focus the current match.
   toolbar   { visible: boolean }             Toggle toolbar sibling class.
   webImages { on: boolean }                  Show remote http(s) images (default off:
                                              a "hidden" placeholder chip is drawn).
@@ -185,8 +216,11 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
                                                    target may carry a "#heading" suffix.
   openLink    { href: string }                     User opened an external http(s) link; the host
                                                    should open it outside the editor.
-  findResult  { count: number, index: number }     Current match is 1-based; index is 0 when there are no matches.
+  findResult  { count: number, index: number, invalid?: boolean, inTitle?: boolean, bodyCount?: number }
+                                             Current match is 1-based; index is 0 when there are no matches.
+  findShortcut { action: 'open'|'close'|'next'|'prev' } Hardware keyboard action from the WebView.
   scrollDir   { dir: 'up'|'down' }                  Reading scroll changed direction, at most once every 150 ms.
+  codeWrap    { line: number, wrapped: boolean }  A Reading code block's wrap setting changed.
   keptPosition { line: number, excerpt: string }    Top visible Markdown line and its first sentence.
   draftState  { hasText: boolean, firstLine: string } Body metadata for an open draft.
 
@@ -200,6 +234,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
   resolveAttachment { reqId, hash }            Ask the host to resolve an \`attachment:<hash>\` to a
                                                     displayable \`data:\` URL. The host replies with
                                                     \`attachmentData { reqId, dataUrl | null }\`.
+  openAttachment { hash }                           User opened a file link or card.
   openImage    { hash }                             User tapped/clicked an inline attachment image;
                                                     the host should open the image viewer.
   imageMenu    { hash, x?, y? }                     User right-clicked/long-pressed an inline
@@ -208,17 +243,18 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
   insertImage  { reqId, name, mime, base64,          Ask the host to persist a pasted/dropped image
                  width, height }                     and return its attachment hash. The host
                                                      replies with \`insertImageResult\`.
-   flushed      {}                                   Acknowledges a \`flush\` command, sent after any
-                                                      \`localUpdate\` that the flush produced. If there
-                                                      were no pending edits, this is sent immediately.
+   flushed      { reqId?, position? }                Acknowledges a \`flush\` command, sent after any
+                                                      \`localUpdate\` that the flush produced. Echoes the
+                                                      command's reqId when supplied.
    presence     { update: string }                   Local awareness update for the core presence channel.
-   reloadReady  {}                                   prepareReload has frozen and flushed the editor.
+   reloadReady  { reqId?, uploadsPending? }          Reload preparation finished. Active uploads prevent freezing.
 
   Direction: RN host → editor (call bridge.receive(data))
   ---------------------------------------------------------
   attachmentData  { reqId, dataUrl: string? }      Reply to \`resolveAttachment\`; null means the
                                                     attachment is not available yet.
-  attachmentsChanged  {}                            Attachment data may have changed; the editor
+  attachmentsChanged  { attachments? }              Optional space file metadata for wiki embeds.
+                                                    Attachment data may have changed; the editor
                                                     retries any missing references.
   insertImageResult { reqId, hash?: string | null,  Reply to \`insertImage\`.
                       error?: string }
@@ -306,12 +342,6 @@ function decodeBase64(b64: string): Uint8Array {
   return bytes
 }
 
-function encodeTextBase64(text: string): string {
-  return btoa(
-    encodeURIComponent(text).replace(/%([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
-  )
-}
-
 function decodeTextBase64(b64: string): string {
   const binary = atob(b64.replace(/\s/g, ''))
   return decodeURIComponent(
@@ -321,7 +351,7 @@ function decodeTextBase64(b64: string): string {
   )
 }
 
-function readString(payload: any, key: string, fallback = ''): string {
+function readString(payload: unknown, key: string, fallback = ''): string {
   if (!payload || typeof payload !== 'object') return fallback
   const value = (payload as Record<string, unknown>)[key]
   return typeof value === 'string' ? value : fallback
@@ -333,19 +363,19 @@ function readOptionalString(payload: unknown, key: string): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
-function readNumber(payload: any, key: string): number | undefined {
+function readNumber(payload: unknown, key: string): number | undefined {
   if (!payload || typeof payload !== 'object') return undefined
   const value = (payload as Record<string, unknown>)[key]
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
-function readStringArray(payload: any, key: string): string[] {
+function readStringArray(payload: unknown, key: string): string[] {
   if (!payload || typeof payload !== 'object') return []
   const value = (payload as Record<string, unknown>)[key]
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
 }
 
-function readBoolean(payload: any, key: string, fallback = false): boolean {
+function readBoolean(payload: unknown, key: string, fallback = false): boolean {
   if (!payload || typeof payload !== 'object') return fallback
   const value = (payload as Record<string, unknown>)[key]
   return typeof value === 'boolean' ? value : fallback
@@ -359,7 +389,10 @@ interface BridgeCoreOptions {
   applyTheme: (tokens: Record<string, unknown>) => void
   setToolbar: (visible: boolean) => void
   blurActive: () => void
+  findTitleInput?: () => HTMLInputElement | null
+  uploadsPending?: () => boolean
   setNoteTitles: (titles: string[]) => void
+  setAttachments?: (attachments: EmbedAttachment[]) => void
 }
 
 /**
@@ -381,14 +414,18 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
   // Y.mergeUpdates and emitted as ONE incremental update.
   let pending: Uint8Array[] = []
   let timer: ReturnType<typeof setTimeout> | null = null
-  let reloadTimer: ReturnType<typeof setTimeout> | null = null
+  let freezeTimer: ReturnType<typeof setTimeout> | null = null
+  let freezeRequest = 0
+  let frozen = false
+  let readOnly = false
+  const flushListeners = new AbortController()
   let watchDraft = false
   let lastDraftState = ''
 
   const reportDraft = () => {
     if (!watchDraft) return
     const text = editor.getText()
-    const firstLine = text.match(/\S[^\r\n]{0,59}/u)?.[0].trimEnd() ?? ''
+    const firstLine = draftTitle(text)
     const hasText = text !== ''
     const key = `${hasText}:${firstLine}`
     if (key === lastDraftState) return
@@ -420,21 +457,67 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
   }
   ydoc.on('update', updateHandler)
 
-  const prepareReload = () => {
-    reloadTimer = null
-    if (destroyed) return
-    if (editor.view.compositionStarted) {
-      reloadTimer = setTimeout(prepareReload, 20)
-      return
-    }
-    // Making an active composition read-only can discard its final keystroke.
-    editor.setReadOnly(true)
-    editor.view.contentDOM.contentEditable = 'false'
-    flushPending()
-    opts.postToHost({ type: 'reloadReady', payload: {} })
+  const applyReadOnly = () => {
+    const locked = readOnly || frozen
+    const title = opts.findTitleInput?.()
+    if (title) title.readOnly = locked
+    editor.setReadOnly(locked)
+    editor.view.contentDOM.contentEditable = locked ? 'false' : 'true'
   }
 
-  const runCommand = (name: string, arg?: string, pos?: number) => {
+  const cancelFreeze = () => {
+    freezeRequest += 1
+    if (freezeTimer !== null) clearTimeout(freezeTimer)
+    freezeTimer = null
+    if (frozen) {
+      frozen = false
+      applyReadOnly()
+    }
+  }
+
+  const freezeAndReply = (type: 'flushed' | 'reloadReady', reqId?: number) => {
+    cancelFreeze()
+    const request = freezeRequest
+    const view = editor.view
+    const composing = () => view.compositionStarted || opts.findTitleInput?.()?.hasAttribute('data-pn-composing')
+    const reply = () => {
+      if (destroyed || request !== freezeRequest) return
+      if (composing()) {
+        freezeTimer = setTimeout(waitForComposition, 20)
+        return
+      }
+      const uploadsPending = opts.uploadsPending?.() === true
+      if (!uploadsPending) {
+        frozen = true
+        applyReadOnly()
+      }
+      flushPending()
+      const position = type === 'flushed' ? editor.getPosition?.() : undefined
+      opts.postToHost({
+        type,
+        payload: {
+          ...(reqId !== undefined && { reqId }),
+          ...(position && { position }),
+          ...(uploadsPending && { uploadsPending })
+        }
+      })
+    }
+    const waitForComposition = () => {
+      freezeTimer = null
+      if (composing()) {
+        freezeTimer = setTimeout(waitForComposition, 20)
+      } else if (view.requestMeasure) {
+        view.requestMeasure({ read: () => null, write: () => queueMicrotask(reply) })
+      } else {
+        reply()
+      }
+    }
+    if (type === 'flushed') flushPending()
+    opts.blurActive()
+    waitForComposition()
+  }
+
+  const runCommand = (name: string, arg?: string, pos?: number, reqId?: number) => {
     if (name.startsWith('mode:')) {
       const mode = name.slice(5) as EditorMode
       if (mode === 'live' || mode === 'source' || mode === 'reading') {
@@ -442,22 +525,56 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       }
       return
     }
+    if (name === 'flush' && arg === 'leave') {
+      freezeAndReply('flushed', reqId)
+      return
+    }
     if (name === 'flush') {
-      flushPending()
-      const scrollTop = editor.getScrollTop?.()
-      opts.postToHost({ type: 'flushed', payload: scrollTop === undefined ? {} : { scrollTop } })
+      const reply = () => {
+        if (destroyed) return
+        flushPending()
+        const position = editor.getPosition?.()
+        opts.postToHost({
+          type: 'flushed',
+          payload: { ...(reqId !== undefined && { reqId }), ...(position && { position }) }
+        })
+      }
+      const view = editor.view
+      if (view?.requestMeasure) {
+        // Send edits already in Yjs even if Android pauses animation frames.
+        flushPending()
+        // Android CodeMirror can defer the final composition edit to its next frame.
+        const afterComposition = () => view.requestMeasure({ read: () => null, write: reply })
+        if (view.compositionStarted) {
+          const content = view.contentDOM as HTMLElement & { editContext?: EventTarget | null }
+          const target = content.editContext ?? content
+          target.addEventListener('compositionend', afterComposition, { once: true, signal: flushListeners.signal })
+          opts.blurActive()
+        } else {
+          // A backgrounded WebView might not run its next animation frame.
+          flushPending()
+          afterComposition()
+        }
+      } else {
+        reply()
+      }
       return
     }
     if (name === 'prepareReload') {
-      if (reloadTimer === null) prepareReload()
+      freezeAndReply('reloadReady', reqId)
+      return
+    }
+    if (name === 'cancelLeave' || name === 'cancelReload') {
+      cancelFreeze()
       return
     }
     if (name.startsWith('readonly:')) {
-      editor.setReadOnly(name.slice(9) === 'true')
-      editor.view.contentDOM.contentEditable = name.slice(9) === 'true' ? 'false' : 'true'
+      readOnly = name.slice(9) === 'true'
+      applyReadOnly()
       return
     }
     if (name === 'insertImage') {
+      if (editor.view.state.readOnly) return
       const payload = arg ? (JSON.parse(arg) as unknown) : null
       if (payload && typeof payload === 'object') {
         const p = payload as Record<string, unknown>
@@ -467,6 +584,17 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
           base64: typeof p.base64 === 'string' ? p.base64 : '',
           width: typeof p.width === 'number' && Number.isFinite(p.width) ? p.width : 0,
           height: typeof p.height === 'number' && Number.isFinite(p.height) ? p.height : 0
+        }
+        if (
+          typeof p.photoIndex === 'number' &&
+          typeof p.photoCount === 'number' &&
+          Number.isInteger(p.photoIndex) &&
+          Number.isInteger(p.photoCount) &&
+          p.photoIndex > 0 &&
+          p.photoIndex <= p.photoCount
+        ) {
+          file.photoIndex = p.photoIndex
+          file.photoCount = p.photoCount
         }
         editor.insertImageFile(file)
       }
@@ -478,9 +606,9 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       if (Number.isFinite(line)) editor.scrollToLine(line)
       return
     }
-    if (name === 'restoreScroll') {
-      const top = Number(arg)
-      if (Number.isFinite(top) && top >= 0) editor.restoreScrollTop(top)
+    if (name === 'restorePosition') {
+      const position = parseEditorPosition(arg ?? '')
+      if (position) editor.restorePosition(position)
       return
     }
     if (name === 'getKeptPosition') {
@@ -498,6 +626,24 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
           .next()
           .value?.segment.trim() ?? ''
       opts.postToHost({ type: 'keptPosition', payload: { line, excerpt } })
+      return
+    }
+    if (name === 'insertBlock' && (arg === 'math' || arg === 'mermaid')) {
+      const { view } = editor
+      if (view.state.readOnly) return
+      const { from, to } = view.state.selection.main
+      const line = view.state.doc.lineAt(from)
+      const atLineStart = view.state.sliceDoc(line.from, from).trim() === ''
+      const insertion = slashInsertion(arg, { atLineStart, prevBlank: false })
+      if (!insertion) return
+      const suffix = to < view.state.doc.lineAt(to).to ? '\n' : ''
+      view.dispatch({
+        changes: { from, to, insert: insertion.text + suffix },
+        selection: { anchor: from + insertion.cursor },
+        scrollIntoView: true,
+        userEvent: 'input'
+      })
+      editor.focus()
       return
     }
     if (isFormatCommand(name)) {
@@ -561,6 +707,13 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
     switch (msg.type) {
       case 'open': {
         watchDraft = false
+        const wrappedCodeLines: unknown = (msg.payload as { wrappedCodeLines?: unknown } | null | undefined)
+          ?.wrappedCodeLines
+        editor.setWrappedCodeLines?.(
+          Array.isArray(wrappedCodeLines)
+            ? wrappedCodeLines.filter((line) => Number.isSafeInteger(line) && line > 0)
+            : []
+        )
         const stateB64 = readString(msg.payload, 'stateB64')
         if (stateB64) {
           Y.applyUpdate(ydoc, decodeBase64(stateB64), REMOTE_ORIGIN)
@@ -584,7 +737,8 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
         runCommand(
           readString(msg.payload, 'name'),
           readOptionalString(msg.payload, 'arg'),
-          readNumber(msg.payload, 'pos')
+          readNumber(msg.payload, 'pos'),
+          readNumber(msg.payload, 'reqId')
         )
         break
       case 'theme':
@@ -608,11 +762,23 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       }
       case 'find': {
         const direction = readString(msg.payload, 'direction')
-        editor.find(readString(msg.payload, 'query'), direction === 'next' || direction === 'prev' ? direction : 'none')
+        editor.find(
+          readString(msg.payload, 'query'),
+          direction === 'next' || direction === 'prev' ? direction : 'none',
+          {
+            caseSensitive: readBoolean(msg.payload, 'caseSensitive'),
+            wholeWord: readBoolean(msg.payload, 'wholeWord'),
+            regex: readBoolean(msg.payload, 'regex')
+          },
+          readString(msg.payload, 'title')
+        )
         break
       }
+      case 'findReplace':
+        editor.replaceFind(readString(msg.payload, 'replacement'), readBoolean(msg.payload, 'all'))
+        break
       case 'findClose':
-        editor.closeFind()
+        editor.closeFind(readBoolean(msg.payload, 'restoreFocus'))
         break
       case 'toolbar':
         opts.setToolbar(readBoolean(msg.payload, 'visible'))
@@ -632,9 +798,12 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       case 'blur':
         opts.blurActive()
         break
-      case 'attachmentsChanged':
+      case 'attachmentsChanged': {
+        const attachments = (msg.payload as { attachments?: unknown } | null | undefined)?.attachments
+        if (Array.isArray(attachments)) opts.setAttachments?.(attachments)
         editor.refreshAttachments()
         break
+      }
       case 'originalImages':
         editor.view.dispatch({ effects: setOriginalImagesEffect.of(readBoolean(msg.payload, 'on')) })
         break
@@ -645,7 +814,8 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
     if (destroyed) return
     flushPending()
     destroyed = true
-    if (reloadTimer !== null) clearTimeout(reloadTimer)
+    if (freezeTimer !== null) clearTimeout(freezeTimer)
+    flushListeners.abort()
     ydoc.off('update', updateHandler)
   }
 
@@ -663,8 +833,10 @@ export function shellCallbacks(post: (msg: BridgeMessage) => void): {
   onLocalDelta?: (updateB64: string) => void
   onOpenWikilink: (target: string) => void
   onOpenLink: (href: string) => void
-  onContext: (ctx: EditorContext) => void
+  onContext: (ctx: ReportedContext) => void
   onOpenImage: (hash: string) => void
+  onPickImage: () => void
+  onPickAttachment: () => void
   onPresence: (update: string) => void
 } {
   return {
@@ -676,6 +848,8 @@ export function shellCallbacks(post: (msg: BridgeMessage) => void): {
     onOpenLink: (href) => post({ type: 'openLink', payload: { href } }),
     onContext: (ctx) => post({ type: 'context', payload: ctx }),
     onOpenImage: (hash) => post({ type: 'openImage', payload: { hash } }),
+    onPickImage: () => post({ type: 'pickPhoto', payload: {} }),
+    onPickAttachment: () => post({ type: 'pickFile', payload: {} }),
     onPresence: (update) => post({ type: 'presence', payload: { update } })
   }
 }
@@ -686,15 +860,19 @@ export function mountEditorBridge(opts: {
   onLocalDelta?: (updateB64: string) => void
   onOpenWikilink?: (target: string) => void
   onOpenLink?: (href: string) => void
-  onContext?: (ctx: EditorContext) => void
+  onCopyText?: (text: string) => Promise<boolean>
+  onContext?: (ctx: ReportedContext) => void
   onResolveAttachment?: (hash: string) => Promise<string | null>
   onOpenImage?: (hash: string) => void
   onInsertImage?: InsertImageCallback
+  onPickImage?: () => void
+  onPickAttachment?: () => void
+  getNoteHeadings?: import('./wikilink-complete.ts').HeadingProvider
   onImageMenu?: (hash: string, detail?: { x?: number; y?: number }) => void
   onPresence?: (update: string) => void
 }): BridgeController {
   const ydoc = new Y.Doc()
-  let noteTitles: string[] = []
+  let attachments = new Map<string, EmbedAttachment>()
   let bridgePost: (msg: BridgeMessage) => void = () => {}
 
   const editor = createEditor({
@@ -703,8 +881,15 @@ export function mountEditorBridge(opts: {
     options: {
       mobile: true,
       onFindResult: (result) => bridgePost({ type: 'findResult', payload: result }),
+      findTitleElement: () => opts.root.querySelector('.pn-document-title > :is(input, h1)'),
       onReadingScroll: (dir) => bridgePost({ type: 'scrollDir', payload: { dir } }),
-      getNoteTitles: () => noteTitles,
+      onCodeWrap: (line, wrapped) => bridgePost({ type: 'codeWrap', payload: { line, wrapped } }),
+      onCopyText: nativeWebView()?.postMessage ? opts.onCopyText : undefined,
+      getNoteTitles: () => [],
+      resolveAttachmentName: (name) => attachments.get(name),
+      getNoteHeadings: opts.getNoteHeadings,
+      onPickImage: opts.onPickImage,
+      onPickAttachment: opts.onPickAttachment,
       onContext: opts.onContext,
       resolveAttachment: opts.onResolveAttachment,
       onInsertImage: opts.onInsertImage,
@@ -728,6 +913,12 @@ export function mountEditorBridge(opts: {
   const onOpenImageEvent = (event: Event) => {
     const detail = (event as CustomEvent<{ hash?: string }>).detail
     if (detail && typeof detail.hash === 'string') opts.onOpenImage?.(detail.hash)
+  }
+  const onOpenAttachmentEvent = (event: Event) => {
+    const detail = (event as CustomEvent<{ hash?: string }>).detail
+    if (detail && typeof detail.hash === 'string') {
+      bridgePost({ type: 'openAttachment', payload: { hash: detail.hash } })
+    }
   }
   const onImageMenuEvent = (event: Event) => {
     const detail = (
@@ -758,6 +949,7 @@ export function mountEditorBridge(opts: {
   opts.root.addEventListener('peernotes:open-wikilink', onWikilinkEvent)
   opts.root.addEventListener('peernotes:open-link', onLinkEvent)
   opts.root.addEventListener('peernotes:open-image', onOpenImageEvent)
+  opts.root.addEventListener('peernotes:open-attachment', onOpenAttachmentEvent)
   opts.root.addEventListener('peernotes:image-menu', onImageMenuEvent)
 
   const applyTheme = (tokens: Record<string, unknown>) => {
@@ -790,8 +982,12 @@ export function mountEditorBridge(opts: {
     applyTheme,
     setToolbar,
     blurActive,
-    setNoteTitles: (titles) => {
-      noteTitles = titles
+    findTitleInput: () => opts.root.querySelector('.pn-document-title > input'),
+    uploadsPending: () => hasPendingUploads(editor.view.state),
+    setNoteTitles: (titles) => editor.setNoteTitles(() => titles),
+    setAttachments: (list) => {
+      attachments = new Map(list.filter((file) => file && !file.deleted).map((file) => [file.name, file]))
+      editor.refreshEmbeds()
     }
   })
 
@@ -801,15 +997,20 @@ export function mountEditorBridge(opts: {
     }
   })
   bridgePost = bridge.post
+  const unbindKeys = nativeWebView()
+    ? bindMobileEditorKeys(opts.root, editor, () => bridgePost({ type: 'openFind', payload: {} }))
+    : undefined
 
   let destroyed = false
   const destroy = () => {
     if (destroyed) return
     destroyed = true
     core.destroy()
+    unbindKeys?.()
     opts.root.removeEventListener('peernotes:open-wikilink', onWikilinkEvent)
     opts.root.removeEventListener('peernotes:open-link', onLinkEvent)
     opts.root.removeEventListener('peernotes:open-image', onOpenImageEvent)
+    opts.root.removeEventListener('peernotes:open-attachment', onOpenAttachmentEvent)
     opts.root.removeEventListener('peernotes:image-menu', onImageMenuEvent)
     editor.destroy()
     ydoc.destroy()

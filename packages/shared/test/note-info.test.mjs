@@ -1,6 +1,12 @@
 import assertStrict from 'node:assert/strict'
 import test from 'node:test'
-import { extractHeadings, extractWikilinks, extractAttachmentRefs, wordCount } from '../src/note-info.ts'
+import {
+  extractHeadings,
+  extractWikilinks,
+  extractAttachmentRefs,
+  headingLineFor,
+  wordCount
+} from '../src/note-info.ts'
 
 const assert = (cond, msg) => {
   if (!cond) {
@@ -21,6 +27,11 @@ const assert = (cond, msg) => {
 }
 
 // extractWikilinks
+assert(
+  JSON.stringify(extractWikilinks('[[A\\|B|Label]] [[A\\#B#Heading]] [[A\\]B]] [[A\\[B]]')) ===
+    JSON.stringify(['A|B', 'A#B', 'A]B', 'A[B']),
+  'backlinks use the original title when delimiters are escaped'
+)
 {
   const md = 'See [[Project plan]] and [[Project plan#roadmap]].\nAlso [[Team|the team]] and ![[Photo]].\n'
   const links = extractWikilinks(md)
@@ -89,5 +100,14 @@ test('word count stays fast on a long run of unclosed brackets', () => {
   assertStrict.ok(ms < 1000, `word count took ${ms.toFixed(1)} ms`)
   assertStrict.equal(words, 2)
 })
+
+// headingLineFor: [[Note#Section]] jumps to the section's line.
+{
+  const md = '# Intro\ntext\n```\n## Setup\n```\n## Setup\n## setup again'
+  assertStrict.equal(headingLineFor(md, 'setup'), 6, 'case-insensitive, skips fenced code')
+  assertStrict.equal(headingLineFor(md, ' Intro '), 1)
+  assertStrict.equal(headingLineFor(md, 'Missing'), null)
+  assertStrict.equal(headingLineFor(md, ''), null)
+}
 
 console.log('note-info tests OK')

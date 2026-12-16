@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  DeviceEventEmitter,
   Keyboard,
   KeyboardAvoidingView,
   Linking,
@@ -20,6 +21,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { WebView } from 'react-native-webview'
 import type { WebViewMessageEvent } from 'react-native-webview'
+import * as Clipboard from 'expo-clipboard'
 import { File, Paths } from 'expo-file-system'
 import * as b4a from 'b4a'
 import * as ImagePicker from 'expo-image-picker'
@@ -31,19 +33,22 @@ import {
   BookOpen,
   CalendarDays,
   Camera,
-  Check,
   ChevronDown,
   ChevronUp,
-  CircleAlert,
   ClipboardPaste,
+  CodeXml,
   Copy,
   Download,
   FileSymlink,
+  GitFork,
   Folder as FolderIcon,
   Heading,
   Heading1,
   Heading2,
   Heading3,
+  Heading4,
+  Heading5,
+  Heading6,
   Highlighter,
   Image,
   Indent,
@@ -60,12 +65,15 @@ import {
   Outdent,
   PanelRight,
   Paperclip,
+  Pilcrow,
   Plus,
   Quote,
+  Redo2,
   RotateCcw,
   Scan,
   Search,
   Share2,
+  Sigma,
   SquareCode,
   SquarePen,
   Strikethrough,
@@ -78,7 +86,7 @@ import {
 import { call } from '../api'
 import { canWrite } from '../canWrite'
 import { insertImageFromClipboard } from '../editor/pasteImage'
-import { type PlusItemId } from '../editor/PlusPanel'
+import { createEditorRecovery, editorRecoveryKey } from '../editor/recovery'
 import {
   ActionPanel,
   ActionRow,
@@ -89,28 +97,52 @@ import {
 } from '../components/NoteActionsSheet'
 import { NoteSheet } from '../components/NoteSheet'
 import { TypographySheet, type NoteView } from '../components/TypographySheet'
-import { barFor, type BarItemId, type EditorContext } from '@peernotes/shared/format-toolbar'
+import {
+  barFor,
+  formatPressed,
+  keyboardOverflow,
+  MOBILE_EDITOR_SHORTCUTS,
+  readFormatState,
+  textBlockStyle,
+  type BarItemId,
+  type EditorContext
+} from '@peernotes/shared/format-toolbar'
+import { extractHeadings } from '@peernotes/shared/note-info'
+import {
+  noteSaveReceipt,
+  SAVE_RECEIPT_DELAY_MS,
+  spaceSyncReceipt,
+  SYNC_RECEIPT_REFRESH_MS,
+  type NoteSyncStatus,
+  type SaveStatus,
+  type SpaceSyncStatus
+} from '@peernotes/shared/note-save-receipt'
+import { escapeLinkLabel } from '@peernotes/editor/src/html-to-markdown'
+import type { EditorPosition } from '@peernotes/editor/position'
 import editorHtml from '../generated/editorHtml'
 import { deleteEmptyDraftAndClearPlace } from '../confirm'
+import { shareAttachment, type AttachmentInfo } from '../components/noteinfo/useNoteInfo'
 import { useBackendEvent } from '../hooks/useBackendEvent'
 import { clearKeptPlace, getKeptPlace, keepPlace, loadKeptPlace, subscribeKeptPlace } from '../keptPlace'
 import { registerFlush } from '../lifecycle'
-import { saveLabels, userMessage } from '../labels'
+import { userMessage } from '../labels'
 import { useBackHandler, useBeforePop, useNav } from '../nav'
 import { createNewNote } from '../newNote'
 import { performImageAction, resolveNoteLink, type ImageAction, type ImageAttachment } from '../noteActions'
-import { editorChromeLayer } from '../sheetState'
+import { detailsPaneWidth, editorChromeLayer } from '../sheetState'
 import {
   getEditorMode,
-  getEditorScrollPosition,
+  getEditorPosition,
+  getWrappedCodeLines,
   markScrollApplied,
+  setCodeWrap,
   setEditorMode,
-  setEditorScrollPosition
+  setEditorPosition
 } from '../screenMemory'
 import { useSetting } from '../settings'
 import { useAccountStatus } from '../account'
 import { useTheme } from '../theme'
-import type { Folder, Note, NoteSummary, Space, SyncStateName } from '../types'
+import type { Folder, Note, NoteSummary, Space } from '../types'
 
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
 type EditorParams = {
@@ -123,21 +155,19 @@ type EditorParams = {
   resume?: number
 }
 
-type SaveStatus = 'clean' | 'dirty' | 'saving' | 'error'
-
 // The WebView batches local Yjs updates (50 ms / 50 ops, merged with
 // Y.mergeUpdates) and RN sends each batch via notes.update. Yjs is not imported
 // in RN (lib0 needs a webcrypto polyfill there). Before a flush the WebView is
-// asked to emit its pending batch; we wait for the resulting `localUpdate`
-// (or for the editor to settle if there was nothing pending), whichever first.
-// 1000 ms: on a slow device the ack can take longer than 400 ms, and giving up
-// early loses the last keystrokes when Android kills the app right after.
+// asked to emit its pending batch and acknowledge the flush. Slow devices
+// can take longer than 400 ms to acknowledge.
 const FLUSH_ACK_TIMEOUT_MS = 1000
 
-// Height of the smart keyboard bar above the keyboard / plus panel.
-const TOOLBAR_HEIGHT = 48
+function showUploadInProgress() {
+  Alert.alert('Upload in progress', 'Wait for the attachment to finish adding before leaving this note.')
+}
+
+const TOOLBAR_HEIGHT = 49
 const BAR_HEIGHT = 56
-const DEFAULT_PANEL_HEIGHT = 304
 // Breathing room the editor keeps around the caret when it scrolls.
 const INSET_TOP = 8
 const INSET_BOTTOM = 16
@@ -163,10 +193,16 @@ const DOCUMENT_TITLE_SCRIPT = `
     input.type = 'text';
     input.setAttribute('aria-label', 'Note title');
     input.placeholder = 'Untitled';
-    input.addEventListener('input', () => post('noteTitleInput', { title: input.value }));
+    heading.tabIndex = -1;
+    let findOpen = false;
+    let revision = 0;
+    input.addEventListener('input', () => post('noteTitleInput', { title: input.value, revision: ++revision }));
+    input.addEventListener('compositionstart', () => input.setAttribute('data-pn-composing', ''));
+    input.addEventListener('compositionend', () => input.removeAttribute('data-pn-composing'));
     input.addEventListener('blur', () => post('noteTitleBlur'));
+    input.addEventListener('focus', () => post('noteTitleFocused'));
     input.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && !event.isComposing) input.blur();
+      if (event.key === 'Enter' && !event.defaultPrevented && !event.isComposing) input.blur();
     });
     const style = document.createElement('style');
     style.textContent = \`
@@ -215,7 +251,24 @@ const DOCUMENT_TITLE_SCRIPT = `
     document.addEventListener('click', (event) => {
       if (event.target.closest?.('#editor-root') && document.querySelector('.peernotes-reading')) post('readingTap');
     }, true);
+    document.addEventListener('keydown', (event) => {
+      if (event.isComposing) return;
+      let action;
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+        action = 'open';
+      } else if (findOpen && event.key === 'Escape') {
+        action = 'close';
+      } else if (findOpen && event.key === 'Enter' && event.target.matches?.('.pn-document-title > .pn-find-current')) {
+        action = event.shiftKey ? 'prev' : 'next';
+      }
+      if (action) {
+        event.preventDefault();
+        event.stopPropagation();
+        post('findShortcut', { action });
+      }
+    }, true);
     window.__pnDocumentTitle = (state) => {
+      findOpen = !!state.findOpen;
       const reading = state.mode === 'reading';
       const body = document.querySelector('.cm-content');
       body?.setAttribute('aria-label', state.mode === 'source' ? 'Markdown source' : 'Note body');
@@ -232,16 +285,19 @@ const DOCUMENT_TITLE_SCRIPT = `
       input.spellcheck = state.spellCheck;
       input.setAttribute('autocorrect', state.spellCheck ? 'on' : 'off');
       input.setAttribute('autocapitalize', state.spellCheck ? 'sentences' : 'none');
-      if (input.value !== state.title) input.value = state.title;
-      heading.textContent = state.title || 'Untitled';
+      // A host render can arrive after the next input event.
+      if (state.revision >= revision) {
+        revision = state.revision;
+        if (input.value !== state.title) input.value = state.title;
+        heading.textContent = state.title || 'Untitled';
+      }
       const field = state.editable ? input : heading;
       if (field.parentElement !== title) title.replaceChildren(field);
       attach();
       if (!reading) scrollHost.style.setProperty('--pn-title-height', title.offsetHeight + 'px');
-      if (state.focusTitle && state.editable) {
+      if (state.focusTitle && state.editable && document.activeElement !== input) {
         input.focus();
         input.select();
-        post('noteTitleFocused');
       }
       return true;
     };
@@ -283,9 +339,9 @@ export default function Editor() {
   const [spaceError, setSpaceError] = useState<string | null>(null)
   const space = spaces?.find((item) => item.spaceId === spaceId)
   const [folders, setFolders] = useState<Folder[]>([])
-  const [onlyOnThisDevice, setOnlyOnThisDevice] = useState(false)
+  const [sync, setSync] = useState<{ spaceId: string; status: NoteSyncStatus } | null>(null)
   const writable = canWrite(space)
-  const [title, setTitle] = useState('')
+  const [{ title, revision }, setTitle] = useState({ title: '', revision: 0 })
   // The screen unmounts under pushed screens (App.tsx renders only the top
   // route) and remounts on the way back, so the mode is remembered per note
   // in screenMemory — reading mode survives the image viewer and History.
@@ -314,9 +370,13 @@ export default function Editor() {
   const windowSize = useWindowDimensions()
   const insets = useSafeAreaInsets()
   const [status, setStatus] = useState<SaveStatus>('clean')
+  const [showSaving, setShowSaving] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [plusOpen, setPlusOpen] = useState(false)
+  const [toolSheet, setToolSheet] = useState<'insert' | 'formatting' | 'shortcuts' | null>(null)
+  const restoreAccessoryFocus = useRef(false)
+  const sheetItems = useRef<BarItemId[]>([])
   const [sheetOpen, setSheetOpen] = useState(false)
+  const detailsWidth = sheetOpen ? detailsPaneWidth(windowSize.width) : 0
   const [menuOpen, setMenuOpen] = useState(false)
   const [destinationOpen, setDestinationOpen] = useState(false)
   const [draftHasText, setDraftHasText] = useState(false)
@@ -330,20 +390,32 @@ export default function Editor() {
   const [typographyOpen, setTypographyOpen] = useState(false)
   const [readingBarVisible, setReadingBarVisible] = useState(true)
   const [findQuery, setFindQuery] = useState<string | null>(null)
-  const [findResult, setFindResult] = useState({ count: 0, index: 0 })
+  const [findResult, setFindResult] = useState<{
+    count: number
+    index: number
+    invalid?: boolean
+    inTitle?: boolean
+    bodyCount?: number
+  }>({ count: 0, index: 0 })
+  const [findOptions, setFindOptions] = useState({ caseSensitive: false, wholeWord: false, regex: false })
+  const [replacement, setReplacement] = useState('')
+  const findOpen = findQuery !== null
+  const findInput = useRef<React.ComponentRef<typeof TextInput>>(null)
   const [recents, setRecents] = useState<PlusItemId[]>([])
-  const lastKeyboardHeightRef = useRef(DEFAULT_PANEL_HEIGHT)
   const focusedNewRef = useRef(focusBody && editorRouteViews.has(route))
   const autoTitleRef = useRef(false)
   const movingDestinationRef = useRef(false)
   const restoreDestinationFocus = useRef(false)
   const keepRequestedRef = useRef(false)
+  const [bodyFocused, setBodyFocused] = useState(false)
+  const [titleFocused, setTitleFocused] = useState(false)
   const [context, setContext] = useState<EditorContext>({
     hasSelection: false,
     list: null,
     listDepth: 0,
     heading: 0,
     inCode: false,
+    formatting: {},
     canUndo: false,
     canRedo: false
   })
@@ -358,21 +430,28 @@ export default function Editor() {
   const reloadingRef = useRef(false)
   const reloadAgainRef = useRef(false)
   const reloadPendingRef = useRef<string[]>([])
-  const reloadReadyRef = useRef<(() => void) | null>(null)
+  const reloadReadyRef = useRef<{ reqId: number; finish: (ready: boolean) => void } | null>(null)
+  const reloadErrorRef = useRef<string | null>(null)
   const mountedRef = useRef(true)
-  // Remote updates that arrived before the note was opened in the WebView.
+  // Remote updates waiting for the WebView to open its snapshot.
   const queuedRemoteRef = useRef<string[]>([])
   const openedRef = useRef(false)
   const scrollRouteRef = useRef<{ route: typeof route; webVersion: number } | null>(null)
   const noteRef = useRef<Note | null>(null)
   const titleDirtyRef = useRef(false)
+  const pendingTitleRef = useRef<string | null>(null)
   const bodyDirtyRef = useRef(false)
   const savingRef = useRef(0)
   const errRef = useRef<string | null>(null)
+  const reloadNoteRef = useRef<() => Promise<void>>(async () => {})
   const sendingRef = useRef<Promise<void> | null>(null)
+  const renamingRef = useRef<Promise<boolean> | null>(null)
   const postToWebRef = useRef<(type: string, payload?: object) => void>(() => {})
-  const flushAckWaitersRef = useRef<Set<() => void>>(new Set())
+  const flushRequestRef = useRef(0)
+  const flushAckWaitersRef = useRef(new Map<number, (result: 'saved' | 'uploads') => void>())
   const leavingAfterSaveRef = useRef(false)
+  const leavePendingRef = useRef(false)
+  const uploadsRef = useRef(0)
 
   const updateStatus = useCallback(() => {
     const next: SaveStatus =
@@ -388,28 +467,55 @@ export default function Editor() {
 
   const applyError = useCallback(
     (message: string | null) => {
-      errRef.current = message
-      setErrorMsg(message)
+      errRef.current = message ?? reloadErrorRef.current
+      setErrorMsg(errRef.current)
       updateStatus()
     },
     [updateStatus]
   )
 
+  const recoveryJournal = useMemo(() => {
+    const key = editorRecoveryKey(spaceId, noteId)
+    return createEditorRecovery([
+      new File(Paths.document, `editor-recovery-${key}-0.json`),
+      new File(Paths.document, `editor-recovery-${key}-1.json`)
+    ])
+  }, [spaceId, noteId])
+
+  const persistRecovery = useCallback(() => {
+    if (!mountedRef.current) return
+    try {
+      const updates = [...pendingUpdatesRef.current]
+      if (inflightUpdateRef.current !== null) updates.unshift(inflightUpdateRef.current)
+      recoveryJournal.write({ title: pendingTitleRef.current, updates })
+    } catch (e) {
+      applyError(userMessage(e))
+    }
+  }, [recoveryJournal, applyError])
+
   const loadNote = useCallback(async () => {
     if (spaceId === '' || noteId === '') return
     try {
-      const n = await call<Note>('notes.get', { spaceId, noteId })
+      let n = await call<Note>('notes.get', { spaceId, noteId })
+      const recovery = recoveryJournal.read()
+      if (recovery.updates.length > 0 && !n.ydoc) {
+        const { update } = await call<{ update: string }>('notes.diff', { spaceId, noteId, stateVector: 'AA==' })
+        n = { ...n, ydoc: update }
+      }
       if (!mountedRef.current || reloadingRef.current || noteRef.current !== null) return
+      const name = recovery.title ?? n.name
       setNote(n)
-      setTitle(n.name)
+      setTitle({ title: name, revision: 0 })
       noteRef.current = n
-      titleRef.current = n.name
-      autoTitleRef.current = draft && n.name === 'Untitled'
+      titleRef.current = name
+      autoTitleRef.current = recovery.title === null && draft && n.name === 'Untitled'
       setDraftHasText(draft && n.body !== '')
-      titleDirtyRef.current = false
-      bodyDirtyRef.current = false
+      pendingTitleRef.current = recovery.title
+      titleDirtyRef.current = recovery.title !== null
+      bodyDirtyRef.current = recovery.updates.length > 0
       savingRef.current = 0
-      pendingUpdatesRef.current = []
+      pendingUpdatesRef.current = [...recovery.updates]
+      reloadPendingRef.current = recovery.updates
       applyError(null)
     } catch {
       if (!mountedRef.current || reloadingRef.current || noteRef.current !== null) return
@@ -417,7 +523,7 @@ export default function Editor() {
       setNote(null)
       setMissing(true)
     }
-  }, [spaceId, noteId, draft, applyError])
+  }, [spaceId, noteId, draft, applyError, recoveryJournal])
 
   useEffect(() => {
     void loadNote()
@@ -459,38 +565,73 @@ export default function Editor() {
     }
   }, [spaceId])
 
-  const refreshSync = useCallback(async () => {
-    try {
-      const list = await call<{ spaceId: string; state: SyncStateName; activeOthers?: number }[]>('sync.status', {})
-      const current = list.find((item) => item.spaceId === spaceId)
-      if (mountedRef.current) setOnlyOnThisDevice(current?.state === 'solo' || current?.activeOthers === 0)
-    } catch {
-      if (mountedRef.current) setOnlyOnThisDevice(false)
+  const pendingSave = status === 'dirty' || status === 'saving'
+  useEffect(() => {
+    if (!pendingSave) return
+    const timer = setTimeout(() => setShowSaving(true), SAVE_RECEIPT_DELAY_MS)
+    return () => {
+      clearTimeout(timer)
+      setShowSaving(false)
     }
-  }, [spaceId])
+  }, [pendingSave])
 
   useEffect(() => {
-    if (!spaceId) return
-    void refreshFolders()
+    if (!spaceId || !noteId) return
+    let active = true
+    let busy = false
+    const refreshSync = async () => {
+      if (busy) return
+      busy = true
+      try {
+        const spaces = await call<SpaceSyncStatus[]>('sync.status')
+        if (active) setSync({ spaceId, status: spaceSyncReceipt(spaces.find((space) => space.spaceId === spaceId)) })
+      } catch {
+        if (active) setSync(null)
+      } finally {
+        busy = false
+      }
+    }
     void refreshSync()
-  }, [spaceId, refreshFolders, refreshSync])
+    const timer = setInterval(() => void refreshSync(), SYNC_RECEIPT_REFRESH_MS)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [spaceId, noteId])
+
+  useEffect(() => {
+    if (spaceId) void refreshFolders()
+  }, [spaceId, refreshFolders])
 
   const flushTitle = useCallback(async () => {
+    while (renamingRef.current) {
+      if (!(await renamingRef.current)) return
+    }
     if (!titleDirtyRef.current) return
     const snapshot = titleRef.current
     titleDirtyRef.current = false
     savingRef.current += 1
     updateStatus()
-    try {
-      await call('notes.rename', { spaceId, noteId, name: snapshot })
-      savingRef.current -= 1
-      applyError(null)
-    } catch (e) {
-      titleDirtyRef.current = true
-      savingRef.current -= 1
-      applyError(userMessage(e))
-    }
-  }, [spaceId, noteId, updateStatus, applyError])
+    const run = (async () => {
+      try {
+        await call('notes.rename', { spaceId, noteId, name: snapshot })
+        if (pendingTitleRef.current === snapshot) pendingTitleRef.current = null
+        savingRef.current -= 1
+        applyError(null)
+        persistRecovery()
+        return true
+      } catch (e) {
+        titleDirtyRef.current = true
+        savingRef.current -= 1
+        applyError(userMessage(e))
+        return false
+      }
+    })().finally(() => {
+      renamingRef.current = null
+    })
+    renamingRef.current = run
+    await run
+  }, [spaceId, noteId, updateStatus, applyError, persistRecovery])
 
   const drainPending = useCallback(async () => {
     // Updates are sent in order; on failure the rest stay queued for a retry.
@@ -505,6 +646,7 @@ export default function Editor() {
         savingRef.current -= 1
         bodyDirtyRef.current = pendingUpdatesRef.current.length > 0
         applyError(null)
+        persistRecovery()
       } catch (e) {
         inflightUpdateRef.current = null
         pendingUpdatesRef.current.unshift(update)
@@ -514,7 +656,7 @@ export default function Editor() {
         return
       }
     }
-  }, [spaceId, noteId, updateStatus, applyError])
+  }, [spaceId, noteId, updateStatus, applyError, persistRecovery])
 
   const sendPending = useCallback((): Promise<void> => {
     // One drain loop at a time; later calls join it (it re-checks the queue).
@@ -526,37 +668,47 @@ export default function Editor() {
     return run
   }, [drainPending])
 
-  const flushBody = useCallback(async () => {
-    // Ask the WebView to emit anything it is still batching, then send.
-    let acknowledged = true
-    if (openedRef.current) {
-      postToWebRef.current('command', { name: 'flush' })
-      acknowledged = await new Promise<boolean>((resolve) => {
-        const timeout = setTimeout(() => {
-          flushAckWaitersRef.current.delete(handler)
-          resolve(false)
-        }, FLUSH_ACK_TIMEOUT_MS)
-        const handler = () => {
-          clearTimeout(timeout)
-          flushAckWaitersRef.current.delete(handler)
-          resolve(true)
-        }
-        flushAckWaitersRef.current.add(handler)
-      })
-    }
-    await sendPending()
-    return acknowledged
-  }, [sendPending])
+  const flushBody = useCallback(
+    async (leave = false) => {
+      if (leave && uploadsRef.current > 0) return 'uploads'
+      // Ask the WebView to emit anything it is still batching, then send.
+      let result: 'saved' | 'uploads' | 'timeout' = 'saved'
+      if (openedRef.current) {
+        const reqId = ++flushRequestRef.current
+        result = await new Promise<'saved' | 'uploads' | 'timeout'>((resolve) => {
+          const timeout = setTimeout(() => {
+            flushAckWaitersRef.current.delete(reqId)
+            resolve('timeout')
+          }, FLUSH_ACK_TIMEOUT_MS)
+          flushAckWaitersRef.current.set(reqId, (ack) => {
+            clearTimeout(timeout)
+            flushAckWaitersRef.current.delete(reqId)
+            resolve(ack)
+          })
+          postToWebRef.current('command', { name: 'flush', reqId, ...(leave && { arg: 'leave' }) })
+        })
+      }
+      if (result === 'timeout') persistRecovery()
+      if (result !== 'uploads') await sendPending()
+      return result
+    },
+    [sendPending, persistRecovery]
+  )
 
   const flush = useCallback(async () => {
+    let result
     if (draft) {
-      const acknowledged = await flushBody()
-      await flushTitle()
-      return acknowledged
+      const renaming = renamingRef.current
+      result = await flushBody()
+      if (!renaming || (await renaming)) await flushTitle()
+    } else {
+      const [, bodyResult] = await Promise.all([flushTitle(), flushBody()])
+      result = bodyResult
     }
-    const [, acknowledged] = await Promise.all([flushTitle(), flushBody()])
-    return acknowledged
-  }, [draft, flushTitle, flushBody])
+    if (result === 'timeout') applyError('The editor did not finish saving. Try again.')
+    else if (!titleDirtyRef.current && !bodyDirtyRef.current) applyError(null)
+    return result === 'saved'
+  }, [draft, flushTitle, flushBody, applyError])
 
   // Keep the latest flush handle for cleanup / background-flush subscribers.
   const flushRef = useRef(flush)
@@ -574,10 +726,11 @@ export default function Editor() {
       applyError(userMessage(e))
     })
     return () => {
+      if (!leavingAfterSaveRef.current && noteRef.current !== null) persistRecovery()
+      // A reopened editor may already be journaling new edits when this save finishes.
       mountedRef.current = false
       reloadingRef.current = false
-      reloadReadyRef.current?.()
-      reloadReadyRef.current = null
+      reloadReadyRef.current?.finish(false)
       const flushed = leavingAfterSaveRef.current ? Promise.resolve() : flushRef.current()
       void Promise.all([opened, flushed])
         .then(() => call('notes.close', params))
@@ -585,55 +738,71 @@ export default function Editor() {
           applyError(userMessage(e))
         })
     }
-  }, [spaceId, noteId, applyError])
+  }, [spaceId, noteId, applyError, persistRecovery])
 
   useEffect(() => {
     return registerFlush(async () => {
-      await flushRef.current()
+      if (!(await flushRef.current())) persistRecovery()
     })
-  }, [])
+  }, [persistRecovery])
 
   // Confirm any editor leave: flush the WebView, await the pending save, and
   // stay put when the save fails. Called from header/hardware/gesture back and
   // from in-editor navigation (wikilink, image viewer, history, etc.).
-  const confirmLeave = useCallback(async (): Promise<boolean> => {
-    await flushRef.current()
-    if (errRef.current === null && !titleDirtyRef.current && !bodyDirtyRef.current) {
-      leavingAfterSaveRef.current = true
-      return true
-    }
-    return await new Promise<boolean>((resolve) => {
-      Alert.alert('Not saved', 'Retry / Discard changes / Stay', [
-        { text: 'Stay', style: 'cancel', onPress: () => resolve(false) },
-        {
-          text: 'Discard',
-          style: 'destructive',
-          onPress: () => {
-            leavingAfterSaveRef.current = true
-            resolve(true)
-          }
-        },
-        {
-          text: 'Retry',
-          onPress: () => {
-            void confirmLeave().then(resolve)
-          }
-        }
-      ])
-    })
+  const unlockLeave = useCallback(() => {
+    leavingAfterSaveRef.current = false
+    leavePendingRef.current = false
+    postToWebRef.current('command', { name: 'cancelLeave' })
+    if (reloadAgainRef.current) void reloadNoteRef.current()
   }, [])
 
+  const confirmLeave = useCallback(async (): Promise<boolean> => {
+    if (leavePendingRef.current || reloadingRef.current) return false
+    leavePendingRef.current = true
+    try {
+      for (;;) {
+        const result = await flushBody(true)
+        if (result === 'uploads') {
+          showUploadInProgress()
+          return false
+        }
+        await flushTitle()
+        if (result === 'saved' && !titleDirtyRef.current && !bodyDirtyRef.current) {
+          leavingAfterSaveRef.current = true
+          return true
+        }
+        const action = await new Promise<'stay' | 'discard' | 'retry'>((resolve) => {
+          Alert.alert('Not saved', 'Retry / Discard changes / Stay', [
+            { text: 'Stay', style: 'cancel', onPress: () => resolve('stay') },
+            { text: 'Discard', style: 'destructive', onPress: () => resolve('discard') },
+            { text: 'Retry', onPress: () => resolve('retry') }
+          ])
+        })
+        if (action === 'stay') return false
+        if (action === 'discard') {
+          pendingUpdatesRef.current = []
+          pendingTitleRef.current = null
+          persistRecovery()
+          leavingAfterSaveRef.current = true
+          return true
+        }
+      }
+    } finally {
+      if (!leavingAfterSaveRef.current) unlockLeave()
+    }
+  }, [flushBody, flushTitle, persistRecovery, unlockLeave])
+
   const proposeLeave = useCallback(
-    async (navigate: () => unknown, keepsEditor = false): Promise<void> => {
+    async (navigate: () => unknown): Promise<void> => {
       if (!(await confirmLeave())) return
-      await navigate()
-      if (!keepsEditor) return
-      // A push (image viewer, history) unmounts this editor — App.tsx renders
-      // only the top route — and it remounts when the user comes back. Clear the
-      // flag so later edits are flushed again on the next leave / unmount.
-      leavingAfterSaveRef.current = false
+      try {
+        if ((await navigate()) === false) unlockLeave()
+      } catch (e) {
+        unlockLeave()
+        throw e
+      }
     },
-    [confirmLeave]
+    [confirmLeave, unlockLeave]
   )
 
   const beforePop = useCallback(async (): Promise<boolean> => {
@@ -647,17 +816,19 @@ export default function Editor() {
   // Pushing a link to this note keeps the keyed Editor mounted. Its next
   // navigation still needs to flush any edits made after the heading jump.
   useEffect(() => {
-    leavingAfterSaveRef.current = false
-  }, [route])
+    if (leavingAfterSaveRef.current) unlockLeave()
+  }, [route, unlockLeave])
 
   const onTitleChange = useCallback(
-    (value: string) => {
-      setTitle(value)
+    (value: string, editRevision?: number) => {
+      setTitle((previous) => ({ title: value, revision: editRevision ?? previous.revision }))
       titleRef.current = value
+      pendingTitleRef.current = value
       titleDirtyRef.current = true
       applyError(null)
+      persistRecovery()
     },
-    [applyError]
+    [applyError, persistRecovery]
   )
 
   // --- WebView bridge ------------------------------------------------------
@@ -666,6 +837,40 @@ export default function Editor() {
     webRef.current?.injectJavaScript(`window.__pnReceive && window.__pnReceive(${JSON.stringify(json)});true;`)
   }, [])
   postToWebRef.current = postToWeb
+
+  const openFind = useCallback(() => {
+    if (findOpen) {
+      findInput.current?.focus()
+      return
+    }
+    restoreAccessoryFocus.current = false
+    setToolSheet(null)
+    setFindResult({ count: 0, index: 0 })
+    setFindQuery('')
+    setReplacement('')
+    setFindOptions({ caseSensitive: false, wholeWord: false, regex: false })
+  }, [findOpen])
+
+  const closeFind = useCallback(() => {
+    setFindQuery(null)
+    setFindResult({ count: 0, index: 0 })
+    setReadingBarVisible(true)
+    Keyboard.dismiss()
+    postToWeb('findClose', { restoreFocus: true })
+  }, [postToWeb])
+
+  useEffect(() => {
+    if (!findOpen || Platform.OS !== 'android') return
+    const subscription = DeviceEventEmitter.addListener('pnFindEscape', closeFind)
+    return () => subscription.remove()
+  }, [findOpen, closeFind])
+
+  const findMatch = useCallback(
+    (direction: 'next' | 'prev') => {
+      if (findQuery !== null) postToWeb('find', { query: findQuery, direction, title, ...findOptions })
+    },
+    [findQuery, findOptions, postToWeb, title]
+  )
 
   const RECENTS_FILE = 'plus-recents.json'
   const loadRecents = useCallback(async () => {
@@ -715,45 +920,48 @@ export default function Editor() {
     [postToWeb]
   )
 
-  // The note body lives in a WebView, which keeps input focus (and the
-  // keyboard) after Keyboard.dismiss(); blur it so the insert panel can take
-  // the keyboard's place. Closing the panel hands focus back to the note.
-  const togglePlus = useCallback(() => {
-    if (plusOpen) {
-      setPlusOpen(false)
-      postToWeb('command', { name: 'focus' })
-      return
-    }
-    setPlusOpen(true)
+  const openToolSheet = (sheet: 'insert' | 'formatting' | 'shortcuts', fromAccessory = false) => {
+    restoreAccessoryFocus.current = fromAccessory
+    setToolSheet(sheet)
     Keyboard.dismiss()
     postToWeb('command', { name: 'blur' })
-  }, [plusOpen, postToWeb])
+  }
+
+  const closeToolSheet = useCallback(() => {
+    setToolSheet(null)
+    if (restoreAccessoryFocus.current) postToWeb('command', { name: 'focus' })
+    restoreAccessoryFocus.current = false
+  }, [postToWeb])
 
   const hideKeyboard = useCallback(() => {
-    setPlusOpen(false)
     Keyboard.dismiss()
     postToWeb('command', { name: 'blur' })
   }, [postToWeb])
 
-  const insertImageAsset = useCallback(async (asset: ImagePicker.ImagePickerAsset) => {
-    let base64 = asset.base64
-    if (!base64) {
-      try {
-        base64 = await new File(asset.uri).base64()
-      } catch {
-        return
+  const insertImageAsset = useCallback(
+    async (asset: ImagePicker.ImagePickerAsset, photoIndex: number, photoCount: number) => {
+      let base64 = asset.base64
+      if (!base64) {
+        try {
+          base64 = await new File(asset.uri).base64()
+        } catch {
+          return
+        }
       }
-    }
-    if (!base64) return
-    const file = {
-      name: asset.fileName ?? 'Image.jpg',
-      mime: asset.mimeType ?? 'image/jpeg',
-      base64,
-      width: asset.width ?? 0,
-      height: asset.height ?? 0
-    }
-    postToWebRef.current('command', { name: 'insertImage', arg: JSON.stringify(file) })
-  }, [])
+      if (!base64) return
+      const file = {
+        name: asset.fileName ?? 'Image.jpg',
+        mime: asset.mimeType ?? 'image/jpeg',
+        base64,
+        width: asset.width ?? 0,
+        height: asset.height ?? 0,
+        photoIndex,
+        photoCount
+      }
+      postToWebRef.current('command', { name: 'insertImage', arg: JSON.stringify(file) })
+    },
+    []
+  )
 
   const alertPermission = useCallback((feature: string) => {
     Alert.alert(
@@ -771,96 +979,140 @@ export default function Editor() {
     )
   }, [])
 
-  const onPickPhoto = useCallback(async () => {
-    const response = await ImagePicker.requestMediaLibraryPermissionsAsync()
-    if (response.status !== 'granted') {
-      alertPermission('Photo library')
-      return
-    }
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      allowsMultipleSelection: true,
-      selectionLimit: 10,
-      base64: true,
-      quality: 1
-    })
-    if (result.canceled) return
-    for (const asset of result.assets) {
-      await insertImageAsset(asset)
-    }
-  }, [alertPermission, insertImageAsset])
-
-  const onCamera = useCallback(async () => {
-    const response = await ImagePicker.requestCameraPermissionsAsync()
-    if (response.status !== 'granted') {
-      alertPermission('Camera')
-      return
-    }
-    const result = await ImagePicker.launchCameraAsync({ base64: true })
-    if (result.canceled) return
-    for (const asset of result.assets) {
-      await insertImageAsset(asset)
-    }
-  }, [alertPermission, insertImageAsset])
-
-  const onPickFile = useCallback(async () => {
-    if (!spaceId) return
-    const result = await DocumentPicker.getDocumentAsync({ multiple: false, copyToCacheDirectory: true })
-    if (result.canceled || !result.assets || result.assets.length === 0) return
-    const asset = result.assets[0]
+  const withUpload = useCallback(async (upload: () => Promise<void>) => {
+    if (leavePendingRef.current || reloadingRef.current) return
+    uploadsRef.current += 1
     try {
-      const base64 = await new File(asset.uri).base64()
-      const name = asset.name || 'File'
-      const mime = asset.mimeType || 'application/octet-stream'
-      if (mime.startsWith('image/')) {
-        postToWebRef.current('command', {
-          name: 'insertImage',
-          arg: JSON.stringify({ name, mime, base64, width: 0, height: 0 })
-        })
-      } else {
-        // attachment.put returns { hash, alreadyStored } — the link needs the hash.
-        const res = await call<{ hash: string }>(
-          'attachment.put',
-          {
-            spaceId,
-            name,
-            mime,
-            data: base64,
-            width: undefined,
-            height: undefined
-          },
-          { timeoutMs: 60000 }
-        )
-        postToWebRef.current('command', { name: 'insertText', arg: `[${name}](attachment:${res.hash})` })
-      }
-    } catch (e) {
-      Alert.alert('Couldn\u2019t add file', userMessage(e))
-    }
-  }, [spaceId])
-
-  const onPasteImage = useCallback(async () => {
-    const ok = await insertImageFromClipboard(postToWebRef.current, (message) => {
-      Alert.alert(message)
-    })
-    if (!ok) {
-      Alert.alert('No image on clipboard', 'Copy a photo first, then tap Paste image.')
+      await upload()
+    } finally {
+      uploadsRef.current -= 1
     }
   }, [])
+
+  const onPickPhoto = useCallback(
+    () =>
+      withUpload(async () => {
+        const response = await ImagePicker.requestMediaLibraryPermissionsAsync()
+        if (response.status !== 'granted') {
+          alertPermission('Photo library')
+          return
+        }
+        const result = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ['images'],
+          allowsMultipleSelection: true,
+          selectionLimit: 10,
+          base64: true,
+          quality: 1
+        })
+        if (result.canceled) return
+        for (const [index, asset] of result.assets.entries()) {
+          await insertImageAsset(asset, index + 1, result.assets.length)
+        }
+      }),
+    [alertPermission, insertImageAsset, withUpload]
+  )
+
+  const onCamera = useCallback(
+    () =>
+      withUpload(async () => {
+        const response = await ImagePicker.requestCameraPermissionsAsync()
+        if (response.status !== 'granted') {
+          alertPermission('Camera')
+          return
+        }
+        const result = await ImagePicker.launchCameraAsync({ base64: true })
+        if (result.canceled) return
+        for (const [index, asset] of result.assets.entries()) {
+          await insertImageAsset(asset, index + 1, result.assets.length)
+        }
+      }),
+    [alertPermission, insertImageAsset, withUpload]
+  )
+
+  const onPickFile = useCallback(
+    () =>
+      withUpload(async () => {
+        if (!spaceId) return
+        const result = await DocumentPicker.getDocumentAsync({ multiple: false, copyToCacheDirectory: true })
+        if (result.canceled || !result.assets || result.assets.length === 0) return
+        const asset = result.assets[0]
+        try {
+          const base64 = await new File(asset.uri).base64()
+          const name = asset.name || 'File'
+          const mime = asset.mimeType || 'application/octet-stream'
+          if (mime.startsWith('image/')) {
+            postToWebRef.current('command', {
+              name: 'insertImage',
+              arg: JSON.stringify({ name, mime, base64, width: 0, height: 0 })
+            })
+          } else {
+            // attachment.put returns { hash, alreadyStored } — the link needs the hash.
+            const res = await call<{ hash: string }>(
+              'attachment.put',
+              {
+                spaceId,
+                name,
+                mime,
+                data: base64,
+                width: undefined,
+                height: undefined
+              },
+              { timeoutMs: 60000 }
+            )
+            postToWebRef.current('command', {
+              name: 'insertText',
+              arg: `[${escapeLinkLabel(name)}](attachment:${res.hash})`
+            })
+          }
+        } catch (e) {
+          Alert.alert('Couldn\u2019t add file', userMessage(e))
+        }
+      }),
+    [spaceId, withUpload]
+  )
+
+  const onPasteImage = useCallback(
+    () =>
+      withUpload(async () => {
+        const result = await insertImageFromClipboard(postToWebRef.current)
+        if (result === 'failed') Alert.alert("Couldn't read the clipboard")
+        else if (result === 'empty')
+          Alert.alert('No image on the clipboard', 'Copy a photo first, then tap Paste image.')
+      }),
+    [withUpload]
+  )
 
   const openWikilink = useCallback(
     (target: string) => {
       void proposeLeave(async () => {
         const source = noteRef.current
-        if (!source) return
+        if (!source) return false
         try {
-          const destination = await resolveNoteLink(spaceId, source, target)
-          if (destination) await nav.push('editor', destination)
+          const destination = await resolveNoteLink(spaceId, source, target, undefined, async (name) => {
+            if (!mountedRef.current) return false
+            if (!writable) {
+              const message = `There’s no note called “${name}”.`
+              if (Platform.OS === 'android') ToastAndroid.show(message, ToastAndroid.SHORT)
+              else Alert.alert(message)
+              return false
+            }
+            const confirmed = await new Promise<boolean>((resolve) => {
+              Alert.alert(`Create note “${name}”?`, undefined, [
+                { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+                { text: 'Create', onPress: () => resolve(true) }
+              ])
+            })
+            return confirmed && mountedRef.current
+          })
+          if (!destination) return false
+          await nav.push('editor', destination)
         } catch (e) {
           Alert.alert('Couldn’t open link', userMessage(e))
+          return false
         }
-      }, true)
+      })
     },
-    [spaceId, nav, proposeLeave]
+    [spaceId, nav, proposeLeave, writable]
   )
 
   // External http(s) links leave the app — confirm first, since the WebView
@@ -912,7 +1164,8 @@ export default function Editor() {
           update?: string
           target?: string
           href?: string
-          reqId?: number
+          reqId?: number | string
+          text?: string
           hash?: string
           dataUrl?: string | null
           x?: number
@@ -928,13 +1181,20 @@ export default function Editor() {
           error?: string
           count?: number
           index?: number
+          invalid?: boolean
+          inTitle?: boolean
+          bodyCount?: number
+          action?: string
           dir?: string
           title?: string
+          revision?: number
           line?: number
           excerpt?: string
           hasText?: boolean
           firstLine?: string
-          scrollTop?: number
+          position?: EditorPosition
+          wrapped?: boolean
+          uploadsPending?: boolean
         }
       }
       try {
@@ -944,15 +1204,36 @@ export default function Editor() {
       }
       if (!msg || typeof msg !== 'object') return
       if (msg.type === 'ready') {
+        setBodyFocused(false)
+        setTitleFocused(false)
         setWebReady(true)
+      } else if (msg.type === 'copyText') {
+        const { reqId, text } = msg.payload ?? {}
+        if (typeof reqId !== 'string' || typeof text !== 'string') return
+        void Clipboard.setStringAsync(text).then(
+          (ok) => postToWebRef.current('copyTextResult', { reqId, ok }),
+          () => postToWebRef.current('copyTextResult', { reqId, ok: false })
+        )
       } else if (msg.type === 'findResult') {
-        const { count, index } = msg.payload ?? {}
-        if (typeof count === 'number' && typeof index === 'number') setFindResult({ count, index })
+        const { count, index, invalid, inTitle, bodyCount } = msg.payload ?? {}
+        if (findOpen && typeof count === 'number' && typeof index === 'number') {
+          setFindResult({ count, index, invalid, inTitle, bodyCount })
+        }
+      } else if (msg.type === 'findShortcut') {
+        const action = msg.payload?.action
+        if (action === 'open') openFind()
+        else if (findOpen && action === 'close') closeFind()
+        else if (action === 'next' || action === 'prev') findMatch(action)
       } else if (msg.type === 'scrollDir' && mode === 'reading') {
         const dir = msg.payload?.dir
         if (dir === 'down' || dir === 'up') setReadingBarVisible(dir === 'up')
       } else if (msg.type === 'readingTap' && mode === 'reading') {
         setReadingBarVisible(true)
+      } else if (msg.type === 'codeWrap') {
+        const { line, wrapped } = msg.payload ?? {}
+        if (typeof line === 'number' && Number.isSafeInteger(line) && line > 0 && typeof wrapped === 'boolean') {
+          setCodeWrap(spaceId, noteId, line, wrapped)
+        }
       } else if (msg.type === 'keptPosition' && keepRequestedRef.current) {
         keepRequestedRef.current = false
         const { line, excerpt } = msg.payload ?? {}
@@ -967,26 +1248,39 @@ export default function Editor() {
           const name = firstLine || 'Untitled'
           if (name !== titleRef.current) onTitleChange(name)
         }
-      } else if (msg.type === 'noteTitleInput' && writable && typeof msg.payload?.title === 'string') {
+      } else if (
+        msg.type === 'noteTitleInput' &&
+        writable &&
+        typeof msg.payload?.title === 'string' &&
+        typeof msg.payload.revision === 'number'
+      ) {
         autoTitleRef.current = false
-        onTitleChange(msg.payload.title)
+        onTitleChange(msg.payload.title, msg.payload.revision)
       } else if (msg.type === 'noteTitleBlur') {
+        setTitleFocused(false)
+        setBodyFocused(false)
         void flushTitle()
+      } else if (msg.type === 'openFind') {
+        openFind()
       } else if (msg.type === 'noteTitleFocused') {
+        setTitleFocused(true)
+        setBodyFocused(false)
         focusedNewRef.current = true
       } else if (msg.type === 'reloadReady') {
-        reloadReadyRef.current?.()
-        reloadReadyRef.current = null
+        const waiter = reloadReadyRef.current
+        if (waiter && waiter.reqId === msg.payload?.reqId) waiter.finish(msg.payload?.uploadsPending !== true)
       } else if (msg.type === 'context' && msg.payload && typeof msg.payload === 'object') {
         const p = msg.payload as Record<string, unknown>
         const list = p.list === 'bullet' || p.list === 'ordered' || p.list === 'task' ? p.list : null
         const heading = typeof p.heading === 'number' && p.heading >= 0 && p.heading <= 6 ? p.heading : 0
+        setBodyFocused(p.bodyFocused === true)
         setContext({
           hasSelection: p.hasSelection === true,
           list,
           listDepth: typeof p.listDepth === 'number' ? p.listDepth : 0,
           heading: heading as 0 | 1 | 2 | 3 | 4 | 5 | 6,
           inCode: p.inCode === true,
+          formatting: readFormatState(p.formatting),
           canUndo: p.canUndo === true,
           canRedo: p.canRedo === true
         })
@@ -994,15 +1288,39 @@ export default function Editor() {
         pendingUpdatesRef.current.push(msg.payload.updateB64)
         bodyDirtyRef.current = true
         applyError(null)
+        persistRecovery()
         void sendPending()
       } else if (msg.type === 'flushed') {
-        const scrollTop = msg.payload?.scrollTop
-        if (typeof scrollTop === 'number' && Number.isFinite(scrollTop) && scrollTop >= 0) {
-          setEditorScrollPosition(route, scrollTop)
-        }
-        const waiters = [...flushAckWaitersRef.current]
-        flushAckWaitersRef.current.clear()
-        for (const w of waiters) w()
+        const reqId = msg.payload?.reqId
+        const acknowledge = typeof reqId === 'number' ? flushAckWaitersRef.current.get(reqId) : undefined
+        if (!acknowledge) return
+        const position = msg.payload?.position
+        if (position) setEditorPosition(route, spaceId, noteId, position)
+        acknowledge(msg.payload?.uploadsPending === true ? 'uploads' : 'saved')
+      } else if (msg.type === 'pickPhoto' && writable && mode !== 'reading') {
+        void onPickPhoto()
+      } else if (msg.type === 'pickFile' && writable && mode !== 'reading') {
+        void onPickFile()
+      } else if (
+        msg.type === 'noteHeadings' &&
+        typeof msg.payload?.title === 'string' &&
+        typeof msg.payload?.reqId === 'number'
+      ) {
+        const { reqId, title } = msg.payload
+        void (async () => {
+          let headings: string[] = []
+          try {
+            const all = await call<NoteSummary[]>('notes.list', { spaceId })
+            const match = all.find((n) => !n.deleted && n.name?.toLowerCase() === title.toLowerCase())
+            if (match) {
+              const { body } = await call<Note>('notes.get', { spaceId, noteId: match.noteId })
+              headings = extractHeadings(body).map((heading) => heading.text)
+            }
+          } catch {
+            // The note may have been removed while completing the link.
+          }
+          postToWebRef.current('noteHeadingsResult', { reqId, headings })
+        })()
       } else if (msg.type === 'openWikilink' && typeof msg.payload?.target === 'string') {
         void openWikilink(msg.payload.target)
       } else if (msg.type === 'openLink' && typeof msg.payload?.href === 'string') {
@@ -1030,9 +1348,11 @@ export default function Editor() {
         )
       } else if (msg.type === 'attachmentData' && typeof msg.payload?.reqId === 'number') {
         // Host→editor replies are handled by the WebView shell; this screen is not the requester.
+      } else if (msg.type === 'openAttachment' && typeof msg.payload?.hash === 'string') {
+        if (/^[a-f0-9]{64}$/i.test(msg.payload.hash)) void shareAttachment(spaceId, msg.payload.hash)
       } else if (msg.type === 'openImage' && typeof msg.payload?.hash === 'string') {
         const hash = msg.payload.hash
-        void proposeLeave(() => nav.push('imageViewer', { spaceId, hash }), true)
+        void proposeLeave(() => nav.push('imageViewer', { spaceId, hash }))
       } else if (msg.type === 'imageMenu' && typeof msg.payload?.hash === 'string') {
         setImageMenu({
           hash: msg.payload.hash,
@@ -1044,7 +1364,7 @@ export default function Editor() {
         void call('presence.publish', { spaceId, noteId, update: msg.payload.update }).catch(() => {})
       } else if (
         msg.type === 'insertImage' &&
-        typeof msg.payload?.reqId === 'number' &&
+        typeof msg.payload?.reqId === 'string' &&
         typeof msg.payload?.name === 'string' &&
         typeof msg.payload?.mime === 'string' &&
         typeof msg.payload?.base64 === 'string' &&
@@ -1071,9 +1391,12 @@ export default function Editor() {
     },
     [
       applyError,
+      persistRecovery,
       sendPending,
       openWikilink,
       openLink,
+      onPickPhoto,
+      onPickFile,
       spaceId,
       noteId,
       nav,
@@ -1083,7 +1406,11 @@ export default function Editor() {
       writable,
       onTitleChange,
       flushTitle,
-      route
+      route,
+      findOpen,
+      openFind,
+      closeFind,
+      findMatch
     ]
   )
 
@@ -1092,35 +1419,49 @@ export default function Editor() {
     if (!webReady || note === null || openedRef.current) return
     openedRef.current = true
     const n = noteRef.current ?? note
+    const wrappedCodeLines = getWrappedCodeLines(spaceId, noteId)
+    const viewState = { ...(wrappedCodeLines.length && { wrappedCodeLines }), ...(draft && { draft }) }
     if (n.ydoc) {
       // Build the editor's Y.Doc from the backend's Yjs state so local edits
       // merge with the stored history instead of duplicating the text.
-      postToWeb('open', { stateB64: n.ydoc, pendingUpdates: reloadPendingRef.current, ...(draft && { draft }) })
+      postToWeb('open', { stateB64: n.ydoc, pendingUpdates: reloadPendingRef.current, ...viewState })
     } else {
-      postToWeb('open', { textB64: b4a.toString(b4a.from(n.body, 'utf8'), 'base64'), ...(draft && { draft }) })
+      postToWeb('open', { textB64: b4a.toString(b4a.from(n.body, 'utf8'), 'base64'), ...viewState })
     }
     for (const u of queuedRemoteRef.current) postToWeb('applyRemote', { updateB64: u })
     queuedRemoteRef.current = []
     reloadPendingRef.current = []
     reloadingRef.current = false
     void sendPending()
-  }, [webReady, note, draft, postToWeb, sendPending])
+    void flushTitle()
+  }, [webReady, note, draft, spaceId, noteId, postToWeb, sendPending, flushTitle])
 
   const reloadNote = useCallback(async () => {
-    if (reloadingRef.current) {
+    if (reloadingRef.current || leavePendingRef.current || noteRef.current === null) {
       reloadAgainRef.current = true
       return
     }
     reloadingRef.current = true
+    reloadErrorRef.current = null
+    if (openedRef.current) queuedRemoteRef.current = []
     // Preserve edits even if their journal acknowledgements arrive during reload.
     const retained = [...pendingUpdatesRef.current]
     if (inflightUpdateRef.current) retained.push(inflightUpdateRef.current)
     try {
+      if (uploadsRef.current > 0) throw new Error('Wait for the attachment to finish, then retry reloading.')
       if (openedRef.current) {
-        await new Promise<void>((resolve) => {
-          reloadReadyRef.current = resolve
-          postToWebRef.current('command', { name: 'prepareReload' })
+        const reqId = ++flushRequestRef.current
+        const ready = await new Promise<boolean>((resolve) => {
+          const finish = (acknowledged: boolean) => {
+            clearTimeout(timeout)
+            reloadReadyRef.current = null
+            resolve(acknowledged)
+          }
+          const timeout = setTimeout(() => finish(false), FLUSH_ACK_TIMEOUT_MS)
+          reloadReadyRef.current = { reqId, finish }
+          postToWebRef.current('command', { name: 'prepareReload', reqId })
         })
+        if (!ready) throw new Error('The editor could not reload. Try again.')
       }
       if (!mountedRef.current) return
       let n: Note
@@ -1132,24 +1473,31 @@ export default function Editor() {
       } while (reloadAgainRef.current)
       // A keyed remount creates a fresh Y.Doc, removing rejected live state.
       reloadPendingRef.current = [...new Set([...retained, ...pendingUpdatesRef.current])]
-      queuedRemoteRef.current = []
       noteRef.current = n
       openedRef.current = false
       setWebReady(false)
       setNote(n)
       setWebVersion((version) => version + 1)
+      applyError(null)
     } catch (e) {
       if (!mountedRef.current) return
       reloadingRef.current = false
-      postToWebRef.current('command', { name: `readonly:${!writable}` })
-      applyError(userMessage(e))
+      reloadAgainRef.current = false
+      postToWebRef.current('command', { name: 'cancelReload' })
+      if (openedRef.current) {
+        for (const updateB64 of queuedRemoteRef.current) postToWebRef.current('applyRemote', { updateB64 })
+        queuedRemoteRef.current = []
+      }
+      reloadErrorRef.current = userMessage(e)
+      applyError(reloadErrorRef.current)
       void sendPending()
     }
-  }, [spaceId, noteId, writable, applyError, sendPending])
+  }, [spaceId, noteId, applyError, sendPending])
+  reloadNoteRef.current = reloadNote
 
   useEffect(() => {
     if (webReady && openedRef.current && reloadAgainRef.current && !reloadingRef.current) void reloadNote()
-  }, [webReady, reloadNote])
+  }, [webReady, note, reloadNote])
 
   const onReload = useCallback(
     (data: unknown) => {
@@ -1170,9 +1518,8 @@ export default function Editor() {
   const onRemoteUpdate = useCallback(
     (data: unknown) => {
       const d = data as { spaceId?: string; noteId?: string; update?: string } | undefined
-      if (!d || d.spaceId !== spaceId || d.noteId !== noteId || typeof d.update !== 'string' || reloadingRef.current)
-        return
-      if (!openedRef.current) queuedRemoteRef.current.push(d.update)
+      if (!d || d.spaceId !== spaceId || d.noteId !== noteId || typeof d.update !== 'string') return
+      if (reloadingRef.current || !openedRef.current) queuedRemoteRef.current.push(d.update)
       else postToWeb('applyRemote', { updateB64: d.update })
     },
     [spaceId, noteId, postToWeb]
@@ -1242,9 +1589,9 @@ export default function Editor() {
 
   // Send the editing/reading mode to the WebView whenever it changes.
   useEffect(() => {
-    if (!webReady) return
+    if (!webReady || !openedRef.current) return
     postToWeb('command', { name: `mode:${mode}` })
-  }, [webReady, mode, postToWeb])
+  }, [webReady, note, mode, postToWeb])
 
   const selectMode = useCallback(
     (view: NoteView) => {
@@ -1262,23 +1609,7 @@ export default function Editor() {
   }, [webReady, postToWeb, font, sizeSp, lineHeight, marginsDp, typewriter, focus])
 
   useEffect(() => {
-    if (webReady && findQuery !== null) postToWeb('find', { query: findQuery, direction: 'none' })
-  }, [webReady, findQuery, postToWeb])
-
-  const closeFind = useCallback(() => {
-    setFindQuery(null)
-    setFindResult({ count: 0, index: 0 })
-    setReadingBarVisible(true)
-    Keyboard.dismiss()
-    postToWeb('findClose')
-  }, [postToWeb])
-
-  useEffect(() => {
-    const show = Keyboard.addListener('keyboardDidShow', (e) => {
-      setKeyboardUp(true)
-      setPlusOpen(false)
-      if (e.endCoordinates?.height) lastKeyboardHeightRef.current = e.endCoordinates.height
-    })
+    const show = Keyboard.addListener('keyboardDidShow', () => setKeyboardUp(true))
     const hide = Keyboard.addListener('keyboardDidHide', () => {
       setKeyboardUp(false)
     })
@@ -1290,7 +1621,7 @@ export default function Editor() {
 
   useEffect(() => {
     if (!webReady) return
-    // The keyboard, accessory and insert panel already reduce the WebView's visible height.
+    // The keyboard and accessory already reduce the WebView's visible height.
     postToWeb('insets', { top: INSET_TOP, bottom: mode === 'reading' ? INSET_BOTTOM : WRITING_INSET_BOTTOM })
   }, [webReady, mode, postToWeb])
 
@@ -1351,9 +1682,35 @@ export default function Editor() {
     }
   }, [spaceId])
 
+  const attachmentRequests = useRef({ sequence: 0 }).current
+  const sendAttachments = useCallback(async () => {
+    if (!spaceId) return
+    const request = ++attachmentRequests.sequence
+    try {
+      const list = await call<(AttachmentInfo & { deleted?: boolean })[]>('attachments.list', { spaceId })
+      if (request !== attachmentRequests.sequence) return
+      const attachments = list
+        .filter((file) => !file.deleted)
+        .map(({ hash, name, mime, size }) => ({
+          hash,
+          name,
+          mime,
+          size
+        }))
+      postToWebRef.current('attachmentsChanged', { attachments })
+    } catch {
+      // Keep the last known attachment names while the space is unavailable.
+    }
+  }, [spaceId, attachmentRequests])
+
   useEffect(() => {
-    if (webReady) void sendTitles()
-  }, [webReady, sendTitles])
+    if (!webReady) return
+    void sendTitles()
+    void sendAttachments()
+    return () => {
+      attachmentRequests.sequence++
+    }
+  }, [webReady, sendTitles, sendAttachments, attachmentRequests])
 
   const titlesTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const onSpaceChanged = useCallback(
@@ -1364,19 +1721,19 @@ export default function Editor() {
       if (titlesTimer.current !== null) clearTimeout(titlesTimer.current)
       titlesTimer.current = setTimeout(() => {
         void sendTitles()
+        void sendAttachments()
         void refreshFolders()
-        void refreshSync()
       }, TITLES_DEBOUNCE_MS)
       postToWebRef.current('attachmentsChanged', {})
     },
-    [spaceId, destinationOpen, sendTitles, refreshFolders, refreshSync, refreshSpace]
+    [spaceId, destinationOpen, sendTitles, sendAttachments, refreshFolders, refreshSpace]
   )
   useBackendEvent('space.changed', onSpaceChanged)
   useEffect(
     () => () => {
       if (titlesTimer.current !== null) clearTimeout(titlesTimer.current)
     },
-    []
+    [spaceId]
   )
 
   const goBack = useCallback(() => {
@@ -1384,8 +1741,9 @@ export default function Editor() {
   }, [nav, proposeLeave])
 
   const retrySave = useCallback(() => {
-    void flush()
-  }, [flush])
+    if (reloadErrorRef.current !== null) void reloadNote()
+    else void flush()
+  }, [flush, reloadNote])
 
   const applyNoteChanges = useCallback((_: NoteSummary, changes: NoteActionChanges) => {
     if (!noteRef.current) return
@@ -1450,14 +1808,27 @@ export default function Editor() {
   }
 
   const changeDestination = async (destination: NoteDestination) => {
-    if (movingDestinationRef.current || !noteRef.current) return
+    if (movingDestinationRef.current || leavePendingRef.current || reloadingRef.current || !noteRef.current) return
     movingDestinationRef.current = true
     const targetSpaceId = destination.spaceId
+    const replacesDraft = targetSpaceId !== spaceId
+    if (replacesDraft) leavePendingRef.current = true
     const { folderId } = destination
     let replacement: Awaited<ReturnType<typeof createNewNote>> | undefined
     let originalKept = false
     try {
-      if (!(await flush()) || errRef.current !== null || titleDirtyRef.current || bodyDirtyRef.current) return
+      if (replacesDraft) {
+        const result = await flushBody(true)
+        if (result === 'uploads') {
+          showUploadInProgress()
+          return
+        }
+        if (result !== 'saved') throw new Error('The editor did not finish saving.')
+        await flushTitle()
+      } else if (!(await flush())) {
+        return
+      }
+      if (errRef.current !== null || titleDirtyRef.current || bodyDirtyRef.current) return
       const spaces = await call<Space[]>('spaces.list', {})
       if (
         !canWrite(spaces.find((item) => item.spaceId === spaceId)) ||
@@ -1503,7 +1874,10 @@ export default function Editor() {
       Alert.alert('Couldn’t change destination', message)
     } finally {
       movingDestinationRef.current = false
-      if (mountedRef.current) closeDestination()
+      if (mountedRef.current) {
+        if (replacesDraft && !leavingAfterSaveRef.current) unlockLeave()
+        closeDestination()
+      }
     }
   }
 
@@ -1515,7 +1889,10 @@ export default function Editor() {
       spellCheck,
       marginsDp,
       title,
+      revision,
+      findOpen,
       focusTitle:
+        !findOpen &&
         mode !== 'reading' &&
         !focusBody &&
         !focusedNewRef.current &&
@@ -1531,7 +1908,26 @@ export default function Editor() {
       focusedNewRef.current = true
       postToWeb('focus')
     }
-  }, [webReady, note, mode, editable, spellCheck, marginsDp, title, scrollToLine, focusBody, postToWeb])
+  }, [
+    webReady,
+    note,
+    mode,
+    editable,
+    spellCheck,
+    marginsDp,
+    title,
+    revision,
+    findOpen,
+    scrollToLine,
+    focusBody,
+    postToWeb
+  ])
+
+  useEffect(() => {
+    if (webReady && findQuery !== null) {
+      postToWeb('find', { query: findQuery, direction: 'none', title, ...findOptions })
+    }
+  }, [webReady, mode, findQuery, findOptions, title, postToWeb])
 
   useEffect(() => {
     if (webReady && note) editorRouteViews.set(route, mode)
@@ -1546,80 +1942,77 @@ export default function Editor() {
     )
       return
     scrollRouteRef.current = { route, webVersion }
-    const previous = getEditorScrollPosition(route)
-    if (previous !== undefined) {
-      postToWeb('command', { name: 'restoreScroll', arg: String(previous) })
-      return
+    const routePosition = getEditorPosition(spaceId, noteId, route)
+    if (!routePosition && scrollParams && scrollToLine !== null) {
+      const key = `${spaceId}:${noteId}:${scrollToLine}`
+      const jump =
+        resume !== null
+          ? markScrollApplied(`${key}:${resume}`, route)
+          : scrollParams.fromWikilink
+            ? !appliedWikilinks.has(scrollParams)
+            : markScrollApplied(key)
+      if (jump) {
+        if (scrollParams.fromWikilink) appliedWikilinks.add(scrollParams)
+        postToWeb('command', { name: 'scrollToLine', arg: String(scrollToLine) })
+        return
+      }
     }
-    if (!scrollParams || scrollToLine === null) return
-    if (resume !== null) {
-      if (!markScrollApplied(`${spaceId}:${noteId}:${scrollToLine}:${resume}`, route)) return
-    } else if (scrollParams.fromWikilink) {
-      if (appliedWikilinks.has(scrollParams)) return
-      appliedWikilinks.add(scrollParams)
-    } else if (!markScrollApplied(`${spaceId}:${noteId}:${scrollToLine}`)) return
-    postToWeb('command', { name: 'scrollToLine', arg: String(scrollToLine) })
+    const previous = routePosition ?? getEditorPosition(spaceId, noteId)
+    if (previous) postToWeb('command', { name: 'restorePosition', arg: JSON.stringify(previous) })
   }, [webReady, webVersion, note, scrollParams, scrollToLine, resume, route, spaceId, noteId, postToWeb])
 
   const focusTitle = useCallback(() => {
     webRef.current?.injectJavaScript('window.__pnFocusNoteTitle?.();true;')
   }, [])
 
-  const menuVisible = menuOpen || imageMenu !== null || destinationOpen
+  const menuVisible = menuOpen || imageMenu !== null || destinationOpen || toolSheet !== null
   const layer = editorChromeLayer({ sheetOpen, menuOpen: menuVisible })
+  const hideEditor = menuVisible || (sheetOpen && detailsWidth === 0)
   const onHardwareBack = useCallback(() => {
     if (layer === 'sheet' || layer === 'menu' || typographyOpen) return false
     if (findQuery !== null) closeFind()
-    else if (plusOpen) setPlusOpen(false)
     else goBack()
     return true
-  }, [layer, typographyOpen, findQuery, closeFind, plusOpen, goBack])
+  }, [layer, typographyOpen, findQuery, closeFind, goBack])
   useBackHandler(onHardwareBack)
 
   const folderNames = useMemo(() => new Map(folders.map((folder) => [folder.folderId, folder])), [folders])
   const breadcrumb = [space?.name, folderPath(folderNames, note?.folderId)].filter(Boolean).join(' › ')
   const reading = mode === 'reading'
   const showDestination = draft && !draftHasText && title === 'Untitled' && writable && !reading
-  const failed = status === 'error'
-  const receiptLabel =
-    status === 'clean'
-      ? onlyOnThisDevice
-        ? 'Only on this device'
-        : 'Saved here'
-      : status === 'dirty'
-        ? saveLabels.editing
-        : status === 'saving'
-          ? saveLabels.saving
-          : 'Save failed · Retry'
-  const receiptColor = failed ? theme.colors.danger : theme.colors.textMuted
-  const ReceiptIcon = failed ? CircleAlert : status === 'clean' ? Check : null
-  const openFind = () => setFindQuery('')
-  const findMatch = (direction: 'next' | 'prev') => {
-    if (findQuery !== null) postToWeb('find', { query: findQuery, direction })
-  }
+  const receipt = noteSaveReceipt(status, showSaving, sync?.spaceId === spaceId ? sync.status : null)
+  const receiptColor = receipt.state === 'error' ? theme.colors.danger : theme.colors.textMuted
+  const findField = [styles.findInput, { color: theme.colors.text, borderColor: theme.colors.borderStrong }]
   const chooseInsert = (id: PlusItemId) => {
-    recordRecent(id)
-    const item = INSERT_TOOLS[id]
+    setToolSheet(null)
+    restoreAccessoryFocus.current = false
+    if (INSERT_ITEM_IDS.includes(id)) recordRecent(id)
+    const item: Tool = INSERT_TOOLS[id]
     if (id === 'photo') void onPickPhoto()
     else if (id === 'camera') void onCamera()
     else if (id === 'file') void onPickFile()
     else if (id === 'pasteImage') void onPasteImage()
-    else if (item.command) {
-      sendCommand(item.command, item.arg)
-      // Back to typing where the insert landed.
-      setPlusOpen(false)
-      postToWeb('command', { name: 'focus' })
-    }
+    else if (item.command) sendCommand(item.command, item.arg)
   }
+  const bodyToolsVisible = webReady && bodyFocused && !titleFocused
+  const toolbarWidth = windowSize.width - (insets.left ?? 0) - (insets.right ?? 0)
+  const keyboardItems = barFor(bodyToolsVisible ? context : null, keyboardTools, Math.floor(toolbarWidth / 48))
+  const textBlock = textBlockStyle(context.formatting)
   const chooseKeyboardTool = (id: BarItemId) => {
-    if (id === 'plus') togglePlus()
-    else if (id === 'photo') void onPickPhoto()
+    if (id === 'plus') openToolSheet('insert', true)
+    else if (id === 'more') {
+      sheetItems.current = keyboardOverflow(keyboardItems, context)
+      openToolSheet('formatting', true)
+    } else if (id === 'photo') void onPickPhoto()
     else if (id === 'hide') hideKeyboard()
+    else if (id === 'redo') redo()
     else {
       const command = KEYBOARD_TOOLS[id].command
       if (command) sendCommand(command)
     }
   }
+  const toolDisabled = (id: BarItemId) =>
+    (id === 'undo' && !context.canUndo && !context.canRedo) || (id === 'redo' && !context.canRedo)
   const redo = () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {})
     sendCommand('redo')
@@ -1629,47 +2022,115 @@ export default function Editor() {
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.paper }]}>
       <KeyboardAvoidingView
-        style={[styles.container, { paddingBottom: keyboardUp ? 0 : insets.bottom }]}
+        style={[styles.container, { paddingBottom: keyboardUp ? 0 : insets.bottom, marginRight: detailsWidth }]}
         behavior="padding"
-        importantForAccessibility={menuVisible ? 'no-hide-descendants' : 'auto'}
-        accessibilityElementsHidden={menuVisible}
+        importantForAccessibility={hideEditor ? 'no-hide-descendants' : 'auto'}
+        accessibilityElementsHidden={hideEditor}
       >
         {findQuery !== null ? (
-          <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-            <ChromeButton label="Close find" icon={ArrowLeft} onPress={closeFind} />
-            <TextInput
-              style={[styles.findInput, { color: theme.colors.text, borderColor: theme.colors.borderStrong }]}
-              accessibilityRole="search"
-              accessibilityLabel="Find in note"
-              placeholder="Find in note"
-              placeholderTextColor={theme.colors.textMuted}
-              value={findQuery}
-              onChangeText={(query) => {
-                setFindResult({ count: 0, index: 0 })
-                setFindQuery(query)
-              }}
-              onSubmitEditing={() => findMatch('next')}
-              submitBehavior="submit"
-              autoFocus
-              autoCapitalize="none"
-              autoCorrect={false}
-              returnKeyType="search"
-            />
-            <Text accessibilityLiveRegion="polite" style={[styles.matchCount, { color: theme.colors.textMuted }]}>
-              {findQuery !== '' ? (findResult.count > 0 ? findResult.index + ' of ' + findResult.count : '0 of 0') : ''}
-            </Text>
-            <ChromeButton
-              label="Previous match"
-              icon={ChevronUp}
-              onPress={() => findMatch('prev')}
-              disabled={findResult.count === 0}
-            />
-            <ChromeButton
-              label="Next match"
-              icon={ChevronDown}
-              onPress={() => findMatch('next')}
-              disabled={findResult.count === 0}
-            />
+          <View style={{ borderBottomColor: theme.colors.border, borderBottomWidth: StyleSheet.hairlineWidth }}>
+            <View style={styles.findRow}>
+              <ChromeButton label="Close find" icon={ArrowLeft} onPress={closeFind} />
+              <TextInput
+                ref={findInput}
+                nativeID="pn-note-find"
+                style={findField}
+                accessibilityRole="search"
+                accessibilityLabel="Find in note"
+                placeholder="Find in note"
+                placeholderTextColor={theme.colors.textMuted}
+                value={findQuery}
+                onChangeText={(query) => {
+                  setFindResult({ count: 0, index: 0 })
+                  setFindQuery(query)
+                }}
+                onKeyPress={(event) => {
+                  if (event.nativeEvent.key === 'Escape') closeFind()
+                }}
+                onSubmitEditing={() => findMatch('next')}
+                submitBehavior="submit"
+                autoFocus
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="search"
+              />
+              <Text accessibilityLiveRegion="polite" style={[styles.matchCount, { color: theme.colors.textMuted }]}>
+                {findResult.invalid
+                  ? 'Invalid regex'
+                  : findQuery !== '' &&
+                    findResult.index + ' of ' + findResult.count + (findResult.inTitle ? ' · Title' : '')}
+              </Text>
+              <ChromeButton
+                label="Previous match"
+                icon={ChevronUp}
+                onPress={() => findMatch('prev')}
+                disabled={findResult.count === 0}
+              />
+              <ChromeButton
+                label="Next match"
+                icon={ChevronDown}
+                onPress={() => findMatch('next')}
+                disabled={findResult.count === 0}
+              />
+            </View>
+            <View style={[styles.findRow, styles.findActions]}>
+              {(
+                [
+                  ['caseSensitive', 'Aa', 'Match case'],
+                  ['wholeWord', 'Word', 'Whole word'],
+                  ['regex', '.*', 'Regular expression']
+                ] as const
+              ).map(([option, glyph, label]) => (
+                <ChromeButton
+                  key={option}
+                  label={label}
+                  glyph={glyph}
+                  selected={findOptions[option]}
+                  onPress={() => setFindOptions((old) => ({ ...old, [option]: !old[option] }))}
+                />
+              ))}
+              {writable && reading && (
+                <ChromeButton
+                  label="Edit to replace"
+                  showLabel
+                  style={styles.replaceButton}
+                  onPress={() => selectMode('live')}
+                />
+              )}
+              {writable && !reading && findResult.bodyCount !== undefined && (
+                <Text style={[styles.matchCount, { color: theme.colors.textMuted }]}>
+                  Change title matches in the title field.
+                </Text>
+              )}
+            </View>
+            {writable && !reading && (
+              <View style={[styles.findRow, styles.findActions]}>
+                <TextInput
+                  style={findField}
+                  accessibilityLabel="Replace with"
+                  placeholder="Replace with"
+                  placeholderTextColor={theme.colors.textMuted}
+                  value={replacement}
+                  onChangeText={setReplacement}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <ChromeButton
+                  label="Replace"
+                  showLabel
+                  style={styles.replaceButton}
+                  disabled={findResult.count === 0 || findResult.inTitle}
+                  onPress={() => postToWeb('findReplace', { replacement, all: false })}
+                />
+                <ChromeButton
+                  label="Replace all"
+                  showLabel
+                  style={styles.replaceButton}
+                  disabled={!(findResult.bodyCount ?? findResult.count)}
+                  onPress={() => postToWeb('findReplace', { replacement, all: true })}
+                />
+              </View>
+            )}
           </View>
         ) : (
           <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
@@ -1679,36 +2140,45 @@ export default function Editor() {
                 {breadcrumb}
               </Text>
               {note !== null &&
-                (failed ? (
+                (receipt.state === 'error' ? (
                   <Pressable
-                    style={[styles.receipt, styles.retryReceipt]}
+                    style={styles.receipt}
                     onPress={retrySave}
                     accessibilityRole="button"
-                    accessibilityLabel="Save failed. Retry saving"
+                    accessibilityLabel="Couldn't save. Retry saving"
+                    accessibilityLiveRegion="polite"
                   >
-                    <CircleAlert size={16} strokeWidth={ICON_STROKE} color={receiptColor} />
-                    <Text style={[styles.receiptText, { color: receiptColor }]}>{receiptLabel}</Text>
+                    <Text style={[styles.receiptText, { color: receiptColor }]} numberOfLines={2}>
+                      {receipt.saveLabel}
+                    </Text>
                   </Pressable>
                 ) : (
                   <View style={styles.receipt}>
-                    {ReceiptIcon && <ReceiptIcon size={16} strokeWidth={ICON_STROKE} color={theme.colors.success} />}
                     <Text
+                      accessible
+                      accessibilityLabel={
+                        receipt.syncLabel ? `${receipt.saveLabel}. ${receipt.syncLabel}` : receipt.saveLabel
+                      }
                       accessibilityLiveRegion="polite"
                       style={[styles.receiptText, { color: receiptColor }]}
-                      numberOfLines={1}
+                      numberOfLines={2}
                     >
-                      {receiptLabel}
+                      {receipt.saveLabel}
+                      {receipt.syncLabel ? '\n' + receipt.syncLabel : null}
                     </Text>
                   </View>
                 ))}
             </View>
             {!reading && (
-              <ChromeButton
-                label="Read"
-                icon={BookOpen}
-                onPress={() => selectMode('reading')}
-                disabled={note === null}
-              />
+              <>
+                <ChromeButton label="Find in note" icon={Search} onPress={openFind} disabled={note === null} />
+                <ChromeButton
+                  label="Read"
+                  icon={BookOpen}
+                  onPress={() => selectMode('reading')}
+                  disabled={note === null}
+                />
+              </>
             )}
             <ChromeButton label="Typography" glyph="Aa" onPress={openTypography} disabled={note === null} />
             <ChromeButton
@@ -1803,7 +2273,7 @@ export default function Editor() {
               textZoom={Math.round(windowSize.fontScale * 100)}
             />
 
-            {writable && !reading && (keyboardUp || plusOpen) && (
+            {writable && !reading && !findOpen && keyboardUp && !toolSheet && (
               <ScrollView
                 horizontal
                 keyboardShouldPersistTaps="always"
@@ -1811,70 +2281,28 @@ export default function Editor() {
                 style={[styles.accessory, { borderColor: theme.colors.borderStrong }]}
                 contentContainerStyle={styles.accessoryCells}
               >
-                {barFor(context, keyboardTools).map((id) => (
-                  <ChromeButton
-                    key={id}
-                    label={KEYBOARD_TOOLS[id].label}
-                    icon={KEYBOARD_TOOLS[id].icon}
-                    iconSize={22}
-                    onPress={() => chooseKeyboardTool(id)}
-                    onLongPress={id === 'undo' && context.canRedo ? redo : undefined}
-                    disabled={id === 'undo' && !context.canUndo && !context.canRedo}
-                    active={id === 'plus' && plusOpen}
-                    style={styles.accessoryButton}
-                  />
-                ))}
-              </ScrollView>
-            )}
-
-            {writable && !reading && plusOpen && !keyboardUp && (
-              <ScrollView
-                style={[
-                  styles.insertPanel,
-                  { height: lastKeyboardHeightRef.current, backgroundColor: theme.colors.paper2 }
-                ]}
-                keyboardShouldPersistTaps="always"
-              >
-                {recents.length > 0 && (
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    keyboardShouldPersistTaps="always"
-                    contentContainerStyle={[styles.recents, { borderBottomColor: theme.colors.border }]}
-                  >
-                    <Text style={[styles.receiptText, { color: theme.colors.textMuted }]}>Recent</Text>
-                    {recents.map((id) => (
-                      <Pressable
-                        key={id}
-                        style={styles.recentButton}
-                        onPress={() => chooseInsert(id)}
-                        accessibilityRole="button"
-                        accessibilityLabel={INSERT_TOOLS[id].label}
-                      >
-                        <Text
-                          style={[
-                            styles.recentLabel,
-                            { color: theme.colors.text, borderColor: theme.colors.borderStrong }
-                          ]}
-                        >
-                          {INSERT_TOOLS[id].label}
-                        </Text>
-                      </Pressable>
-                    ))}
-                  </ScrollView>
-                )}
-                <View style={styles.insertGrid}>
-                  {INSERT_ITEM_IDS.map((id) => (
+                {keyboardItems.map((id) => {
+                  const tool = KEYBOARD_TOOLS[id]
+                  const level = id === 'heading' && typeof textBlock === 'number' ? textBlock : undefined
+                  const label = level === undefined ? tool.label : level === 0 ? 'Paragraph' : `Heading ${level}`
+                  const pressed = formatPressed(id, context.formatting)
+                  return (
                     <ChromeButton
                       key={id}
-                      label={INSERT_TOOLS[id].label}
-                      icon={INSERT_TOOLS[id].icon}
-                      showLabel
-                      onPress={() => chooseInsert(id)}
-                      style={styles.insertCell}
+                      label={pressed === 'mixed' ? `${label} (partially applied)` : label}
+                      icon={level === undefined ? tool.icon : TEXT_BLOCK_ICONS[level]}
+                      iconSize={22}
+                      onPress={() => chooseKeyboardTool(id)}
+                      onLongPress={id === 'undo' && context.canRedo ? redo : undefined}
+                      disabled={toolDisabled(id)}
+                      active={pressed === true}
+                      accent={pressed === 'mixed'}
+                      expanded={id === 'plus' || id === 'more' ? false : undefined}
+                      selected={pressed === undefined ? undefined : pressed === true}
+                      style={styles.accessoryButton}
                     />
-                  ))}
-                </View>
+                  )
+                })}
               </ScrollView>
             )}
 
@@ -1916,6 +2344,87 @@ export default function Editor() {
         )}
       </KeyboardAvoidingView>
 
+      {toolSheet === 'insert' && writable && (
+        <ActionPanel title="Insert" closeLabel="Close Insert" onClose={closeToolSheet}>
+          {recents.length > 0 && (
+            <ScrollView
+              horizontal
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={[styles.recents, { borderBottomColor: theme.colors.border }]}
+            >
+              <Text style={[styles.receiptText, { color: theme.colors.textMuted }]}>Recent</Text>
+              {recents.map((id) => (
+                <Pressable
+                  key={id}
+                  style={styles.recentButton}
+                  onPress={() => chooseInsert(id)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Recent: ${INSERT_TOOLS[id].label}`}
+                >
+                  <Text
+                    style={[styles.recentLabel, { color: theme.colors.text, borderColor: theme.colors.borderStrong }]}
+                  >
+                    {INSERT_TOOLS[id].label}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          )}
+          <View style={styles.insertGrid}>
+            {INSERT_ITEM_IDS.map((id) => (
+              <ChromeButton
+                key={id}
+                label={INSERT_TOOLS[id].label}
+                icon={INSERT_TOOLS[id].icon}
+                showLabel
+                onPress={() => chooseInsert(id)}
+                style={styles.insertCell}
+              />
+            ))}
+          </View>
+        </ActionPanel>
+      )}
+      {toolSheet === 'formatting' && writable && (
+        <ActionPanel title="More editor actions" closeLabel="Close editor actions" onClose={closeToolSheet}>
+          {sheetItems.current.map((id) => {
+            const { label, icon } = KEYBOARD_TOOLS[id]
+            const pressed = formatPressed(id, context.formatting)
+            return (
+              <ActionRow
+                key={id}
+                label={label}
+                accessibilityLabel={pressed === 'mixed' ? `${label} (partially applied)` : label}
+                icon={icon}
+                disabled={toolDisabled(id)}
+                selected={pressed === true}
+                onPress={() => {
+                  restoreAccessoryFocus.current = false
+                  setToolSheet(null)
+                  chooseKeyboardTool(id)
+                }}
+              />
+            )
+          })}
+          {EXTRA_INSERTS.map((id) => (
+            <ActionRow
+              key={id}
+              label={INSERT_TOOLS[id].label}
+              icon={INSERT_TOOLS[id].icon}
+              onPress={() => chooseInsert(id)}
+            />
+          ))}
+        </ActionPanel>
+      )}
+      {toolSheet === 'shortcuts' && (
+        <ActionPanel title="Keyboard shortcuts" closeLabel="Close keyboard shortcuts" onClose={closeToolSheet}>
+          {MOBILE_EDITOR_SHORTCUTS.map(({ label, keys }) => (
+            <View key={keys} accessible accessibilityLabel={`${label}, ${keys}`} style={styles.shortcutRow}>
+              <Text style={[styles.buttonLabel, { color: theme.colors.text }]}>{label}</Text>
+              <Text style={[styles.buttonLabel, { color: theme.colors.textMuted }]}>{keys}</Text>
+            </View>
+          ))}
+        </ActionPanel>
+      )}
       <NoteActionsSheet
         spaceId={spaceId}
         note={menuOpen && note ? { ...note, name: title } : null}
@@ -1924,6 +2433,8 @@ export default function Editor() {
         onChanged={applyNoteChanges}
         onDetails={openSheet}
         onRename={focusTitle}
+        onInsert={editable && webReady && !reading ? () => openToolSheet('insert') : undefined}
+        onKeyboardShortcuts={() => openToolSheet('shortcuts')}
         kept={isKept}
         onToggleKeep={webReady ? toggleKeep : undefined}
         beforeRead={flushForNoteAction}
@@ -1992,7 +2503,14 @@ export default function Editor() {
         </ActionPanel>
       )}
       {sheetOpen && (
-        <NoteSheet open={sheetOpen} spaceId={spaceId} noteId={noteId} onClose={closeSheet} onJumpToLine={jumpToLine} />
+        <NoteSheet
+          open={sheetOpen}
+          docked={detailsWidth > 0}
+          spaceId={spaceId}
+          noteId={noteId}
+          onClose={closeSheet}
+          onJumpToLine={jumpToLine}
+        />
       )}
       <TypographySheet open={typographyOpen} onClose={closeTypography} view={mode} onViewChange={selectMode} />
     </SafeAreaView>
@@ -2002,13 +2520,17 @@ export default function Editor() {
 type EditorIcon = typeof ArrowLeft
 type Tool = { label: string; icon: EditorIcon; command?: string; arg?: string }
 
+const TEXT_BLOCK_ICONS = [Pilcrow, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6]
+
 const KEYBOARD_TOOLS: Record<BarItemId, Tool> = {
-  plus: { label: 'More options', icon: Plus },
+  plus: { label: 'Insert', icon: Plus },
+  more: { label: 'More editor actions', icon: MoreVertical },
   checklist: { label: 'Checklist', icon: ListChecks, command: 'checklist' },
   bullet: { label: 'Bullet list', icon: List, command: 'list' },
   heading: { label: 'Heading', icon: Heading, command: 'heading' },
   photo: { label: 'Photo', icon: Image },
-  undo: { label: 'Undo (long-press for redo)', icon: Undo2, command: 'undo' },
+  undo: { label: 'Undo', icon: Undo2, command: 'undo' },
+  redo: { label: 'Redo', icon: Redo2, command: 'redo' },
   hide: { label: 'Hide keyboard', icon: KeyboardOff },
   outdent: { label: 'Outdent', icon: Outdent, command: 'outdent' },
   indent: { label: 'Indent', icon: Indent, command: 'indent' },
@@ -2017,27 +2539,42 @@ const KEYBOARD_TOOLS: Record<BarItemId, Tool> = {
   italic: { label: 'Italic', icon: Italic, command: 'italic' },
   highlight: { label: 'Highlight', icon: Highlighter, command: 'highlight' },
   link: { label: 'Link', icon: Link, command: 'link' },
-  strike: { label: 'Strike', icon: Strikethrough, command: 'strike' }
+  strike: { label: 'Strike', icon: Strikethrough, command: 'strike' },
+  code: { label: 'Inline code', icon: CodeXml, command: 'code' },
+  quote: { label: 'Quote', icon: Quote, command: 'quote' },
+  codeblock: { label: 'Code block', icon: SquareCode, command: 'codeblock' }
 }
 
-const INSERT_TOOLS: Record<PlusItemId, Tool> = {
+const INSERT_TOOLS = {
   h1: { label: 'Heading 1', icon: Heading1, command: 'heading', arg: '1' },
   h2: { label: 'Heading 2', icon: Heading2, command: 'heading', arg: '2' },
   h3: { label: 'Heading 3', icon: Heading3, command: 'heading', arg: '3' },
-  numbered: KEYBOARD_TOOLS.numbered,
-  quote: { label: 'Quote', icon: Quote, command: 'quote' },
   table: { label: 'Table', icon: Table, command: 'table' },
   divider: { label: 'Divider', icon: Minus, command: 'divider' },
   codeblock: { label: 'Code block', icon: SquareCode, command: 'codeblock' },
   callout: { label: 'Callout', icon: MessageSquareText, command: 'callout' },
   date: { label: 'Today', icon: CalendarDays, command: 'date' },
-  linkNote: { label: 'Link note', icon: FileSymlink, command: 'linkNote' },
-  photo: { label: 'Photo', icon: Image },
+  linkNote: { label: 'Link to note', icon: FileSymlink, command: 'linkNote' },
+  math: { label: 'Math', icon: Sigma, command: 'insertBlock', arg: 'math' },
+  diagram: { label: 'Diagram', icon: GitFork, command: 'insertBlock', arg: 'mermaid' },
+  photo: { label: 'Photos', icon: Image },
   camera: { label: 'Camera', icon: Camera },
   file: { label: 'File', icon: Paperclip },
   pasteImage: { label: 'Paste image', icon: ClipboardPaste }
-}
-const INSERT_ITEM_IDS = Object.keys(INSERT_TOOLS) as PlusItemId[]
+} as const satisfies Record<string, Tool>
+type PlusItemId = keyof typeof INSERT_TOOLS
+const INSERT_ITEM_IDS: readonly PlusItemId[] = [
+  'camera',
+  'photo',
+  'file',
+  'pasteImage',
+  'table',
+  'linkNote',
+  'codeblock',
+  'math',
+  'diagram'
+]
+const EXTRA_INSERTS = ['h1', 'h2', 'h3', 'divider', 'callout', 'date'] as const
 const ICON_STROKE = 1.75
 const EDITOR_SOURCE = { html: editorHtml }
 
@@ -2065,6 +2602,7 @@ function ChromeButton({
   accent,
   active,
   expanded,
+  selected,
   disabled,
   iconSize = 20,
   style
@@ -2078,6 +2616,7 @@ function ChromeButton({
   accent?: boolean
   active?: boolean
   expanded?: boolean
+  selected?: boolean
   disabled?: boolean
   iconSize?: number
   style?: StyleProp<ViewStyle>
@@ -2086,13 +2625,17 @@ function ChromeButton({
   const color = disabled ? theme.colors.textHint : accent ? theme.colors.accent : theme.colors.text
   return (
     <Pressable
-      style={({ pressed }) => [styles.button, style, (pressed || active) && { backgroundColor: theme.colors.selected }]}
+      style={({ pressed }) => [
+        styles.button,
+        style,
+        (pressed || active || selected) && { backgroundColor: theme.colors.selected }
+      ]}
       onPress={onPress}
       onLongPress={onLongPress}
       disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ disabled, expanded: expanded ?? active }}
+      accessibilityState={{ disabled, expanded: expanded ?? (selected === undefined ? active : undefined), selected }}
       accessibilityActions={onLongPress ? [{ name: 'redo', label: 'Redo' }] : undefined}
       onAccessibilityAction={(event) => {
         if (event.nativeEvent.actionName === 'redo') onLongPress?.()
@@ -2148,9 +2691,11 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth
   },
   destinationLabel: { fontSize: textSize.ui, flexShrink: 1 },
-  receipt: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
-  receiptText: { fontSize: textSize.small, lineHeight: 16, flexShrink: 1 },
-  retryReceipt: { minHeight: spacing.xxxl },
+  receipt: { minHeight: spacing.xxxl, justifyContent: 'center' },
+  receiptText: { fontSize: textSize.small, lineHeight: 16 },
+  findRow: { flexDirection: 'row', alignItems: 'center' },
+  findActions: { paddingHorizontal: spacing.sm, gap: spacing.xs },
+  replaceButton: { paddingHorizontal: spacing.sm },
   findInput: {
     flex: 1,
     minWidth: 0,
@@ -2195,8 +2740,7 @@ const styles = StyleSheet.create({
   emphasis: { fontWeight: textWeight.semibold },
   accessory: { height: TOOLBAR_HEIGHT, flexGrow: 0, flexShrink: 0, borderTopWidth: StyleSheet.hairlineWidth },
   accessoryCells: { flexGrow: 1, justifyContent: 'space-evenly' },
-  accessoryButton: { flexGrow: 1, borderRadius: corner.control },
-  insertPanel: { flexGrow: 0, maxHeight: '55%' },
+  accessoryButton: { flexGrow: 1, minHeight: 48, minWidth: 48, borderRadius: corner.control },
   recents: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2205,7 +2749,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     gap: spacing.sm
   },
-  recentButton: { minHeight: spacing.xxxl, minWidth: spacing.xxxl, justifyContent: 'center' },
+  recentButton: { minHeight: 48, minWidth: 48, justifyContent: 'center' },
   recentLabel: {
     fontSize: textSize.ui,
     paddingHorizontal: spacing.sm,
@@ -2214,5 +2758,12 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth
   },
   insertGrid: { flexDirection: 'row', flexWrap: 'wrap' },
-  insertCell: { width: '25%', minHeight: 64, gap: spacing.xs, padding: spacing.xs }
+  insertCell: { width: '33.333%', minHeight: 64, gap: spacing.xs, padding: spacing.xs },
+  shortcutRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    minHeight: 48,
+    paddingHorizontal: spacing.lg
+  }
 })

@@ -8,8 +8,7 @@
 //      for speed) for every .ts/.tsx
 //   3. per-area language options: module system and globals
 //   4. react-hooks for the two React apps and the editor
-//   5. repo rules and the "ratchet" list: rules downgraded to warnings because they
-//      have many existing hits; raise each to "error" once it is at zero.
+//   5. repo rules
 import js from '@eslint/js'
 import globals from 'globals'
 import reactHooks from 'eslint-plugin-react-hooks'
@@ -18,34 +17,6 @@ import tseslint from 'typescript-eslint'
 
 const JS_FILES = ['**/*.js', '**/*.cjs', '**/*.mjs']
 const TS_FILES = ['**/*.ts', '**/*.tsx']
-
-// Files that still contain an empty catch block (Phase 6 replaces them with a
-// logging helper). Remove a file from this list when its catches are commented.
-const LEGACY_EMPTY_CATCH = [
-  'apps/desktop/main/main.js',
-  'apps/desktop/main/preload.js',
-  'apps/mobile/backend/worklet.js',
-  'apps/mobile/src/backend.ts',
-  'apps/mobile/src/foreground.ts',
-  'apps/mobile/src/selectedSpace.ts',
-  'apps/mobile/src/settings.tsx',
-  'apps/mobile/src/storage.ts',
-  'packages/core/lib/account-manager.js',
-  'packages/core/lib/apply.js',
-  'packages/core/lib/backup/index.js',
-  'packages/core/lib/backup/restore.js',
-  'packages/core/lib/backup/runner.js',
-  'packages/core/lib/core.js',
-  'packages/core/lib/fsx.js',
-  'packages/core/lib/identity-store.js',
-  'packages/core/lib/presence.js',
-  'packages/core/lib/space.js',
-  'packages/core/test/link.test.js',
-  'packages/mcp/src/http.ts',
-  'packages/server/src/commands/run.ts',
-  'packages/server/src/runtime.ts',
-  'scripts/licenses.mjs'
-]
 
 // Globals provided by the Bare runtime (packages/core runs on Node and Bare;
 // the mobile worklet runs on Bare only).
@@ -71,7 +42,7 @@ export default defineConfig([
     '.claude/worktrees/'
   ]),
 
-  { linterOptions: { reportUnusedDisableDirectives: 'warn' } },
+  { linterOptions: { reportUnusedDisableDirectives: 'error' } },
 
   // --- JavaScript ---------------------------------------------------------
   {
@@ -134,7 +105,7 @@ export default defineConfig([
     plugins: { 'react-hooks': reactHooks },
     rules: {
       'react-hooks/rules-of-hooks': 'error',
-      'react-hooks/exhaustive-deps': 'warn'
+      'react-hooks/exhaustive-deps': 'error'
     }
   },
 
@@ -145,35 +116,6 @@ export default defineConfig([
       // An empty catch hides failures. A comment inside the block says why it is
       // safe to ignore and also satisfies the rule.
       'no-empty': ['error', { allowEmptyCatch: false }]
-    }
-  },
-
-  // --- Ratchet ------------------------------------------------------------
-  // Existing violations that are not fixed yet (see design.md for the counts).
-  // The rule stays an error everywhere else, so new code is held to it.
-  {
-    files: LEGACY_EMPTY_CATCH,
-    rules: { 'no-empty': ['warn', { allowEmptyCatch: false }] }
-  },
-  // Downgraded: too many existing hits to fix without a wide diff. Scoped to the
-  // file kinds where the rule is already on (setting a severity alone would also
-  // switch a rule on where typescript-eslint turns it off).
-  {
-    files: JS_FILES,
-    rules: {
-      'no-unused-vars': 'warn',
-      // Intentional: sanitisers strip control characters.
-      'no-control-regex': 'warn',
-      'no-useless-assignment': 'warn',
-      // Adding { cause } changes the thrown error object; left for a reviewed change.
-      'preserve-caught-error': 'warn'
-    }
-  },
-  {
-    files: TS_FILES,
-    rules: {
-      '@typescript-eslint/no-unused-vars': 'warn',
-      '@typescript-eslint/no-explicit-any': 'warn'
     }
   }
 ])

@@ -34,7 +34,9 @@ function codecReady(codec) {
 function wipe(buf) {
   try {
     if (buf && buf.fill) buf.fill(0)
-  } catch {}
+  } catch {
+    // A failed fill may leave secret bytes in memory.
+  }
 }
 
 function writeSecretFileAtomic(file, text) {
@@ -45,7 +47,9 @@ function writeSecretFileAtomic(file, text) {
     fs.writeSync(fd, text)
     try {
       fs.fsyncSync(fd)
-    } catch {}
+    } catch {
+      // The write can proceed without fsync, but crash durability is reduced.
+    }
   } finally {
     fs.closeSync(fd)
   }
@@ -54,7 +58,7 @@ function writeSecretFileAtomic(file, text) {
 
 function encode(kp, codec) {
   const secret = b4a.from(kp.secretKey)
-  let enc = null
+  let enc
   try {
     enc = b4a.from(codec.encrypt(secret))
     return JSON.stringify(
@@ -144,7 +148,9 @@ function loadIdentity(file, codec, log) {
       } catch (err) {
         try {
           fs.unlinkSync(file + '.tmp')
-        } catch {}
+        } catch {
+          // A failed unlink can leave the temporary identity file on disk.
+        }
         if (log) log('warn', 'identity-migrate-failed', { code: err.code })
       }
     }

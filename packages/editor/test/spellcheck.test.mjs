@@ -4,6 +4,7 @@
 // and the skip ranges for Markdown constructs. No DOM is required.
 
 import assert from 'node:assert/strict'
+import { test } from 'node:test'
 import { EditorState } from '@codemirror/state'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { spellCheckAttributes, spellCheckExtension, spellSkipRanges } from '../src/spellcheck.ts'
@@ -91,6 +92,17 @@ assertNotCovered('---\ntitle: x\n---\nRecieve', 'Recieve')
 assertCoveredSubstring('Recieve $x^2$ now', '$x^2$')
 assertNotCovered('Recieve $x^2$ now', 'Recieve')
 
+test('Spellcheck recognizes CRLF as whitespace after a math opener', () => {
+  const state = EditorState.create({
+    doc: '$\r\nRecieve$ and $x^2$\r',
+    extensions: [EditorState.lineSeparator.of('\n')]
+  })
+  assert.deepEqual(
+    spellSkipRanges(state).map(({ from, to }) => state.sliceDoc(from, to)),
+    ['$x^2$']
+  )
+})
+
 // Block math is skipped; following prose is not.
 assertCoveredSubstring('$$\nx^2\n$$\nRecieve', 'x^2')
 assertNotCovered('$$\nx^2\n$$\nRecieve', 'Recieve')
@@ -107,3 +119,17 @@ for (let i = 1; i < mixed.length; i++) {
 }
 
 console.log('PASS spellcheck.test.mjs')
+
+test('spellcheck skips numeric math and preserves literal dollar amounts', () => {
+  assert.deepEqual(coveredStrings('Calculate $2+2$ now'), ['$2+2$'])
+  assert.deepEqual(coveredStrings('Prices are $20 and $30'), [])
+  assert.deepEqual(coveredStrings('Tickers $AAPL/$MSFT'), [])
+})
+
+test('spellcheck scans a large note of unmatched math delimiters within 500 ms', () => {
+  const state = EditorState.create({ doc: ' $x'.repeat(40_000) })
+  const start = performance.now()
+  assert.deepEqual(spellSkipRanges(state), [])
+  const duration = performance.now() - start
+  assert.ok(duration < 500, `spellcheck scan took ${Math.round(duration)} ms`)
+})

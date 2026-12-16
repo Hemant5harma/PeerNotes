@@ -1,43 +1,33 @@
-// Pure Markdown live-preview scanner.
-//
-// This module is the CodeMirror-free half of the live preview: it turns note
-// text into a flat, document-ordered list of `{ from, to, class, type }` spans
-// in one pass. `live-preview.ts` maps those spans onto CodeMirror decorations;
-// keeping the scanner DOM-free and CodeMirror-free lets `test/scan.test.mjs`
-// run it directly in Node (Node ≥ 23.6 strips the TypeScript types natively —
-// no build step, no jsdom, no CodeMirror import).
-//
-// Scope — what gets decorated (D1 minimum):
-//   ATX headings `# ` … `###### `       → line classes peernotes-h1 … -h6
-//   emphasis `*x*` / `_x_`             → peernotes-em
-//   strong `**x**` / `__x__`           → peernotes-strong
-//   inline code `` `x` ``              → peernotes-code
-//   `[[wikilink]]` / `![[embed]]`      → peernotes-wikilink / peernotes-embed
-//   `#tag`                             → peernotes-tag
-//   `> [!type]` callout first line     → peernotes-callout + per-type class
-//   task-list lines `- [ ]` / `- [x]`  → peernotes-task (+ -checked) + box
-//   `==highlight==`                    → peernotes-highlight
-//
-// Known approximations (live preview is a *preview*; markdown.ts is the source
-// of truth for rendering — deliberately documented, not oversights):
-//   - Constructs are matched per line: emphasis, code spans and highlights do
-//     not span line breaks (CommonMark allows code spans/highlights to).
-//   - Emphasis uses a first-closer match, not the full delimiter-stack
-//     algorithm — e.g. `**a *b* c**` decorates the strong span but not the
-//     nested em. Well-formed input matches CommonMark exactly.
-//   - Indented (4-space) code blocks are not recognized; only ``` / ~~~
-//     fences suppress decoration. Blockquote-interior lines are scanned as
-//     plain inline text.
-//   - Guard rails for pathological input (a crafted 200 KB single-line note
-//     must not wedge the editor): inline scanning is skipped for lines longer
-//     than MAX_INLINE_LINE, and closers are searched at most
-//     INLINE_SCAN_WINDOW characters past an opener.
+import { TreeFragment, type Input, type SyntaxNode, type Tree } from '@lezer/common'
+import {
+  GFM,
+  parser,
+  type BlockContext,
+  type Element,
+  type InlineContext,
+  type MarkdownConfig,
+  type MarkdownParser
+} from '@lezer/markdown'
+import { findFrontMatter, FRONT_MATTER_RE } from '../../core/lib/front-matter.mjs'
+import { frontMatterExtension } from './front-matter-parser.ts'
+import {
+  addPreviewReference,
+  FOOTNOTE_DEFINITION_RE,
+  decodeMarkdownText,
+  matchInlineMath,
+  previewMathBlocks,
+  previewInlineEnd,
+  previewBareLinkEnd,
+  previewLink,
+  previewTaskMarker,
+  type LiveFootnote,
+  type PreviewMathBlock,
+  type PreviewReferences
+} from './markdown.ts'
+import { calloutHeader, parseTableMeta } from './live-preview-blocks.ts'
 
-/**
- * CSS class names the live preview paints onto CodeMirror. The host (desktop
- * renderer / editor.html) owns the actual styles; this map is the contract.
- * A span's `class` may contain several of these, space-separated.
- */
+export { FRONT_MATTER_RE }
+
 export const livePreviewClasses = {
   heading1: 'peernotes-h1',
   heading2: 'peernotes-h2',
@@ -59,391 +49,425 @@ export const livePreviewClasses = {
   highlight: 'peernotes-highlight'
 } as const
 
-/** The per-type callout class painted on a callout's first line. */
 export function calloutTypeClass(type: string): string {
   return `peernotes-callout-${type.toLowerCase()}`
 }
 
-/** How a scanned span is realized in CodeMirror. */
 export type DecorationSpecType = 'mark' | 'line'
 
-/**
- * One decorated span. `from`/`to` are absolute offsets into the text passed
- * to {@link scanDecorations}. For `type: 'line'` spans the CodeMirror
- * decoration sits at `from` (the line start) and `to` is the end of the
- * line's content, so tests and hosts can assert the covered text.
- */
 export interface DecorationSpec {
   from: number
   to: number
-  /** One or more space-separated CSS class names. */
   class: string
   type: DecorationSpecType
 }
 
-// ---------------------------------------------------------------------------
-// Line-shape regexes (applied to one line at a time; \r tolerated for CRLF
-// input — CodeMirror itself always uses \n).
-// ---------------------------------------------------------------------------
-
-// Same delimiter markdown.ts requires for YAML front matter.
-export const FRONT_MATTER_RE = /^-{3}[ \t]*\r?$/
-// Opening fence: up to 3 spaces then ``` or ~~~.
-const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/
-// A closing fence line is only the fence marker plus whitespace.
-const FENCE_TAIL_RE = /^[ \t]*\r?$/
-// ATX heading: up to 3 spaces, 1–6 `#`, then a space/tab or end of line.
-const HEADING_RE = /^ {0,3}(#{1,6})(?:[ \t]|\r?$)/
-// Callout first line: `> [!type]` right after the quote marker.
-const CALLOUT_RE = /^ {0,3}>[ \t]*\[!([A-Za-z][\w-]*)\]/
-// Task-list item: list bullet, then a GFM checkbox ([x] must be followed by
-// whitespace or end of line, mirroring markdown.ts's TASK_ITEM_RE).
-const TASK_RE = /^( {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+)\[([ xX])\](?=\r?$|[ \t])/
-// Any blockquote line (used to tell a callout's first line from continuations).
-const QUOTE_PREFIX_RE = /^ {0,3}>/
-
-// Sticky inline regexes — `lastIndex` is set right before every exec, so they
-// anchor at a given offset without slicing the line (no O(n²) allocations).
-// Same shapes as the wikilink/tag rules in markdown.ts.
-const WIKILINK_RE = /\[\[([^[\]|]+)(?:\|([^[\]|]*))?\]\]/y
-const TAG_RE = /#([\p{L}\p{N}_/-]+)/uy
-// A tag body must contain a letter or underscore (`#123` stays literal).
-const TAG_WORD_RE = /[\p{L}_]/u
-// Word characters, used for `_` word-boundary checks (snake_case stays literal).
-const WORD_CHAR_RE = /[\p{L}\p{N}_]/u
-
-// See the guard-rail note in the header comment.
-const MAX_INLINE_LINE = 10_000
-const INLINE_SCAN_WINDOW = 1_000
-
-const HEADING_CLASSES = [
-  livePreviewClasses.heading1,
-  livePreviewClasses.heading2,
-  livePreviewClasses.heading3,
-  livePreviewClasses.heading4,
-  livePreviewClasses.heading5,
-  livePreviewClasses.heading6
-]
-
-/** Character at `i`, or '' past the ends of the line. */
-function charAt(line: string, i: number): string {
-  return i >= 0 && i < line.length ? line[i] : ''
-}
-
-function isSpaceTab(ch: string): boolean {
-  return ch === ' ' || ch === '\t' || ch === '\r'
-}
-
-function isWord(ch: string): boolean {
-  return ch !== '' && WORD_CHAR_RE.test(ch)
-}
-
-interface Fence {
-  marker: string
-  length: number
-}
-
-/**
- * Position just past a closed `--- … ---` front-matter block (starting the
- * line-scan at `from`), or -1 when there is no closing delimiter (an unclosed
- * leading `---` is a thematic break, not front matter — same call as
- * markdown.ts, which then renders the body untouched).
- */
 export function frontMatterEnd(text: string, from: number): number {
-  const len = text.length
-  let pos = from
-  while (pos <= len) {
-    let nl = text.indexOf('\n', pos)
-    if (nl === -1) nl = len
-    if (FRONT_MATTER_RE.test(text.slice(pos, nl))) return nl + 1
-    pos = nl + 1
+  const block = findFrontMatter(text)
+  return block?.start === from ? block.to + 1 : -1
+}
+
+const customInline = { WikiLink: 91, Embed: 33, Tag: 35, Highlight: 61, FootnoteReference: 91 } as const
+const angleLink = /<[^<>\s]+>/y
+const inlineKinds = Object.keys(customInline) as (keyof typeof customInline)[]
+
+function previewInlineRule(name: keyof typeof customInline) {
+  return {
+    name,
+    before: 'Link',
+    parse(cx: InlineContext, next: number, pos: number) {
+      if (next !== customInline[name] || (name === 'FootnoteReference' && cx.hasOpenLink)) return -1
+      const end = previewInlineEnd(name, cx.text, pos - cx.offset)
+      return end < 0 ? -1 : cx.addElement(cx.elt(name, pos, end + cx.offset))
+    }
   }
-  return -1
 }
 
-function isClosingFence(match: RegExpExecArray, line: string, fence: Fence): boolean {
-  const marker = match[1]
-  return marker[0] === fence.marker && marker.length >= fence.length && FENCE_TAIL_RE.test(line.slice(match[0].length))
+export const highlightSyntax: MarkdownConfig = {
+  defineNodes: ['Highlight'],
+  parseInline: [previewInlineRule('Highlight')]
 }
 
-/**
- * Scan note text for live-preview spans. Pure function: one left-to-right pass
- * over `text`, O(n) for normal notes, guarded for pathological lines.
- *
- * Spans are emitted in document order (line decorations for a line before
- * inline marks on it), and every `type: 'line'` span starts exactly at a line
- * start — the invariant CodeMirror line decorations require.
- */
-export function scanDecorations(text: string): DecorationSpec[] {
-  const specs: DecorationSpec[] = []
-  const len = text.length
-  if (len === 0) return specs
+interface LiveInput extends Input {
+  mathBlocks: ReadonlyMap<number, PreviewMathBlock>
+}
 
-  let pos = 0
-  let fence: Fence | null = null
-  let prevWasQuote = false
+function mathBlockAt(cx: BlockContext, from: number): PreviewMathBlock | undefined {
+  // Lezer can only peek one line. Reading ranges let us leave unclosed math untouched.
+  return (cx as unknown as { input?: LiveInput }).input?.mathBlocks?.get(from)
+}
 
-  while (pos <= len) {
-    let nl = text.indexOf('\n', pos)
-    if (nl === -1) nl = len
-    const line = text.slice(pos, nl)
+interface FootnoteLine {
+  start: number
+  from: number
+  text: string
+}
 
-    // A closed front-matter block is skipped wholesale (it renders as the
-    // property bar / is stripped by markdown.ts, not decorated here).
-    if (pos === 0 && FRONT_MATTER_RE.test(line)) {
-      const end = frontMatterEnd(text, nl + 1)
-      if (end !== -1) {
-        pos = end
-        prevWasQuote = false
-        continue
+function footnoteInlineNodes(cx: BlockContext, body: readonly FootnoteLine[]): Element[] {
+  if (!body.some(({ text }) => text.includes('$') || text.includes('![['))) return []
+  const children: Element[] = []
+  let index = 0
+  let offset = 0
+  // Parse the body as Markdown so code and escaped delimiters stay literal.
+  cx.parser.parse(body.map(({ text }) => text).join('\n')).iterate({
+    enter(ref) {
+      if (ref.name !== 'InlineMath' && ref.name !== 'InlineDisplayMath' && ref.name !== 'Embed') return
+      while (ref.from >= offset + body[index].text.length + 1) offset += body[index++].text.length + 1
+      const from = body[index].from + ref.from - offset
+      const prefixes: Element[] = []
+      while (ref.to > offset + body[index].text.length) {
+        offset += body[index++].text.length + 1
+        const line = body[index]
+        if (line.start < line.from) prefixes.push(cx.elt('FootnoteIndent', line.start, line.from))
+      }
+      children.push(cx.elt(ref.name, from, body[index].from + ref.to - offset, prefixes))
+      return false
+    }
+  })
+  return children
+}
+
+const previewExtension: MarkdownConfig = {
+  remove: ['HTMLBlock', 'HTMLTag'],
+  defineNodes: [
+    ...inlineKinds,
+    'CRLFHardBreak',
+    'InlineMath',
+    'InlineDisplayMath',
+    'FootnoteIndent',
+    { name: 'DisplayMath', block: true },
+    { name: 'TableMetadata', block: true },
+    { name: 'FootnoteDefinition', block: true }
+  ],
+  parseInline: [
+    {
+      name: 'CRLFHardBreak',
+      before: 'Escape',
+      parse(cx, next, pos) {
+        if (next !== 92 || cx.char(pos + 1) !== 32 || cx.char(pos + 2) !== 10) return -1
+        return cx.addElement(cx.elt('CRLFHardBreak', pos, pos + 3))
+      }
+    },
+    {
+      name: 'AngleLink',
+      before: 'Link',
+      parse(cx, next, pos) {
+        if (next !== 60) return -1
+        angleLink.lastIndex = pos - cx.offset
+        const match = angleLink.exec(cx.text)
+        if (!match || !previewLink(match[0])) return -1
+        const to = pos + match[0].length - 1
+        return cx.addElement(cx.elt('Autolink', pos, to + 1, [cx.elt('URL', pos + 1, to)]))
+      }
+    },
+    {
+      name: 'BareLink',
+      before: 'Autolink',
+      parse(cx, next, pos) {
+        if (cx.hasOpenLink || (next !== 72 && next !== 104)) return -1
+        const end = previewBareLinkEnd(cx.text, pos - cx.offset)
+        return end < 0 ? -1 : cx.addElement(cx.elt('URL', pos, end + cx.offset))
+      }
+    },
+    {
+      name: 'PeerNotesMath',
+      before: 'Link',
+      parse(cx, next, pos) {
+        if (next !== 36) return -1
+        const match = matchInlineMath(cx.text, pos - cx.offset)
+        if (!match) return -1
+        const end = match.end + cx.offset
+        const name = match.display ? 'InlineDisplayMath' : 'InlineMath'
+        return match.content === null ? end : cx.addElement(cx.elt(name, pos, end))
+      }
+    },
+    ...inlineKinds.map(previewInlineRule)
+  ],
+  parseBlock: [
+    {
+      name: 'DisplayMath',
+      before: 'FencedCode',
+      endLeaf(cx, line) {
+        return line.next === 36 && !!mathBlockAt(cx, cx.lineStart + line.pos)
+      },
+      parse(cx, line) {
+        if (line.next !== 36) return false
+        const block = mathBlockAt(cx, cx.lineStart + line.pos)
+        if (!block) return false
+        while (cx.lineStart + line.text.length < block.to) {
+          if (!cx.nextLine()) break
+        }
+        cx.nextLine()
+        cx.addElement(cx.elt('DisplayMath', block.from, block.to))
+        return true
+      }
+    },
+    {
+      name: 'FootnoteDefinition',
+      before: 'LinkReference',
+      endLeaf(_cx, line) {
+        return (
+          line.next === 91 &&
+          line.indent - line.baseIndent < 4 &&
+          FOOTNOTE_DEFINITION_RE.test(line.text.slice(line.pos))
+        )
+      },
+      parse(cx, line) {
+        if (line.next !== 91 || line.indent - line.baseIndent >= 4) return false
+        const header = line.text.slice(line.pos)
+        const match = FOOTNOTE_DEFINITION_RE.exec(header)
+        if (!match) return false
+        const from = cx.lineStart + line.pos
+        let to = cx.lineStart + line.text.length
+        const body = [{ start: cx.lineStart, from: from + match[0].length, text: header.slice(match[0].length) }]
+        const base = line.baseIndent
+        let quotes = 0
+        for (let depth = 1; depth < cx.depth; depth++) {
+          if (cx.parentType(depth).name === 'Blockquote') quotes++
+        }
+        while (cx.nextLine()) {
+          // An unquoted blank line ends the quote, even before another quote.
+          if (line.markers.length < quotes) break
+          const blank = line.pos === line.text.length
+          if (!blank && (line.baseIndent < base || line.indent - line.baseIndent < 4)) break
+          const pos = blank ? line.pos : line.findColumn(line.baseIndent + 4)
+          body.push({ start: cx.lineStart, from: cx.lineStart + pos, text: line.text.slice(pos) })
+          if (!blank) to = cx.lineStart + line.text.length
+        }
+        cx.addElement(cx.elt('FootnoteDefinition', from, to, footnoteInlineNodes(cx, body)))
+        return true
+      }
+    },
+    {
+      name: 'TableMetadata',
+      before: 'Table',
+      endLeaf(_cx, line) {
+        return line.next === 60 && line.indent - line.baseIndent < 4 && !!parseTableMeta(line.text.slice(line.pos))
+      },
+      parse(cx, line) {
+        if (line.next !== 60 || line.indent - line.baseIndent >= 4 || !parseTableMeta(line.text.slice(line.pos)))
+          return false
+        const from = cx.lineStart + line.pos
+        const to = cx.lineStart + line.text.length
+        cx.nextLine()
+        cx.addElement(cx.elt('TableMetadata', from, to))
+        return true
       }
     }
+  ]
+}
 
-    const fenceMatch = FENCE_RE.exec(line)
-    if (fence !== null) {
-      // Inside a fenced code block: nothing is decorated, and only a
-      // matching closing fence (same marker, at least as long, nothing else
-      // on the line) ends the block.
-      if (fenceMatch && isClosingFence(fenceMatch, line, fence)) fence = null
-      prevWasQuote = false
-      pos = nl + 1
-      continue
-    }
-    if (fenceMatch) {
-      // Opening fence line — kept plain (the info string may contain
-      // backticks, brackets, … that must not be decorated).
-      fence = { marker: fenceMatch[1][0], length: fenceMatch[1].length }
-      prevWasQuote = false
-      pos = nl + 1
-      continue
-    }
+let liveParser: MarkdownParser | undefined
 
-    scanLine(specs, line, pos, prevWasQuote)
-    prevWasQuote = QUOTE_PREFIX_RE.test(line)
-    pos = nl + 1
+export interface LiveSyntax {
+  tree: Tree
+  blocks: SyntaxNode[]
+  fragments: readonly TreeFragment[]
+  references: PreviewReferences
+  footnotes: ReadonlyMap<string, LiveFootnote>
+  mathBlocks: ReadonlyMap<number, PreviewMathBlock>
+  unclosedMermaidMarks: SyntaxNode[]
+}
+
+const compositeBlocks = new Set(['Document', 'Blockquote', 'BulletList', 'OrderedList', 'ListItem'])
+
+export function visitLiveBlocks(tree: Tree, visit: (node: SyntaxNode) => void): void {
+  tree.iterate({
+    enter(ref) {
+      if (ref.name === 'Blockquote') visit(ref.node)
+      if (compositeBlocks.has(ref.name)) return
+      if (
+        ref.name === 'LinkReference' ||
+        ref.name === 'FootnoteDefinition' ||
+        ref.name === 'FencedCode' ||
+        ref.name === 'Table' ||
+        ref.name === 'SetextHeading2' ||
+        ref.name === 'FrontMatter'
+      ) {
+        visit(ref.node)
+      }
+      return false
+    }
+  })
+}
+
+export type ReadSource = (from: number, to: number) => string
+
+export function nodeSource(node: SyntaxNode, read: ReadSource): string {
+  let from = node.from
+  let source = ''
+  for (let mark = node.firstChild; mark; mark = mark.nextSibling) {
+    if (mark.name !== 'QuoteMark' && mark.name !== 'FootnoteIndent') continue
+    source += read(from, mark.from)
+    from = mark.to
+    if (mark.name === 'QuoteMark' && read(from, from + 1) === ' ') from++
+  }
+  return source + read(from, node.to)
+}
+
+export function isMermaidFence(node: SyntaxNode, read: ReadSource): boolean {
+  const info = node.getChild('CodeInfo')
+  return !!info && decodeMarkdownText(read(info.from, info.to)).trim().split(/\s+/, 1)[0] === 'mermaid'
+}
+
+export function parseLiveMarkdown(
+  text: string,
+  fragments: readonly TreeFragment[] = [],
+  previousMath: readonly { from: number; to: number }[] = []
+): LiveSyntax {
+  const markdownParser = (liveParser ??= parser.configure([GFM, frontMatterExtension, previewExtension]))
+  // Treat CRLF as a single line break while keeping the original offsets.
+  const input = text.includes('\r') ? text.replace(/\r(?=\n)/g, ' ') : text
+  const parse = (source: string, mathBlocks: Map<number, PreviewMathBlock>, reuse: readonly TreeFragment[] = []) => {
+    if (!mathBlocks.size) return markdownParser.parse(source, reuse)
+    const input: LiveInput = {
+      length: source.length,
+      lineChunks: false,
+      chunk: (from) => source.slice(from),
+      read: (from, to) => source.slice(from, to),
+      mathBlocks
+    }
+    return markdownParser.parse(input, reuse)
+  }
+  let mathBlocks = previewMathBlocks(input)
+  // A new or removed closing delimiter can change the meaning of a distant opener.
+  if (previousMath.length !== mathBlocks.size || previousMath.some(({ from, to }) => mathBlocks.get(from)?.to !== to)) {
+    fragments = []
+  }
+  let tree = parse(input, mathBlocks, fragments)
+  const read: ReadSource = (from, to) => text.slice(from, to)
+  let blocks: SyntaxNode[] = []
+  visitLiveBlocks(tree, (node) => blocks.push(node))
+  const unclosedMermaidMarks = blocks
+    .filter(
+      (node) => node.name === 'FencedCode' && isMermaidFence(node, read) && node.getChildren('CodeMark').length === 1
+    )
+    .map((node) => node.getChild('CodeMark')!)
+
+  // An unfinished diagram is still being typed. Keep the opener visible and
+  // let the normal parser recover at the next block using the same offsets.
+  if (unclosedMermaidMarks.length) {
+    let source = input
+    for (const mark of unclosedMermaidMarks) {
+      source = source.slice(0, mark.from) + '!'.repeat(mark.to - mark.from) + source.slice(mark.to)
+    }
+    mathBlocks = previewMathBlocks(source)
+    tree = parse(source, mathBlocks)
+    blocks = []
+    visitLiveBlocks(tree, (node) => blocks.push(node))
   }
 
+  const references: PreviewReferences = Object.create(null)
+  const footnotes = new Map<string, LiveFootnote>()
+  for (const node of blocks) {
+    if (node.name === 'LinkReference') addPreviewReference(nodeSource(node, read).replace(/\r\n/g, '\n'), references)
+    if (node.name === 'FootnoteDefinition') {
+      const end = text.indexOf('\n', node.from)
+      const label = FOOTNOTE_DEFINITION_RE.exec(read(node.from, end < 0 ? node.to : end))![1]
+      if (!footnotes.has(label)) footnotes.set(label, { from: node.from, number: 0 })
+    }
+  }
+  if (footnotes.size) {
+    let number = 0
+    tree.iterate({
+      enter(ref) {
+        if (ref.name !== 'FootnoteReference') return
+        const note = footnotes.get(read(ref.from + 2, ref.to - 1))
+        if (note && !note.number) note.number = ++number
+      }
+    })
+  }
+  return {
+    tree,
+    blocks,
+    references,
+    footnotes,
+    mathBlocks,
+    unclosedMermaidMarks,
+    fragments: unclosedMermaidMarks.length ? [] : TreeFragment.addTree(tree, fragments)
+  }
+}
+
+export function taskBox(item: SyntaxNode, read: ReadSource): { from: number; to: number } | null {
+  let paragraph = item.getChild('ListMark')?.nextSibling
+  while (paragraph?.name === 'QuoteMark') paragraph = paragraph.nextSibling
+  if (paragraph?.name !== 'Task' && paragraph?.name !== 'Paragraph') return null
+  const from = paragraph.from
+  const to = from + 3
+  const prefix = read(from, Math.min(to + 2, paragraph.to)).replace(/\r\n/g, '\n')
+  return previewTaskMarker(prefix) ? { from, to } : null
+}
+
+export function parsedCallout(node: SyntaxNode, read: ReadSource) {
+  let first = node.firstChild
+  while (first?.name === 'QuoteMark') first = first.nextSibling
+  if (first?.name !== 'Paragraph') return null
+  const content = read(first.from, first.to)
+  const end = content.indexOf('\n')
+  const header = calloutHeader('>' + (end < 0 ? content : content.slice(0, end)))
+  if (!header) return null
+  return { ...header, markerFrom: first.from + header.markerFrom - 1, markerTo: first.from + header.markerTo - 1 }
+}
+
+export interface SourceLine {
+  from: number
+  to: number
+}
+
+const markClasses: Record<string, string | undefined> = {
+  StrongEmphasis: livePreviewClasses.strong,
+  Emphasis: livePreviewClasses.em,
+  InlineCode: livePreviewClasses.code,
+  WikiLink: livePreviewClasses.wikilink,
+  Embed: livePreviewClasses.embed,
+  Tag: livePreviewClasses.tag,
+  Highlight: livePreviewClasses.highlight
+}
+
+export function syntaxDecorations(
+  node: SyntaxNode,
+  read: ReadSource,
+  lineAt: (pos: number) => SourceLine
+): DecorationSpec[] {
+  const specs: DecorationSpec[] = []
+  const line = (pos: number, cls: string) => specs.push({ ...lineAt(pos), class: cls, type: 'line' })
+  const mark = (from: number, to: number, cls: string) => specs.push({ from, to, class: cls, type: 'mark' })
+
+  if (node.name.startsWith('ATXHeading')) {
+    line(node.from, 'peernotes-h' + node.name.at(-1))
+  } else if (node.name.startsWith('SetextHeading')) {
+    line(node.from, 'peernotes-h' + node.name.at(-1))
+  } else if (node.name === 'ListItem') {
+    const box = taskBox(node, read)
+    if (box) {
+      const checked = read(box.from + 1, box.to - 1) !== ' '
+      line(box.from, checked ? `${livePreviewClasses.task} ${livePreviewClasses.taskChecked}` : livePreviewClasses.task)
+      mark(box.from, box.to, livePreviewClasses.taskBox)
+    }
+  } else if (node.name === 'Blockquote') {
+    const header = parsedCallout(node, read)
+    if (header) {
+      line(header.markerFrom, `${livePreviewClasses.callout} ${calloutTypeClass(header.type)}`)
+      mark(header.markerFrom, header.markerFrom + header.type.length + 3, livePreviewClasses.calloutMarker)
+    }
+  } else {
+    const cls = markClasses[node.name]
+    if (cls) mark(node.from, node.to, cls)
+  }
   return specs
 }
 
-/** Line-level decorations for one non-fence, non-front-matter line. */
-function scanLine(specs: DecorationSpec[], line: string, lineStart: number, prevWasQuote: boolean): void {
-  const lineEnd = lineStart + line.length
-
-  const heading = HEADING_RE.exec(line)
-  if (heading) {
-    specs.push({
-      from: lineStart,
-      to: lineEnd,
-      class: HEADING_CLASSES[heading[1].length - 1],
-      type: 'line'
-    })
-  } else {
-    const callout = CALLOUT_RE.exec(line)
-    // `> [!type]` only starts a callout on the first line of a blockquote.
-    if (callout && !prevWasQuote) {
-      const type = callout[1]
-      const markerEnd = callout[0].length
-      specs.push({
-        from: lineStart,
-        to: lineEnd,
-        class: `${livePreviewClasses.callout} ${calloutTypeClass(type)}`,
-        type: 'line'
-      })
-      // The `[!type]` token itself, so hosts can label/hide the raw marker.
-      specs.push({
-        from: lineStart + markerEnd - (type.length + 3),
-        to: lineStart + markerEnd,
-        class: livePreviewClasses.calloutMarker,
-        type: 'mark'
-      })
-    }
+export function scanDecorations(text: string): DecorationSpec[] {
+  const specs: DecorationSpec[] = []
+  const read: ReadSource = (from, to) => text.slice(from, to)
+  const lineAt = (pos: number) => {
+    const next = text.indexOf('\n', pos)
+    return { from: pos === 0 ? 0 : text.lastIndexOf('\n', pos - 1) + 1, to: next < 0 ? text.length : next }
   }
-
-  const task = TASK_RE.exec(line)
-  if (task) {
-    const checked = task[2] !== ' '
-    specs.push({
-      from: lineStart,
-      to: lineEnd,
-      class: checked ? `${livePreviewClasses.task} ${livePreviewClasses.taskChecked}` : livePreviewClasses.task,
-      type: 'line'
-    })
-    // The `[ ]` / `[x]` box itself.
-    const boxFrom = lineStart + task[1].length
-    specs.push({ from: boxFrom, to: boxFrom + 3, class: livePreviewClasses.taskBox, type: 'mark' })
-  }
-
-  if (line.length <= MAX_INLINE_LINE) scanInline(specs, line, lineStart)
-}
-
-/**
- * Inline decorations for one line, left to right. Constructs that match
- * consume their whole span so their interiors are not re-parsed (a wikilink's
- * `#heading` fragment is not also decorated as a tag, code-span content stays
- * plain, …).
- */
-function scanInline(specs: DecorationSpec[], line: string, lineStart: number): void {
-  const len = line.length
-  let i = 0
-  while (i < len) {
-    const ch = charAt(line, i)
-    if (ch === '\\') {
-      i += 2 // escaped characters are literal (markdown-it's `escape` rule)
-      continue
+  parseLiveMarkdown(text).tree.iterate({
+    enter(ref) {
+      specs.push(...syntaxDecorations(ref.node, read, lineAt))
     }
-    if (ch === '`') {
-      i = scanCodeSpanAt(specs, line, i, lineStart)
-      continue
-    }
-    if (ch === '!' && charAt(line, i + 1) === '[' && charAt(line, i + 2) === '[') {
-      WIKILINK_RE.lastIndex = i + 1
-      const m = WIKILINK_RE.exec(line)
-      if (m) {
-        specs.push({
-          from: lineStart + i,
-          to: lineStart + i + 1 + m[0].length,
-          class: livePreviewClasses.embed,
-          type: 'mark'
-        })
-        i += 1 + m[0].length
-        continue
-      }
-      i++
-      continue
-    }
-    if (ch === '[' && charAt(line, i + 1) === '[') {
-      WIKILINK_RE.lastIndex = i
-      const m = WIKILINK_RE.exec(line)
-      if (m) {
-        specs.push({
-          from: lineStart + i,
-          to: lineStart + i + m[0].length,
-          class: livePreviewClasses.wikilink,
-          type: 'mark'
-        })
-        i += m[0].length
-        continue
-      }
-      i++
-      continue
-    }
-    if (ch === '#') {
-      i = scanTagAt(specs, line, i, lineStart)
-      continue
-    }
-    if (ch === '=' && charAt(line, i + 1) === '=') {
-      i = scanHighlightAt(specs, line, i, lineStart)
-      continue
-    }
-    if (ch === '*' || ch === '_') {
-      i = scanEmphasisAt(specs, line, i, lineStart, ch)
-      continue
-    }
-    i++
-  }
-}
-
-/** `#tag` — mirror of markdown.ts's tagRule (boundary + letter requirement). */
-function scanTagAt(specs: DecorationSpec[], line: string, i: number, lineStart: number): number {
-  const prev = charAt(line, i - 1)
-  // A tag starts at the line start, after whitespace or after `(` — URL
-  // fragments like `https://x#y` stay literal.
-  if (prev !== '' && prev !== ' ' && prev !== '\t' && prev !== '\r' && prev !== '(') return i + 1
-  TAG_RE.lastIndex = i
-  const m = TAG_RE.exec(line)
-  if (!m || !TAG_WORD_RE.test(m[1])) return i + 1
-  specs.push({ from: lineStart + i, to: lineStart + i + m[0].length, class: livePreviewClasses.tag, type: 'mark' })
-  return i + m[0].length
-}
-
-/** `` `code` `` — closing run must have exactly the opening run's length. */
-function scanCodeSpanAt(specs: DecorationSpec[], line: string, i: number, lineStart: number): number {
-  let openLen = 1
-  while (charAt(line, i + openLen) === '`') openLen++
-  const limit = Math.min(line.length, i + openLen + INLINE_SCAN_WINDOW)
-  let j = i + openLen
-  while (j < limit) {
-    if (charAt(line, j) !== '`') {
-      j++
-      continue
-    }
-    let closeLen = 1
-    while (charAt(line, j + closeLen) === '`') closeLen++
-    if (closeLen === openLen) {
-      // The character right after the opener run is never a backtick, so
-      // the span always holds at least one character of content.
-      specs.push({ from: lineStart + i, to: lineStart + j + openLen, class: livePreviewClasses.code, type: 'mark' })
-      return j + openLen
-    }
-    j += closeLen
-  }
-  return i + openLen
-}
-
-/**
- * `==highlight==` — simplified mirror of markdown.ts's highlightRule: the
- * opener must hug content, a closer candidate preceded by whitespace fails
- * the whole match, `===` is skipped as a closer.
- */
-function scanHighlightAt(specs: DecorationSpec[], line: string, i: number, lineStart: number): number {
-  const after = charAt(line, i + 2)
-  if (after === '' || after === '=' || isSpaceTab(after)) return i + 2
-  const limit = Math.min(line.length, i + INLINE_SCAN_WINDOW)
-  for (let j = i + 2; j < limit - 1; j++) {
-    if (charAt(line, j) !== '=' || charAt(line, j + 1) !== '=') continue
-    const before = charAt(line, j - 1)
-    if (isSpaceTab(before) || before === '=') return i + 2
-    if (charAt(line, j + 2) === '=') continue // `===` — not a closer here
-    specs.push({ from: lineStart + i, to: lineStart + j + 2, class: livePreviewClasses.highlight, type: 'mark' })
-    return j + 2
-  }
-  return i + 2
-}
-
-/**
- * `*em*` / `**strong**` (and the `_` forms), covering the whole construct
- * including its markers. Simplified CommonMark flanking: an opener must be
- * followed by content, a closer must be preceded by content; `_` additionally
- * never opens or closes intraword (`snake_case_here` stays literal). A
- * `***x***` opener/closer pair decorates as strong+em together.
- */
-function scanEmphasisAt(specs: DecorationSpec[], line: string, i: number, lineStart: number, marker: string): number {
-  let openLen = 1
-  while (charAt(line, i + openLen) === marker) openLen++
-  const after = charAt(line, i + openLen)
-  if (after === '' || isSpaceTab(after)) return i + openLen
-  if (marker === '_' && isWord(charAt(line, i - 1))) return i + openLen
-
-  const need = openLen >= 2 ? 2 : 1
-  const limit = Math.min(line.length, i + openLen + INLINE_SCAN_WINDOW)
-  let j = i + openLen
-  while (j < limit) {
-    if (charAt(line, j) !== marker) {
-      j++
-      continue
-    }
-    let closeLen = 1
-    while (charAt(line, j + closeLen) === marker) closeLen++
-    const before = charAt(line, j - 1)
-    // The character right after the opener run is never the marker, so there
-    // is always at least one character of content before a closer.
-    if (closeLen >= need && !isSpaceTab(before)) {
-      const afterClose = charAt(line, j + closeLen)
-      if (marker !== '_' || afterClose === '' || !isWord(afterClose)) {
-        const consume = Math.min(openLen, closeLen)
-        const strong = openLen >= 2
-        const cls =
-          strong && openLen >= 3 && closeLen >= 3
-            ? `${livePreviewClasses.strong} ${livePreviewClasses.em}`
-            : strong
-              ? livePreviewClasses.strong
-              : livePreviewClasses.em
-        specs.push({ from: lineStart + i, to: lineStart + j + consume, class: cls, type: 'mark' })
-        return j + consume
-      }
-    }
-    j += closeLen
-  }
-  return i + openLen
+  })
+  return specs.sort((a, b) => a.from - b.from)
 }

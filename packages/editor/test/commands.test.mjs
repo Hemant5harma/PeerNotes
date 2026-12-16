@@ -9,7 +9,8 @@ import * as Y from 'yjs'
 import { EditorState } from '@codemirror/state'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { ensureSyntaxTree } from '@codemirror/language'
-import { planCommand, runFormatCommand } from '../src/commands.ts'
+import { planCommand, runFormatCommand, runTableOp, setImageSize } from '../src/commands.ts'
+import { applyFormat } from '../src/format.ts'
 import { applyImageSize } from '../src/live-preview.ts'
 import { clamp } from '../src/image-size.ts'
 
@@ -80,13 +81,19 @@ assert.equal(run('mark', range(0, 4), 'highlight').text, '==mark==')
 assert.equal(run('==mark==', range(2, 6), 'highlight').text, 'mark')
 
 // --- quote ------------------------------------------------------------------
+assert.equal(run('\nnext', caret(0), 'quote').text, '> \nnext', 'quote formats a blank first line')
+assert.equal(run('\nnext', caret(0), 'numbered').text, '1. \nnext', 'numbered list formats a blank first line')
 assert.equal(run('quote', caret(0), 'quote').text, '> quote')
 assert.equal(run('> quote', caret(2), 'quote').text, 'quote')
 assert.equal(run('a\nb', range(0, 3), 'quote').text, '> a\n> b')
 
 // --- divider ----------------------------------------------------------------
 assert.equal(run('', caret(0), 'divider').text, '---\n')
-assert.equal(run('hello', caret(5), 'divider').text, 'hello\n---\n', 'mid-line starts a new line')
+assert.equal(
+  run('hello', caret(5), 'divider').text,
+  'hello\n\n---\n',
+  'mid-line divider cannot become a setext heading'
+)
 {
   const r = run('hello\n', caret(6), 'divider')
   assert.equal(r.text, 'hello\n\n---\n', 'a rule under text is not a setext heading')
@@ -258,6 +265,63 @@ assert.equal(clamp(2000, 32, 1000), 1000)
   runFormatCommand(view, 'removeImage', h64, 4)
   assert.equal(view.state.doc.toString(), literal, 'a Markdown example is not an attachment widget')
   assert.equal(planCommand(doc, sel, 'removeImage', h64).changes.length, 2, 'desktop can still remove all occurrences')
+}
+
+// Regression: EditorState.readOnly only blocks typing, so commands must refuse
+// to edit a read-only note themselves (viewers in a shared space).
+{
+  const doc = `- [ ] task\n\n![pic|200](attachment:${h64})\n\n| a | b |\n| - | - |\n| 1 | 2 |`
+  const view = {
+    state: EditorState.create({
+      doc,
+      selection: { anchor: 2 },
+      extensions: [markdown({ base: markdownLanguage }), EditorState.readOnly.of(true)]
+    }),
+    dispatch(spec) {
+      this.state = this.state.update(spec).state
+    }
+  }
+  ensureSyntaxTree(view.state, view.state.doc.length, 5000)
+  for (const name of ['bold', 'heading', 'checklist', 'indent', 'table', 'undo', 'insertText', 'tableAddRow']) {
+    runFormatCommand(view, name, 'x')
+    assert.equal(view.state.doc.toString(), doc, `${name} does not edit a read-only note`)
+  }
+  runFormatCommand(view, 'removeImage', h64, doc.indexOf('!['))
+  applyFormat(view, 'bold')
+  setImageSize(view, doc.indexOf('!['), null)
+  assert.equal(runTableOp(view, 'addRow', doc.indexOf('| 1')), false)
+  assert.equal(view.state.doc.toString(), doc, 'image, format and table ops do not edit a read-only note')
+  runFormatCommand(view, 'scrollToLine', '3')
+  assert.equal(view.state.selection.main.head, view.state.doc.line(3).from, 'scrolling still works')
+}
+
+// Regression: toolbar buttons use the same planner as Ctrl+B / Ctrl+I.
+{
+  const view = (doc, anchor, head = anchor) => ({
+    state: EditorState.create({ doc, selection: { anchor, head }, extensions: [markdown({ base: markdownLanguage })] }),
+    dispatch(spec) {
+      this.state = this.state.update(spec).state
+    }
+  })
+  for (const [name, marker] of [
+    ['heading', '# '],
+    ['list', '- '],
+    ['checklist', '- [ ] ']
+  ]) {
+    const blank = view('\nnext', 0)
+    runFormatCommand(blank, name)
+    assert.equal(blank.state.doc.toString(), marker + '\nnext', name + ' formats the blank first line')
+  }
+  const word = view('make this bold', 7)
+  runFormatCommand(word, 'bold')
+  assert.equal(word.state.doc.toString(), 'make **this** bold', 'caret in a word bolds the word')
+  const bold = view('**bold**', 2, 6)
+  runFormatCommand(bold, 'italic')
+  assert.equal(bold.state.doc.toString(), '***bold***', 'italic on bold text adds italic, never strips bold')
+  const code = view('a\nb', 0, 3)
+  runFormatCommand(code, 'code')
+  runFormatCommand(code, 'code')
+  assert.equal(code.state.doc.toString(), 'a\nb', 'the code button removes the fences it added')
 }
 
 console.log('PASS commands.test.mjs')

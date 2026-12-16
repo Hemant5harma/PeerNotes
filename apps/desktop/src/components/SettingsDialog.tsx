@@ -4,8 +4,9 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { call } from '../api'
 import { useToasts } from '../hooks/useToasts'
 import { userMessage } from '../labels'
+import { settingShortcutLabel } from '../commands'
 import { settingsFor, type SettingEntry } from '@peernotes/shared/settings'
-import { themeFamilyIds, themeFamilyLabels } from '@peernotes/shared/palette'
+import { themeFamilyIds } from '@peernotes/shared/palette'
 import type { ThemeFamilyId } from '@peernotes/shared/palette'
 import { resetSettings, useSetting } from '../settings-runtime'
 import { SpellLanguagesControl } from './SpellLanguagesControl'
@@ -278,6 +279,7 @@ export function SettingsDialog({ open, onOpenChange, spaceId, initialSection }: 
 function SettingRow({ entry }: { entry: SettingEntry }) {
   const id = `setting-${entry.key.replace(/\./g, '-')}`
   const [value, setValue] = useSetting<unknown>(entry.key)
+  const shortcut = settingShortcutLabel(entry.key)
 
   return (
     <div className="settings-row" data-setting-key={entry.key}>
@@ -286,7 +288,10 @@ function SettingRow({ entry }: { entry: SettingEntry }) {
           <div id={`${id}-label`} className="settings-row-label">
             {entry.label}
           </div>
-          <p className="settings-row-desc">{entry.description}</p>
+          <p className="settings-row-desc">
+            {entry.description}
+            {shortcut ? <> ({shortcut})</> : null}
+          </p>
           {entry.scope === 'synced' ? <p className="settings-row-synced">Applies to all your devices</p> : null}
         </div>
         {entry.control === 'toggle' ? (
@@ -302,17 +307,20 @@ function SettingRow({ entry }: { entry: SettingEntry }) {
             </button>
           </div>
         ) : null}
+        {entry.control === 'stepper' && entry.type === 'number' && entry.allowedValues ? (
+          <SettingStepper label={entry.label} values={entry.allowedValues} value={Number(value)} onChange={setValue} />
+        ) : null}
       </div>
       {entry.control === 'multiselect' ? (
         <SpellLanguagesControl settingKey={entry.key} labelId={`${id}-label`} />
       ) : null}
-      {entry.control !== 'toggle' && entry.control !== 'multiselect' ? (
+      {entry.type === 'enum' ? (
         <div
           className={`settings-options settings-options-${entry.control}`}
           role="radiogroup"
           aria-labelledby={`${id}-label`}
         >
-          {optionsOf(entry).map((opt) => (
+          {entry.options.map((opt) => (
             <OptionButton
               key={opt}
               entry={entry}
@@ -327,8 +335,41 @@ function SettingRow({ entry }: { entry: SettingEntry }) {
   )
 }
 
-function optionsOf(entry: SettingEntry): string[] {
-  return entry.type === 'enum' ? [...entry.options] : []
+function SettingStepper({
+  label,
+  values,
+  value,
+  onChange
+}: {
+  label: string
+  values: readonly number[]
+  value: number
+  onChange: (value: number) => void
+}) {
+  const index = values.indexOf(value)
+  return (
+    <div className="settings-row-control settings-options-segmented settings-stepper">
+      <button
+        type="button"
+        className="settings-segment"
+        aria-label={`Decrease ${label.toLowerCase()}`}
+        disabled={index <= 0}
+        onClick={() => onChange(values[index - 1])}
+      >
+        −
+      </button>
+      <output aria-label={label}>{value}</output>
+      <button
+        type="button"
+        className="settings-segment"
+        aria-label={`Increase ${label.toLowerCase()}`}
+        disabled={index >= values.length - 1}
+        onClick={() => onChange(values[index + 1])}
+      >
+        +
+      </button>
+    </div>
+  )
 }
 
 function OptionButton({

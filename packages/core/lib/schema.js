@@ -70,7 +70,9 @@ const OPTIONAL_KEYS = {
 
 const isHex = (s, len) => typeof s === 'string' && s.length === len && /^[0-9a-f]+$/.test(s)
 
+// eslint-disable-next-line no-control-regex -- Validate inputs against control characters.
 const CTRL = /[\u0000-\u001f\u007f]/
+// eslint-disable-next-line no-control-regex -- Strip control characters from labels.
 const CTRL_G = /[\u0000-\u001f\u007f]/g
 // Two forms: a global one for replace(), and a non-global one for test()
 // (a global regex's lastIndex state makes .test() non-deterministic in a loop).

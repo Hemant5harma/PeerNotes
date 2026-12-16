@@ -15,6 +15,21 @@ export function readingLineAtTop(pane: HTMLElement): number {
   return visible ? Number(visible.dataset.pnLine) : lastLine
 }
 
+export function readingOutlineLine(pane: HTMLElement): number {
+  const { top, bottom } = pane.getBoundingClientRect()
+  let previous = 0
+  const headings = pane.querySelectorAll<HTMLElement>(':is(h1,h2,h3,h4,h5,h6)[data-pn-line]')
+  for (const heading of Array.from(headings)) {
+    const bounds = heading.getBoundingClientRect()
+    if (bounds.bottom <= bounds.top) continue
+    if (bounds.top >= bottom) break
+    const line = Number(heading.dataset.pnLine)
+    if (bounds.bottom > top) return line
+    previous = line
+  }
+  return previous
+}
+
 /** Coalesce reversals during the interval and report the latest direction. */
 export function watchReadingScroll(pane: HTMLElement, report: (direction: ScrollDirection) => void) {
   let top = Math.max(0, pane.scrollTop)
@@ -62,11 +77,14 @@ export function watchReadingScroll(pane: HTMLElement, report: (direction: Scroll
   }
 
   pane.addEventListener('scroll', onScroll, { passive: true })
+  // A tap shows the host toolbar even if the next scroll stays in the same direction.
+  pane.addEventListener('click', reset, true)
   return {
     reset,
     destroy() {
       reset()
       pane.removeEventListener('scroll', onScroll)
+      pane.removeEventListener('click', reset, true)
     }
   }
 }

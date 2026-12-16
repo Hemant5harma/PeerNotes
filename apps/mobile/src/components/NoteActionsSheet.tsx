@@ -9,9 +9,11 @@ import {
   FileDown,
   FolderInput,
   History,
+  Keyboard,
   PanelRight,
   Pin,
   PinOff,
+  Plus,
   Share2,
   SquarePen,
   Trash2,
@@ -42,6 +44,8 @@ export interface NoteActionsSheetProps {
   onChanged?: (note: NoteSummary, changes: NoteActionChanges) => void
   onDetails?: () => void
   onRename?: () => void
+  onInsert?: () => void
+  onKeyboardShortcuts?: () => void
   kept?: boolean
   onToggleKeep?: () => void
   beforeRead?: () => Promise<boolean>
@@ -75,6 +79,8 @@ function OpenNoteActions({
   onDeleted,
   onDetails,
   onRename,
+  onInsert,
+  onKeyboardShortcuts,
   kept,
   onToggleKeep,
   beforeRead,
@@ -145,6 +151,10 @@ function OpenNoteActions({
         icon={History}
         onPress={run(() => void push('history', { spaceId, noteId }))}
       />
+      {onInsert && <ActionRow label="Insert" icon={Plus} onPress={run(onInsert)} />}
+      {onKeyboardShortcuts && (
+        <ActionRow label="Keyboard shortcuts" icon={Keyboard} onPress={run(onKeyboardShortcuts)} />
+      )}
       {onDetails && <ActionRow label="Details" icon={PanelRight} onPress={run(onDetails)} />}
       {writable && (
         <>

@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict'
-import { barFor, cleanKeyboardTools, DESKTOP_TOOLBAR } from '../src/format-toolbar.ts'
+import {
+  barFor,
+  cleanKeyboardTools,
+  DESKTOP_TOOLBAR,
+  formatPressed,
+  keyboardOverflow,
+  readFormatState,
+  textBlockStyle
+} from '../src/format-toolbar.ts'
 import { COMMANDS } from '../src/commands.ts'
 
 function ctx(overrides = {}) {
@@ -9,50 +17,27 @@ function ctx(overrides = {}) {
     listDepth: 0,
     heading: 0,
     inCode: false,
+    formatting: {},
     canUndo: true,
     canRedo: false,
     ...overrides
   }
 }
 
-// Bar state: copied from the former mobile keyboard-bar test.
-assert.deepStrictEqual(barFor(ctx()), ['plus', 'checklist', 'bullet', 'heading', 'photo', 'undo', 'hide'])
-assert.deepStrictEqual(barFor(ctx({ hasSelection: true })), ['bold', 'italic', 'highlight', 'link', 'strike', 'hide'])
-assert.deepStrictEqual(barFor(ctx({ list: 'bullet', listDepth: 1 })), [
-  'outdent',
-  'indent',
-  'checklist',
-  'numbered',
-  'undo',
-  'hide'
-])
-assert.deepStrictEqual(barFor(ctx({ list: 'ordered', listDepth: 2 })), [
-  'outdent',
-  'indent',
-  'checklist',
-  'numbered',
-  'undo',
-  'hide'
-])
-assert.deepStrictEqual(barFor(ctx({ list: 'task' })), ['outdent', 'indent', 'checklist', 'numbered', 'undo', 'hide'])
-assert.deepStrictEqual(barFor(ctx({ inCode: true })), ['undo', 'hide'])
-assert.deepStrictEqual(
-  barFor(ctx({ hasSelection: true, inCode: true })),
-  ['undo', 'hide'],
-  'inCode overrides selection'
+// Eight primary actions, plus the controls for overflow and hiding the keyboard.
+const defaults = ['plus', 'undo', 'redo', 'bold', 'italic', 'checklist', 'bullet', 'heading', 'more', 'hide']
+assert.deepEqual(barFor(ctx()), defaults, 'Android toolbar starts with eight common actions')
+assert.deepEqual(
+  barFor(ctx({ hasSelection: true, list: 'task', inCode: true, formatting: { codeblock: true } })),
+  defaults,
+  'context never pushes preferred actions off the bar'
 )
-assert.deepStrictEqual(
-  barFor(ctx({ hasSelection: true, list: 'bullet' })),
-  ['bold', 'italic', 'highlight', 'link', 'strike', 'hide'],
-  'selection overrides list'
+assert.deepEqual(
+  barFor(ctx(), ['numbered', 'bold', 'heading', 'nope', 'bold', 'photo'], 4),
+  ['plus', 'numbered', 'bold', 'more'],
+  'a narrow toolbar honors saved order and sends the remaining items to overflow'
 )
-
-// Selection state has ≤ 7 items.
-assert.ok(barFor(ctx({ hasSelection: true })).length <= 7)
-// List state has ≤ 7 items.
-assert.ok(barFor(ctx({ list: 'bullet' })).length <= 7)
-// Typing state has ≤ 7 items.
-assert.ok(barFor(ctx()).length <= 7)
+assert.deepEqual(barFor(ctx(), []), ['plus', 'more', 'hide'], 'hide all optional primary actions')
 
 // Every desktop toolbar command (except the image picker) must be a known editor
 // FormatCommand. The import is deliberately not guarded: if the editor package
@@ -68,35 +53,55 @@ for (const item of DESKTOP_TOOLBAR) {
 const ids = DESKTOP_TOOLBAR.map((item) => item.id)
 assert.equal(new Set(ids).size, ids.length, 'toolbar ids are unique')
 
-// Tooltip shortcuts must match the registry shortcuts of the matching fmt.* command.
-const FMT_FOR_TOOLBAR = {
-  bold: 'fmt.bold',
-  italic: 'fmt.italic',
-  strike: 'fmt.strike',
-  highlight: 'fmt.highlight',
-  code: 'fmt.code'
-}
 for (const item of DESKTOP_TOOLBAR) {
-  const fmtId = FMT_FOR_TOOLBAR[item.id]
-  if (!fmtId) continue
-  const command = COMMANDS.find((c) => c.id === fmtId)
-  assert.ok(command, `${fmtId} must exist in commands.ts`)
-  assert.equal(item.shortcut, command.shortcut, `toolbar shortcut for ${item.id} must match ${fmtId}`)
+  if (item.shortcutId) {
+    assert.equal(item.shortcutId, `fmt.${item.id}`)
+    assert.ok(COMMANDS.find((command) => command.id === item.shortcutId)?.shortcut)
+  }
+  if (item.shortcut) assert.ok(['undo', 'redo'].includes(item.id))
 }
-// Any toolbar item with a shortcut that has no fmt.* mapping must be a known exception (history keys).
-for (const item of DESKTOP_TOOLBAR) {
-  if (item.shortcut && !FMT_FOR_TOOLBAR[item.id]) {
-    assert.ok(
-      ['undo', 'redo'].includes(item.id),
-      `toolbar item ${item.id} has a shortcut but no fmt.* command to check it against`
-    )
+
+assert.deepEqual(barFor(null), ['hide'], 'only Hide keyboard is available without body focus')
+const overflow = keyboardOverflow(defaults, ctx({ list: 'bullet', formatting: { quote: true } }))
+assert.deepEqual(overflow.slice(0, 2), ['outdent', 'indent'], 'list tools are first in overflow')
+assert.ok(overflow.includes('quote') && overflow.includes('numbered'))
+assert.ok(!overflow.some((id) => defaults.includes(id)), 'overflow excludes visible actions')
+const formatting = readFormatState({ bold: 'mixed', heading6: true, code: true, link: 'true', undo: true })
+assert.deepEqual(formatting, { bold: 'mixed', heading6: true, code: true })
+assert.equal(textBlockStyle(formatting), 6)
+assert.equal(formatPressed('bold', formatting), 'mixed')
+assert.equal(formatPressed('heading', formatting), true)
+assert.equal(formatPressed('undo', formatting), undefined)
+assert.equal(formatPressed('heading', { paragraph: 'mixed', heading2: 'mixed' }), 'mixed')
+
+// Context-specific commands remain accessible alongside preferred actions.
+const available = (context, tools, capacity) => {
+  const primary = barFor(context, tools, capacity)
+  return [...primary, ...keyboardOverflow(primary, context)]
+}
+for (const context of [ctx({ hasSelection: true }), ctx({ hasSelection: true, list: 'bullet' })]) {
+  for (const id of ['bold', 'italic', 'highlight', 'link', 'strike', 'code']) {
+    assert.ok(available(context).includes(id), id + ' is available for a selection')
   }
 }
+for (const context of [
+  ctx({ list: 'bullet', listDepth: 1 }),
+  ctx({ list: 'ordered', listDepth: 2 }),
+  ctx({ list: 'task' })
+]) {
+  const primary = barFor(context)
+  assert.deepEqual(keyboardOverflow(primary, context).slice(0, 2), ['outdent', 'indent'])
+  for (const id of ['checklist', 'numbered', 'undo', 'hide']) assert.ok(available(context).includes(id))
+}
+assert.ok(available(ctx({ inCode: true })).includes('undo'))
+assert.ok(available(ctx({ hasSelection: true, inCode: true, formatting: { codeblock: true } })).includes('codeblock'))
+assert.equal(formatPressed('bullet', ctx({ list: 'bullet', formatting: { bullet: true } }).formatting), true)
+for (const context of [ctx(), ctx({ hasSelection: true }), ctx({ list: 'bullet' })]) {
+  assert.ok(barFor(context, undefined, 7).length <= 7, 'the primary bar fits on a narrow phone')
+}
+assert.deepEqual(barFor(ctx(), ['bold', 'heading', 'nope', 'bold']), ['plus', 'bold', 'heading', 'more', 'hide'])
+assert.deepEqual(cleanKeyboardTools(['hide', 'plus', 'undo']), ['undo'])
 
 console.log('PASS format-toolbar.test.mjs')
 
-// Customised plain bar: + first, Hide last, unknown and repeated ids dropped.
-assert.deepStrictEqual(barFor(ctx(), ['bold', 'heading', 'nope', 'bold']), ['plus', 'bold', 'heading', 'hide'])
-assert.deepStrictEqual(barFor(ctx(), []), ['plus', 'hide'])
-assert.deepStrictEqual(barFor(ctx({ hasSelection: true }), ['bold'])[0], 'bold')
-assert.deepStrictEqual(cleanKeyboardTools(['hide', 'plus', 'undo']), ['undo'])
+assert.deepEqual(cleanKeyboardTools(['hide', 'plus', 'undo', 'undo']), ['undo'])

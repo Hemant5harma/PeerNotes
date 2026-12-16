@@ -45,6 +45,8 @@ export type CommandId =
   | 'profile.open'
   | 'mode.live'
   | 'mode.source'
+  | 'editor.toggleFocus'
+  | 'editor.toggleTypewriter'
   | 'mode.reading'
   | 'sidebar.toggle'
   | 'layout.three'
@@ -179,10 +181,28 @@ export const COMMANDS: Command[] = [
   { id: 'mode.source', title: 'Source mode', icon: 'code', shortcut: 'Ctrl+Shift+E', category: 'Editor', when: 'note' },
   {
     id: 'mode.reading',
-    title: 'Reading mode',
+    title: 'Toggle Reading mode',
     icon: 'book-open',
     shortcut: 'Ctrl+E',
     category: 'Editor',
+    when: 'note'
+  },
+  {
+    id: 'editor.toggleFocus',
+    title: 'Toggle writing focus mode',
+    icon: 'pen-line',
+    shortcut: 'Ctrl+Alt+Shift+F',
+    category: 'Editor',
+    platforms: DESKTOP,
+    when: 'note'
+  },
+  {
+    id: 'editor.toggleTypewriter',
+    title: 'Toggle typewriter scrolling',
+    icon: 'pen-line',
+    shortcut: 'Ctrl+Alt+T',
+    category: 'Editor',
+    platforms: DESKTOP,
     when: 'note'
   },
   { id: 'sidebar.toggle', title: 'Toggle sidebar', icon: 'panel-left', shortcut: 'Ctrl+\\', category: 'Layout' },
@@ -456,7 +476,7 @@ export const COMMANDS: Command[] = [
     id: 'daily.open',
     title: 'Daily note',
     icon: 'calendar-days',
-    shortcut: 'Ctrl+D',
+    shortcut: 'Ctrl+Shift+D',
     category: 'Notes',
     platforms: DESKTOP,
     when: 'space'

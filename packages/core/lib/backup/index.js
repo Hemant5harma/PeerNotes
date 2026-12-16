@@ -32,6 +32,7 @@ function invalid(msg) {
 }
 
 function validateRepoUrl(url) {
+  // eslint-disable-next-line no-control-regex -- Repository URLs must reject control characters.
   if (typeof url !== 'string' || url.length < 3 || url.length > 500 || /[\u0000-\u001f\u007f]/.test(url))
     throw invalid('repoUrl is invalid')
   // spaces are fine in a local folder (git gets it as one argument), never in an address
@@ -71,7 +72,9 @@ class BackupManager {
       if (!e.isDirectory() || !e.name.startsWith('restore-')) continue
       try {
         fs.rmSync(path.join(this.baseDir, e.name), { recursive: true, force: true })
-      } catch {}
+      } catch {
+        // A failed removal leaves an abandoned restore clone on disk.
+      }
     }
   }
 
@@ -81,7 +84,9 @@ class BackupManager {
     let d = null
     try {
       d = JSON.parse(fs.readFileSync(file, 'utf8'))
-    } catch {}
+    } catch {
+      // An unreadable device file is replaced, which can lose backup ownership.
+    }
     if (!d || typeof d.id !== 'string') {
       d = { id: newId() }
       fs.mkdirSync(this.baseDir, { recursive: true })
@@ -320,7 +325,9 @@ class BackupManager {
     } finally {
       try {
         fs.rmSync(tmp, { recursive: true, force: true })
-      } catch {}
+      } catch {
+        // A failed removal leaves the probe clone on disk.
+      }
     }
   }
 
@@ -360,7 +367,9 @@ class BackupManager {
       if (running) {
         try {
           await running
-        } catch {}
+        } catch {
+          // The scheduler is already stopped even if its final run rejects.
+        }
       }
     }
   }
@@ -438,7 +447,9 @@ class BackupManager {
         this.runtime.state = state
         try {
           await this._writeStatus({ state, error: this.runtime.error, deviceLabel: device.label, deviceId: device.id })
-        } catch {}
+        } catch {
+          // The runtime retains the error, but the persisted status may stay stale.
+        }
       }
       return { ok: false, retryable, code: be.code }
     } finally {
@@ -488,7 +499,9 @@ class BackupManager {
       if (p && p.deleteLocal) {
         try {
           fs.rmSync(path.join(this.baseDir, config.repoId), { recursive: true, force: true })
-        } catch {}
+        } catch {
+          // The requested local backup deletion may be incomplete.
+        }
       }
     }
     this.runtime.state = null
@@ -518,7 +531,9 @@ class BackupManager {
       next.adopt = false
       try {
         fs.rmSync(path.join(this.baseDir, config.repoId), { recursive: true, force: true })
-      } catch {}
+      } catch {
+        // A failed removal can leave the previous backup worktree in place.
+      }
     }
     await this._saveConfig(next)
     this.runtime.state = null

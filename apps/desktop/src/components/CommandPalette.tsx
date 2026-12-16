@@ -3,7 +3,7 @@ import { Search, Command as CommandIcon, FileText, Folder, Hash } from 'lucide-r
 import React, { useEffect, useMemo, useState } from 'react'
 import { call } from '../api'
 import { commandIcon } from '../command-icons'
-import { availableCommands, run, type CommandContext, type CommandId } from '../commands'
+import { availableCommands, run, shortcutLabel, type CommandContext, type CommandId } from '../commands'
 import { Folder as FolderType, NoteSummary } from '../types'
 import { formatTime } from '../format'
 
@@ -22,7 +22,7 @@ interface PaletteProps {
   commandContext: CommandContext
   canWriteFolders: boolean
   onSelectFolder: (folderId: string) => void
-  onSelectNote: (noteId: string) => void
+  onSelectNote: (noteId: string, query?: string) => void
 }
 
 /** Commands that make no sense to list inside the palette itself. */
@@ -162,7 +162,7 @@ export function CommandPalette(props: PaletteProps) {
                     value={`result:${note.noteId}`}
                     onSelect={() => {
                       onOpenChange(false)
-                      onSelectNote(note.noteId)
+                      onSelectNote(note.noteId, query)
                     }}
                     className="cmdk-item"
                   >
@@ -210,7 +210,7 @@ export function CommandPalette(props: PaletteProps) {
                     >
                       <Icon size={16} />
                       <span className="cmdk-item-label">{item.title}</span>
-                      {item.shortcut ? <span className="cmdk-item-meta">{item.shortcut}</span> : null}
+                      {item.shortcut ? <span className="cmdk-item-meta">{shortcutLabel(item.id)}</span> : null}
                     </Command.Item>
                   )
                 })}

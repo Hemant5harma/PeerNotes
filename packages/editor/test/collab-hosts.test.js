@@ -255,24 +255,28 @@ test('desktop rebuild replaces the doc, preserves pending edits and keeps the 50
   local.getText('md').insert(0, 'pending ')
   const pending = Y.encodeStateAsUpdate(local, vector)
   const ref = (current = null) => ({ current })
+  const infoEvents = []
   const context = {
     Y,
     b4a,
-    REMOTE_ORIGIN: Symbol('remote'),
     documentVersion: 1,
-    SAVE_DEBOUNCE_MS: Number(noteEditor.match(/const SAVE_DEBOUNCE_MS = (\d+)/)[1]),
     useEffect: (fn) => {
       context.cleanup = fn()
     },
-    parentRef: ref({ addEventListener: () => {}, removeEventListener: () => {} }),
+    parentRef: ref({ addEventListener: () => {}, removeEventListener: () => {}, contains: () => false }),
+    document: { activeElement: null },
+    focusOnMount: true,
     timerRef: ref(),
     pendingRef: ref([]),
     editorRef: ref(),
+    infoListeners: ref(new Set([(event) => infoEvents.push(event)])),
     reloadSeedRef: ref({ state: b4a.toString(Y.encodeStateAsUpdate(saved), 'base64'), pending: [pending] }),
     reloadPositionRef: ref(),
     initialState: '',
     initialText: 'stale text',
     spaceId: 'space',
+    noteId: 'note',
+    loadNotePosition: () => undefined,
     modeRef: ref('live'),
     webImagesRef: ref(false),
     originalImagesRef: ref(false),
@@ -293,6 +297,7 @@ test('desktop rebuild replaces the doc, preserves pending edits and keeps the 50
     },
     createEditor: ({ doc }) => ({
       getYDoc: () => doc,
+      getPosition: () => ({ line: 1, anchor: 0, head: 0 }),
       focus: () => {},
       destroy: () => {},
       setSpellCheck: () => {},
@@ -301,6 +306,7 @@ test('desktop rebuild replaces the doc, preserves pending edits and keeps the 50
       view: { state: { selection: { main: { anchor: 0, head: 0 } } }, scrollDOM: { scrollTop: 0 }, hasFocus: false }
     })
   }
+  const origin = runFragment(noteEditor, 'const SAVE_DEBOUNCE_MS', 'export const NoteEditor', context, 'REMOTE_ORIGIN')
   runFragment(
     noteEditor,
     '  useEffect(() => {\n    if (!parentRef.current)',
@@ -310,7 +316,11 @@ test('desktop rebuild replaces the doc, preserves pending edits and keeps the 50
   const doc = context.editorRef.current.getYDoc()
   t.is(doc.getText('md').toString(), 'pending saved')
   t.is(context.pendingRef.current.length, 0, 'replaying pending updates does not echo')
+  t.alike(infoEvents, ['change'], 'a rebuilt editor refreshes the note info')
+  doc.transact(() => doc.getText('md').insert(0, 'remote '), origin)
+  t.is(context.pendingRef.current.length, 0, 'remote updates do not echo')
   doc.getText('md').insert(0, 'new ')
+  t.alike(infoEvents, ['change', 'change', 'change'], 'local and remote text changes refresh the note info')
   t.is(context.delay, 50)
   context.reloadSeedRef.current = { state: '', pending: [] }
   context.cleanup()
@@ -318,6 +328,102 @@ test('desktop rebuild replaces the doc, preserves pending edits and keeps the 50
   t.is(context.reloadSeedRef.current.pending.length, 1, 'typing before rebuild is retained')
   saved.destroy()
   local.destroy()
+})
+
+async function desktopReloadHarness(t) {
+  const [, Y] = await bridgeModules
+  const { Editor } = await import('../src/editor.ts')
+  const b4a = require('b4a')
+  const saved = new Y.Doc()
+  saved.getText('md').insert(0, 'saved')
+  const doc = new Y.Doc()
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(saved))
+  const text = doc.getText('md')
+  const undo = new Y.UndoManager(text)
+  const editor = Object.assign(Object.create(Editor.prototype), {
+    ydoc: doc,
+    remoteQueue: [],
+    remoteTimer: null,
+    view: { compositionStarted: false }
+  })
+  const context = {
+    Y,
+    b4a,
+    ref: {},
+    boundRef: { current: { noteId: 'note', spaceId: 'space' } },
+    editorRef: { current: editor },
+    reloadSeedRef: { current: null },
+    reloadTimerRef: { current: null },
+    pendingRef: { current: [] },
+    timerRef: { current: null },
+    emitPending() {},
+    setTimeout: (fn) => (context.resumeReload = fn),
+    clearTimeout() {},
+    rebuilds: 0,
+    setDocumentVersion: () => context.rebuilds++,
+    openFind() {},
+    useImperativeHandle: (ref, create) => (ref.current = create())
+  }
+  const origin = runFragment(noteEditor, 'const SAVE_DEBOUNCE_MS', 'export const NoteEditor', context, 'REMOTE_ORIGIN')
+  runFragment(noteEditor, '  useImperativeHandle(', '  /** Merge pending local updates', context)
+  t.teardown(() => {
+    undo.destroy()
+    doc.destroy()
+    saved.destroy()
+  })
+  const encode = (update) => b4a.toString(update, 'base64')
+  return {
+    Y,
+    doc,
+    text,
+    undo,
+    saved,
+    editor,
+    context,
+    origin,
+    reload: (pending = []) => context.ref.current.reload(encode(Y.encodeStateAsUpdate(saved)), pending.map(encode))
+  }
+}
+
+test('desktop reload keeps undo and redo for local edits when the refreshed state can merge', async (t) => {
+  const { Y, doc, text, undo, saved, editor, context, origin, reload } = await desktopReloadHarness(t)
+  const savedVector = Y.encodeStateVector(doc)
+  text.insert(0, 'local ')
+  const pending = Y.encodeStateAsUpdate(doc, savedVector)
+  saved.getText('md').insert(5, ' remote')
+  const rejected = new Y.Doc()
+  t.teardown(() => rejected.destroy())
+  Y.applyUpdate(rejected, Y.encodeStateAsUpdate(saved))
+  rejected.getText('md').insert(0, 'rejected ')
+
+  editor.view.compositionStarted = true
+  editor.applyRemoteUpdate(Y.encodeStateAsUpdate(rejected), origin)
+  reload([pending])
+  t.is(text.toString(), 'local saved', 'reload waits for composition')
+  editor.view.compositionStarted = false
+  context.resumeReload()
+
+  t.is(context.rebuilds, 0, 'the reload keeps the current editor')
+  t.is(text.toString(), 'local saved remote')
+  t.is(editor.remoteQueue.length, 0, 'old queued live updates cannot reintroduce rejected state')
+  undo.undo()
+  t.is(text.toString(), 'saved remote', 'undo removes only the local edit')
+  undo.redo()
+  t.is(text.toString(), 'local saved remote')
+})
+
+test('desktop reload still rebuilds when the refreshed state drops a live deletion', async (t) => {
+  const { Y, text, saved, editor, context, origin, reload } = await desktopReloadHarness(t)
+  const rejected = new Y.Doc()
+  t.teardown(() => rejected.destroy())
+  Y.applyUpdate(rejected, Y.encodeStateAsUpdate(saved))
+  rejected.getText('md').delete(0, 1)
+  editor.applyRemoteUpdate(Y.encodeStateAsUpdate(rejected), origin)
+  t.is(text.toString(), 'aved')
+
+  reload()
+
+  t.is(context.rebuilds, 1, 'an absent deletion requires replacement even when state vectors match')
 })
 
 test('Android reload targets only the requested space and notes', async (t) => {
@@ -359,6 +465,8 @@ test('Android mount and unmount call open and close', async (t) => {
       mountedRef: { current: true },
       reloadingRef: { current: false },
       reloadReadyRef: { current: null },
+      noteRef: { current: { name: 'N' } },
+      persistRecovery: () => calls.push('journal'),
       leavingAfterSaveRef: { current: false },
       flushRef: {
         current: () =>
@@ -381,10 +489,10 @@ test('Android mount and unmount call open and close', async (t) => {
     )
     context.cleanup()
     await Promise.resolve()
-    t.alike(calls, ['notes.open'])
-    acknowledge()
+    t.alike(calls, ['notes.open', 'journal'])
+    acknowledge(false)
     await new Promise((resolve) => setImmediate(resolve))
-    t.alike(calls, ['notes.open', 'notes.close'])
+    t.alike(calls, ['notes.open', 'journal', 'notes.close'])
   }
 })
 
@@ -400,6 +508,7 @@ test('Android ignores an initial read that races a reload or unmount', async (t)
       reloadingRef: { current: false },
       noteRef: { current: null },
       pendingUpdatesRef: { current: ['unsaved'] },
+      recoveryJournal: { read: () => ({ title: null, updates: [] }) },
       call: () =>
         new Promise((resolve) => {
           finish = resolve
@@ -425,77 +534,127 @@ test('Android ignores an initial read that races a reload or unmount', async (t)
 })
 
 for (const code of [null, 'NOT_READY']) {
-  test('Android reload uses cached state: ' + (code ?? 'ok'), async (t) => {
-    const messages = []
-    const calls = []
-    const errors = []
-    const context = {
-      useCallback: (fn) => fn,
-      spaceId: 'space',
-      noteId: 'note',
-      writable: true,
-      ApiError,
-      reloadingRef: { current: false },
-      reloadAgainRef: { current: false },
-      pendingUpdatesRef: { current: ['waiting'] },
-      inflightUpdateRef: { current: 'inflight' },
-      reloadReadyRef: { current: null },
-      reloadPendingRef: { current: [] },
-      openedRef: { current: true },
-      mountedRef: { current: true },
-      queuedRemoteRef: { current: ['rejected-live-state'] },
-      noteRef: { current: { ydoc: 'stale', name: 'N' } },
-      postToWebRef: {
-        current: (type, payload) => {
-          messages.push({ type, payload })
-        }
-      },
-      call: async (method, params) => {
-        calls.push({ method, ...params })
-        if (method === 'notes.diff' && code) throw new ApiError(code)
-        return method === 'notes.diff' ? { update: 'fresh', ydoc: 'stale' } : { ydoc: 'unused', name: 'N' }
-      },
-      setWebReady: (ready) => {
-        context.ready = ready
-      },
-      setWebVersion: (fn) => {
-        context.version = fn(0)
-      },
-      setNote: (note) => {
-        context.note = note
-      },
-      applyError: (err) => errors.push(err),
-      userMessage: (err) => err.code,
-      sendPending: () => {}
+  test(
+    code
+      ? 'Android reload reports an unavailable snapshot'
+      : 'Android reload replays peer deltas after opening the snapshot',
+    async (t) => {
+      const messages = []
+      const calls = []
+      const errors = []
+      const context = {
+        useCallback: (fn) => fn,
+        spaceId: 'space',
+        noteId: 'note',
+        ApiError,
+        setTimeout,
+        clearTimeout,
+        FLUSH_ACK_TIMEOUT_MS: 1000,
+        reloadingRef: { current: false },
+        leavePendingRef: { current: false },
+        uploadsRef: { current: 0 },
+        flushRequestRef: { current: 0 },
+        reloadAgainRef: { current: false },
+        reloadErrorRef: { current: null },
+        reloadNoteRef: { current: null },
+        pendingUpdatesRef: { current: ['waiting'] },
+        inflightUpdateRef: { current: 'inflight' },
+        reloadReadyRef: { current: null },
+        reloadPendingRef: { current: [] },
+        openedRef: { current: true },
+        mountedRef: { current: true },
+        queuedRemoteRef: { current: ['rejected-live-state'] },
+        noteRef: { current: { ydoc: 'stale', name: 'N' } },
+        postToWebRef: {
+          current: (type, payload) => {
+            messages.push({ type, payload })
+          }
+        },
+        call: async (method, params) => {
+          calls.push({ method, ...params })
+          if (method === 'notes.diff' && code) throw new ApiError(code)
+          return method === 'notes.diff' ? { update: 'fresh', ydoc: 'stale' } : { ydoc: 'unused', name: 'N' }
+        },
+        setWebReady: (ready) => {
+          context.ready = ready
+        },
+        setWebVersion: (fn) => {
+          context.version = fn(0)
+        },
+        setNote: (note) => {
+          context.note = note
+        },
+        applyError: (err) => errors.push(err),
+        userMessage: (err) => err.code,
+        sendPending: () => {}
+      }
+      const reload = runFragment(
+        mobile,
+        '  const reloadNote = useCallback',
+        '  useEffect(() => {\n    if (webReady && openedRef.current',
+        context,
+        'reloadNote'
+      )
+      const receivePeerUpdate = runFragment(
+        mobile,
+        '  const onRemoteUpdate = useCallback',
+        "  useBackendEvent('note.remoteUpdate'",
+        { ...context, postToWeb: context.postToWebRef.current },
+        'onRemoteUpdate'
+      )
+      const peerEdit = (update, noteId = 'note') => receivePeerUpdate({ spaceId: 'space', noteId, update })
+      const loading = reload()
+      t.is(messages[0].payload.name, 'prepareReload')
+      peerEdit('during-prepare')
+      peerEdit('unrelated', 'other')
+      context.pendingUpdatesRef.current.push('webview-batch')
+      context.inflightUpdateRef.current = null
+      context.reloadReadyRef.current.finish(true)
+      await Promise.resolve()
+      peerEdit('during-snapshot')
+      await loading
+      t.alike(plain(calls), [{ method: 'notes.diff', spaceId: 'space', noteId: 'note', stateVector: 'AA==' }])
+      if (code === 'NOT_READY') {
+        t.alike(errors, [code])
+        t.is(context.reloadingRef.current, false)
+        t.is(context.noteRef.current.ydoc, 'stale')
+        return
+      }
+      t.alike(errors, [null])
+      t.alike(plain(context.reloadPendingRef.current), ['waiting', 'inflight', 'webview-batch'])
+      t.is(context.ready, false)
+      t.is(context.version, 1)
+      peerEdit('during-remount')
+      t.is(messages.length, 1, 'peer updates wait for the new WebView')
+      runFragment(mobile, '  // Open the note in the editor', '  const reloadNote =', {
+        ...context,
+        webReady: true,
+        note: context.note,
+        draft: false,
+        getWrappedCodeLines: () => [4],
+        flushTitle: async () => {},
+        postToWeb: context.postToWebRef.current,
+        useEffect: (fn) => fn()
+      })
+      t.alike(plain(messages.slice(1)), [
+        {
+          type: 'open',
+          payload: {
+            stateB64: 'fresh',
+            pendingUpdates: ['waiting', 'inflight', 'webview-batch'],
+            wrappedCodeLines: [4]
+          }
+        },
+        ...['during-prepare', 'during-snapshot', 'during-remount'].map((updateB64) => ({
+          type: 'applyRemote',
+          payload: { updateB64 }
+        }))
+      ])
+      t.is(context.queuedRemoteRef.current.length, 0)
+      t.is(context.note.ydoc, 'fresh')
+      t.is(context.note.name, 'N', 'reload retains note metadata')
     }
-    const reload = runFragment(
-      mobile,
-      '  const reloadNote = useCallback',
-      '  useEffect(() => {\n    if (webReady && openedRef.current',
-      context,
-      'reloadNote'
-    )
-    const loading = reload()
-    t.is(messages[0].payload.name, 'prepareReload')
-    context.pendingUpdatesRef.current.push('webview-batch')
-    context.inflightUpdateRef.current = null
-    context.reloadReadyRef.current()
-    await loading
-    t.alike(plain(calls), [{ method: 'notes.diff', spaceId: 'space', noteId: 'note', stateVector: 'AA==' }])
-    if (code === 'NOT_READY') {
-      t.alike(errors, [code])
-      t.is(context.reloadingRef.current, false)
-      t.is(context.noteRef.current.ydoc, 'stale')
-      return
-    }
-    t.alike(errors, [])
-    t.alike(plain(context.reloadPendingRef.current), ['waiting', 'inflight', 'webview-batch'])
-    t.is(context.ready, false)
-    t.is(context.version, 1)
-    t.is(context.queuedRemoteRef.current.length, 0)
-    t.is(context.note.ydoc, 'fresh')
-    t.is(context.note.name, 'N', 'reload retains note metadata')
-  })
+  )
 }
 
 function fakeBridge(createBridgeCore, Y) {

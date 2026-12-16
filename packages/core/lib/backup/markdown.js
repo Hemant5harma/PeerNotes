@@ -1,5 +1,7 @@
 'use strict'
 
+const { findFrontMatter } = require('../front-matter.mjs')
+
 // Note file content with merged front-matter.
 // Pure functions. The transformation is exactly reversible:
 //   restoreNoteText(toBackupMarkdown(note)) === note.body
@@ -25,7 +27,10 @@ function keyOf(line) {
 // note: { noteId, createdAt, updatedAt, pinned, favorite, body }
 function toBackupMarkdown(note) {
   const body = typeof note.body === 'string' ? note.body : ''
-  const m = body.match(FM_RE)
+  const block = findFrontMatter(body)
+  const match = block && body.match(FM_RE)
+  // Only merge delimiters the backup format can reconstruct byte for byte.
+  const m = match && match[0].length === Math.min(block.to + 1, body.length) ? match : null
   const eol = m ? m[1] : '\n'
   const userLines = m ? m[2].split(/\r?\n/) : []
   const userKeys = new Set(userLines.map(keyOf).filter(Boolean))
@@ -57,6 +62,11 @@ function toBackupMarkdown(note) {
 function parseBackupMarkdown(text) {
   const m = typeof text === 'string' ? text.match(FM_RE) : null
   if (!m) return { hasOurs: false, text }
+  // Older PeerNotes backups could merge non-YAML lines after the leading ID.
+  const block = findFrontMatter(text)
+  if ((!block || Math.min(block.to + 1, text.length) !== m[0].length) && !m[2].startsWith('peernotes_id: ')) {
+    return { hasOurs: false, text }
+  }
   const eol = m[1]
   const lines = m[2].split(/\r?\n/)
   const attrs = {}

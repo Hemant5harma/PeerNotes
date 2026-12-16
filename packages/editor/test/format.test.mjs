@@ -47,6 +47,18 @@ assert.equal(run('mark', 0, 4, 'highlight').text, '==mark==')
 assert.equal(run('==mark==', 2, 6, 'highlight').text, 'mark')
 assert.equal(run('x = 1', 0, 5, 'code').text, '`x = 1`')
 assert.equal(run('`x`', 1, 2, 'code').text, 'x')
+assert.deepEqual(
+  run('a ` b', 0, 5, 'code'),
+  { text: '`` a ` b ``', selected: 'a ` b' },
+  'inline code uses a longer fence'
+)
+assert.deepEqual(
+  run('`` a ` b ``', 3, 8, 'code'),
+  { text: 'a ` b', selected: 'a ` b' },
+  'inline code toggles a longer fence off'
+)
+assert.equal(run('a `` b', 0, 6, 'code').text, '``` a `` b ```', 'inline code exceeds the longest backtick run')
+assert.equal(run('`edge', 0, 5, 'code').text, '`` `edge ``', 'inline code separates a backtick at the edge')
 // multi-line code -> fenced block, and back
 assert.equal(run('a\nb', 0, 3, 'code').text, '```\na\nb\n```')
 assert.equal(run('```\na\nb\n```', 0, 11, 'code').text, 'a\nb')
@@ -72,8 +84,19 @@ assert.equal(run('a\nb', 0, 3, 'task').text, '- [ ] a\n- [ ] b')
 // the caret stays on the same word after the line prefix is added
 assert.equal(run('a\nb', 2, 2, 'task').text, 'a\n- [ ] b')
 
+assert.equal(run('\nnext', 0, 0, 'h2').text, '## \nnext', 'heading formats a blank first line')
+assert.equal(run('\nnext', 0, 0, 'task').text, '- [ ] \nnext', 'task formats a blank first line')
+
 // empty doc is safe
 assert.equal(run('', 0, 0, 'task').text, '- [ ] ')
 assert.equal(run('', 0, 0, 'h1').text, '# ')
+
+// Regression: across paragraphs, blank lines stay blank (no stray `- [ ] ` / `# `).
+assert.equal(run('one\n\ntwo', 0, 8, 'task').text, '- [ ] one\n\n- [ ] two')
+assert.equal(run('one\n\ntwo', 0, 8, 'h2').text, '## one\n\n## two')
+assert.deepEqual(run('one\n\ntwo', 0, 8, 'task').selected, '- [ ] one\n\n- [ ] two'.slice(6))
+
+// Regression: Code on lines just inside a fenced block removes the fences.
+assert.deepEqual(run('```\na\nb\n```', 4, 7, 'code'), { text: 'a\nb', selected: 'a\nb' })
 
 console.log('PASS format.test.mjs')

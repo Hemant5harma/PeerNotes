@@ -32,13 +32,9 @@ assert.equal(attachmentFileName('x'.repeat(300) + '.pdf', 'application/pdf', H),
 const src = readFileSync(new URL('../src/components/noteinfo/useNoteInfo.ts', import.meta.url), 'utf8')
 assert.match(
   src,
-  /new File\(cache, attachmentFileName\(a\.name, a\.mime, info\.hash\)\)/,
+  /new File\(cache, attachmentFileName\(a\.name, a\.mime, hash\)\)/,
   'useNoteInfo names the file with attachmentFileName'
 )
-assert.match(
-  src,
-  /new Directory\(Paths\.cache, `attach-\$\{info\.hash\}`\)/,
-  'each attachment has its own cache directory'
-)
+assert.match(src, /new Directory\(Paths\.cache, `attach-\$\{hash\}`\)/, 'each attachment has its own cache directory')
 
 console.log('attachment-file-name.test: ok')

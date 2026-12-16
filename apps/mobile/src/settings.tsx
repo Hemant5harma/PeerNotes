@@ -53,7 +53,9 @@ async function writeFile(values: Record<string, unknown>): Promise<void> {
     const local = { ...values }
     delete local['sync.backgroundSync']
     await LegacyFileSystem.writeAsStringAsync(base + SETTINGS_FILE, JSON.stringify(local))
-  } catch {}
+  } catch {
+    // The settings stay in memory for this session.
+  }
 }
 
 let pendingWrite = Promise.resolve()
@@ -75,7 +77,9 @@ function emit(key: string, value: unknown): void {
   for (const cb of set) {
     try {
       cb(value)
-    } catch {}
+    } catch {
+      // A faulty listener does not block the remaining listeners.
+    }
   }
 }
 

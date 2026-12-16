@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { createLogger, redact } from '../src/log.ts'
 
 function captured(code) {
   return spawnSync(process.execPath, ['--experimental-strip-types', '--eval', code], {

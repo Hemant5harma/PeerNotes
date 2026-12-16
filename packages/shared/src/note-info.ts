@@ -56,7 +56,44 @@ export function extractHeadings(md: string): HeadingInfo[] {
   return headings
 }
 
-const WIKILINK_RE = /!?\[\[([^\[\]]+)\]\]/g
+/** 1-based line of the first heading whose text matches `heading` (case-insensitive), or null. */
+export function headingLineFor(md: string, heading: string): number | null {
+  const wanted = heading.trim().toLowerCase()
+  if (!wanted) return null
+  return extractHeadings(md).find((h) => h.text.toLowerCase() === wanted)?.line ?? null
+}
+
+// Escaped delimiters belong to the target or alias.
+export const WIKILINK_RE = /\[\[((?:\\[^\r\n]|[^[\]|\\\r\n])+)(?:\|((?:\\[^\r\n]|[^[\]|\\\r\n])*))?\]\]/y
+const ESCAPABLE = '\\|#[]'
+
+export function escapeWikilinkPart(text: string): string {
+  return text.replace(/[\\|#[\]]/g, '\\$&')
+}
+
+export function unescapeWikilinkPart(text: string): string {
+  return text.replace(/\\([\\|#[\]])/g, '$1')
+}
+
+/** Index of the first unescaped delimiter. */
+export function wikilinkDelimiter(text: string, delimiters: string): number {
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\' && i + 1 < text.length && ESCAPABLE.includes(text[i + 1])) i++
+    else if (delimiters.includes(text[i])) return i
+  }
+  return -1
+}
+
+export function splitWikilinkTarget(target: string): { page: string; heading: string } {
+  const bar = wikilinkDelimiter(target, '|')
+  const link = bar < 0 ? target : target.slice(0, bar)
+  const hash = wikilinkDelimiter(link, '#')
+  const page = hash < 0 ? link : link.slice(0, hash)
+  const heading = hash < 0 ? '' : link.slice(hash + 1)
+  return { page: unescapeWikilinkPart(page), heading: unescapeWikilinkPart(heading) }
+}
+
+const WIKILINK_GLOBAL = new RegExp(WIKILINK_RE.source, 'g')
 
 /**
  * Extract unique wikilink targets from `[[target]]`, `[[target#heading]]`,
@@ -67,9 +104,9 @@ export function extractWikilinks(md: string): string[] {
   const seen = new Set<string>()
   const out: string[] = []
   forEachNonFenceLine(md, (line) => {
-    for (const m of line.matchAll(WIKILINK_RE)) {
+    for (const m of line.matchAll(WIKILINK_GLOBAL)) {
       const raw = m[1]
-      const target = raw.split(/[#|]/, 1)[0].trim()
+      const target = splitWikilinkTarget(raw).page.trim()
       if (target === '' || seen.has(target)) continue
       seen.add(target)
       out.push(target)

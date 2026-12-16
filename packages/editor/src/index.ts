@@ -8,13 +8,15 @@
 // CodeMirror editor factory (Yjs-backed) + live preview.
 export { createEditor } from './editor'
 export type { CreateEditorParams, EditorHandle, EditorMode, EditorOptions } from './editor'
+export type { EditorPosition } from '../position'
+export type { FindDirection, FindOptions, FindResult } from './note-find'
 export { livePreview, nextRetryDelay } from './live-preview'
 export { calloutTypeClass, livePreviewClasses, scanDecorations } from './live-preview'
 export type { DecorationSpec, DecorationSpecType } from './live-preview'
 
 // Reading view renderer.
-export { renderMarkdown } from './markdown'
-export type { FrontMatter, RenderMarkdownResult, RenderOptions } from './markdown'
+export { renderMarkdown, splitWikilinkTarget } from './markdown'
+export type { EmbedAttachment, FrontMatter, RenderMarkdownResult, RenderOptions } from './markdown'
 
 // Android WebView bridge + single-file bundle.
 export { bridgeProtocol, createBridge, mountEditorBridge } from './bridge'
@@ -38,8 +40,18 @@ export { scanTables, scanFrontMatter, calloutHeader, calloutKind, renderCellHtml
 export type { TableBlock, FrontMatterBlock, CalloutKind } from './live-preview-blocks'
 export { SLASH_ITEMS, filterSlash, slashInsertion } from './slash'
 export { rankTitles, normalizeTitle } from './wikilink-complete'
-export type { TitleProvider } from './wikilink-complete'
+export type { HeadingProvider, TitleProvider } from './wikilink-complete'
 
 // Image paste, drop, and upload.
-export { fileToImageFile, imagePasteAndDrop, insertImageFile, setOriginalImagesEffect, scalePlan } from './paste'
-export type { ImageFile, InsertImageCallback, PasteOptions } from './paste'
+export {
+  fileToImageFile,
+  imagePasteAndDrop,
+  insertImageFile,
+  MAX_ATTACHMENT_BYTES,
+  setOriginalImagesEffect,
+  scalePlan
+} from './paste'
+export type { ImageFile, InsertAttachmentCallback, InsertImageCallback, PasteOptions } from './paste'
+
+export type { WritingFocus } from './mobile-typography'
+export type { WritingStatistics } from './writing-statistics'

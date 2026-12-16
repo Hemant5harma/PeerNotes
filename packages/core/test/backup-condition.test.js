@@ -25,7 +25,7 @@ test('#backup resolves to the stub under the bare condition', function (t) {
 test('the stub throws NOT_READY', function (t) {
   const { BackupManager } = require('../lib/shim/backup-unavailable')
   try {
-    new BackupManager() // eslint-disable-line no-new
+    new BackupManager()
     t.fail('should throw')
   } catch (err) {
     t.is(err.code, 'NOT_READY')

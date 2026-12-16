@@ -22,7 +22,7 @@ assert.equal(escapeHtml(`<a href="x">&'`), '&lt;a href=&quot;x&quot;&gt;&amp;&#3
 assert.equal(renderCellHtml('<img src=x onerror=alert(1)>'), '&lt;img src=x onerror=alert(1)&gt;')
 assert.equal(
   renderCellHtml('**b** *i* `<c>` ~~s~~ ==h=='),
-  '<strong>b</strong> <em>i</em> <code>&lt;c&gt;</code> <del>s</del> <mark>h</mark>'
+  '<strong>b</strong> <em>i</em> <code>&lt;c&gt;</code> <s>s</s> <mark>h</mark>'
 )
 assert.equal(renderCellHtml('[x](javascript:alert(1))'), '[x](javascript:alert(1))', 'non-http links stay text')
 assert.equal(
@@ -108,6 +108,26 @@ assert.equal(fmText.slice(fm.from, fm.to), '---\ntitle: x\ntags: [a, b]\n# comme
 assert.equal(fm.keys, 2)
 assert.equal(fmText.slice(fm.caret - 8, fm.caret), 'title: x', 'caret target = end of the first property line')
 assert.equal(scanFrontMatter('---\nno close'), null)
+assert.equal(
+  scanFrontMatter('---\n# Title\n\nKeep this.\n\n---\nTail'),
+  null,
+  'Live keeps text between horizontal rules'
+)
+assert.equal(scanFrontMatter('---\n# Title\n---\nTail'), null, 'comments alone do not make front matter')
+assert.equal(
+  scanFrontMatter('---\ntitle: x\nKeep this.\n---'),
+  null,
+  'a key does not make unindented prose front matter'
+)
+assert.equal(scanFrontMatter('---\n- orphan\nkey: value\n---'), null, 'list items need a preceding key')
+assert.equal(scanFrontMatter('---\n  orphan\nkey: value\n---'), null, 'indented lines need a preceding key')
+assert.equal(scanFrontMatter('---\nhttps://example.com\n---'), null, 'a bare URL is not a property')
+assert.equal(scanFrontMatter('---\n---')?.keys, 0, 'empty front matter is accepted')
+assert.equal(
+  scanFrontMatter('---\ntags:\n- a\n  # comment\n  - b\n---')?.keys,
+  1,
+  'continuations of a property are accepted'
+)
 assert.equal(scanFrontMatter('text\n---\na: b\n---'), null)
 assert.equal(scanFrontMatter('---\na: b\n---').to, 12, 'closing line without trailing newline')
 assert.equal(frontMatterTouched([{ from: 0, to: 0 }], fm), false, 'a caret resting at 0 does not expand')
@@ -160,7 +180,16 @@ assert.equal(imagePlaceholderText('https://'), 'Image from the web — hidden')
   assert.equal(scanMermaidBlocks(`${F}mermaid\nx\n`).length, 0, 'unclosed fence ignored')
   assert.equal(scanMermaidBlocks(`${F}\`md\n${F}mermaid\nx\n${F}\n${F}\``).length, 0, 'fence inside a longer fence')
   assert.equal(scanMermaidBlocks(`---\nkey: 1\n---\n${F}mermaid\nx\n${F}`).length, 1, 'after front matter')
-  assert.equal(scanMermaidBlocks(`---\n${F}mermaid\nx\n${F}\n---\n`).length, 0, 'inside front matter')
+  assert.equal(
+    scanMermaidBlocks(`---\nproperty: |\n  ${F}mermaid\n  x\n  ${F}\n---\n`).length,
+    0,
+    'inside front matter'
+  )
+  assert.equal(
+    scanMermaidBlocks(`---\n${F}mermaid\nx\n${F}\n---\n`).length,
+    1,
+    'inside the body between horizontal rules'
+  )
   assert.equal(scanMermaidBlocks(`${F}mermaid\n${F}`)[0].source, '', 'empty diagram')
   assert.equal(scanMermaidBlocks(`${F}mermaid\nx\n${F}  `).length, 1, 'trailing spaces after the closing fence')
   assert.equal(

@@ -4,14 +4,128 @@
 // and the typed dispatch. Node ≥ 23.6 strips TypeScript types natively.
 
 import assert from 'node:assert/strict'
-import { mock } from 'node:test'
+import { mock, test } from 'node:test'
 import { EditorState } from '@codemirror/state'
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
+import { computeContext } from '../src/context.ts'
 import * as Y from 'yjs'
 import { applyTypography } from '../src/mobile-typography.ts'
+import { CALLOUT_ALIASES, CALLOUT_KINDS } from '../src/live-preview-blocks.ts'
 import { findMarks, NoteFind } from '../src/note-find.ts'
 import { readingLineAtTop, watchReadingScroll } from '../src/reading-scroll.ts'
 import { renderMarkdown } from '../src/markdown.ts'
-import { toggleReadingTask } from '../src/editor.ts'
+import { readFileSync } from 'node:fs'
+import { copyReadingCode, Editor, toggleReadingTask } from '../src/editor.ts'
+
+test('Reading Copy writes the original code through the browser or host and resets its feedback', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const source = '  a < b && b > c\n\n'
+  const status = { textContent: '' }
+  const button = { dataset: { pnCopyCode: JSON.stringify(source) }, nextElementSibling: status }
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  t.after(() => {
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+    else delete navigator.clipboard
+  })
+  const writes = []
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (text) => writes.push(text) }
+  })
+  await copyReadingCode(button)
+  assert.deepEqual(writes, [source])
+  assert.equal(button.textContent, 'Copied')
+  assert.equal(status.textContent, 'Copied')
+  t.mock.timers.tick(1499)
+  assert.equal(button.textContent, 'Copied')
+  t.mock.timers.tick(1)
+  assert.equal(button.textContent, 'Copy')
+  assert.equal(status.textContent, '')
+
+  delete navigator.clipboard
+  await copyReadingCode(button, async (text) => {
+    writes.push(text)
+    return true
+  })
+  assert.deepEqual(writes, [source, source])
+  assert.equal(button.textContent, 'Copied')
+  t.mock.timers.tick(1500)
+  await copyReadingCode(button, async () => false)
+  assert.equal(button.textContent, 'Copy failed')
+  assert.equal(status.textContent, 'Copy failed')
+})
+
+test('Reading styles the same callout types and aliases as Live', () => {
+  const css = readFileSync(new URL('../src/reading.css', import.meta.url), 'utf8')
+  assert.match(css, /\.callout\s*\{[^}]*--co-icon:/, 'unknown callouts use the note icon')
+  for (const type of [...CALLOUT_KINDS.filter((kind) => kind !== 'note'), ...Object.keys(CALLOUT_ALIASES)]) {
+    assert.ok(css.includes('.callout-' + type), type)
+  }
+})
+
+test('Android Reading code controls restore wrapping per block and keep Copy inside the block', () => {
+  const markdown = '```js\nlet first = 1\n```\n\n```\nsecond\n```'
+  const mobile = renderMarkdown(markdown, { mobileReading: true, wrappedCodeLines: new Set([5]) }).html
+  assert.match(mobile, /data-pn-wrap-code="1" aria-pressed="false">Wrap<\/button>/)
+  assert.match(mobile, /data-pn-wrap-code="5" aria-pressed="true">Wrap<\/button>/)
+  assert.match(mobile, /class="pn-code-block pn-code-wrapped"/)
+  assert.match(mobile, /Copy<\/button><span class="pn-code-copy-status" role="status"><\/span><\/div>/)
+  assert.doesNotMatch(renderMarkdown(markdown).html, /pn-code-toolbar|pn-code-wrap/)
+  const css = readFileSync(new URL('../src/mobile-editor.css', import.meta.url), 'utf8')
+  assert.match(css, /\.pn-code-toolbar\s*\{[^}]*inset-block-start: 4px;[^}]*inset-inline-end: 4px/)
+  assert.match(css, /:has\(> \.pn-code-toolbar\) pre\s*\{[^}]*padding-block-start: 56px/)
+  assert.match(css, /\.pn-code-wrapped pre\s*\{[^}]*white-space: pre-wrap;[^}]*overflow-wrap: anywhere/)
+})
+
+test('Android task controls have 48 px targets with 22 px visuals and style completed text', () => {
+  const html = renderMarkdown('- [x] Parent\n  - [ ] Child', { mobileReading: true }).html
+  assert.match(html, /<\/label><span class="pn-reading-task-text"> Parent<\/span>/)
+  const css = readFileSync(new URL('../src/mobile-editor.css', import.meta.url), 'utf8')
+  assert.match(css, /\.peernotes-checkbox-target\)\s*\{[^}]*min-width: 48px;[^}]*min-height: 48px/)
+  for (const box of ['task-list-item-checkbox', 'peernotes-checkbox']) {
+    assert.match(css, new RegExp('\\.' + box + '\\s*\\{[^}]*width: 22px;[^}]*height: 22px'))
+  }
+  assert.match(css, /\.peernotes-checkbox-checked\)\s*\{[^}]*text-decoration: line-through/)
+  assert.match(css, /input:checked\) \+ \.pn-reading-task-text,?\s*\n/)
+})
+
+test('a tap that shows the Reading toolbar allows the next scroll in the same direction to hide it', (t) => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const pane = Object.assign(new EventTarget(), { scrollTop: 0, clientHeight: 600 })
+  const directions = []
+  const watcher = watchReadingScroll(pane, (dir) => directions.push(dir))
+  const scrollTo = (top) => {
+    pane.scrollTop = top
+    pane.dispatchEvent(new Event('scroll'))
+  }
+  try {
+    scrollTo(80)
+    scrollTo(70)
+    pane.dispatchEvent(new Event('click'))
+    now = 150
+    t.mock.timers.tick(150)
+    assert.deepEqual(directions, ['down'])
+    scrollTo(90)
+    assert.deepEqual(directions, ['down', 'down'])
+  } finally {
+    watcher.destroy()
+  }
+})
+
+test('Android Reading wraps sized table cells and gives Copy a visible 48 px target', () => {
+  const html = renderMarkdown('<!-- table cols=48,48 -->\n| A | B |\n| --- | ---: |\n| alongword | 42 |', {
+    mobileReading: true
+  }).html
+  assert.match(html, /<table[^>]*style="table-layout:fixed;width:96px">/)
+  assert.match(html, /<td style="text-align:right">42<\/td>/)
+  const css = readFileSync(new URL('../src/mobile-editor.css', import.meta.url), 'utf8')
+  const reading = readFileSync(new URL('../src/reading.css', import.meta.url), 'utf8')
+  assert.match(reading, /table:has\(> colgroup\)[^{]*\{[^}]*white-space: normal;[^}]*overflow-wrap: anywhere/)
+  assert.match(css, /\.pn-code-copy\s*\{[^}]*min-width: 48px;[^}]*min-height: 48px/)
+  assert.match(reading, /\.pn-code-block pre\s*\{[^}]*overflow-x: auto/)
+})
 import {
   createBridge,
   createBridgeCore,
@@ -19,6 +133,22 @@ import {
   __encodeBase64ForTests,
   __decodeBase64ForTests
 } from '../src/bridge.ts'
+
+test('WebView context preserves formatting and body focus', () => {
+  const posted = []
+  const state = EditorState.create({
+    doc: '**bold** plain',
+    selection: { anchor: 0, head: 14 },
+    extensions: [markdown({ base: markdownLanguage })]
+  })
+  shellCallbacks((message) => posted.push(JSON.parse(JSON.stringify(message)))).onContext({
+    ...computeContext(state, null),
+    bodyFocused: true
+  })
+  assert.equal(posted[0].type, 'context')
+  assert.equal(posted[0].payload.bodyFocused, true)
+  assert.deepEqual(posted[0].payload.formatting, { bold: 'mixed', paragraph: true })
+})
 
 // Run the WebView messages through the transport and dispatch using a real
 // CodeMirror state. The WebView root and scroll surface need no browser.
@@ -50,7 +180,7 @@ import {
     editor: {
       getYDoc: () => ydoc,
       setTypography: (typography) => applyTypography(root, typography),
-      find: (query, direction) => find.search(query, direction),
+      find: (query, direction, options) => find.search(query, direction, options),
       closeFind: () => find.close()
     },
     postToHost: (message) => messages.push(message)
@@ -93,6 +223,19 @@ import {
   assert.deepEqual(messages.at(-1), { type: 'findResult', payload: { count: 0, index: 0 } })
   assert.equal(view.state.field(findMarks).size, 0)
   assert.equal(view.state.selection.main.empty, true)
+
+  console.log('Find counts case-sensitive, whole-word and regex matches')
+  send('find', { query: 'Ferry', direction: 'none', caseSensitive: true })
+  assert.deepEqual(messages.at(-1).payload, { count: 1, index: 1 })
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'Ferry ferryboat ferry Alpha   Beta' } })
+  send('find', { query: 'ferry', direction: 'none', wholeWord: true })
+  assert.deepEqual(messages.at(-1).payload, { count: 2, index: 1 })
+  send('find', { query: 'Alpha Beta', direction: 'none' })
+  assert.deepEqual(messages.at(-1).payload, { count: 1, index: 1 })
+  send('find', { query: 'Alpha Beta', direction: 'none', regex: true })
+  assert.deepEqual(messages.at(-1).payload, { count: 0, index: 0 })
+  send('find', { query: '[', direction: 'none', regex: true })
+  assert.deepEqual(messages.at(-1).payload, { count: 0, index: 0, invalid: true })
 
   messages.length = 0
   let now = 0
@@ -274,6 +417,27 @@ assert.equal(received.length, 2)
 assert.equal(received[0].type, 'openWikilink')
 assert.equal(received[1].type, 'openLink')
 
+test('Android slash picker callbacks send photo and file bridge messages', () => {
+  const messages = []
+  const callbacks = shellCallbacks((message) => messages.push(message))
+  callbacks.onPickImage()
+  callbacks.onPickAttachment()
+  assert.deepEqual(messages, [
+    { type: 'pickPhoto', payload: {} },
+    { type: 'pickFile', payload: {} }
+  ])
+})
+
+test('Android heading requests and replies are accepted by the bridge', () => {
+  const messages = []
+  const channel = createBridge({ onMessage: (message) => messages.push(message) })
+  const request = { type: 'noteHeadings', payload: { reqId: 1, title: 'Project' }, nonce: 1 }
+  const reply = { type: 'noteHeadingsResult', payload: { reqId: 1, headings: ['Overview'] }, nonce: 2 }
+  channel.receive(JSON.stringify(request))
+  channel.receive(JSON.stringify(reply))
+  assert.deepEqual(messages, [request, reply])
+})
+
 // --- New `context` editor→host message and the `command` arg -----------------
 received.length = 0
 bridge.receive(
@@ -438,12 +602,67 @@ assert.deepEqual(__decodeBase64ForTests(b64), bytes)
   assert.equal(readingLineAtTop(pane), 4, 'the first visible list item has its own Markdown line')
 }
 
-// --- flush command acknowledges with 'flushed', even with no pending edits ---
-{
+test('switching between Reading and editing transfers the visible source line', () => {
+  const editor = Object.assign(Object.create(Editor.prototype), {
+    mode: 'source',
+    view: { dispatch() {} },
+    modeCompartment: { reconfigure() {} },
+    liveOptions: () => ({}),
+    enterReading() {},
+    exitReading() {},
+    getPosition: () => position,
+    restorePosition: (value, options) => restored.push([value, options])
+  })
+  const restored = []
+  let position = { line: 8, anchor: 72, head: 68 }
+  editor.setMode('reading')
+  position = { ...position, line: 23 }
+  editor.setMode('source')
+  assert.deepEqual(restored, [
+    [{ line: 8, anchor: 72, head: 68 }, undefined],
+    [{ line: 23, anchor: 72, head: 68 }, { keepSelectionInView: true }]
+  ])
+})
+
+test('returning to editing keeps the selection in view or puts the caret at the visible line', () => {
+  const frames = []
+  const view = {
+    state: EditorState.create({ doc: 'one\ntwo\nthree\nfour' }),
+    dom: { ownerDocument: { defaultView: { requestAnimationFrame: (frame) => frames.push(frame) } } },
+    scrollDOM: { clientTop: 0, clientHeight: 100, getBoundingClientRect: () => ({ top: 10 }) },
+    coordsAtPos: () => ({ top: 40, bottom: 60 }),
+    dispatch(spec) {
+      this.state = this.state.update(spec).state
+    }
+  }
+  const editor = Object.assign(Object.create(Editor.prototype), {
+    mode: 'live',
+    positionRestore: 0,
+    view,
+    topVisibleLine: () => 3
+  })
+  const position = { line: 3, anchor: 12, head: 10 }
+  editor.restorePosition(position, { keepSelectionInView: true })
+  frames.shift()()
+  assert.equal(view.state.selection.main.anchor, 12)
+  assert.equal(view.state.selection.main.head, 10)
+
+  view.coordsAtPos = () => ({ top: -20, bottom: 0 })
+  editor.restorePosition(position, { keepSelectionInView: true })
+  frames.shift()()
+  assert.equal(view.state.selection.main.head, view.state.doc.line(3).from)
+
+  editor.restorePosition(position, { keepSelectionInView: true })
+  editor.scrollToLine(4)
+  frames.shift()()
+  assert.equal(view.state.selection.main.head, view.state.doc.line(4).from, 'an explicit jump wins')
+})
+
+test('WebView reports plain draft titles and handles flush and reading position commands', () => {
   const ydoc = new Y.Doc()
   const posted = []
   const local = []
-  let scrollTop = 340
+  let position = { line: 3, anchor: 17, head: 13 }
   const fakeEditor = {
     getYDoc: () => ydoc,
     getText: () => ydoc.getText('md').toString(),
@@ -462,8 +681,8 @@ assert.deepEqual(__decodeBase64ForTests(b64), bytes)
     setReadOnly: () => {},
     setOriginalImages: () => {},
     scrollToLine: () => {},
-    getScrollTop: () => scrollTop,
-    restoreScrollTop: (value) => (scrollTop = value),
+    getPosition: () => position,
+    restorePosition: (value) => (position = value),
     topVisibleLine: () => 3,
     view: { state: EditorState.create({ doc: 'First ferry\n\n> Meet at the ticket hall. The boat leaves soon.' }) },
     resetImageSize: () => {},
@@ -482,9 +701,9 @@ assert.deepEqual(__decodeBase64ForTests(b64), bytes)
   assert.equal(local.length, 0, 'flush with no pending edits emits no localUpdate')
   assert.equal(posted.length, 1, 'flush posts a flushed ack')
   assert.equal(posted[0].type, 'flushed')
-  assert.equal(posted[0].payload.scrollTop, 340)
-  controller.handle({ type: 'command', payload: { name: 'restoreScroll', arg: '520' } })
-  assert.equal(scrollTop, 520, 'the WebView restores the route’s scroll offset')
+  assert.deepEqual(posted[0].payload.position, { line: 3, anchor: 17, head: 13 })
+  controller.handle({ type: 'command', payload: { name: 'restorePosition', arg: '{"line":5,"anchor":23,"head":30}' } })
+  assert.deepEqual(position, { line: 5, anchor: 23, head: 30 }, 'the WebView restores the source line and selection')
   controller.handle({ type: 'command', payload: { name: 'getKeptPosition' } })
   assert.deepEqual(posted.at(-1), { type: 'keptPosition', payload: { line: 3, excerpt: 'Meet at the ticket hall.' } })
 
@@ -492,12 +711,173 @@ assert.deepEqual(__decodeBase64ForTests(b64), bytes)
   assert.deepEqual(posted.at(-1), { type: 'draftState', payload: { hasText: false, firstLine: '' } })
   ydoc.getText('md').insert(0, '\n  \n  First ferry\nA later line')
   assert.deepEqual(posted.at(-1), { type: 'draftState', payload: { hasText: true, firstLine: 'First ferry' } })
+  const draftText = ydoc.getText('md')
+  for (const [line, title] of [
+    ['# Weekend plans', 'Weekend plans'],
+    ['**Weekend plans**', 'Weekend plans'],
+    ['[[Weekend plans|Plans]]', 'Plans'],
+    ['[Weekend plans](https://example.org/a_(b))', 'Weekend plans'],
+    ['1. [X] **Weekend plans**', 'Weekend plans'],
+    ['+ [ ] [[Weekend plans]]', 'Weekend plans'],
+    ['# **' + 'a'.repeat(65) + '**', 'a'.repeat(60)]
+  ]) {
+    ydoc.transact(() => {
+      draftText.delete(0, draftText.length)
+      draftText.insert(0, line + '\nLater line')
+    })
+    assert.deepEqual(posted.at(-1), { type: 'draftState', payload: { hasText: true, firstLine: title } }, line)
+  }
   const lastDraft = posted.at(-1)
   ydoc.getText('md').insert(ydoc.getText('md').length, '\nOne more line')
   assert.equal(posted.at(-1), lastDraft, 'edits below the first nonblank line need no new draft state')
   controller.destroy()
   ydoc.destroy()
-}
+})
+
+test('Flush commits the IME text and sends its localUpdate before flushed', (t) => {
+  const ydoc = new Y.Doc()
+  const messages = []
+  const reopened = new Y.Doc()
+  const editContext = new EventTarget()
+  let blurred = false
+  let afterMeasure
+  const view = {
+    compositionStarted: true,
+    contentDOM: { editContext },
+    requestMeasure: ({ write }) => (afterMeasure = write)
+  }
+  const controller = createBridgeCore({
+    editor: { getYDoc: () => ydoc, getText: () => ydoc.getText('md').toString(), view },
+    onLocalUpdate: (updateB64, text) => messages.push({ type: 'localUpdate', payload: { updateB64, text } }),
+    postToHost: (msg) => messages.push(msg),
+    applyTheme() {},
+    setToolbar() {},
+    blurActive: () => (blurred = true),
+    setNoteTitles() {}
+  })
+  t.after(() => {
+    controller.destroy()
+    ydoc.destroy()
+    reopened.destroy()
+  })
+
+  controller.handle({ type: 'command', payload: { name: 'flush', reqId: 5 } })
+  assert.deepEqual(messages, [], 'flush waits for active composition')
+  assert.equal(blurred, true, 'blur asks the IME to commit')
+  view.compositionStarted = false
+  editContext.dispatchEvent(new Event('compositionend'))
+  assert.deepEqual(messages, [], 'CodeMirror still needs to read the final DOM change')
+  ydoc.getText('md').insert(0, '漢')
+  afterMeasure()
+  assert.deepEqual(
+    messages.map(({ type }) => type),
+    ['localUpdate', 'flushed']
+  )
+  assert.equal(messages[0].payload.text, '漢')
+  Y.applyUpdate(reopened, __decodeBase64ForTests(messages[0].payload.updateB64))
+  assert.equal(reopened.getText('md').toString(), '漢')
+  assert.deepEqual(messages[1].payload, { reqId: 5 })
+})
+
+test('Leaving locks title and body before flush acknowledgement and can unlock', () => {
+  const ydoc = new Y.Doc()
+  const title = { readOnly: false, hasAttribute: () => false }
+  const contentDOM = { contentEditable: 'true' }
+  const body = []
+  const messages = []
+  const controller = createBridgeCore({
+    editor: {
+      getYDoc: () => ydoc,
+      getText: () => '',
+      view: { contentDOM },
+      setReadOnly: (value) => body.push(value)
+    },
+    findTitleInput: () => title,
+    blurActive() {},
+    postToHost: (msg) => {
+      assert.equal(title.readOnly, true)
+      assert.equal(contentDOM.contentEditable, 'false')
+      messages.push(msg)
+    }
+  })
+  try {
+    controller.handle({ type: 'command', payload: { name: 'flush', arg: 'leave', reqId: 1 } })
+    assert.deepEqual(messages, [{ type: 'flushed', payload: { reqId: 1 } }])
+    controller.handle({ type: 'command', payload: { name: 'cancelLeave' } })
+    assert.equal(title.readOnly, false)
+    assert.equal(contentDOM.contentEditable, 'true')
+    assert.deepEqual(body, [true, false])
+  } finally {
+    controller.destroy()
+    ydoc.destroy()
+  }
+})
+
+test('Cancelling reload clears stalled composition and only the next request can acknowledge', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const ydoc = new Y.Doc()
+  const messages = []
+  const view = { compositionStarted: true, contentDOM: {}, state: { readOnly: false } }
+  const controller = createBridgeCore({
+    editor: { view, getYDoc: () => ydoc, setReadOnly: (value) => (view.state.readOnly = value) },
+    blurActive() {},
+    postToHost: (msg) => messages.push(msg)
+  })
+  try {
+    controller.handle({ type: 'command', payload: { name: 'prepareReload', reqId: 1 } })
+    t.mock.timers.tick(40)
+    assert.deepEqual(messages, [])
+    controller.handle({ type: 'command', payload: { name: 'cancelReload' } })
+    view.compositionStarted = false
+    t.mock.timers.tick(40)
+    assert.equal(view.state.readOnly, false)
+    assert.deepEqual(messages, [])
+    controller.handle({ type: 'command', payload: { name: 'prepareReload', reqId: 2 } })
+    assert.deepEqual(messages, [{ type: 'reloadReady', payload: { reqId: 2 } }])
+  } finally {
+    controller.destroy()
+    ydoc.destroy()
+  }
+})
+
+test('Leaving during an upload keeps the editor writable until completion lands', () => {
+  const ydoc = new Y.Doc()
+  const messages = []
+  const view = { contentDOM: {}, state: { readOnly: false } }
+  let uploadsPending = true
+  const controller = createBridgeCore({
+    editor: { view, getYDoc: () => ydoc, setReadOnly: (value) => (view.state.readOnly = value) },
+    uploadsPending: () => uploadsPending,
+    onLocalDelta: () => messages.push('localUpdate'),
+    postToHost: (message) => messages.push(message),
+    blurActive() {}
+  })
+  try {
+    controller.handle({ type: 'command', payload: { name: 'flush', arg: 'leave', reqId: 1 } })
+    assert.equal(view.state.readOnly, false)
+    assert.deepEqual(messages, [{ type: 'flushed', payload: { reqId: 1, uploadsPending: true } }])
+    ydoc.getText('md').insert(0, '![Photo](attachment:hash)')
+    uploadsPending = false
+    controller.handle({ type: 'command', payload: { name: 'flush', arg: 'leave', reqId: 2 } })
+    assert.equal(view.state.readOnly, true)
+    assert.deepEqual(messages.slice(1), ['localUpdate', { type: 'flushed', payload: { reqId: 2 } }])
+  } finally {
+    controller.destroy()
+    ydoc.destroy()
+  }
+})
+
+test('Android fallback image buttons get 48 px targets and themed focus', () => {
+  const css = readFileSync(new URL('../src/mobile-editor.css', import.meta.url), 'utf8')
+  assert.match(
+    css,
+    /button\.peernotes-image-upload-error,[^{]*\{[^}]*min-width: 48px;[^}]*min-height: 48px;[^}]*var\(--pn-accent\)/
+  )
+  assert.match(
+    css,
+    /button\.peernotes-image-upload-error:focus-visible,[^{]*\{[^}]*outline: 2px solid var\(--pn-accent\)/
+  )
+})
 
 // --- Android sends just the edit, while text-bearing callbacks still work ---
 for (const [size, android] of [
@@ -554,3 +934,111 @@ for (const [size, android] of [
 console.log('PASS')
 
 await import('./collab-hosts.test.js')
+
+test('Android keyboard shortcuts match their labels and ignore unrelated chords', async () => {
+  const { mobileShortcut } = await import('../../shared/src/format-toolbar.ts')
+  for (const [key, command] of Object.entries({ B: 'bold', i: 'italic', k: 'link', f: 'find', z: 'undo', y: 'redo' })) {
+    assert.equal(mobileShortcut({ key, ctrlKey: true }), command)
+  }
+  for (const [key, code, command] of [
+    ['&', 'Digit7', 'numbered'],
+    ['*', '', 'list'],
+    ['9', '', 'checklist'],
+    ['?', 'Digit9', 'checklist']
+  ]) {
+    assert.equal(mobileShortcut({ key, code, ctrlKey: true, shiftKey: true }), command)
+  }
+  for (const flags of [
+    { ctrlKey: false },
+    { altKey: true },
+    { metaKey: true },
+    { shiftKey: true },
+    { isComposing: true }
+  ]) {
+    assert.equal(mobileShortcut({ key: 'b', ctrlKey: true, ...flags }), undefined)
+  }
+  assert.equal(mobileShortcut({ key: '7', ctrlKey: true }), undefined)
+})
+
+test('Android keyboard moves between the title end and body start without editing either field', async () => {
+  const { bindMobileEditorKeys } = await import('../src/mobile-keyboard.ts')
+  const root = new EventTarget()
+  const body = {}
+  const title = {
+    value: 'Title',
+    selectionStart: 5,
+    selectionEnd: 5,
+    focus: () => focused.push('title'),
+    setSelectionRange: (...range) => moves.push(range)
+  }
+  root.querySelector = () => title
+  const focused = []
+  const moves = []
+  const selection = { ranges: [{ from: 0, to: 0 }], main: { from: 0, to: 0 } }
+  const view = {
+    contentDOM: body,
+    hasFocus: true,
+    state: { selection, readOnly: false },
+    dispatch: ({ selection }) => moves.push(selection.anchor)
+  }
+  const dispose = bindMobileEditorKeys(root, { view, focus: () => focused.push('body') }, () => focused.push('find'))
+  const keydown = (target, key, modifiers = {}) => {
+    const event = new Event('keydown', { cancelable: true })
+    Object.defineProperty(event, 'target', { value: target })
+    Object.assign(event, { key, ...modifiers })
+    return !root.dispatchEvent(event)
+  }
+  for (const key of ['ArrowDown', 'Enter']) assert.ok(keydown(title, key))
+  title.selectionStart = 0
+  assert.ok(!keydown(title, 'ArrowDown'))
+  title.selectionStart = title.selectionEnd = 2
+  assert.ok(!keydown(title, 'ArrowDown'))
+  for (const key of ['ArrowUp', 'Backspace']) assert.ok(keydown(body, key))
+  selection.main.to = 1
+  assert.ok(!keydown(body, 'Backspace'))
+  selection.main.from = 1
+  assert.ok(!keydown(body, 'ArrowUp'))
+  selection.main.from = selection.main.to = 0
+  assert.ok(!keydown(body, 'ArrowUp', { shiftKey: true }))
+  assert.ok(!keydown(body, 'Backspace', { isComposing: true }))
+  view.state.readOnly = true
+  assert.ok(!keydown(body, 'ArrowUp'))
+  assert.ok(keydown(body, 'f', { ctrlKey: true }))
+  assert.deepEqual(focused, ['body', 'body', 'title', 'title', 'find'])
+  assert.deepEqual(moves, [0, 0, [5, 5], [5, 5]])
+  dispose()
+  assert.ok(!keydown(body, 'f', { ctrlKey: true }))
+})
+
+test('Insert sheet adds Math and Diagram blocks at the current selection', () => {
+  const view = {
+    state: EditorState.create(),
+    dispatch(spec) {
+      this.state = this.state.update(spec).state
+    }
+  }
+  const ydoc = new Y.Doc()
+  let focused = 0
+  const core = createBridgeCore({
+    editor: { view, getYDoc: () => ydoc, focus: () => focused++ },
+    postToHost: () => {}
+  })
+  const send = (arg) => core.handle({ type: 'command', payload: { name: 'insertBlock', arg } })
+
+  view.state = EditorState.create({ doc: 'Before after', selection: { anchor: 6, head: 7 } })
+  send('math')
+  assert.equal(view.state.doc.toString(), 'Before\n$$\n\n$$\nafter')
+  assert.equal(view.state.selection.main.anchor, 10)
+
+  view.state = EditorState.create()
+  send('mermaid')
+  assert.match(view.state.doc.toString(), /^```mermaid\nflowchart TD\n.+\n```$/)
+  assert.equal(view.state.selection.main.anchor, view.state.doc.length)
+  assert.equal(focused, 2)
+
+  view.state = EditorState.create({ extensions: [EditorState.readOnly.of(true)] })
+  send('math')
+  assert.equal(view.state.doc.length, 0)
+  core.destroy()
+  ydoc.destroy()
+})

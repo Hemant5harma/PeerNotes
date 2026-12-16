@@ -38,7 +38,6 @@ const { PeerNotesError } = require('./errors')
 const { LEVELS: MCP_LEVELS, deviceMcpKey, normalizeDeviceMcp, isPlainObject } = require('./device-mcp')
 const link = require('./link')
 const pake = require('./pake')
-const fsx = require('./fsx')
 const { withinBlobCap } = require('./download-policy')
 const AccountManager = require('./account-manager')
 const A = require('./account')
@@ -229,13 +228,17 @@ class SpacesCore extends EventEmitter {
       if (this.platform === 'windows' || this.platform === 'linux') {
         try {
           this.backup.autostart().catch(() => {})
-        } catch {}
+        } catch {
+          // Core startup continues if optional backup scheduling fails.
+        }
       }
     } catch (err) {
       this.log('error', 'spaces-open-failed', { message: err.message })
       try {
         await this._teardown()
-      } catch {}
+      } catch {
+        // Preserve the open failure even if teardown also fails.
+      }
       throw err
     } finally {
       this.opening = false
@@ -273,7 +276,9 @@ class SpacesCore extends EventEmitter {
       this._backup = null
       try {
         await backup.stop()
-      } catch {}
+      } catch {
+        // Backup shutdown may be incomplete while core teardown continues.
+      }
     }
     if (this.scheduler) {
       this.scheduler.destroy()
@@ -300,24 +305,32 @@ class SpacesCore extends EventEmitter {
       await this._stopLive(space)
       try {
         await space.close()
-      } catch {}
+      } catch {
+        // Space resources can remain open after teardown moves on.
+      }
     }
     if (this.pairing) {
       for (const space of spaces) {
         if (space.member) {
           try {
             await space.member.close()
-          } catch {}
+          } catch {
+            // Pairing shutdown below still attempts to close active members.
+          }
         }
       }
       try {
         await this.pairing.close()
-      } catch {}
+      } catch {
+        // A failed close may leave pairing resources open.
+      }
     }
     if (this.swarm) {
       try {
         await this.swarm.destroy()
-      } catch {}
+      } catch {
+        // A failed destroy may leave swarm connections open.
+      }
     }
     if (this.wakeup) {
       try {
@@ -330,7 +343,9 @@ class SpacesCore extends EventEmitter {
     if (this.store) {
       try {
         await this.store.close()
-      } catch {}
+      } catch {
+        // A failed close may leave storage resources open.
+      }
     }
     this.store = null
     this.swarm = null
@@ -414,13 +429,17 @@ class SpacesCore extends EventEmitter {
       else {
         try {
           conn.destroy()
-        } catch {}
+        } catch {
+          // The blocked connection receives no replication even if destroy fails.
+        }
       }
       return
     }
     try {
       this.store.replicate(conn)
-    } catch {}
+    } catch {
+      // A failed attachment can leave the peer connected without replication.
+    }
     // Autobase's wakeup protocol tells peers which writers have new blocks. Without it a
     // device only finds writers named in the indexed state, so it misses writes that are
     // not indexed yet (for example while the other indexers are offline).
@@ -615,7 +634,9 @@ class SpacesCore extends EventEmitter {
     if (!space.presence) return
     try {
       space.presence.destroy()
-    } catch {}
+    } catch {
+      // A failed destroy can leave presence channels open.
+    }
     space.presence = null
   }
 
@@ -1486,7 +1507,9 @@ class SpacesCore extends EventEmitter {
         if (state.candidate) {
           try {
             state.candidate.close().catch(() => {})
-          } catch {}
+          } catch {
+            // A failed close can leave the completed join candidate open.
+          }
         }
         if (state.done) return
         state.done = true
@@ -2618,7 +2641,9 @@ class SpacesCore extends EventEmitter {
           role: 'admin',
           displayName: this.account.data.displayName
         })
-      } catch {}
+      } catch {
+        // The space opens even if the display name update fails.
+      }
     }
 
     this.registry.saveSecret(localId, { encryptionKey: space.encryptionKeyHex })
@@ -2977,12 +3002,16 @@ class SpacesCore extends EventEmitter {
     if (space.member) {
       try {
         await space.member.close()
-      } catch {}
+      } catch {
+        // The pairing member may remain active after local space removal.
+      }
     }
     if (space.discovery) {
       try {
         await space.discovery.destroy()
-      } catch {}
+      } catch {
+        // Discovery may remain active after local space removal.
+      }
       space.discovery = null
     }
     for (const store of [space.store, space.blobsStore]) {
@@ -3027,13 +3056,17 @@ class SpacesCore extends EventEmitter {
       try {
         const meta = await reader.getMeta(space.view)
         name = meta ? meta.name : space._registryEntry ? space._registryEntry.name : ''
-      } catch {}
+      } catch {
+        // The space list can still return this entry with an empty name.
+      }
       let activeOthers = 0
       try {
         const devices = await reader.listDevices(space.view)
         activeOthers = devices.filter((d) => d.status === 'active' && d.writer !== space.myWriter).length
-      } catch {}
-      let state = 'solo'
+      } catch {
+        // A failed device read reports zero peers and can show a false solo state.
+      }
+      let state
       if (space.interrupted) state = 'update-required'
       else if (space.error) state = 'error'
       else if (this.suspended) state = 'paused'
