@@ -50,8 +50,9 @@ export function ToastsProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   useEffect(() => {
+    const timers = timeouts.current
     return () => {
-      timeouts.current.forEach((t) => clearTimeout(t))
+      timers.forEach((t) => clearTimeout(t))
     }
   }, [])
 

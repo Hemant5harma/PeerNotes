@@ -168,7 +168,7 @@ test('device.add caps indexers at 5; viewer is non-indexer', async function (t) 
   const viewerWriter = '99'.repeat(32)
   const viewerPerson = '88'.repeat(32)
   await run(view, host, A, ev2('member.add', { person: viewerPerson, role: 'viewer', displayName: '' }, { ts: ts++ }))
-  await run(view, host, A, ev2('device.add', { person: viewerPerson, target: viewerWriter, label: '' }, { ts: ts++ }))
+  await run(view, host, A, ev2('device.add', { person: viewerPerson, target: viewerWriter, label: '' }, { ts }))
   t.is((await get(view, K.device(viewerWriter))).indexer, false, 'viewer device is non-indexer')
 })
 
@@ -282,7 +282,6 @@ test('convergence: 3 writers × folder/note ops, 12 interleavings', async functi
   }
   const rand = mulberry32(0xbeef)
   const writers = [A, B, C]
-  const persons = { [A]: P_A, [B]: P_B, [C]: P_C }
 
   // causal preamble applied identically before every interleaving
   const preamble = [
@@ -429,7 +428,7 @@ test('member.add reactivates a removed person; active stays already-known; remov
 
   // a fresh device for the reactivated person is accepted
   const W_B2 = '56'.repeat(32)
-  await run(view, host, A, ev2('device.add', { person: P_B, target: W_B2, label: '' }, { ts: ts++ }))
+  await run(view, host, A, ev2('device.add', { person: P_B, target: W_B2, label: '' }, { ts }))
   t.is((await get(view, K.device(W_B2))).status, 'active')
 })
 
@@ -541,7 +540,7 @@ test('deleted ancestors reject creates, folder parent changes and note moves', a
   t.is((await get(view, K.note(noteId))).folderId, other)
   t.is((await get(view, K.folder(child))).deleted, false, 'no descendant tombstone')
   await run(view, host, A, ev2('folder.restore', { folderId: root }, { ts: ts++ }))
-  await run(view, host, A, ev2('note.meta', { noteId, folderId: child }, { ts: ts++ }))
+  await run(view, host, A, ev2('note.meta', { noteId, folderId: child }, { ts }))
   t.is((await get(view, K.note(noteId))).folderId, child)
 })
 

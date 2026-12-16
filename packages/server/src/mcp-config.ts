@@ -13,10 +13,6 @@
 
 import type { LogLevel } from './log.ts'
 
-interface SpacePermission {
-  spaces: Record<string, 'off' | 'read' | 'write'>
-}
-
 export interface McpPermissions {
   spaces: Record<string, 'off' | 'read' | 'write'>
   customizeAppearance: boolean

@@ -18,8 +18,6 @@ const { REDISCOVER_COALESCE_MS, BACKOFF_STEPS_MS } = require('./constants')
 // The scheduler never blocks writing: every operation is fire-and-forget
 // with errors only logged.
 
-function noop() {}
-
 class SyncScheduler extends EventEmitter {
   constructor({ core, log, coalesceMs = REDISCOVER_COALESCE_MS, backoffStepsMs = BACKOFF_STEPS_MS }) {
     super()

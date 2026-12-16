@@ -29,7 +29,7 @@ IPC.on(
           await core.ensurePersonalSpace({ seed: true })
         }
         reply(msg.id, { ok: true, result: { version: APP_VERSION, schemaVersion: 2 } })
-      } catch (err) {
+      } catch {
         // Tear down the partially-opened core in the background (same cleanup as
         // the desktop's runOpen) without delaying the reply.
         const failed = core
@@ -37,7 +37,9 @@ IPC.on(
         if (failed !== null) {
           try {
             failed.close().catch(() => {})
-          } catch {}
+          } catch {
+            // The failed worklet may still hold resources.
+          }
         }
         reply(msg.id, { ok: false, error: { code: 'INTERNAL', message: 'Backend failed to start' } })
       }

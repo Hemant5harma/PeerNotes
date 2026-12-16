@@ -86,7 +86,7 @@ import {
   type InsertImageCallback
 } from './paste.ts'
 import { beginImageResize, runFormatCommand, setImageSize, tableKeymap } from './commands.ts'
-import { createPresence, decodeBase64, type Presence } from './presence.ts'
+import { createPresence, type Presence } from './presence.ts'
 import { presenceLabels } from './presence-labels.ts'
 import {
   applyTypography,

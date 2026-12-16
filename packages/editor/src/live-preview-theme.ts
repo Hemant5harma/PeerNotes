@@ -625,7 +625,8 @@ export const desktopLiveTheme = EditorView.theme(liveRules(false))
 const liveHighlightStyle = HighlightStyle.define(
   defaultHighlightStyle.specs.map((spec: TagStyle) => {
     if (!spec.textDecoration || spec.textDecoration === 'line-through') return spec
-    const { textDecoration: _drop, ...rest } = spec
+    const { textDecoration, ...rest } = spec
+    void textDecoration
     return rest as TagStyle
   })
 )

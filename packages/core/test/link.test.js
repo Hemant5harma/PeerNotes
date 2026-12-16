@@ -274,7 +274,9 @@ async function fakePeer(t, tn, { topicCode, pakeCode, server, onMessage, onOpen,
     peer.send = (m) => {
       try {
         msg.send(m)
-      } catch {}
+      } catch {
+        // The test helper tolerates a send racing peer closure.
+      }
     }
     channel.open()
   })

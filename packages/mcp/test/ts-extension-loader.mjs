@@ -2,8 +2,6 @@
 // that uses extensionless relative imports (packages/shared uses ./tokens etc.).
 // Only active while node is run with --experimental-strip-types.
 
-import { pathToFileURL } from 'node:url'
-
 const TS_PARENT_PATTERN = /\.ts[cm]?$/i
 const RELATIVE_SPECIFIER = /^\.\.?\//
 const HAS_EXTENSION = /\.[^/]+$/

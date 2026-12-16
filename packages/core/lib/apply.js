@@ -30,24 +30,6 @@ const PERSONAL_TYPES = new Set([
   'smart.remove'
 ])
 
-// Content-edit types: rejected when the author's role is 'viewer'.
-const CONTENT_TYPES = new Set([
-  'folder.create',
-  'folder.update',
-  'folder.delete',
-  'folder.restore',
-  'note.create',
-  'note.update',
-  'note.meta',
-  'note.delete',
-  'note.restore',
-  'note.version',
-  'note.excerpt',
-  'attachment.add',
-  'attachment.delete',
-  'attachment.restore'
-])
-
 function digestKeyOf(value) {
   if (value && typeof value.id === 'string' && /^[0-9a-f]{32}$/.test(value.id)) return value.id
   let json
@@ -94,7 +76,9 @@ function createApply({ onRemoteNoteUpdate, onMembershipChange, compact = true } 
       if (membershipChanged && onMembershipChange) {
         try {
           onMembershipChange()
-        } catch {}
+        } catch {
+          // The batch is committed, but local membership updates may be missed.
+        }
       }
     }
     for (const node of nodes) {
@@ -149,7 +133,9 @@ function createApply({ onRemoteNoteUpdate, onMembershipChange, compact = true } 
       if (!reason && onRemoteNoteUpdate && value.type === 'note.update') {
         try {
           onRemoteNoteUpdate(value, writer)
-        } catch {}
+        } catch {
+          // The note update can still commit if a local listener throws.
+        }
       }
       if (reason) {
         await b.put(K.invalid(dkey), {

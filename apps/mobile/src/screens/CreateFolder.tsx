@@ -39,6 +39,7 @@ function validateFolderName(name: string): string | null {
 // spaceId — plus an existing folderId + name to rename it (folders.update).
 
 export default function CreateFolder(_props: CreateFolderProps) {
+  void _props // Route data comes from the navigation context.
   const nav = useNav()
   const theme = useTheme()
 

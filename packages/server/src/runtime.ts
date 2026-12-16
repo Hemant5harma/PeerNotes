@@ -26,8 +26,35 @@ const nodeRequire = createRequire(import.meta.url)
 // @peernotes/core is CommonJS without type declarations; the used surface is
 // exercised end-to-end by the tests below.
 const { SpacesCore, createDispatcher } = nodeRequire('@peernotes/core') as {
-  SpacesCore: any
-  createDispatcher: (getCore: () => any) => { handle(method: string, params: any): Promise<any> }
+  SpacesCore: new (opts: {
+    storageDir: string
+    platform: 'server'
+    secretsCodec: ReturnType<typeof createSecretsCodec>
+    seedAttachments: ServerConfig['attachments']
+    maxBlobBytes: number
+    bootstrap?: string[]
+  }) => ServerCore
+  createDispatcher: (getCore: () => ServerCore) => Parameters<typeof createCoreToolDispatcher>[0]
+}
+
+type McpCore = Parameters<typeof createMcpConfig>[0]
+type RuntimeSpace = { id: string; localId: string; _isPersonal?: boolean; writable?: boolean }
+type ServerCore = Omit<McpCore, 'spaces' | 'account'> & {
+  spaces: Map<string, RuntimeSpace>
+  _removing: Map<string, RuntimeSpace>
+  conns: { size: number }
+  registry: { entries(): Iterable<{ localId: string }> }
+  opened: boolean
+  account: McpCore['account'] & {
+    status(): Promise<{ account: { state: string } }>
+    logout(params: { force?: boolean; confirm?: string }): Promise<object>
+  }
+  open(): Promise<void>
+  close(): Promise<void>
+  resume(): Promise<void>
+  syncStatus(): Promise<
+    Array<{ spaceId: string; name: string; state: string; attachments?: { have: number; total: number } }>
+  >
 }
 
 export interface StartServerOptions {
@@ -79,7 +106,7 @@ function readToken(file: string): string {
   }
 }
 
-function personalOf(core: any) {
+function personalOf(core: McpCore) {
   for (const s of core.spaces.values()) if (s._isPersonal) return s
   return null
 }
@@ -131,7 +158,9 @@ export async function startServer(opts: StartServerOptions): Promise<ServerRunti
       for (const file of [p.mcpToken, p.activityLog]) {
         try {
           fs.rmSync(file, { force: true })
-        } catch {}
+        } catch {
+          // A failed deletion may leave account-linked files on disk.
+        }
       }
       log.log('info', 'logged-out', {})
       resolveErased()
@@ -179,7 +208,7 @@ export async function startServer(opts: StartServerOptions): Promise<ServerRunti
     async function refreshSpaces() {
       try {
         const sync = await core.syncStatus()
-        spaceList = sync.map((s: any) => ({ spaceId: s.spaceId, name: s.name }))
+        spaceList = sync.map((s) => ({ spaceId: s.spaceId, name: s.name }))
       } catch {
         /* keep the previous list */
       }
@@ -216,7 +245,7 @@ export async function startServer(opts: StartServerOptions): Promise<ServerRunti
 
     async function buildStatus(): Promise<ServerStatus> {
       const sync = await core.syncStatus()
-      const spaces = sync.map((s: any) => ({
+      const spaces = sync.map((s) => ({
         name: s.name,
         writable: core.spaces.get(s.spaceId)?.writable ?? false,
         sync: s.state
@@ -277,7 +306,9 @@ export async function startServer(opts: StartServerOptions): Promise<ServerRunti
       resume: async () => {
         try {
           await core.resume()
-        } catch {}
+        } catch {
+          // A failed resume may leave sync suspended.
+        }
       },
       mcpEffective: () => mcpConfig.effective(),
       logout,
@@ -289,15 +320,21 @@ export async function startServer(opts: StartServerOptions): Promise<ServerRunti
         mcpConfig.stop()
         try {
           await controlServer.close()
-        } catch {}
+        } catch {
+          // MCP and core cleanup still run if the control socket stays open.
+        }
         if (mcp) {
           try {
             await mcp.close()
-          } catch {}
+          } catch {
+            // Core cleanup still runs if the MCP listener stays open.
+          }
         }
         try {
           await core.close()
-        } catch {}
+        } catch {
+          // A failed core close may leave the storage lock held.
+        }
       }
     }
   } catch (err) {
@@ -306,16 +343,22 @@ export async function startServer(opts: StartServerOptions): Promise<ServerRunti
     if (control) {
       try {
         await control.close()
-      } catch {}
+      } catch {
+        // Preserve the startup error and continue closing the other resources.
+      }
     }
     if (mcp) {
       try {
         await mcp.close()
-      } catch {}
+      } catch {
+        // Preserve the startup error and still try to close the core.
+      }
     }
     try {
       await core.close()
-    } catch {}
+    } catch {
+      // A failed core close may leave the storage lock held.
+    }
     throw err
   }
 }

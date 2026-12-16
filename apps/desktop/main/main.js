@@ -124,7 +124,9 @@ function main() {
           prefs: cleanPrefs(parsed.prefs)
         }
       }
-    } catch {}
+    } catch {
+      // Unreadable settings fall back to defaults.
+    }
     return {
       startAtLogin: false,
       backgroundSync: true,
@@ -248,7 +250,7 @@ function main() {
   function saveSettings() {
     try {
       fs.writeFileSync(settingsPath(), JSON.stringify(settings, null, 2), 'utf8')
-    } catch (err) {
+    } catch {
       // settings are non-critical
     }
   }
@@ -260,7 +262,7 @@ function main() {
         openAtLogin: settings.startAtLogin,
         args: ['--hidden']
       })
-    } catch (err) {
+    } catch {
       // non-fatal (e.g. portable install)
     }
   }
@@ -273,14 +275,18 @@ function main() {
       if (settings.mcpToken && safeStorage.isEncryptionAvailable()) {
         return safeStorage.decryptString(Buffer.from(settings.mcpToken, 'base64'))
       }
-    } catch {}
+    } catch {
+      // A replacement token is generated below.
+    }
     const fresh = require('crypto').randomBytes(32).toString('hex')
     try {
       if (safeStorage.isEncryptionAvailable()) {
         settings.mcpToken = safeStorage.encryptString(fresh).toString('base64')
         saveSettings()
       }
-    } catch {}
+    } catch {
+      // The live MCP host can still use the new token.
+    }
     return fresh
   }
 
@@ -577,7 +583,9 @@ function main() {
       setDictionaryUrl('protocol')
       try {
         ses.setSpellCheckerLanguages(ses.getSpellCheckerLanguages())
-      } catch {}
+      } catch {
+        // The protocol URL remains set for later dictionary requests.
+      }
     })
   }
 
@@ -615,7 +623,9 @@ function main() {
     for (const word of ignoredWords) {
       try {
         session.defaultSession.removeWordFromSpellCheckerDictionary(word)
-      } catch {}
+      } catch {
+        // A failed removal may leave the temporary word in the dictionary.
+      }
     }
     ignoredWords.clear()
   }
@@ -647,7 +657,9 @@ function main() {
               let existed = false
               try {
                 existed = (await ses.listWordsInSpellCheckerDictionary()).includes(item.word)
-              } catch {}
+              } catch {
+                // A failed lookup may mark a permanent word for removal on quit.
+              }
               if (!existed) ignoredWords.add(item.word)
               ses.addWordToSpellCheckerDictionary(item.word)
             }
@@ -747,7 +759,9 @@ function main() {
     quitting = 'flushing'
     try {
       globalShortcut.unregisterAll()
-    } catch {}
+    } catch {
+      // The process releases its shortcuts on exit.
+    }
     try {
       const flushed = new Promise((resolve) => {
         flushWaiter = resolve
@@ -763,7 +777,7 @@ function main() {
       if (core !== null) {
         await Promise.race([core.close(), timeout(sessionEnding ? 500 : 5000)])
       }
-    } catch (err) {
+    } catch {
       // exiting anyway
     }
     quitting = 'closing'
@@ -1053,12 +1067,16 @@ function main() {
       backupMemToken = null
       try {
         fs.rmSync(backupTokenPath(), { force: true })
-      } catch {}
+      } catch {
+        // A failed deletion may leave the saved backup token on disk.
+      }
       try {
         await session.defaultSession.clearStorageData({
           storages: ['localstorage', 'indexdb', 'serviceworkers', 'cachestorage']
         })
-      } catch {}
+      } catch {
+        // A failed clear may leave renderer data on disk.
+      }
     } finally {
       app.relaunch()
       app.exit(0)
@@ -1073,7 +1091,9 @@ function main() {
       if (available && process.platform === 'linux' && typeof safeStorage.getSelectedStorageBackend === 'function') {
         weak = safeStorage.getSelectedStorageBackend() === 'basic_text'
       }
-    } catch {}
+    } catch {
+      // A failed backend check may leave weak storage reported as strong.
+    }
     return { available, weak }
   }
 
@@ -1092,7 +1112,9 @@ function main() {
     if (core === null || core.opened !== true) return
     try {
       core.backup.setToken(token)
-    } catch {}
+    } catch {
+      // The core may keep its previous backup token.
+    }
   }
 
   function applyStoredBackupToken() {
@@ -1150,7 +1172,9 @@ function main() {
     backupMemToken = null
     try {
       fs.rmSync(backupTokenPath(), { force: true })
-    } catch {}
+    } catch {
+      // A failed deletion may leave the saved token available on restart.
+    }
     applyBackupTokenToCore(null)
     return backupTokenState()
   }
@@ -1219,7 +1243,10 @@ function main() {
         return { ok: true, result: {} }
       }
       if (method === 'app.getSettings') {
-        const { prefs, mcpToken: _tok, mcpSpaces: _sp, ...rest } = settings
+        const { prefs, mcpToken, mcpSpaces, ...rest } = settings
+        void prefs
+        void mcpToken
+        void mcpSpaces
         return { ok: true, result: { ...rest } }
       }
       if (method === 'app.update.status') return { ok: true, result: getUpdater().status() }
@@ -1267,7 +1294,10 @@ function main() {
         applyLoginItemSetting()
         applyMcpSetting()
         rebuildTrayMenu()
-        const { prefs, mcpToken: _tok, mcpSpaces: _sp, ...rest } = settings
+        const { prefs, mcpToken, mcpSpaces, ...rest } = settings
+        void prefs
+        void mcpToken
+        void mcpSpaces
         return { ok: true, result: { ...rest } }
       }
       if (method === 'spell.languages') return { ok: true, result: spellLanguagesInfo() }
@@ -1319,11 +1349,12 @@ function main() {
       if (method.startsWith('backup.') && method !== 'backup.restorePreview' && 'token' in params) {
         // the saved token only ever comes from safeStorage / app.backupSetToken, never per call;
         // a restore preview may carry a one-time token, which core uses without saving it
-        const { token: _ignored, ...rest } = params
+        const { token, ...rest } = params
+        void token
         return await dispatcher.handle(method, rest)
       }
       return await dispatcher.handle(method, params)
-    } catch (err) {
+    } catch {
       return { ok: false, error: { code: 'INTERNAL', message: 'Internal error' } }
     }
   })
@@ -1379,7 +1410,9 @@ function main() {
   app.on('will-quit', () => {
     try {
       globalShortcut.unregisterAll()
-    } catch {}
+    } catch {
+      // The process releases its shortcuts on exit.
+    }
     removeIgnoredWords()
   })
 

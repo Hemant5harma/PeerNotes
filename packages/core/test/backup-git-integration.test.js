@@ -448,11 +448,11 @@ test('GB restore: leftover restore clones are deleted when the backup manager st
   fs.writeFileSync(path.join(baseDir, 'restore-abc', 'Personal', 'n.md'), 'plain text')
   fs.mkdirSync(path.join(baseDir, 'keep-restore-x'))
   fs.writeFileSync(path.join(baseDir, 'restore-file'), 'not a clone')
-  new BackupManager(core, { baseDir }) // eslint-disable-line no-new
+  new BackupManager(core, { baseDir })
   t.absent(fs.existsSync(path.join(baseDir, 'restore-abc')), 'abandoned clone removed')
   t.ok(fs.existsSync(path.join(baseDir, 'keep-restore-x')), 'other directories kept')
   t.ok(fs.existsSync(path.join(baseDir, 'restore-file')), 'files kept')
-  new BackupManager(core, { baseDir: path.join(baseDir, 'missing') }) // eslint-disable-line no-new
+  new BackupManager(core, { baseDir: path.join(baseDir, 'missing') })
 })
 
 test('GB restore: an attachment whose bytes do not match its hash is not imported', async function (t) {

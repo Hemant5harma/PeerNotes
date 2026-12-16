@@ -123,7 +123,7 @@ function readmeText(config) {
 }
 
 async function readBackupJson(git, oid, workDir) {
-  let raw = null
+  let raw
   if (oid) raw = await git.readFileAt(oid, BACKUP_JSON)
   else {
     try {
@@ -349,7 +349,9 @@ async function runBackup(ctx) {
     for (const p of removes) {
       try {
         fs.rmSync(path.join(dirs.work, p), { force: true })
-      } catch {}
+      } catch {
+        // The backup drops the file from its state even if removal fails.
+      }
       pruneEmptyDirs(dirs.work, p)
       delete newState.files[p]
     }

@@ -73,7 +73,9 @@ class Space extends EventEmitter {
       // keep opening cores and reject (unhandled) once the store is closed.
       try {
         await this.close()
-      } catch {}
+      } catch {
+        // The partial open may leak resources if close also fails.
+      }
       throw err
     }
   }

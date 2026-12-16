@@ -20,6 +20,7 @@ function formatError(err: unknown): string {
 }
 
 export default function Starting(_props: StartingProps) {
+  void _props // Route data comes from the navigation context.
   const nav = useNav()
   const theme = useTheme()
   const styles = useStyles(theme)

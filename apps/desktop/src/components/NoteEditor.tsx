@@ -485,7 +485,6 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
           if (!bound.spaceId) return
           call('presence.publish', { spaceId: bound.spaceId, noteId: bound.noteId, update }).catch((e) => {
             // Presence is best-effort; noisy failures are not surfaced to the user.
-            // eslint-disable-next-line no-console
             console.debug('presence.publish failed', e)
           })
         }
@@ -577,6 +576,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       parentRef.current?.removeEventListener('peernotes:open-link', onLink)
       parentRef.current?.removeEventListener('peernotes:open-image', onImageEvent)
       parentRef.current?.removeEventListener('peernotes:open-attachment', onAttachmentEvent)
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- Cleanup follows the live ref, which can be cleared on unmount.
       parentRef.current?.removeEventListener('peernotes:image-menu', onImageEvent)
       // Flush, never discard: the last keystrokes must reach the backend.
       if (reloadSeedRef.current) {
@@ -737,7 +737,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     try {
       const a = await call<{ name: string; mime: string; data: string }>('attachment.get', { spaceId, hash })
       return a.mime.startsWith('image/') ? { name: a.name ?? 'Image', mime: a.mime, data: a.data } : null
-    } catch (e) {
+    } catch {
       if (!errorLoggedRef.current) {
         errorLoggedRef.current = true
         addToast({ message: 'This image could not be loaded.' })
@@ -826,6 +826,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     return () => {
       cancelled = true
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- Recreating loadImageData each render must not restart the open menu fetch.
   }, [imageMenu, spaceId, addToast])
 
   useEffect(() => {

@@ -4,7 +4,6 @@ const path = require('#path')
 const { findFrontMatter, FRONT_MATTER_KEY_RE } = require('./front-matter.mjs')
 const reader = require('./reader')
 const { cleanName } = require('./schema')
-const { hex } = require('./ids')
 
 // File extension for an exported attachment, from its name; `.bin` when it has
 // none. Same rule as the Git backup (lib/backup/paths.js), copied because
@@ -222,7 +221,6 @@ async function importMarkdownFolder(core, spaceId, files) {
       const raw = parts[i]
       const name = cleanName(raw)
       if (!name) continue
-      const prev = current
       current = current ? current + '/' + name : name
       if (pathToFolderId.has(current)) {
         parentId = pathToFolderId.get(current)

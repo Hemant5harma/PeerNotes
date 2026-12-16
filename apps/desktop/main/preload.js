@@ -6,7 +6,9 @@ let prefs = {}
 try {
   const res = ipcRenderer.sendSync('peernotes:prefs-sync')
   if (res && typeof res === 'object') prefs = res
-} catch {}
+} catch {
+  // The renderer can start with its default preferences.
+}
 
 contextBridge.exposeInMainWorld('peernotes', {
   invoke: (method, params) => ipcRenderer.invoke('peernotes:invoke', { method, params: params || {} }),

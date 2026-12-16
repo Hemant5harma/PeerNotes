@@ -366,23 +366,6 @@ export function NoteInfoPanel({
 
   const showMembers = space?.kind !== 'personal' && members.length > 0
 
-  const sectionCount = (key: SectionKey) => {
-    switch (key) {
-      case 'outline':
-        return headings.length
-      case 'links':
-        return linkedNotes.length
-      case 'attachments':
-        return attachments.length
-      case 'history':
-        return history.length
-      case 'members':
-        return members.length
-      default:
-        return 0
-    }
-  }
-
   function onOpenAttachment(info: AttachmentInfo) {
     if (!spaceId) return
     // For images we need the full data URL; for other files the metadata is enough.

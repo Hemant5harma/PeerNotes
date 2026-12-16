@@ -3,6 +3,7 @@
 // Path mapping. Pure functions.
 
 const MAX_SEGMENT = 120
+// eslint-disable-next-line no-control-regex -- Strip control characters from backup filenames.
 const FORBIDDEN = /[/\\:*?"<>|\u0000-\u001f\u007f]/g
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 const ATTACHMENTS_DIR = '_attachments'
@@ -123,6 +124,7 @@ function attachmentExt(name) {
 function isSafeRelPath(rel) {
   if (typeof rel !== 'string' || rel === '' || rel.startsWith('/') || rel.includes('\\') || /^[A-Za-z]:/.test(rel))
     return false
+  // eslint-disable-next-line no-control-regex -- Reject control characters in restore paths.
   if (/[\u0000-\u001f]/.test(rel)) return false
   const parts = rel.split('/')
   return parts.every((p) => p !== '' && p !== '.' && p !== '..' && p.toLowerCase() !== '.git')

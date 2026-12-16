@@ -113,7 +113,7 @@ function start() {
   const bridge = createBridge({
     onMessage: (msg) => {
       if (msg.type === 'noteHeadingsResult') {
-        const { reqId, headings } = msg.payload ?? {}
+        const { reqId, headings } = (msg.payload ?? {}) as { reqId?: unknown; headings?: unknown }
         if (typeof reqId === 'number' && Array.isArray(headings)) {
           pendingHeadings.get(reqId)?.(headings.filter((heading): heading is string => typeof heading === 'string'))
         }

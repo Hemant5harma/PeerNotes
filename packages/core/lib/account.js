@@ -265,7 +265,7 @@ function verifyChain(chain, person, isActive) {
   let issuer = person
   for (const c of chain) {
     if (!validCertShape(c) || c.issuer !== issuer) return null
-    let ok = false
+    let ok
     try {
       ok = crypto.verify(
         certMessage(person, c.device, c.writer, c.at),

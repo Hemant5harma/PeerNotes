@@ -65,7 +65,7 @@ export type BridgeMessageType =
 
 export interface BridgeMessage {
   type: BridgeMessageType
-  payload: any
+  payload: unknown
   nonce?: number
 }
 
@@ -342,12 +342,6 @@ function decodeBase64(b64: string): Uint8Array {
   return bytes
 }
 
-function encodeTextBase64(text: string): string {
-  return btoa(
-    encodeURIComponent(text).replace(/%([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
-  )
-}
-
 function decodeTextBase64(b64: string): string {
   const binary = atob(b64.replace(/\s/g, ''))
   return decodeURIComponent(
@@ -357,7 +351,7 @@ function decodeTextBase64(b64: string): string {
   )
 }
 
-function readString(payload: any, key: string, fallback = ''): string {
+function readString(payload: unknown, key: string, fallback = ''): string {
   if (!payload || typeof payload !== 'object') return fallback
   const value = (payload as Record<string, unknown>)[key]
   return typeof value === 'string' ? value : fallback
@@ -369,19 +363,19 @@ function readOptionalString(payload: unknown, key: string): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
-function readNumber(payload: any, key: string): number | undefined {
+function readNumber(payload: unknown, key: string): number | undefined {
   if (!payload || typeof payload !== 'object') return undefined
   const value = (payload as Record<string, unknown>)[key]
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
-function readStringArray(payload: any, key: string): string[] {
+function readStringArray(payload: unknown, key: string): string[] {
   if (!payload || typeof payload !== 'object') return []
   const value = (payload as Record<string, unknown>)[key]
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
 }
 
-function readBoolean(payload: any, key: string, fallback = false): boolean {
+function readBoolean(payload: unknown, key: string, fallback = false): boolean {
   if (!payload || typeof payload !== 'object') return fallback
   const value = (payload as Record<string, unknown>)[key]
   return typeof value === 'boolean' ? value : fallback
@@ -713,7 +707,8 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
     switch (msg.type) {
       case 'open': {
         watchDraft = false
-        const wrappedCodeLines: unknown = msg.payload?.wrappedCodeLines
+        const wrappedCodeLines: unknown = (msg.payload as { wrappedCodeLines?: unknown } | null | undefined)
+          ?.wrappedCodeLines
         editor.setWrappedCodeLines?.(
           Array.isArray(wrappedCodeLines)
             ? wrappedCodeLines.filter((line) => Number.isSafeInteger(line) && line > 0)
@@ -804,7 +799,7 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
         opts.blurActive()
         break
       case 'attachmentsChanged': {
-        const attachments = msg.payload?.attachments
+        const attachments = (msg.payload as { attachments?: unknown } | null | undefined)?.attachments
         if (Array.isArray(attachments)) opts.setAttachments?.(attachments)
         editor.refreshAttachments()
         break

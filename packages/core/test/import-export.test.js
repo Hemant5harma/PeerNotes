@@ -52,14 +52,14 @@ test('export space with nested folders and import into fresh space', async funct
   const { folderId: workId } = await core.folderCreate({ spaceId, name: 'Work', order: 'a0' })
   const { folderId: projectId } = await core.folderCreate({ spaceId, parentId: workId, name: 'Projects', order: 'a0' })
 
-  const { noteId: aId } = await core.noteCreate({
+  await core.noteCreate({
     spaceId,
     folderId: projectId,
     name: 'Idea A',
     order: 'a0',
     update: yjsUpdate('Alpha body')
   })
-  const { noteId: bId } = await core.noteCreate({
+  await core.noteCreate({
     spaceId,
     folderId: projectId,
     name: 'Idea B',

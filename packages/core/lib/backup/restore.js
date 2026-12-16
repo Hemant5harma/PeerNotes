@@ -73,7 +73,9 @@ async function preview(mgr, p) {
   const cleanup = () => {
     try {
       fs.rmSync(dir, { recursive: true, force: true })
-    } catch {}
+    } catch {
+      // A failed cleanup can leave restored data in the clone.
+    }
   }
   try {
     try {
@@ -136,7 +138,9 @@ async function preview(mgr, p) {
       if (id !== restoreId && Date.now() - r.at > 60 * 60 * 1000) {
         try {
           fs.rmSync(r.dir, { recursive: true, force: true })
-        } catch {}
+        } catch {
+          // Expired preview data may remain on disk after tracking is removed.
+        }
         mgr.restores.delete(id)
       }
     }
@@ -421,7 +425,9 @@ async function restore(mgr, p) {
   } finally {
     try {
       fs.rmSync(rs.dir, { recursive: true, force: true })
-    } catch {}
+    } catch {
+      // Restore data may remain in the clone after tracking is removed.
+    }
     mgr.restores.delete(p.restoreId)
   }
   return report

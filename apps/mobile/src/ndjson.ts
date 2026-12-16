@@ -5,7 +5,7 @@
 import b4a from 'b4a'
 
 /** Any decoded NDJSON message: `{ t: 'req'|'res'|'evt', ... }`. */
-export type IpcMessage = Record<string, any>
+export type IpcMessage = Record<string, unknown>
 
 /**
  * Returns a `push(chunk)` function that buffers arbitrary chunks of bytes and

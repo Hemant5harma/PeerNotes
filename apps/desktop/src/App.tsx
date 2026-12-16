@@ -55,7 +55,6 @@ import { StatusBar, type StatusDevice } from './shell/StatusBar'
 import {
   DEFAULT_PANEL_LAYOUTS,
   isNoteSort,
-  normalizePanelSizes,
   readStoredLayout,
   readStoredPanelLayouts,
   sortNotes,
@@ -706,14 +705,6 @@ function AppInner() {
     [flush]
   )
 
-  const selectNote = useCallback(
-    async (noteId: string) => {
-      await flush()
-      setSelectedNoteId(noteId)
-    },
-    [flush]
-  )
-
   /** Open a note in the active tab (or a new tab). */
   const openNoteInTabs = useCallback(
     async (noteId: string, opts: { newTab?: boolean } = {}) => {
@@ -1067,7 +1058,6 @@ function AppInner() {
     if (nav.entries.length > 100) nav.entries.shift()
     nav.index = nav.entries.length - 1
     setNavTick((t) => t + 1)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedNoteId])
 
   // "Open notes in" applies when a note is opened.
@@ -1980,6 +1970,7 @@ function AppInner() {
         void moveFolderToParent(payload.folderId, folderId)
       }
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- Keep the drop handler stable across renders that leave the drag state and folder tree unchanged.
     [dragPayload, handleDragEnd, writable, isFolderDescendant]
   )
 
@@ -2004,6 +1995,7 @@ function AppInner() {
       if (!payload || payload.kind !== 'folder' || !writable) return
       void moveFolderToParent(payload.folderId, null)
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- Keep the root drop handler stable while the drag state and write access are unchanged.
     [dragPayload, handleDragEnd, writable]
   )
 

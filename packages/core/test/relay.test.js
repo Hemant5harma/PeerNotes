@@ -121,7 +121,6 @@ test('relay: shared space hand-off via server', async function (t) {
   const words = (await p1Desktop.account.phraseGet()).words
 
   await p1Desktop.close()
-  const p1ClosedAt = performance.now()
   t.is(p1Desktop.opened, false, 'P1 desktop is closed')
   t.is(p1Desktop.conns.size, 0, 'P1 desktop has no connections after closing')
 

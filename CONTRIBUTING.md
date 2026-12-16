@@ -162,11 +162,9 @@ A pull request with a failing check is not merged.
 - `.editorconfig` sets UTF-8, LF line endings, two-space indentation, a final
   newline and no trailing whitespace; most editors pick it up.
 - `npm run lint` runs ESLint (flat config in `eslint.config.mjs`: JavaScript
-  and TypeScript recommended rules, `react-hooks` for the React code). Errors
-  fail CI; warnings do not, they list code that has not been cleaned up yet
-  (the "ratchet" list in `eslint.config.mjs`). New code should add none. An
-  empty `catch {}` is an error in any file not on the ratchet list: put a short
-  comment in the block saying why ignoring the error is safe.
+  and TypeScript recommended rules, `react-hooks` for the React code). Every
+  rule is an error and fails CI. An empty `catch {}` is an error too: put a
+  short comment in the block saying why ignoring the error is safe.
 - **Comments** explain why, not what: a hidden constraint, a subtle invariant
   or a workaround. Point at the doc or issue that explains a non-obvious decision.
 - **Formatting.** The code is written in a "no semicolons, single quotes, no

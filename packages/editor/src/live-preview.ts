@@ -730,7 +730,6 @@ class RuleWidget extends WidgetType {
 
 const MIN_IMAGE_SIZE = 32
 const MAX_IMAGE_HEIGHT = 10000
-const HANDLE_NAMES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 
 function contentWidth(view: EditorView): number {
   const rect = view.contentDOM.getBoundingClientRect()
@@ -3411,7 +3410,7 @@ class LivePreviewPlugin {
   }
 
   update(update: ViewUpdate): void {
-    const relevantEffect = (e: StateEffect<any>) =>
+    const relevantEffect = (e: StateEffect<unknown>) =>
       e.is(setWebImagesEffect) ||
       e.is(attachmentCacheEffect) ||
       e.is(refreshAttachmentsEffect) ||
