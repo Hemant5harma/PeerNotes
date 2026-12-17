@@ -82,8 +82,8 @@ export default function Logout() {
     content = (
       <>
         <Body>
-          This is the only device on this account. Your notes will be gone for good unless you saved your recovery
-          phrase.
+          This is the only device on this account. Your notes will be gone for good unless your own server still has
+          them. A saved recovery phrase or file only brings back your account.
         </Body>
         <Notice
           tone={step.phraseSaved ? 'info' : 'danger'}

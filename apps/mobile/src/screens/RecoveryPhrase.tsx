@@ -27,6 +27,7 @@ import { NO_ACCOUNT_KEY_TEXT } from '@peernotes/shared/device-keys'
 
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
 type Step = 'warn' | 'show' | 'verify' | 'done' | 'filePassword' | 'fileDone'
+const NOTES_RECOVERY = 'To get your notes back, you also need another device or your own server that still has them.'
 
 export default function RecoveryPhrase() {
   const nav = useNav()
@@ -250,10 +251,7 @@ export default function RecoveryPhrase() {
         {step === 'filePassword' ? (
           <>
             <Title>Create recovery file</Title>
-            <Body>
-              A recovery file gets your account back on a new device, like your 24-word phrase. You open it with the
-              password you choose here.
-            </Body>
+            <Body>This file and its password recover your account. {NOTES_RECOVERY}</Body>
             <Notice tone="warning" text={RECOVERY_FILE_WARNING} />
             <Text style={[s.label, { color: theme.colors.textMuted }]}>Password</Text>
             <TextInput
@@ -376,7 +374,7 @@ export default function RecoveryPhrase() {
           <>
             <Notice
               tone="success"
-              text="Recovery phrase saved. You can recover your notes with it if you lose your devices."
+              text={`Recovery phrase saved. These words recover your account. ${NOTES_RECOVERY}`}
             />
             <Button
               label="Done"

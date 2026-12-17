@@ -2543,14 +2543,15 @@ class SpacesCore extends EventEmitter {
       const folderId = newId()
       await space.write('folder.create', { folderId, parentId: null, name: 'Notes', order: 'a0' })
       if (opts.welcome) {
+        const text = typeof opts.welcome === 'string' ? opts.welcome : WELCOME_NOTE_TEXT
         const noteId = newId()
         const doc = new Y.Doc()
-        doc.getText('md').insert(0, WELCOME_NOTE_TEXT)
+        doc.getText('md').insert(0, text)
         const update = b4a.toString(Y.encodeStateAsUpdate(doc), 'base64')
         await space.write('note.create', { noteId, folderId, name: WELCOME_NOTE_NAME, order: 'a0' })
         await space.write('note.update', { noteId, update })
         // Lists show the stored excerpt, so the seeded note needs one too.
-        await space.write('note.excerpt', { noteId, excerpt: excerptOf(WELCOME_NOTE_TEXT, WELCOME_NOTE_NAME) })
+        await space.write('note.excerpt', { noteId, excerpt: excerptOf(text, WELCOME_NOTE_NAME) })
       }
     }
 
@@ -2563,8 +2564,11 @@ class SpacesCore extends EventEmitter {
   }
 
   // seed (default true): when this call CREATES the Personal space, add a "Notes"
-  // folder and a welcome note. Pass { seed: false } for an empty space.
+  // folder and a welcome note. A string supplies the note text; false leaves the space empty.
   async ensurePersonalSpace({ seed = true } = {}) {
+    // Cancelling a restore seeds later; it must use the text this app supplied.
+    if (typeof seed === 'string') this._welcomeText = seed
+    else if (seed === true && this._welcomeText) seed = this._welcomeText
     // a restore from phrase is pending: the Personal space arrives from another device
     if (this.account.data.restore && !this.account.personal()) return null
     for (const space of this.spaces.values()) {

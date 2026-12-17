@@ -26,6 +26,7 @@ test('ensurePersonalSpace() default seeds Notes folder and welcome note', async 
   t.ok(full.body && full.body.length > 0, 'welcome note body is non-empty')
   t.ok(notes[0].excerpt.length > 0, 'welcome note has a list excerpt')
   t.ok(full.body.includes('Welcome to PeerNotes'), 'body mentions PeerNotes')
+  t.ok(full.body.includes('Ctrl+N'), 'default text still describes desktop shortcuts')
 
   await personal.write('note.excerpt', { noteId: full.noteId, excerpt: '' })
   delete personal._registryEntry.welcomeExcerptBackfilled
@@ -57,13 +58,14 @@ test('ensurePersonalSpace({ seed: false }) seeds nothing', async function (t) {
   t.alike(await core.notesList({ spaceId }), [], 'no notes seeded')
 })
 
-test('ensurePersonalSpace is idempotent and does not add a second Notes folder', async function (t) {
+test('ensurePersonalSpace seeds custom welcome text once', async function (t) {
   t.timeout(60000)
   const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
   await core.open()
   t.teardown(() => core.close())
 
-  const personal1 = await core.ensurePersonalSpace()
+  const seed = '# Welcome to PeerNotes\n\nTap New note to start.'
+  const personal1 = await core.ensurePersonalSpace({ seed })
   const spaceId = personal1.id
 
   const personal2 = await core.ensurePersonalSpace()
@@ -74,6 +76,24 @@ test('ensurePersonalSpace is idempotent and does not add a second Notes folder',
 
   const notes = await core.notesList({ spaceId })
   t.is(notes.length, 1, 'still only one seeded note')
+  t.is(notes[0].excerpt, 'Tap New note to start.', 'the excerpt uses the custom text')
+  const full = await core.noteGet({ spaceId, noteId: notes[0].noteId })
+  t.is(full.body, seed, 'the original custom text is kept on a later call')
+})
+
+test('a later default seed reuses the supplied welcome text', async function (t) {
+  t.timeout(60000)
+  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await core.open()
+  t.teardown(() => core.close())
+
+  // A pending restore creates nothing until the person cancels it.
+  core.account.data.restore = { pending: true }
+  t.is(await core.ensurePersonalSpace({ seed: 'Phone welcome' }), null)
+  core.account.data.restore = null
+  const personal = await core.ensurePersonalSpace({ seed: true })
+  const [note] = await core.notesList({ spaceId: personal.id })
+  t.is((await core.noteGet({ spaceId: personal.id, noteId: note.noteId })).body, 'Phone welcome')
 })
 
 test('space.changed event fires after a local write', async function (t) {

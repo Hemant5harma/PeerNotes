@@ -5,7 +5,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -20,17 +19,20 @@ import { File } from 'expo-file-system'
 import { Camera, ChevronRight, FileDown, Keyboard, KeyRound } from 'lucide-react-native'
 
 import { call, ApiError } from '../api'
-import { PHRASE_REMINDER, defaultDeviceName, markOnboarded, useAccountStatus } from '../account'
+import { defaultDeviceName, markOnboarded, useAccountStatus } from '../account'
 import { PhraseInput, completeWords, emptyWords } from '../account/phrase'
 import { Body, Button, Header, Notice, Screen, Title } from '../account/ui'
 import { useBlockScreenCapture } from '../account/deviceAuth'
+import { canWrite } from '../canWrite'
 import { userMessage } from '../labels'
 import { useBackHandler, useNav } from '../nav'
+import { createNewNote } from '../newNote'
 import { useTheme } from '../theme'
+import type { Space } from '../types'
 import { RecoveryWords } from './RecoveryPhrase'
 
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
-type Step = 'welcome' | 'create' | 'phrase' | 'verify' | 'existing' | 'enterPhrase' | 'enterFile' | 'waiting'
+type Step = 'welcome' | 'create' | 'next' | 'phrase' | 'verify' | 'existing' | 'enterPhrase' | 'enterFile' | 'waiting'
 
 type Props = { step?: Step }
 
@@ -44,10 +46,10 @@ export default function Onboarding(props: Props) {
   const [name, setName] = useState('')
   const [deviceName, setDeviceName] = useState(defaultDeviceName(''))
   const deviceTouched = useRef(false)
+  const openingFirstNote = useRef(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [errorIndex, setErrorIndex] = useState<number | null>(null)
-  // The 24 words: shown after "Create account", or typed back to check / restore.
   const [shown, setShown] = useState<string[]>([])
   const [typed, setTyped] = useState<string[]>(emptyWords)
   // Restore from a recovery file: the picked file's text and its password.
@@ -89,11 +91,16 @@ export default function Onboarding(props: Props) {
           setFileName('')
           setStep('existing')
           break
+        case 'phrase':
+          setShown([])
+          setTyped(emptyWords())
+          setStep('next')
+          break
         case 'verify':
           setStep('phrase')
           break
         default:
-          break // welcome, phrase, waiting: stay (no way around account setup)
+          break
       }
       setError('')
       setErrorIndex(null)
@@ -138,6 +145,19 @@ export default function Onboarding(props: Props) {
         deviceName: deviceName.trim() || defaultDeviceName(trimmed)
       })
       await markOnboarded()
+      setStep('next')
+    } catch (e) {
+      fail(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const showPhrase = async () => {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
       const res = await call<{ words: string[] }>('account.createPhrase', { confirm: true })
       setShown(res.words)
       setStep('phrase')
@@ -148,14 +168,22 @@ export default function Onboarding(props: Props) {
     }
   }
 
-  const skipPhrase = () => {
-    setShown([])
-    Alert.alert(
-      'You can save it later',
-      `${PHRASE_REMINDER} It is in Settings, under Your account & devices.`,
-      [{ text: 'OK', onPress: goHome }],
-      { cancelable: false }
-    )
+  const openFirstNote = async () => {
+    if (busy || openingFirstNote.current) return
+    openingFirstNote.current = true
+    setBusy(true)
+    let target: Awaited<ReturnType<typeof createNewNote>>
+    try {
+      const spaces = await call<Space[]>('spaces.list', {})
+      const personal = spaces.find((space) => space.kind === 'personal' && canWrite(space))
+      if (!personal) return
+      target = await createNewNote(personal.spaceId, null, 'note')
+    } catch {
+      return
+    } finally {
+      await nav.reset('home')
+    }
+    await nav.push('editor', target)
   }
 
   const checkPhrase = async () => {
@@ -362,8 +390,36 @@ export default function Onboarding(props: Props) {
         />
       </View>
     )
+  } else if (step === 'next') {
+    title = 'You’re ready to write'
+    content = (
+      <View style={s.stack}>
+        <Body>
+          If you wait to save the phrase in Settings and lose this phone, you could lose access to your account.
+        </Body>
+        {error !== '' ? <Notice tone="danger" text={error} /> : null}
+        <Button
+          label="Write my first note"
+          onPress={() => void openFirstNote()}
+          disabled={busy}
+          busy={busy && openingFirstNote.current}
+        />
+        <Button
+          kind="secondary"
+          label="Save recovery phrase now"
+          onPress={() => void showPhrase()}
+          disabled={busy}
+          busy={busy && !openingFirstNote.current}
+        />
+      </View>
+    )
   } else if (step === 'phrase') {
     title = 'Recovery phrase'
+    back = () => {
+      setShown([])
+      setTyped(emptyWords())
+      setStep('next')
+    }
     content = (
       <View style={s.stack}>
         <RecoveryWords words={shown} />
@@ -374,7 +430,6 @@ export default function Onboarding(props: Props) {
             setStep('verify')
           }}
         />
-        <Button kind="link" label="Skip for now" onPress={skipPhrase} />
       </View>
     )
   } else if (step === 'verify') {

@@ -61,6 +61,8 @@ const common = {
   'lucide-react-native': {},
   '../theme': { useTheme: () => theme },
   '../labels': { userMessage },
+  '../canWrite': { canWrite: (space) => space?.writable === true },
+  '../newNote': {},
   '../account/ui': ui,
   './RecoveryPhrase': { RecoveryWords: 'RecoveryWords' },
   './AccountSection': {
@@ -120,6 +122,13 @@ const phraseMocks = {
   PhraseWords: 'PhraseWords',
   emptyWords: () => Array(24).fill(''),
   completeWords: (w) => (w.length === 24 ? w : null)
+}
+
+{
+  const account = {}
+  new Function('require', 'exports', compile(read('../src/account/index.ts')))(() => ({}), account)
+  assert.match(account.PHRASE_REMINDER, /account/)
+  assert.doesNotMatch(account.PHRASE_REMINDER, /notes/)
 }
 
 // Settings labels and device actions use the account flow's wording and RPCs.
@@ -288,6 +297,26 @@ const phraseMocks = {
   assert.ok(text(tree).includes('Background sync is off'))
 }
 
+{
+  const settings = component(
+    '../src/screens/Settings.tsx',
+    {
+      ...common,
+      '@peernotes/shared/tokens': {},
+      '@peernotes/shared/settings': { settingsSchema: {} },
+      '@peernotes/shared/format-toolbar': {},
+      '@peernotes/shared/palette': {},
+      '../account': {},
+      '../updates': {},
+      './Profile': { useProfileSync: () => ({}) }
+    },
+    'SyncDetails',
+    true
+  )
+  const row = find(settings.render(), (n) => n.type === 'SettingsRow' && n.props.label === 'Background sync')
+  assert.match(row.props.detail, /^On.*may pause/)
+}
+
 // A failed own-device code leaves an explicit Retry rather than a spinner.
 {
   let attempt = 0
@@ -327,16 +356,17 @@ const phraseMocks = {
 for (const outcome of ['ok', 'cancelled', 'failed', 'unmounted', 'background']) {
   let finishAuth
   const calls = []
+  const words = Array(24).fill('secret')
   const screen = component('../src/screens/RecoveryPhrase.tsx', {
     ...common,
     '../api': {
       ApiError,
       call: async (method) => {
         calls.push(method)
-        return { words: ['secret'] }
+        return method === 'account.verifyPhrase' ? { ok: true } : { words }
       }
     },
-    '../account': { useAccountStatus: () => ({ status: { phraseSaved: true }, refresh: async () => {} }) },
+    '../account': { useAccountStatus: () => ({ status: { phraseSaved: false }, refresh: async () => {} }) },
     '../account/phrase': phraseMocks,
     '../account/deviceAuth': {
       useBlockScreenCapture() {},
@@ -358,6 +388,15 @@ for (const outcome of ['ok', 'cancelled', 'failed', 'unmounted', 'background']) 
   const shown = nodes(screen.render()).some((n) => n.type?.name === 'RecoveryWords' && n.props.words[0] === 'secret')
   assert.equal(shown, outcome === 'ok', outcome)
   assert.equal(calls.includes('account.showPhrase'), outcome === 'ok' || outcome === 'background')
+  if (outcome === 'ok') {
+    await press(screen.render(), "I've written it down")
+    find(screen.render(), (n) => n.type === 'PhraseInput').props.onChange(words)
+    await press(screen.render(), 'Check phrase')
+    assert.match(
+      noticeText(screen.render()),
+      /recover your account.*another device or your own server that still has them/
+    )
+  }
   appState.currentState = 'active'
 }
 
@@ -693,13 +732,45 @@ const codeProps = { spaceId: 'team', spaceName: 'Team', onMembersChanged() {} }
   assert.equal(screen.render(), null)
 }
 
-// The new welcome label still enters the same first-run form.
-{
+for (const choice of ['write', 'note failure', 'save']) {
+  const actions = []
+  const words = Array(24).fill('secret')
+  const target = { spaceId: 'personal', noteId: 'first', focus: 'body', draft: true }
+  const alertCount = alerts.length
   const screen = component('../src/screens/Onboarding.tsx', {
     ...common,
-    '../api': { ApiError },
+    '../api': {
+      ApiError,
+      call: async (method, params) => {
+        actions.push([method, params])
+        if (method === 'spaces.list') {
+          return [
+            { kind: 'shared', spaceId: 'team', writable: true },
+            { kind: 'personal', spaceId: 'personal', writable: true }
+          ]
+        }
+        if (method === 'account.createPhrase') return { words }
+        if (method === 'account.verifyPhrase') return { ok: true }
+        return {}
+      }
+    },
+    '../newNote': {
+      createNewNote: async (...args) => {
+        actions.push(['createNewNote', ...args])
+        if (choice === 'note failure') throw new Error('create failed')
+        return target
+      }
+    },
+    '../nav': {
+      ...common['../nav'],
+      useNav: () => ({
+        reset: (name) => actions.push(['reset', name]),
+        push: (name, params) => actions.push(['push', name, params])
+      })
+    },
     '../account': {
       defaultDeviceName: () => 'Phone',
+      markOnboarded: async () => actions.push(['markOnboarded']),
       useAccountStatus: () => ({ status: null, refresh: async () => {} })
     },
     '../account/phrase': phraseMocks,
@@ -711,6 +782,37 @@ const codeProps = { spaceId: 'team', spaceName: 'Team', onMembersChanged() {} }
   tree = screen.render({})
   assert.equal(find(tree, (n) => n.type === 'Header').props.title, 'Start fresh')
   assert.equal(button(tree, 'Continue').props.disabled, true)
+  find(tree, (n) => n.props?.accessibilityLabel === 'Your name').props.onChangeText('Alex')
+  await press(screen.render(), 'Continue')
+  tree = screen.render()
+  assert.match(text(tree), /Settings/)
+  assert.equal(
+    nodes(tree).some((n) => n.type === 'RecoveryWords'),
+    false
+  )
+  assert.deepEqual(actions, [['account.profile.set', { displayName: 'Alex', deviceName: 'Phone' }], ['markOnboarded']])
+  actions.length = 0
+  if (choice === 'save') {
+    await press(tree, 'Save recovery phrase now')
+    assert.deepEqual(find(screen.render(), (n) => n.type === 'RecoveryWords').props.words, words)
+    await press(screen.render(), "I've written it down")
+    find(screen.render(), (n) => n.type === 'PhraseInput').props.onChange(words)
+    await press(screen.render(), 'Check phrase')
+    assert.deepEqual(actions, [
+      ['account.createPhrase', { confirm: true }],
+      ['account.verifyPhrase', { words }],
+      ['reset', 'home']
+    ])
+  } else {
+    await press(tree, 'Write my first note')
+    assert.deepEqual(actions, [
+      ['spaces.list', {}],
+      ['createNewNote', 'personal', null, 'note'],
+      ['reset', 'home'],
+      ...(choice === 'write' ? [['push', 'editor', target]] : [])
+    ])
+  }
+  assert.equal(alerts.length, alertCount)
 }
 
 // The scanner offers the right manual fallback with camera access.
@@ -760,7 +862,6 @@ for (const state of ['restoring', 'interrupted', 'waiting-for-devices']) {
       }
     },
     '../account': {
-      PHRASE_REMINDER: 'Save it',
       defaultDeviceName: () => 'Phone',
       markOnboarded: async () => {},
       useAccountStatus: () => ({ status: { account: { state } }, refresh: async () => {} })
@@ -953,7 +1054,6 @@ for (const pickedKind of ['peernotes-recovery', 'something-else']) {
       }
     },
     '../account': {
-      PHRASE_REMINDER: 'Save it',
       defaultDeviceName: () => 'Phone',
       markOnboarded: async () => {},
       useAccountStatus: () => ({ status: { account: { state: 'waiting-for-devices' } }, refresh: async () => {} })

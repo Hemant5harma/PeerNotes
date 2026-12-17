@@ -2,7 +2,7 @@
 
 ## What PeerNotes is
 
-PeerNotes is a notes app for Windows, Linux and Android. Your notes are Markdown, and they sync directly between your own devices — peer-to-peer and end-to-end encrypted, with no PeerNotes cloud and no PeerNotes account. Two things are optional: an always-on server you run yourself, so sync does not need two devices online at once, and a local MCP server that lets an AI assistant read and write your notes.
+PeerNotes is a notes app for Windows, Linux and Android. Your notes are Markdown, and they sync directly between your own devices with end-to-end encryption. PeerNotes keeps your account and notes on your devices. You can run your own always-on server to sync with devices that connect at different times. You can also run a local MCP server to let an AI assistant read and write your notes.
 
 ## Install
 
@@ -16,17 +16,25 @@ You find the builds on the project's [releases page](https://github.com/Hemant5h
 
 Open the app and create a note; your Personal space is created for you. It holds your own folders, notes, settings and identity, and it stays with your devices.
 
+On Android, after entering your name, choose **Write my first note** to open a new note in your Personal space, or **Save recovery phrase now** to write down and check your 24 words. You can also save them later under **Settings → Account & devices**.
+
 ## Your recovery phrase
 
-Your account is one identity, and that identity can be written down as a 24-word recovery phrase. The same 24 words always stand for the same identity, so the phrase is how you restore your account on a new device. When the app offers you the phrase, write it down and keep it private: the phrase opens your account.
+Your 24-word recovery phrase restores your account on a new device. Write the words down in order and keep them private. You can also save a recovery file with a password.
 
-Restoring from the phrase needs at least one other device of your account to be online — there is no cloud copy. And if you lose the phrase, it cannot be recovered by anyone.
+To get your notes back, you also need another device or your own always-on server that still has a copy. Keep that device or server online while the notes download.
 
 ## Link another device
 
 To add a second device, choose **Link a device** on a device you already use. You get an 8-digit code and a QR code; enter or scan it on the new device, and approve on the first.
 
 The 8-digit code works once and lives for up to 10 minutes, and the device you already use must tap **Allow** before anything is shared. The QR code is different: it holds a single-use invite, so anyone who can photograph the screen within those 10 minutes can join without approval. Do not share a screenshot of the QR code.
+
+## Background sync on Android
+
+You can change background sync under **Settings → Account & devices**. On Android 15 and later, sync rests after about five and a half hours in the background. Open PeerNotes to start syncing again.
+
+PeerNotes may ask for notification permission after you link a device or turn on background sync. If you allow notifications, PeerNotes can let you know when sync is resting.
 
 ## Share a space with someone
 
