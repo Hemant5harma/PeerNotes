@@ -83,10 +83,10 @@ import {
   X
 } from 'lucide-react-native'
 
-import { call } from '../api'
+import { ApiError, call } from '../api'
 import { canWrite } from '../canWrite'
 import { insertImageFromClipboard } from '../editor/pasteImage'
-import { createEditorRecovery, editorRecoveryKey } from '../editor/recovery'
+import { createEditorRecovery, createRecoveryCheckpoint, editorRecoveryKey } from '../editor/recovery'
 import {
   ActionPanel,
   ActionRow,
@@ -129,6 +129,7 @@ import { userMessage } from '../labels'
 import { useBackHandler, useBeforePop, useNav } from '../nav'
 import { createNewNote } from '../newNote'
 import { performImageAction, resolveNoteLink, type ImageAction, type ImageAttachment } from '../noteActions'
+import { createSaveQueue } from '../saveQueue'
 import { detailsPaneWidth, editorChromeLayer } from '../sheetState'
 import {
   getEditorMode,
@@ -161,6 +162,7 @@ type EditorParams = {
 // asked to emit its pending batch and acknowledge the flush. Slow devices
 // can take longer than 400 ms to acknowledge.
 const FLUSH_ACK_TIMEOUT_MS = 1000
+const RENDERER_RESTART_WINDOW_MS = 60_000
 
 function showUploadInProgress() {
   Alert.alert('Upload in progress', 'Wait for the attachment to finish adding before leaving this note.')
@@ -334,7 +336,7 @@ export default function Editor() {
   const [defaultView] = useSetting<'live' | 'reading'>('editor.defaultView', 'live')
 
   const [note, setNote] = useState<Note | null>(null)
-  const [missing, setMissing] = useState(false)
+  const [loadIssue, setLoadIssue] = useState<{ reason: string | null } | null>(null)
   const [spaces, setSpaces] = useState<Space[] | null>(null)
   const [spaceError, setSpaceError] = useState<string | null>(null)
   const space = spaces?.find((item) => item.spaceId === spaceId)
@@ -355,6 +357,7 @@ export default function Editor() {
   const [keyboardTools] = useSetting<string[]>('editor.keyboardTools')
   const [webReady, setWebReady] = useState(false)
   const [webVersion, setWebVersion] = useState(0)
+  const [rendererRecovery, setRendererRecovery] = useState<{ reason: string | null } | null>(null)
   const [keyboardUp, setKeyboardUp] = useState(false)
   const [webImages] = useSetting<boolean>('privacy.webImages', false)
   const [originalImages] = useSetting<boolean>('editor.originalImages', false)
@@ -403,6 +406,7 @@ export default function Editor() {
   const findInput = useRef<React.ComponentRef<typeof TextInput>>(null)
   const [recents, setRecents] = useState<PlusItemId[]>([])
   const focusedNewRef = useRef(focusBody && editorRouteViews.has(route))
+  const focusOnEditRef = useRef(false)
   const autoTitleRef = useRef(false)
   const movingDestinationRef = useRef(false)
   const restoreDestinationFocus = useRef(false)
@@ -424,9 +428,10 @@ export default function Editor() {
   // debounce doesn't resubscribe on every keystroke).
   const titleRef = useRef('')
   const webRef = useRef<React.ElementRef<typeof WebView>>(null)
-  // Local incremental Yjs updates (base64) not yet accepted by the backend.
-  const pendingUpdatesRef = useRef<string[]>([])
-  const inflightUpdateRef = useRef<string | null>(null)
+  const [saveQueue] = useState(createSaveQueue)
+  const webVersionRef = useRef(0)
+  const rendererLostRef = useRef(false)
+  const rendererCrashesRef = useRef<number[]>([])
   const reloadingRef = useRef(false)
   const reloadAgainRef = useRef(false)
   const reloadPendingRef = useRef<string[]>([])
@@ -440,9 +445,13 @@ export default function Editor() {
   const noteRef = useRef<Note | null>(null)
   const titleDirtyRef = useRef(false)
   const pendingTitleRef = useRef<string | null>(null)
-  const bodyDirtyRef = useRef(false)
   const savingRef = useRef(0)
   const errRef = useRef<string | null>(null)
+  const saveErrorsRef = useRef<{ title: string | null; body: string | null; recovery: string | null }>({
+    title: null,
+    body: null,
+    recovery: null
+  })
   const reloadNoteRef = useRef<() => Promise<void>>(async () => {})
   const sendingRef = useRef<Promise<void> | null>(null)
   const renamingRef = useRef<Promise<boolean> | null>(null)
@@ -459,15 +468,16 @@ export default function Editor() {
         ? 'error'
         : savingRef.current > 0
           ? 'saving'
-          : titleDirtyRef.current || bodyDirtyRef.current
+          : titleDirtyRef.current || saveQueue.hasUnsaved()
             ? 'dirty'
             : 'clean'
     setStatus(next)
-  }, [])
+  }, [saveQueue])
 
   const applyError = useCallback(
     (message: string | null) => {
-      errRef.current = message ?? reloadErrorRef.current
+      const { title, body, recovery } = saveErrorsRef.current
+      errRef.current = message ?? reloadErrorRef.current ?? body ?? title ?? recovery
       setErrorMsg(errRef.current)
       updateStatus()
     },
@@ -482,21 +492,37 @@ export default function Editor() {
     ])
   }, [spaceId, noteId])
 
-  const persistRecovery = useCallback(() => {
-    if (!mountedRef.current) return
-    try {
-      const updates = [...pendingUpdatesRef.current]
-      if (inflightUpdateRef.current !== null) updates.unshift(inflightUpdateRef.current)
-      recoveryJournal.write({ title: pendingTitleRef.current, updates })
-    } catch (e) {
-      applyError(userMessage(e))
-    }
-  }, [recoveryJournal, applyError])
+  const recoveryCheckpoint = useMemo(
+    () =>
+      createRecoveryCheckpoint(() => {
+        if (!mountedRef.current) return false
+        try {
+          recoveryJournal.write({ title: pendingTitleRef.current, updates: saveQueue.snapshot() })
+          if (saveErrorsRef.current.recovery !== null) {
+            saveErrorsRef.current.recovery = null
+            applyError(null)
+          }
+          return true
+        } catch (e) {
+          saveErrorsRef.current.recovery = userMessage(e)
+          applyError(null)
+          return false
+        }
+      }),
+    [recoveryJournal, saveQueue, applyError]
+  )
+  const { schedule: scheduleRecovery, flush: persistRecovery } = recoveryCheckpoint
 
   const loadNote = useCallback(async () => {
     if (spaceId === '' || noteId === '') return
+    setLoadIssue(null)
     try {
       let n = await call<Note>('notes.get', { spaceId, noteId })
+      if (!mountedRef.current || reloadingRef.current || noteRef.current !== null) return
+      if (n.deleted) {
+        setLoadIssue({ reason: null })
+        return
+      }
       const recovery = recoveryJournal.read()
       if (recovery.updates.length > 0 && !n.ydoc) {
         const { update } = await call<{ update: string }>('notes.diff', { spaceId, noteId, stateVector: 'AA==' })
@@ -504,6 +530,7 @@ export default function Editor() {
       }
       if (!mountedRef.current || reloadingRef.current || noteRef.current !== null) return
       const name = recovery.title ?? n.name
+      setLoadIssue(null)
       setNote(n)
       setTitle({ title: name, revision: 0 })
       noteRef.current = n
@@ -512,18 +539,15 @@ export default function Editor() {
       setDraftHasText(draft && n.body !== '')
       pendingTitleRef.current = recovery.title
       titleDirtyRef.current = recovery.title !== null
-      bodyDirtyRef.current = recovery.updates.length > 0
       savingRef.current = 0
-      pendingUpdatesRef.current = [...recovery.updates]
+      saveQueue.add(recovery.updates)
       reloadPendingRef.current = recovery.updates
       applyError(null)
-    } catch {
+    } catch (e) {
       if (!mountedRef.current || reloadingRef.current || noteRef.current !== null) return
-      // The note vanished (deleted elsewhere) — offer a way back.
-      setNote(null)
-      setMissing(true)
+      setLoadIssue({ reason: e instanceof ApiError && e.code === 'NOT_FOUND' ? null : userMessage(e) })
     }
-  }, [spaceId, noteId, draft, applyError, recoveryJournal])
+  }, [spaceId, noteId, draft, applyError, recoveryJournal, saveQueue])
 
   useEffect(() => {
     void loadNote()
@@ -611,19 +635,21 @@ export default function Editor() {
     const snapshot = titleRef.current
     titleDirtyRef.current = false
     savingRef.current += 1
-    updateStatus()
+    saveErrorsRef.current.title = null
+    applyError(null)
     const run = (async () => {
       try {
         await call('notes.rename', { spaceId, noteId, name: snapshot })
         if (pendingTitleRef.current === snapshot) pendingTitleRef.current = null
         savingRef.current -= 1
         applyError(null)
-        persistRecovery()
+        if (mountedRef.current) scheduleRecovery()
         return true
       } catch (e) {
         titleDirtyRef.current = true
         savingRef.current -= 1
-        applyError(userMessage(e))
+        saveErrorsRef.current.title = userMessage(e)
+        applyError(null)
         return false
       }
     })().finally(() => {
@@ -631,49 +657,50 @@ export default function Editor() {
     })
     renamingRef.current = run
     await run
-  }, [spaceId, noteId, updateStatus, applyError, persistRecovery])
+  }, [spaceId, noteId, applyError, scheduleRecovery])
 
   const drainPending = useCallback(async () => {
-    // Updates are sent in order; on failure the rest stay queued for a retry.
-    while (!reloadingRef.current && pendingUpdatesRef.current.length > 0) {
-      const update = pendingUpdatesRef.current.shift() as string
-      inflightUpdateRef.current = update
+    const canSend = () => (!reloadingRef.current || rendererLostRef.current) && saveQueue.hasPending()
+    try {
+      if (!canSend()) return
       savingRef.current += 1
-      updateStatus()
+      saveErrorsRef.current.body = null
+      applyError(null)
       try {
-        await call('notes.update', { spaceId, noteId, update })
-        inflightUpdateRef.current = null
-        savingRef.current -= 1
-        bodyDirtyRef.current = pendingUpdatesRef.current.length > 0
-        applyError(null)
-        persistRecovery()
+        while (canSend()) {
+          await saveQueue.sendRound(
+            (update) => call('notes.update', { spaceId, noteId, update }),
+            () => {
+              if (mountedRef.current) scheduleRecovery()
+            }
+          )
+        }
       } catch (e) {
-        inflightUpdateRef.current = null
-        pendingUpdatesRef.current.unshift(update)
-        bodyDirtyRef.current = true
+        saveErrorsRef.current.body = userMessage(e)
+      } finally {
         savingRef.current -= 1
-        applyError(userMessage(e))
-        return
+        applyError(null)
       }
+    } finally {
+      sendingRef.current = null
     }
-  }, [spaceId, noteId, updateStatus, applyError, persistRecovery])
+  }, [spaceId, noteId, applyError, saveQueue, scheduleRecovery])
 
   const sendPending = useCallback((): Promise<void> => {
     // One drain loop at a time; later calls join it (it re-checks the queue).
     if (sendingRef.current !== null) return sendingRef.current
-    const run = drainPending().finally(() => {
-      sendingRef.current = null
-    })
+    const run = Promise.resolve().then(drainPending)
     sendingRef.current = run
     return run
   }, [drainPending])
 
   const flushBody = useCallback(
     async (leave = false) => {
+      persistRecovery()
       if (leave && uploadsRef.current > 0) return 'uploads'
       // Ask the WebView to emit anything it is still batching, then send.
       let result: 'saved' | 'uploads' | 'timeout' = 'saved'
-      if (openedRef.current) {
+      if (mountedRef.current && openedRef.current) {
         const reqId = ++flushRequestRef.current
         result = await new Promise<'saved' | 'uploads' | 'timeout'>((resolve) => {
           const timeout = setTimeout(() => {
@@ -688,7 +715,7 @@ export default function Editor() {
           postToWebRef.current('command', { name: 'flush', reqId, ...(leave && { arg: 'leave' }) })
         })
       }
-      if (result === 'timeout') persistRecovery()
+      persistRecovery()
       if (result !== 'uploads') await sendPending()
       return result
     },
@@ -706,9 +733,11 @@ export default function Editor() {
       result = bodyResult
     }
     if (result === 'timeout') applyError('The editor did not finish saving. Try again.')
-    else if (!titleDirtyRef.current && !bodyDirtyRef.current) applyError(null)
+    else if (!titleDirtyRef.current && !saveQueue.hasUnsaved()) applyError(null)
+    if (mountedRef.current) persistRecovery()
+    else if (pendingTitleRef.current === null && !saveQueue.hasUnsaved()) recoveryJournal.clearIfCurrent()
     return result === 'saved'
-  }, [draft, flushTitle, flushBody, applyError])
+  }, [draft, flushTitle, flushBody, applyError, persistRecovery, recoveryJournal, saveQueue])
 
   // Keep the latest flush handle for cleanup / background-flush subscribers.
   const flushRef = useRef(flush)
@@ -733,7 +762,7 @@ export default function Editor() {
       reloadReadyRef.current?.finish(false)
       const flushed = leavingAfterSaveRef.current ? Promise.resolve() : flushRef.current()
       void Promise.all([opened, flushed])
-        .then(() => call('notes.close', params))
+        .finally(() => call('notes.close', params))
         .catch((e) => {
           applyError(userMessage(e))
         })
@@ -742,6 +771,7 @@ export default function Editor() {
 
   useEffect(() => {
     return registerFlush(async () => {
+      persistRecovery()
       if (!(await flushRef.current())) persistRecovery()
     })
   }, [persistRecovery])
@@ -757,7 +787,7 @@ export default function Editor() {
   }, [])
 
   const confirmLeave = useCallback(async (): Promise<boolean> => {
-    if (leavePendingRef.current || reloadingRef.current) return false
+    if (leavePendingRef.current || (reloadingRef.current && !rendererLostRef.current)) return false
     leavePendingRef.current = true
     try {
       for (;;) {
@@ -767,7 +797,9 @@ export default function Editor() {
           return false
         }
         await flushTitle()
-        if (result === 'saved' && !titleDirtyRef.current && !bodyDirtyRef.current) {
+        if (!mountedRef.current) return false
+        if (result === 'saved' && pendingTitleRef.current === null && !saveQueue.hasUnsaved()) {
+          persistRecovery()
           leavingAfterSaveRef.current = true
           return true
         }
@@ -780,8 +812,9 @@ export default function Editor() {
         })
         if (action === 'stay') return false
         if (action === 'discard') {
-          pendingUpdatesRef.current = []
+          saveQueue.discard()
           pendingTitleRef.current = null
+          scheduleRecovery()
           persistRecovery()
           leavingAfterSaveRef.current = true
           return true
@@ -790,7 +823,7 @@ export default function Editor() {
     } finally {
       if (!leavingAfterSaveRef.current) unlockLeave()
     }
-  }, [flushBody, flushTitle, persistRecovery, unlockLeave])
+  }, [flushBody, flushTitle, persistRecovery, saveQueue, scheduleRecovery, unlockLeave])
 
   const proposeLeave = useCallback(
     async (navigate: () => unknown): Promise<void> => {
@@ -826,9 +859,9 @@ export default function Editor() {
       pendingTitleRef.current = value
       titleDirtyRef.current = true
       applyError(null)
-      persistRecovery()
+      scheduleRecovery()
     },
-    [applyError, persistRecovery]
+    [applyError, scheduleRecovery]
   )
 
   // --- WebView bridge ------------------------------------------------------
@@ -1202,7 +1235,7 @@ export default function Editor() {
       } catch {
         return
       }
-      if (!msg || typeof msg !== 'object') return
+      if (!msg || typeof msg !== 'object' || !mountedRef.current || webVersion !== webVersionRef.current) return
       if (msg.type === 'ready') {
         setBodyFocused(false)
         setTitleFocused(false)
@@ -1285,11 +1318,12 @@ export default function Editor() {
           canRedo: p.canRedo === true
         })
       } else if (msg.type === 'localUpdate' && typeof msg.payload?.updateB64 === 'string') {
-        pendingUpdatesRef.current.push(msg.payload.updateB64)
-        bodyDirtyRef.current = true
+        saveQueue.add([msg.payload.updateB64])
         applyError(null)
-        persistRecovery()
+        scheduleRecovery()
         void sendPending()
+      } else if (msg.type === 'scrollPosition' && msg.payload?.position) {
+        setEditorPosition(route, spaceId, noteId, msg.payload.position)
       } else if (msg.type === 'flushed') {
         const reqId = msg.payload?.reqId
         const acknowledge = typeof reqId === 'number' ? flushAckWaitersRef.current.get(reqId) : undefined
@@ -1391,7 +1425,8 @@ export default function Editor() {
     },
     [
       applyError,
-      persistRecovery,
+      saveQueue,
+      scheduleRecovery,
       sendPending,
       openWikilink,
       openLink,
@@ -1410,7 +1445,8 @@ export default function Editor() {
       findOpen,
       openFind,
       closeFind,
-      findMatch
+      findMatch,
+      webVersion
     ]
   )
 
@@ -1432,23 +1468,28 @@ export default function Editor() {
     queuedRemoteRef.current = []
     reloadPendingRef.current = []
     reloadingRef.current = false
+    rendererLostRef.current = false
     void sendPending()
     void flushTitle()
   }, [webReady, note, draft, spaceId, noteId, postToWeb, sendPending, flushTitle])
 
   const reloadNote = useCallback(async () => {
+    if (!mountedRef.current) return
     if (reloadingRef.current || leavePendingRef.current || noteRef.current === null) {
       reloadAgainRef.current = true
       return
     }
     reloadingRef.current = true
     reloadErrorRef.current = null
+    const version = webVersionRef.current
+    const recoveringRenderer = rendererLostRef.current
     if (openedRef.current) queuedRemoteRef.current = []
     // Preserve edits even if their journal acknowledgements arrive during reload.
-    const retained = [...pendingUpdatesRef.current]
-    if (inflightUpdateRef.current) retained.push(inflightUpdateRef.current)
+    const retained = saveQueue.snapshot()
     try {
-      if (uploadsRef.current > 0) throw new Error('Wait for the attachment to finish, then retry reloading.')
+      if (!recoveringRenderer && uploadsRef.current > 0) {
+        throw new Error('Wait for the attachment to finish, then retry reloading.')
+      }
       if (openedRef.current) {
         const reqId = ++flushRequestRef.current
         const ready = await new Promise<boolean>((resolve) => {
@@ -1463,37 +1504,80 @@ export default function Editor() {
         })
         if (!ready) throw new Error('The editor could not reload. Try again.')
       }
-      if (!mountedRef.current) return
+      if (!mountedRef.current || version !== webVersionRef.current) return
       let n: Note
       do {
         reloadAgainRef.current = false
         const diff = await call<{ update: string }>('notes.diff', { spaceId, noteId, stateVector: 'AA==' })
         n = { ...(noteRef.current ?? (await call<Note>('notes.get', { spaceId, noteId }))), ydoc: diff.update }
-        if (!mountedRef.current) return
+        if (!mountedRef.current || version !== webVersionRef.current) return
       } while (reloadAgainRef.current)
+      if (recoveringRenderer && leavePendingRef.current) {
+        reloadingRef.current = false
+        reloadAgainRef.current = true
+        return
+      }
       // A keyed remount creates a fresh Y.Doc, removing rejected live state.
-      reloadPendingRef.current = [...new Set([...retained, ...pendingUpdatesRef.current])]
+      reloadPendingRef.current = [...new Set([...retained, ...saveQueue.snapshot()])]
       noteRef.current = n
       openedRef.current = false
       setWebReady(false)
       setNote(n)
-      setWebVersion((version) => version + 1)
+      if (recoveringRenderer) setRendererRecovery(null)
+      else setWebVersion(++webVersionRef.current)
       applyError(null)
     } catch (e) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || version !== webVersionRef.current) return
       reloadingRef.current = false
       reloadAgainRef.current = false
-      postToWebRef.current('command', { name: 'cancelReload' })
+      if (recoveringRenderer) setRendererRecovery({ reason: userMessage(e) })
+      else postToWebRef.current('command', { name: 'cancelReload' })
       if (openedRef.current) {
         for (const updateB64 of queuedRemoteRef.current) postToWebRef.current('applyRemote', { updateB64 })
         queuedRemoteRef.current = []
       }
-      reloadErrorRef.current = userMessage(e)
-      applyError(reloadErrorRef.current)
+      if (!recoveringRenderer) reloadErrorRef.current = userMessage(e)
+      applyError(null)
       void sendPending()
     }
-  }, [spaceId, noteId, applyError, sendPending])
+  }, [spaceId, noteId, applyError, saveQueue, sendPending])
   reloadNoteRef.current = reloadNote
+
+  const onRendererGone = useCallback(() => {
+    if (!mountedRef.current || webVersion !== webVersionRef.current) return
+    setWebVersion(++webVersionRef.current)
+    rendererLostRef.current = true
+    openedRef.current = false
+    reloadingRef.current = false
+    reloadAgainRef.current = false
+    reloadReadyRef.current?.finish(false)
+    setWebReady(false)
+    setBodyFocused(false)
+    setTitleFocused(false)
+    setKeyboardUp(false)
+    Keyboard.dismiss()
+    persistRecovery()
+    for (const acknowledge of flushAckWaitersRef.current.values()) acknowledge('saved')
+
+    const now = Date.now()
+    const recent = rendererCrashesRef.current.filter((time) => now - time < RENDERER_RESTART_WINDOW_MS)
+    recent.push(now)
+    rendererCrashesRef.current = recent
+    if (recent.length >= 3) {
+      setRendererRecovery({ reason: 'The editor keeps closing.' })
+    } else {
+      setRendererRecovery({ reason: null })
+      void reloadNote()
+    }
+    void sendPending()
+    void flushTitle()
+  }, [webVersion, persistRecovery, reloadNote, sendPending, flushTitle])
+
+  const retryRenderer = useCallback(() => {
+    rendererCrashesRef.current = []
+    setRendererRecovery({ reason: null })
+    void reloadNote()
+  }, [reloadNote])
 
   useEffect(() => {
     if (webReady && openedRef.current && reloadAgainRef.current && !reloadingRef.current) void reloadNote()
@@ -1507,7 +1591,9 @@ export default function Editor() {
     },
     [spaceId, noteId, reloadNote]
   )
-  useBackendEvent('note.reload', onReload)
+  useBackendEvent('note.reload', (data) => {
+    if (!rendererLostRef.current || reloadingRef.current) onReload(data)
+  })
 
   // Read the current route so a link to another heading in this same note can
   // push its own Back entry without remounting the editor.
@@ -1591,11 +1677,16 @@ export default function Editor() {
   useEffect(() => {
     if (!webReady || !openedRef.current) return
     postToWeb('command', { name: `mode:${mode}` })
+    if (focusOnEditRef.current) {
+      focusOnEditRef.current = false
+      postToWeb('focus')
+    }
   }, [webReady, note, mode, postToWeb])
 
   const selectMode = useCallback(
-    (view: NoteView) => {
+    (view: NoteView, edit = false) => {
       hideKeyboard()
+      focusOnEditRef.current = edit
       setTypographyOpen(false)
       setReadingBarVisible(true)
       setMode(view)
@@ -1754,10 +1845,10 @@ export default function Editor() {
 
   const flushForNoteAction = useCallback(async () => {
     if (!(await flush())) throw new Error('The editor did not finish saving.')
-    if (errRef.current !== null || titleDirtyRef.current || bodyDirtyRef.current) return false
+    if (errRef.current !== null || titleDirtyRef.current || saveQueue.hasUnsaved()) return false
     await call('notes.get', { spaceId, noteId, commitPending: true })
     return true
-  }, [flush, spaceId, noteId])
+  }, [flush, spaceId, noteId, saveQueue])
 
   // Flush pending edits before Details loads the outline and metadata.
   const openSheet = useCallback(() => {
@@ -1828,7 +1919,7 @@ export default function Editor() {
       } else if (!(await flush())) {
         return
       }
-      if (errRef.current !== null || titleDirtyRef.current || bodyDirtyRef.current) return
+      if (errRef.current !== null || titleDirtyRef.current || saveQueue.hasUnsaved()) return
       const spaces = await call<Space[]>('spaces.list', {})
       if (
         !canWrite(spaces.find((item) => item.spaceId === spaceId)) ||
@@ -2019,6 +2110,15 @@ export default function Editor() {
     if (Platform.OS === 'android') ToastAndroid.show('Redo', ToastAndroid.SHORT)
   }
 
+  const problem = loadIssue
+    ? loadIssue.reason === null
+      ? 'This note is no longer available.'
+      : "Couldn't load this note"
+    : rendererRecovery?.reason
+      ? "Couldn't reopen the editor"
+      : null
+  const problemReason = loadIssue?.reason ?? rendererRecovery?.reason
+
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.paper }]}>
       <KeyboardAvoidingView
@@ -2191,16 +2291,29 @@ export default function Editor() {
           </View>
         )}
 
-        {note === null ? (
+        {note === null || rendererRecovery !== null ? (
           <View style={styles.missing}>
-            {missing ? (
+            {problem ? (
               <>
-                <Text style={[styles.missingText, { color: theme.colors.textMuted }]}>
-                  This note is no longer available.
+                <Text style={[styles.missingText, { color: theme.colors.text }]} accessibilityRole="alert">
+                  {problem}
                 </Text>
+                {problemReason && (
+                  <>
+                    <Text style={[styles.missingText, { color: theme.colors.textMuted }]}>{problemReason}</Text>
+                    <Pressable
+                      style={[styles.missingButton, { borderColor: theme.colors.borderStrong }]}
+                      onPress={loadIssue ? () => void loadNote() : retryRenderer}
+                      accessibilityRole="button"
+                      accessibilityLabel="Try again"
+                    >
+                      <Text style={[styles.missingText, { color: theme.colors.text }]}>Try again</Text>
+                    </Pressable>
+                  </>
+                )}
                 <Pressable
                   style={[styles.missingButton, { borderColor: theme.colors.borderStrong }]}
-                  onPress={() => void nav.pop()}
+                  onPress={goBack}
                   accessibilityRole="button"
                   accessibilityLabel="Go back"
                 >
@@ -2264,6 +2377,8 @@ export default function Editor() {
               javaScriptEnabled
               domStorageEnabled={false}
               onMessage={onWebMessage}
+              onRenderProcessGone={onRendererGone}
+              onContentProcessDidTerminate={onRendererGone}
               keyboardDisplayRequiresUserAction={false}
               hideKeyboardAccessoryView
               automaticallyAdjustContentInsets={false}
@@ -2327,7 +2442,7 @@ export default function Editor() {
                   icon={SquarePen}
                   showLabel
                   style={styles.readingButton}
-                  onPress={() => selectMode('live')}
+                  onPress={() => selectMode('live', true)}
                   accent
                   disabled={!writable}
                 />

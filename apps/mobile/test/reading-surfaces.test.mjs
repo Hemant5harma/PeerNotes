@@ -4,6 +4,11 @@ import { compile, component, find, flush, nodes, read, text } from './component-
 import { flattenFolders } from '../src/folderTree.ts'
 import { getTodayDate, setTodayDate } from '../src/screenMemory.ts'
 import * as markdown from '../../../packages/shared/src/note-info.ts'
+import * as formatToolbar from '../../../packages/shared/src/format-toolbar.ts'
+import * as saveReceipt from '../../../packages/shared/src/note-save-receipt.ts'
+import * as recovery from '../src/editor/recovery.ts'
+import * as saveQueue from '../src/saveQueue.ts'
+import * as screenMemory from '../src/screenMemory.ts'
 
 const native = Object.fromEntries(
   [
@@ -35,6 +40,233 @@ const common = {
   '../labels': { userMessage: String, errorMessages: { NOT_FOUND: 'Missing' } },
   '../format': { formatTime: () => 'Today 09:29' }
 }
+
+class EditorApiError extends Error {
+  constructor(code, message) {
+    super(message)
+    this.code = code
+  }
+}
+
+function setupEditor(respond, params = {}) {
+  const route = { params: { spaceId: 'editor-space', noteId: 'editor-note', ...params } }
+  const disk = new Map()
+  const messages = []
+  const calls = []
+  const back = []
+  let beforePop
+  const screen = component('../src/screens/Editor.tsx', {
+    ...common,
+    '../theme': { useTheme: () => ({ ...style, fonts: {} }) },
+    'react-native': {
+      ...native,
+      Pressable: 'Pressable',
+      Keyboard: { addListener: () => ({ remove() {} }), dismiss() {} },
+      useWindowDimensions: () => ({ width: 400, fontScale: 1 })
+    },
+    'react-native-webview': { WebView: 'WebView' },
+    'expo-file-system': {
+      Paths: { document: '' },
+      File: class {
+        constructor(_, name) {
+          this.name = name
+        }
+        get exists() {
+          return disk.has(this.name)
+        }
+        textSync() {
+          return disk.get(this.name)
+        }
+        create() {
+          disk.set(this.name, '')
+        }
+        write(value) {
+          disk.set(this.name, value)
+        }
+        delete() {
+          disk.delete(this.name)
+        }
+      }
+    },
+    'expo-clipboard': {},
+    'expo-image-picker': {},
+    'expo-document-picker': {},
+    'expo-haptics': {},
+    b4a: {},
+    '../nav': {
+      useNav: () => ({ current: route, pop: () => back.push('pop') }),
+      useBackHandler() {},
+      useBeforePop: (fn) => (beforePop = fn)
+    },
+    '../api': {
+      ApiError: EditorApiError,
+      call: async (method, params) => {
+        calls.push([method, params])
+        if (method === 'spaces.list') return [{ spaceId: 'editor-space', writable: true }]
+        if (method.endsWith('.list') || method === 'sync.status') return []
+        return await respond(method, params)
+      }
+    },
+    '../labels': { userMessage: (error) => error.message },
+    '../canWrite': { canWrite: (space) => space?.writable === true },
+    '../screenMemory': { ...screenMemory, getEditorMode: () => undefined },
+    '../saveQueue': saveQueue,
+    '../editor/recovery': recovery,
+    '../editor/pasteImage': {},
+    '../components/NoteActionsSheet': {},
+    '../components/NoteSheet': {},
+    '../components/TypographySheet': {},
+    '../components/noteinfo/useNoteInfo': {},
+    '../confirm': {},
+    '../generated/editorHtml': { __esModule: true, default: '' },
+    '../hooks/useBackendEvent': { useBackendEvent() {} },
+    '../keptPlace': { getKeptPlace: () => null, loadKeptPlace: async () => {}, subscribeKeptPlace: () => () => {} },
+    '../lifecycle': { registerFlush: () => () => {} },
+    '../newNote': {},
+    '../noteActions': {},
+    '../sheetState': { editorChromeLayer: () => 'editor' },
+    '../settings': { useSetting: (_, value) => [value] },
+    '../account': { useAccountStatus: () => ({}) },
+    '@peernotes/shared/format-toolbar': formatToolbar,
+    '@peernotes/shared/note-info': markdown,
+    '@peernotes/shared/note-save-receipt': saveReceipt,
+    '@peernotes/editor/src/html-to-markdown': {}
+  })
+  const prefix = 'window.__pnReceive && window.__pnReceive('
+  const web = () => nodes(screen.render()).find(({ type }) => type === 'WebView')?.props
+  function commit() {
+    const view = web()
+    if (view) {
+      view.ref.current = {
+        injectJavaScript: (script) => {
+          if (script.startsWith(prefix)) messages.push(JSON.parse(JSON.parse(script.slice(prefix.length, -7))))
+        }
+      }
+    }
+    screen.effects()
+    return view
+  }
+  function receive(view, type, payload = {}) {
+    view.onMessage({ nativeEvent: { data: JSON.stringify({ type, payload }) } })
+  }
+  function ready() {
+    const view = commit()
+    receive(view, 'ready')
+    return commit()
+  }
+  commit()
+  return { ...screen, web, commit, receive, ready, messages, calls, disk, back, beforePop: () => beforePop() }
+}
+
+const editorNote = { name: 'First ferry', body: 'Take the ferry.', ydoc: 'initial-state' }
+
+test('A temporary note load error gives its reason, Back and a working Try again', async () => {
+  let failed = false
+  const screen = setupEditor((method) => {
+    if (method !== 'notes.get') return
+    if (failed) return editorNote
+    failed = true
+    throw new EditorApiError('BUSY', 'The app is busy. Try again in a moment.')
+  })
+  await flush()
+  const tree = screen.render()
+  assert.match(text(tree), /Couldn't load this note.*The app is busy/)
+  assert.ok(find(tree, (node) => node.props?.accessibilityLabel === 'Go back'))
+  find(tree, (node) => node.props?.accessibilityLabel === 'Try again').props.onPress()
+  await flush()
+  assert.ok(screen.web())
+  assert.equal(screen.calls.filter(([method]) => method === 'notes.get').length, 2)
+})
+
+test('A missing or deleted note offers Back', async () => {
+  for (const deleted of [false, true]) {
+    const screen = setupEditor((method) => {
+      if (method !== 'notes.get') return
+      if (deleted) return { ...editorNote, deleted: true }
+      throw new EditorApiError('NOT_FOUND', 'Note not found')
+    })
+    await flush()
+    const tree = screen.render()
+    assert.match(text(tree), /This note is no longer available/)
+    assert.equal(
+      nodes(tree).some((node) => node.props?.accessibilityLabel === 'Try again'),
+      false
+    )
+    find(tree, (node) => node.props?.accessibilityLabel === 'Go back').props.onPress()
+    await flush()
+    assert.deepEqual(screen.back, ['pop'])
+  }
+})
+
+test('A dead renderer saves queued edits, restores the view and stops after three deaths', async () => {
+  const ack = Promise.withResolvers()
+  const screen = setupEditor((method) => {
+    if (method === 'notes.get') return editorNote
+    if (method === 'notes.diff') return { update: 'engine-state' }
+    if (method === 'notes.update') return ack.promise
+  })
+  await flush()
+  const view = screen.ready()
+  const position = { line: 8, anchor: 37, head: 37 }
+  screen.receive(view, 'scrollPosition', { position })
+  screen.receive(view, 'localUpdate', { updateB64: 'inflight' })
+  await flush()
+  screen.receive(view, 'localUpdate', { updateB64: 'queued' })
+  find(screen.render(), (node) => node.props?.label === 'Read').props.onPress()
+  const readingView = screen.commit()
+  screen.messages.length = 0
+  readingView.onRenderProcessGone()
+  assert.deepEqual(JSON.parse([...screen.disk.values()][0]).updates, ['inflight', 'queued'])
+  assert.equal(screen.web(), undefined)
+  ack.resolve()
+  await flush()
+  const rebuilt = screen.ready()
+  const open = screen.messages.findLast(({ type }) => type === 'open')
+  assert.deepEqual(open.payload, { stateB64: 'engine-state', pendingUpdates: ['inflight', 'queued'] })
+  assert.ok(screen.messages.some(({ payload }) => payload?.name === 'mode:reading'))
+  assert.ok(
+    screen.messages.some(
+      ({ payload }) => payload?.name === 'restorePosition' && payload.arg === JSON.stringify(position)
+    )
+  )
+
+  rebuilt.onContentProcessDidTerminate()
+  await flush()
+  screen.ready().onRenderProcessGone()
+  await flush()
+  assert.equal(screen.web(), undefined)
+  assert.match(text(screen.render()), /The editor keeps closing/)
+  assert.equal(screen.calls.filter(([method]) => method === 'notes.diff').length, 2)
+  find(screen.render(), (node) => node.props?.accessibilityLabel === 'Try again').props.onPress()
+  await flush()
+  assert.ok(screen.web())
+})
+
+test('Back stops waiting for a flush reply when the renderer dies', async () => {
+  const screen = setupEditor((method) => (method === 'notes.get' ? editorNote : undefined))
+  await flush()
+  const view = screen.ready()
+  const leave = screen.beforePop()
+  assert.ok(screen.messages.some(({ payload }) => payload?.name === 'flush' && payload.arg === 'leave'))
+  view.onRenderProcessGone()
+  assert.equal(await leave, true)
+})
+
+test('New notes and the Reading Edit button still focus the body', async () => {
+  const respond = (method) => (method === 'notes.get' ? editorNote : undefined)
+  const draft = setupEditor(respond, { draft: true, focus: 'body' })
+  await flush()
+  draft.ready()
+  assert.equal(draft.messages.filter(({ type }) => type === 'focus').length, 1)
+
+  const reading = setupEditor(respond, { resume: 1 })
+  await flush()
+  reading.ready()
+  assert.ok(!reading.messages.some(({ type }) => type === 'focus'))
+  find(reading.render(), (node) => node.props?.label === 'Edit').props.onPress()
+  reading.commit()
+  assert.equal(reading.messages.filter(({ type }) => type === 'focus').length, 1)
+})
 
 function setup(name, options) {
   const calls = []

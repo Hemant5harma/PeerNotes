@@ -734,6 +734,27 @@ test('WebView reports plain draft titles and handles flush and reading position 
   ydoc.destroy()
 })
 
+test('Changing spell check never moves focus', () => {
+  const ydoc = new Y.Doc()
+  const enabled = []
+  let focused = 0
+  const controller = createBridgeCore({
+    editor: { getYDoc: () => ydoc, setSpellCheck: (on) => enabled.push(on), focus: () => focused++ }
+  })
+  try {
+    for (const arg of ['true', 'false']) {
+      controller.handle({ type: 'command', payload: { name: 'setSpellCheck', arg } })
+    }
+    assert.deepEqual(enabled, [true, false])
+    assert.equal(focused, 0)
+    controller.handle({ type: 'focus' })
+    assert.equal(focused, 1)
+  } finally {
+    controller.destroy()
+    ydoc.destroy()
+  }
+})
+
 test('Flush commits the IME text and sends its localUpdate before flushed', (t) => {
   const ydoc = new Y.Doc()
   const messages = []

@@ -31,6 +31,7 @@ export type BridgeMessageType =
   | 'findShortcut'
   | 'findResult'
   | 'scrollDir'
+  | 'scrollPosition'
   | 'codeWrap'
   | 'keptPosition'
   | 'draftState'
@@ -94,6 +95,7 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'findShortcut',
   'findResult',
   'scrollDir',
+  'scrollPosition',
   'codeWrap',
   'keptPosition',
   'draftState',
@@ -220,6 +222,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
                                              Current match is 1-based; index is 0 when there are no matches.
   findShortcut { action: 'open'|'close'|'next'|'prev' } Hardware keyboard action from the WebView.
   scrollDir   { dir: 'up'|'down' }                  Reading scroll changed direction, at most once every 150 ms.
+  scrollPosition { position: EditorPosition }       Visible line and selection for restoring a mobile renderer.
   codeWrap    { line: number, wrapped: boolean }  A Reading code block's wrap setting changed.
   keptPosition { line: number, excerpt: string }    Top visible Markdown line and its first sentence.
   draftState  { hasText: boolean, firstLine: string } Body metadata for an open draft.
@@ -674,7 +677,6 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       }
       case 'setSpellCheck': {
         editor.setSpellCheck(arg === 'true')
-        editor.focus()
         break
       }
       case 'applyPresence': {
@@ -997,6 +999,16 @@ export function mountEditorBridge(opts: {
     }
   })
   bridgePost = bridge.post
+  let scrollTimer: ReturnType<typeof setTimeout> | undefined
+  const onScroll = (event: Event) => {
+    const target = event.target
+    if (target !== editor.view.scrollDOM && !(target instanceof Element && target.matches('.peernotes-reading'))) return
+    scrollTimer ??= setTimeout(() => {
+      scrollTimer = undefined
+      bridgePost({ type: 'scrollPosition', payload: { position: editor.getPosition() } })
+    }, 100)
+  }
+  if (nativeWebView()) opts.root.addEventListener('scroll', onScroll, true)
   const unbindKeys = nativeWebView()
     ? bindMobileEditorKeys(opts.root, editor, () => bridgePost({ type: 'openFind', payload: {} }))
     : undefined
@@ -1013,6 +1025,8 @@ export function mountEditorBridge(opts: {
     opts.root.removeEventListener('peernotes:open-attachment', onOpenAttachmentEvent)
     opts.root.removeEventListener('peernotes:image-menu', onImageMenuEvent)
     editor.destroy()
+    clearTimeout(scrollTimer)
+    opts.root.removeEventListener('scroll', onScroll, true)
     ydoc.destroy()
   }
 
