@@ -34,6 +34,8 @@ The 8-digit code works once and lives for up to 10 minutes, and the device you a
 
 **Saved here** means your note is saved on this device. If this is the only device in the space, the editor shows **Only on this device**. If you're offline, you can keep writing and sync when you're back online.
 
+PeerNotes briefly looks for other devices when it starts or comes back online. **Waiting for other devices** means none is connected to the space. **Up to date** means at least one connected device or always-on server has received your saved note changes, and this device has caught up with the changes that device has shared. Other devices may still need to catch up.
+
 When other devices are out of reach, open PeerNotes on both devices at the same time. An always-on server lets them sync at different times. Tap the editor status for details and a link to **Your devices**.
 
 ## Background sync on Android

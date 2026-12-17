@@ -21,8 +21,8 @@ export const syncLabels: Record<
     color: 'blue'
   },
   'no-peers': {
-    short: 'No devices online',
-    text: 'No other device in this notebook is online right now. Notes are saved here and sync when another device is open at the same time.',
+    short: 'Waiting for other devices',
+    text: 'No other device is connected to this notebook. Notes are saved here and sync when another device connects.',
     color: 'amber'
   },
   solo: {

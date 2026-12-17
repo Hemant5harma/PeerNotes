@@ -1,10 +1,11 @@
 import { Monitor, Save, Smartphone } from 'lucide-react'
+import { SYNC_RECEIPT_REFRESH_MS } from '@peernotes/shared/note-save-receipt'
 import React, { useCallback, useEffect, useState } from 'react'
 import { call } from '../api'
 import { Modal } from '../components/Modal'
 import { run, type CommandId } from '../commands'
 import { useToasts } from '../hooks/useToasts'
-import { userMessage } from '../labels'
+import { syncLabels, userMessage } from '../labels'
 import { Space } from '../types'
 import { type AccountDevice, type AccountStatus } from './account/useAccount'
 
@@ -25,7 +26,10 @@ type StorageStats = {
 function statusLabel(state: string): string {
   switch (state) {
     case 'solo':
-      return 'No other device online'
+    case 'searching':
+    case 'no-peers':
+    case 'up-to-date':
+      return syncLabels[state].short
     case 'syncing':
       return 'Syncing…'
     case 'offline':
@@ -71,13 +75,11 @@ export function ProfileDialog({ onClose }: { onClose: () => void }) {
     setLoading(true)
     setError(null)
     try {
-      const [accountRes, syncRes, spacesRes] = await Promise.all([
+      const [accountRes, spacesRes] = await Promise.all([
         call<AccountStatus>('account.status', {}),
-        call<SyncStatus[]>('sync.status', {}),
         call<Space[]>('spaces.list', {})
       ])
       setAccount(accountRes)
-      setSync(syncRes)
       setSpaces(spacesRes)
       setName(accountRes.displayName)
 
@@ -100,6 +102,29 @@ export function ProfileDialog({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    let active = true
+    let busy = false
+    const refresh = async () => {
+      if (busy) return
+      busy = true
+      try {
+        const spaces = await call<SyncStatus[]>('sync.status', {})
+        if (active) setSync(spaces)
+      } catch {
+        // Keep the last status until the next refresh.
+      } finally {
+        busy = false
+      }
+    }
+    void refresh()
+    const timer = setInterval(() => void refresh(), SYNC_RECEIPT_REFRESH_MS)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [])
 
   async function saveName() {
     if (!account || name.trim() === account.displayName) return
