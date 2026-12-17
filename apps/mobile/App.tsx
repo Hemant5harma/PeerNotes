@@ -338,7 +338,6 @@ function Root() {
 
 function useBackendLifecycle() {
   const chain = useRef<Promise<void>>(Promise.resolve())
-  const suspended = useRef(false)
   const backgroundSync = useRef(isBackgroundSyncEnabled())
 
   useEffect(() => {
@@ -349,12 +348,10 @@ function useBackendLifecycle() {
       return chain.current
     }
     const flushAndSuspend = async () => {
-      if (backend.worklet === null || suspended.current) return
+      if (backend.worklet === null || backend.suspended) return
       await flushAll()
       if (backgroundSync.current) return
-      suspended.current = true
-      await backend.call('app.suspend', {}, { timeoutMs: 3000 }).catch(() => {})
-      backend.worklet?.suspend()
+      await backend.suspend()
     }
     const stopWatchingSync = onBackgroundSyncEnabledChanged((on) => {
       const wasOn = backgroundSync.current
@@ -369,13 +366,7 @@ function useBackendLifecycle() {
       if (next === 'background') {
         enqueue(flushAndSuspend)
       } else if (next === 'active') {
-        enqueue(async () => {
-          if (!suspended.current) return
-          suspended.current = false
-          if (backend.worklet === null) return
-          backend.worklet.resume()
-          await backend.call('app.resume', {}).catch(() => {})
-        })
+        enqueue(() => backend.resume())
       }
     })
     return () => {
@@ -387,16 +378,23 @@ function useBackendLifecycle() {
 
 function useNetworkState() {
   useEffect(() => {
+    let reported = false
     const report = (state: NetInfoState) => {
+      reported = true
       const online = state.isConnected === true
       const expensive = state.details?.isConnectionExpensive === true
-      call('app.networkChanged', { online, expensive }).catch(() => {})
+      backend.networkChanged({ online, expensive })
     }
     const unsubscribe = NetInfo.addEventListener(report)
     NetInfo.fetch()
-      .then(report)
+      .then((state) => {
+        if (!reported) report(state)
+      })
       .catch(() => {})
-    return unsubscribe
+    return () => {
+      reported = true
+      unsubscribe()
+    }
   }, [])
 }
 
@@ -404,12 +402,23 @@ function UnhealthyOverlay() {
   const { current, reset } = useNav()
   const theme = useTheme()
   const insets = useSafeAreaInsets()
-  const [unhealthy, setUnhealthy] = useState(false)
+  const [unhealthy, setUnhealthy] = useState(backend.unhealthy)
   const [restarting, setRestarting] = useState(false)
   const [failed, setFailed] = useState(false)
   const onStarting = current.name === 'starting'
 
-  useEffect(() => backend.on('backend-unhealthy', () => setUnhealthy(true)), [])
+  useEffect(() => {
+    const offUnhealthy = backend.on('backend-unhealthy', () => setUnhealthy(true))
+    const offRecovered = backend.on('backend-recovered', () => {
+      setUnhealthy(false)
+      setFailed(false)
+    })
+    setUnhealthy(backend.unhealthy)
+    return () => {
+      offUnhealthy()
+      offRecovered()
+    }
+  }, [])
 
   const restart = useCallback(async () => {
     if (restarting) return
@@ -442,6 +451,9 @@ function UnhealthyOverlay() {
         style={[styles.overlayButton, { backgroundColor: theme.colors.primary }]}
         onPress={restart}
         disabled={restarting}
+        accessibilityRole="button"
+        accessibilityLabel={restarting ? 'Restarting' : 'Restart'}
+        accessibilityState={{ disabled: restarting, busy: restarting }}
       >
         <Text style={[styles.overlayButtonText, { color: theme.colors.onPrimary }]}>
           {restarting ? 'Restarting…' : 'Restart'}
@@ -543,7 +555,10 @@ const styles = StyleSheet.create({
   },
   overlayButton: {
     marginTop: 24,
-    paddingVertical: 12,
+    minWidth: spacing.xxxl,
+    minHeight: spacing.xxxl,
+    justifyContent: 'center',
+    paddingVertical: spacing.md,
     paddingHorizontal: spacing.xxl,
     borderRadius: corner.card
   },

@@ -30,28 +30,39 @@ export type CallOptions = { timeoutMs?: number }
 type PendingRequest = {
   resolve: (result: unknown) => void
   reject: (err: ApiError) => void
-  timer: ReturnType<typeof setTimeout>
+  timer?: ReturnType<typeof setTimeout>
+  startTimer: () => void
 }
 
 const DEFAULT_TIMEOUT_MS = 15000
+const INIT_TIMEOUT_MS = 120000
+const PROBE_TIMEOUT_MS = 5000
+
+type NetworkState = { online: boolean; expensive: boolean }
 
 export class Backend {
   worklet: Worklet | null = null
   unhealthy = false
+  suspended = false
 
   private seq = 0
   private pending = new Map<number, PendingRequest>()
   private listeners = new Map<string, Set<(data?: unknown) => void>>()
   private anyListeners = new Set<(name: string, data?: unknown) => void>()
   private storageDir: string | null = null
-  private restarting = false
   private startPromise: Promise<void> | null = null
+  private ready = false
+  private connectionLost = false
+  private probing: Worklet | null = null
+  private probeFailed = false
+  private messagesReceived = 0
+  private networkState: NetworkState | null = null
 
   start(storageDir: string): Promise<void> {
     // Android can recreate the activity (Back, then reopen) while the JS
     // runtime and this singleton survive, so Starting mounts again. Reuse the
     // worklet that is already running instead of failing.
-    if (this.worklet !== null && this.startPromise !== null && !this.unhealthy) {
+    if (this.worklet !== null && this.startPromise !== null && !this.connectionLost) {
       if (storageDir !== this.storageDir) return Promise.reject(new ApiError('INTERNAL', 'Backend already started'))
       return this.startPromise
     }
@@ -67,6 +78,7 @@ export class Backend {
     if (this.worklet !== null) {
       const stale = this.worklet
       this.worklet = null
+      this.rejectAllPending('Backend restarted')
       try {
         stale.terminate()
       } catch {
@@ -75,23 +87,26 @@ export class Backend {
     }
 
     this.storageDir = storageDir
-    this.unhealthy = false
+    this.ready = false
+    this.suspended = false
+    this.connectionLost = false
+    this.probeFailed = false
 
     const worklet = new Worklet()
     this.worklet = worklet
 
     const decode = createDecoder((msg: IpcMessage) => {
-      this.onMessage(msg)
+      if (this.worklet === worklet && !this.connectionLost) this.onMessage(msg)
     })
 
     worklet.IPC.on('data', (data: unknown) => {
       decode(data as Uint8Array)
     })
     worklet.IPC.on('close', () => {
-      this.onLost('Backend connection closed')
+      if (this.worklet === worklet) this.onLost('Backend connection closed')
     })
     worklet.IPC.on('error', () => {
-      this.onLost('Backend connection error')
+      if (this.worklet === worklet) this.onLost('Backend connection error')
     })
 
     // `bundle` is the bare-pack wrapper module's default export: the bundled
@@ -99,58 +114,114 @@ export class Backend {
     worklet.start('/app.bundle', bundle)
 
     // Must be the first RPC call: opens the core at `storageDir`.
-    await this.call('app.init', { storageDir })
+    await this.call('app.init', { storageDir }, { timeoutMs: INIT_TIMEOUT_MS })
+    if (this.worklet !== worklet || this.connectionLost) {
+      throw new ApiError('INTERNAL', 'Backend connection closed')
+    }
+    this.ready = true
+    this.setUnhealthy(false)
+    this.reportNetworkState()
   }
 
   call<T = unknown>(method: string, params: object = {}, opts: CallOptions = {}): Promise<T> {
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    const checkHealth = !this.suspended && timeoutMs >= DEFAULT_TIMEOUT_MS
+    return this.request<T>(method, params, timeoutMs, checkHealth ? () => this.probe() : undefined)
+  }
+
+  private request<T>(method: string, params: object, timeoutMs: number, onTimeout?: () => void): Promise<T> {
     const worklet = this.worklet
     if (worklet === null) {
       return Promise.reject(new ApiError('INTERNAL', 'Backend not started'))
     }
+    if (this.connectionLost) {
+      return Promise.reject(new ApiError('INTERNAL', 'Backend connection closed'))
+    }
 
-    const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
     const id = ++this.seq
-
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id)
-        this.unhealthy = true
-        this.emit('backend-unhealthy', undefined)
-        reject(new ApiError('INTERNAL', 'Backend did not respond'))
-      }, timeoutMs)
-
-      this.pending.set(id, {
+      const message = encode({ t: 'req', id, method, params })
+      const pending: PendingRequest = {
         resolve: resolve as (result: unknown) => void,
         reject,
-        timer
-      })
-
-      worklet.IPC.write(encode({ t: 'req', id, method, params }))
+        startTimer: () => {
+          const timer = setTimeout(() => {
+            if (pending.timer !== timer || !this.pending.delete(id)) return
+            reject(new ApiError('INTERNAL', 'Backend did not respond'))
+            onTimeout?.()
+          }, timeoutMs)
+          pending.timer = timer
+        }
+      }
+      this.pending.set(id, pending)
+      if (!this.suspended || method === 'app.suspend' || method === 'app.resume') pending.startTimer()
+      try {
+        worklet.IPC.write(message)
+      } catch {
+        if (this.worklet === worklet) this.onLost('Backend connection error')
+      }
     })
+  }
+
+  private probe(): void {
+    const worklet = this.worklet
+    if (worklet === null || this.connectionLost || this.suspended || this.unhealthy || this.probing === worklet) return
+    const messagesReceived = this.messagesReceived
+    this.probing = worklet
+    // Android answers this RPC without reading storage, even though backup is unavailable.
+    void this.request('backup.status', {}, PROBE_TIMEOUT_MS, () => {
+      if (this.worklet === worklet && !this.suspended && messagesReceived === this.messagesReceived) {
+        this.probeFailed = true
+        this.setUnhealthy(true)
+      }
+    })
+      .catch(() => {})
+      .finally(() => {
+        if (this.probing === worklet) this.probing = null
+      })
+  }
+
+  async suspend(): Promise<void> {
+    const worklet = this.worklet
+    if (worklet === null || this.suspended) return
+    this.suspended = true
+    // Timers already queued by React Native can run as soon as the app wakes.
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer)
+      pending.timer = undefined
+    }
+    await this.request('app.suspend', {}, 3000).catch(() => {})
+    if (this.worklet === worklet) worklet.suspend()
+  }
+
+  async resume(): Promise<void> {
+    const worklet = this.worklet
+    if (worklet === null || !this.suspended) return
+    worklet.resume()
+    await this.request('app.resume', {}, DEFAULT_TIMEOUT_MS).catch(() => {})
+    if (this.worklet !== worklet) return
+    this.suspended = false
+    for (const pending of this.pending.values()) pending.startTimer()
+    this.reportNetworkState()
+  }
+
+  networkChanged(state: NetworkState): void {
+    if (this.networkState?.online === state.online && this.networkState.expensive === state.expensive) return
+    this.networkState = state
+    this.reportNetworkState()
+  }
+
+  private reportNetworkState(): void {
+    const state = this.networkState
+    if (!this.ready || this.suspended || state === null) return
+    void this.call('app.networkChanged', state).catch(() => {})
   }
 
   /** Kill the worklet and boot a fresh one at the same storage directory. */
   async restart(): Promise<void> {
     if (this.storageDir === null) throw new ApiError('INTERNAL', 'Backend was never started')
-
-    this.restarting = true
-    try {
-      this.rejectAllPending('Backend restarted')
-
-      const worklet = this.worklet
-      if (worklet !== null) {
-        this.worklet = null
-        try {
-          worklet.terminate()
-        } catch {
-          // The old worklet may still hold the storage lock.
-        }
-      }
-
-      await this.start(this.storageDir)
-    } finally {
-      this.restarting = false
-    }
+    this.startPromise = null
+    await this.start(this.storageDir)
   }
 
   /** Named backend event listener. Returns an unsubscribe function. */
@@ -177,7 +248,14 @@ export class Backend {
   private onMessage(msg: IpcMessage): void {
     if (msg === null || typeof msg !== 'object') return
 
-    if (msg.t === 'res' && Number.isInteger(msg.id)) {
+    const response = msg.t === 'res' && Number.isInteger(msg.id)
+    if (!response && msg.t !== 'evt') return
+    this.messagesReceived++
+    if (this.probeFailed) {
+      this.probeFailed = false
+      this.setUnhealthy(false)
+    }
+    if (response) {
       const id = msg.id as number
       const pending = this.pending.get(id)
       if (pending === undefined) return
@@ -194,16 +272,21 @@ export class Backend {
       return
     }
 
-    if (msg.t === 'evt') {
-      this.emit(msg.name as string, msg.data)
-    }
+    this.emit(msg.name as string, msg.data)
   }
 
   private onLost(message: string): void {
-    if (this.restarting || this.unhealthy) return
-    this.unhealthy = true
+    if (this.connectionLost) return
+    this.connectionLost = true
+    this.ready = false
     this.rejectAllPending(message)
-    this.emit('backend-unhealthy', undefined)
+    this.setUnhealthy(true)
+  }
+
+  private setUnhealthy(unhealthy: boolean): void {
+    if (this.unhealthy === unhealthy) return
+    this.unhealthy = unhealthy
+    this.emit(unhealthy ? 'backend-unhealthy' : 'backend-recovered')
   }
 
   private rejectAllPending(message: string): void {
