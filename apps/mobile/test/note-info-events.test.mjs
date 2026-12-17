@@ -19,6 +19,8 @@ import * as markdown from '../../../packages/shared/src/note-info.ts'
 import * as sheetState from '../src/sheetState.ts'
 import * as folderTree from '../src/folderTree.ts'
 import * as screenMemory from '../src/screenMemory.ts'
+import * as format from '../src/format.ts'
+import * as saveQueue from '../src/saveQueue.ts'
 import { canWrite } from '../src/canWrite.ts'
 const S = 'sp1'
 const N = 'note1'
@@ -315,9 +317,12 @@ function editorFixture({
   const screen = component('../src/screens/Editor.tsx', {
     setTimeout: (callback, delay) => {
       if (delay === 1000) flushTimeouts.push(callback)
+      // Space and sync refreshes are grouped for 500 ms.
+      if (delay === 500) queueMicrotask(callback)
       return 1
     },
     'react-native': {
+      AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
       ActivityIndicator: 'ActivityIndicator',
       Alert,
       DeviceEventEmitter: { addListener: () => ({ remove() {} }) },
@@ -428,9 +433,16 @@ function editorFixture({
       }
     },
     '../generated/editorHtml': { __esModule: true, default: '<html></html>' },
+    '../saveQueue': saveQueue,
+    '../noteCache': loadOwned('../src/noteCache.ts', { './api': { onEvent() {} }, './format': format }),
     '../hooks/useBackendEvent': { useBackendEvent: (name, callback) => events.set(name, callback) },
     '../lifecycle': { registerFlush() {} },
-    '../labels': { saveLabels: { editing: 'Editing…', saving: 'Saving…' }, userMessage: (err) => err.message },
+    '../labels': {
+      saveLabels: { editing: 'Editing…', saving: 'Saving…', saved: 'Saved here' },
+      syncLabel: (state) => ({ short: state }),
+      syncText: ({ state }) => state,
+      userMessage: (err) => err.message
+    },
     '../nav': {
       useBeforePop: (fn) => {
         beforePop = fn
@@ -499,6 +511,8 @@ function editorFixture({
       }
     }
     receive('ready')
+    render()
+    receive('opened')
     return render()
   }
   const press = (label) => {
@@ -796,10 +810,9 @@ test('Android Back waits for a blurred title save and shows a rename failure', a
   const editor = editorFixture({ untitled: true })
   const tree = await editor.ready()
   assert.ok(text(tree).includes('Family › Travel › Portugal'))
-  assert.ok(text(tree).includes('Saved on this device\nNot synced yet'))
+  assert.ok(text(tree).includes('Saved here'))
   assert.equal(
-    find(tree, (node) => node.props.accessibilityLabel === 'Saved on this device. Not synced yet').props
-      .accessibilityLiveRegion,
+    find(tree, (node) => node.props.accessibilityLabel === 'Saved here. syncing').props.accessibilityLiveRegion,
     'polite'
   )
   assert.equal(editor.web().props.textZoom, 130)
@@ -881,7 +894,8 @@ test('Android Back waits for a blurred title save and shows a rename failure', a
   assert.equal(editor.messages.at(-1).type, 'findClose')
   assert.ok(editor.control('More note actions'))
   editor.press('Library')
-  assert.deepEqual(editor.routes.at(-1), ['home', { openLibrary: true }])
+  await flush()
+  assert.deepEqual(editor.routes.at(-1), ['home', { openLibrary: true, returnToNote: true }])
   editor.press('Details')
   await flush()
   assert.equal(find(editor.render(), (node) => node.type === 'NoteSheet').props.noteId, N)
@@ -889,13 +903,13 @@ test('Android Back waits for a blurred title save and shows a rename failure', a
 
 {
   const editor = editorFixture({ solo: true })
-  assert.ok(text(await editor.ready()).includes('Saved on this device\nOffline'))
+  assert.ok(text(await editor.ready()).includes('solo'))
   editor.receive('localUpdate', { updateB64: 'draft' })
   await flush()
   assert.ok(text(editor.render()).includes("Couldn't save · Retry"))
   editor.press("Couldn't save. Retry saving")
   await flush()
-  assert.ok(text(editor.render()).includes('Saved on this device\nOffline'))
+  assert.ok(text(editor.render()).includes('solo'))
   assert.deepEqual(
     editor.calls.filter(([method]) => method === 'notes.update').map(([, params]) => params.update),
     ['draft', 'draft']

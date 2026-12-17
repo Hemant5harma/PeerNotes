@@ -128,6 +128,7 @@ import { saveLabels, syncLabel, syncText, userMessage } from '../labels'
 import { useBackHandler, useBeforePop, useNav } from '../nav'
 import { createNewNote } from '../newNote'
 import { performImageAction, resolveNoteLink, type ImageAction, type ImageAttachment } from '../noteActions'
+import { getNotePreview, notePreviewWriter } from '../noteCache'
 import { createSaveQueue } from '../saveQueue'
 import { detailsPaneWidth, editorChromeLayer } from '../sheetState'
 import {
@@ -169,6 +170,7 @@ function showUploadInProgress() {
 
 const TOOLBAR_HEIGHT = 49
 const BAR_HEIGHT = 56
+const NOTE_COLUMN_WIDTH = 680
 // Breathing room the editor keeps around the caret when it scrolls.
 const INSET_TOP = 8
 const INSET_BOTTOM = 16
@@ -288,6 +290,8 @@ const DOCUMENT_TITLE_SCRIPT = `
       }
       title.style.paddingInline = reading ? '' : state.marginsDp + 'px';
       input.spellcheck = state.spellCheck;
+    input.readOnly = !!state.opening;
+    input.tabIndex = state.opening ? -1 : 0;
       input.setAttribute('autocorrect', state.spellCheck ? 'on' : 'off');
       input.setAttribute('autocapitalize', state.spellCheck ? 'sentences' : 'none');
       // A host render can arrive after the next input event.
@@ -339,6 +343,7 @@ export default function Editor() {
   const [defaultView] = useSetting<'live' | 'reading'>('editor.defaultView', 'live')
 
   const [note, setNote] = useState<Note | null>(null)
+  const [loadedPreview, setLoadedPreview] = useState<ReturnType<typeof getNotePreview>>()
   const [loadIssue, setLoadIssue] = useState<{ reason: string | null } | null>(null)
   const [spaces, setSpaces] = useState<Space[] | null>(null)
   const [spaceError, setSpaceError] = useState<string | null>(null)
@@ -360,6 +365,7 @@ export default function Editor() {
   })
   const [keyboardTools] = useSetting<string[]>('editor.keyboardTools')
   const [webReady, setWebReady] = useState(false)
+  const [webOpened, setWebOpened] = useState(false)
   const [webVersion, setWebVersion] = useState(0)
   const [rendererRecovery, setRendererRecovery] = useState<{ reason: string | null } | null>(null)
   const [keyboardUp, setKeyboardUp] = useState(false)
@@ -533,21 +539,24 @@ export default function Editor() {
 
   const loadNote = useCallback(async () => {
     if (spaceId === '' || noteId === '') return
+    const rememberPreview = notePreviewWriter(spaceId, noteId)
     setLoadIssue(null)
     try {
       let n = await call<Note>('notes.get', { spaceId, noteId })
       if (!mountedRef.current || reloadingRef.current || noteRef.current !== null) return
       if (n.deleted) {
+        rememberPreview()
         setLoadIssue({ reason: null })
         return
       }
       const recovery = recoveryJournal.read()
+      const name = recovery.title ?? n.name
+      setLoadedPreview(rememberPreview(name, n.body))
       if (recovery.updates.length > 0 && !n.ydoc) {
         const { update } = await call<{ update: string }>('notes.diff', { spaceId, noteId, stateVector: 'AA==' })
         n = { ...n, ydoc: update }
       }
       if (!mountedRef.current || reloadingRef.current || noteRef.current !== null) return
-      const name = recovery.title ?? n.name
       setLoadIssue(null)
       setNote(n)
       setTitle({ title: name, revision: 0 })
@@ -567,7 +576,9 @@ export default function Editor() {
       applyError(null)
     } catch (e) {
       if (!mountedRef.current || reloadingRef.current || noteRef.current !== null) return
-      setLoadIssue({ reason: e instanceof ApiError && e.code === 'NOT_FOUND' ? null : userMessage(e) })
+      const missing = e instanceof ApiError && e.code === 'NOT_FOUND'
+      if (missing) rememberPreview()
+      setLoadIssue({ reason: missing ? null : userMessage(e) })
     }
   }, [spaceId, noteId, draft, applyError, recoveryJournal, saveQueue])
 
@@ -1322,6 +1333,17 @@ export default function Editor() {
         setBodyFocused(false)
         setTitleFocused(false)
         setWebReady(true)
+      } else if (msg.type === 'loadMermaid') {
+        // Imported here so a note without diagrams never loads the library.
+        void import('../generated/mermaidJs').then(({ default: mermaidJs }) =>
+          webRef.current?.injectJavaScript(mermaidJs)
+        )
+      } else if (!openedRef.current) {
+        return
+      } else if (msg.type === 'opened') {
+        setWebOpened(true)
+        void sendPending()
+        void flushTitle()
       } else if (msg.type === 'copyText') {
         const { reqId, text } = msg.payload ?? {}
         if (typeof reqId !== 'string' || typeof text !== 'string') return
@@ -1558,13 +1580,11 @@ export default function Editor() {
     reloadPendingRef.current = []
     reloadingRef.current = false
     rendererLostRef.current = false
-    void sendPending()
-    void flushTitle()
-  }, [webReady, note, draft, spaceId, noteId, postToWeb, sendPending, flushTitle])
+  }, [webReady, note, draft, spaceId, noteId, postToWeb])
 
   const reloadNote = useCallback(async () => {
     if (!mountedRef.current) return
-    if (reloadingRef.current || leavePendingRef.current || noteRef.current === null) {
+    if (reloadingRef.current || leavePendingRef.current || (!openedRef.current && !rendererLostRef.current)) {
       reloadAgainRef.current = true
       return
     }
@@ -1611,6 +1631,7 @@ export default function Editor() {
       noteRef.current = n
       openedRef.current = false
       setWebReady(false)
+      setWebOpened(false)
       setNote(n)
       if (recoveringRenderer) setRendererRecovery(null)
       else setWebVersion(++webVersionRef.current)
@@ -1635,17 +1656,19 @@ export default function Editor() {
   const onRendererGone = useCallback(() => {
     if (!mountedRef.current || webVersion !== webVersionRef.current) return
     setWebVersion(++webVersionRef.current)
-    rendererLostRef.current = true
+    const hadNote = noteRef.current !== null
+    rendererLostRef.current = hadNote
     openedRef.current = false
     reloadingRef.current = false
-    reloadAgainRef.current = false
+    if (hadNote) reloadAgainRef.current = false
     reloadReadyRef.current?.finish(false)
     setWebReady(false)
+    setWebOpened(false)
     setBodyFocused(false)
     setTitleFocused(false)
     setKeyboardUp(false)
     Keyboard.dismiss()
-    persistRecovery()
+    if (hadNote) persistRecovery()
     for (const acknowledge of flushAckWaitersRef.current.values()) acknowledge('saved')
 
     const now = Date.now()
@@ -1654,7 +1677,7 @@ export default function Editor() {
     rendererCrashesRef.current = recent
     if (recent.length >= 3) {
       setRendererRecovery({ reason: 'The editor keeps closing.' })
-    } else {
+    } else if (hadNote) {
       setRendererRecovery({ reason: null })
       void reloadNote()
     }
@@ -1665,7 +1688,7 @@ export default function Editor() {
   const retryRenderer = useCallback(() => {
     rendererCrashesRef.current = []
     setRendererRecovery({ reason: null })
-    void reloadNote()
+    if (noteRef.current !== null) void reloadNote()
   }, [reloadNote])
 
   useEffect(() => {
@@ -1756,7 +1779,7 @@ export default function Editor() {
     postToWeb('theme', editorTheme)
   }, [webReady, editorTheme, postToWeb])
 
-  const editable = note !== null && writable && !destinationOpen
+  const editable = webOpened && writable && !destinationOpen
   useEffect(() => {
     if (!webReady) return
     postToWeb('command', { name: `readonly:${editable ? 'false' : 'true'}` })
@@ -2073,16 +2096,18 @@ export default function Editor() {
   }
 
   useEffect(() => {
-    if (!webReady || !note) return
+    if (!webReady || !openedRef.current || !note) return
     const state = {
       mode,
-      editable,
+      editable: writable && !destinationOpen,
+      opening: !webOpened,
       spellCheck,
       marginsDp,
       title,
       revision,
       findOpen,
       focusTitle:
+        webOpened &&
         !findOpen &&
         mode !== 'reading' &&
         !focusBody &&
@@ -2101,9 +2126,12 @@ export default function Editor() {
     }
   }, [
     webReady,
+    webOpened,
     note,
     mode,
     editable,
+    writable,
+    destinationOpen,
     spellCheck,
     marginsDp,
     title,
@@ -2115,14 +2143,14 @@ export default function Editor() {
   ])
 
   useEffect(() => {
-    if (webReady && findQuery !== null) {
+    if (webOpened && findQuery !== null) {
       postToWeb('find', { query: findQuery, direction: 'none', title, ...findOptions })
     }
-  }, [webReady, mode, findQuery, findOptions, title, postToWeb])
+  }, [webOpened, mode, findQuery, findOptions, title, postToWeb])
 
   useEffect(() => {
-    if (webReady && note) editorRouteViews.set(route, mode)
-  }, [webReady, note, route, mode])
+    if (webOpened) editorRouteViews.set(route, mode)
+  }, [webOpened, route, mode])
 
   // Apply the jump after setting the WebView mode, wrapping and title so the
   // command scrolls the final reading or editing surface.
@@ -2134,6 +2162,7 @@ export default function Editor() {
       return
     scrollRouteRef.current = { route, webVersion }
     const routePosition = getEditorPosition(spaceId, noteId, route)
+    let jumped = false
     if (!routePosition && scrollParams && scrollToLine !== null) {
       const key = `${spaceId}:${noteId}:${scrollToLine}`
       const jump =
@@ -2145,12 +2174,24 @@ export default function Editor() {
       if (jump) {
         if (scrollParams.fromWikilink) appliedWikilinks.add(scrollParams)
         postToWeb('command', { name: 'scrollToLine', arg: String(scrollToLine) })
-        return
+        jumped = true
       }
     }
-    const previous = routePosition ?? getEditorPosition(spaceId, noteId)
-    if (previous) postToWeb('command', { name: 'restorePosition', arg: JSON.stringify(previous) })
-  }, [webReady, webVersion, note, scrollParams, scrollToLine, resume, route, spaceId, noteId, postToWeb])
+    if (!jumped) {
+      const previous = routePosition ?? getEditorPosition(spaceId, noteId)
+      if (previous) postToWeb('command', { name: 'restorePosition', arg: JSON.stringify(previous) })
+    }
+    if (!webOpened) {
+      // Keep the preview over the WebView until the restored editor has drawn a frame.
+      webRef.current?.injectJavaScript(`
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (document.querySelector('#editor-root .pn-document-title')) {
+            window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'opened' }));
+          }
+        }));true;
+      `)
+    }
+  }, [webReady, webOpened, webVersion, note, scrollParams, scrollToLine, resume, route, spaceId, noteId, postToWeb])
 
   const focusTitle = useCallback(() => {
     webRef.current?.injectJavaScript('window.__pnFocusNoteTitle?.();true;')
@@ -2170,7 +2211,7 @@ export default function Editor() {
   const folderNames = useMemo(() => new Map(folders.map((folder) => [folder.folderId, folder])), [folders])
   const breadcrumb = [space?.name, folderPath(folderNames, note?.folderId)].filter(Boolean).join(' › ')
   const reading = mode === 'reading'
-  const showDestination = draft && !draftHasText && title === 'Untitled' && writable && !reading
+  const showDestination = webOpened && draft && !draftHasText && title === 'Untitled' && writable && !reading
   const receipt = noteSaveReceipt(status, showSaving, null)
   const saveLabel = status === 'clean' ? saveLabels.saved : receipt.saveLabel
   const syncState = noteSyncState(sync, status, saveRevision)
@@ -2194,7 +2235,7 @@ export default function Editor() {
     else if (id === 'pasteImage') void onPasteImage()
     else if (item.command) sendCommand(item.command, item.arg)
   }
-  const bodyToolsVisible = webReady && bodyFocused && !titleFocused
+  const bodyToolsVisible = webOpened && bodyFocused && !titleFocused
   const toolbarWidth = windowSize.width - (insets.left ?? 0) - (insets.right ?? 0)
   const keyboardItems = barFor(bodyToolsVisible ? context : null, keyboardTools, Math.floor(toolbarWidth / 48))
   const textBlock = textBlockStyle(context.formatting)
@@ -2227,6 +2268,13 @@ export default function Editor() {
       ? "Couldn't reopen the editor"
       : null
   const problemReason = loadIssue?.reason ?? rendererRecovery?.reason
+  const preview = webOpened || problem ? undefined : (loadedPreview ?? getNotePreview(spaceId, noteId))
+  const rememberedPosition =
+    preview && (getEditorPosition(spaceId, noteId, route) ?? getEditorPosition(spaceId, noteId))
+  const previewAtPosition = (scrollToLine ?? 1) > 1 || (rememberedPosition?.line ?? 1) > 1 || webVersion > 0
+  const previewFont = font === 'sans' ? 'sans-serif' : font === 'mono' ? 'monospace' : 'serif'
+  const previewSize = mode === 'source' ? textSize.ui : reading ? sizeSp + 1 : sizeSp
+  const previewLeading = mode === 'source' ? 1.6 : reading ? lineHeight + 0.1 : lineHeight
 
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.paper }]}>
@@ -2371,6 +2419,7 @@ export default function Editor() {
                     accessibilityRole="button"
                     accessibilityLabel={syncShort ? `${saveLabel}. ${syncShort}` : saveLabel}
                     accessibilityHint="Shows sync details"
+                    accessibilityLiveRegion="polite"
                   >
                     <Text style={[styles.receiptText, { color: receiptColor }]} numberOfLines={1}>
                       {saveLabel}
@@ -2385,62 +2434,29 @@ export default function Editor() {
             </View>
             {!reading && (
               <>
-                <ChromeButton label="Find in note" icon={Search} onPress={openFind} disabled={note === null} />
+                <ChromeButton label="Find in note" icon={Search} onPress={openFind} disabled={!webOpened} />
                 <ChromeButton
                   label="Read"
                   icon={BookOpen}
                   onPress={() => selectMode('reading')}
-                  disabled={note === null}
+                  disabled={!webOpened}
                 />
               </>
             )}
-            <ChromeButton label="Typography" glyph="Aa" onPress={openTypography} disabled={note === null} />
+            <ChromeButton label="Typography" glyph="Aa" onPress={openTypography} disabled={!webOpened} />
             <ChromeButton
               label="More note actions"
               icon={MoreVertical}
               onPress={openMenu}
-              disabled={note === null}
+              disabled={!webOpened}
               expanded={menuOpen}
             />
           </View>
         )}
 
-        {note === null || rendererRecovery !== null ? (
-          <View style={styles.missing}>
-            {problem ? (
-              <>
-                <Text style={[styles.missingText, { color: theme.colors.text }]} accessibilityRole="alert">
-                  {problem}
-                </Text>
-                {problemReason && (
-                  <>
-                    <Text style={[styles.missingText, { color: theme.colors.textMuted }]}>{problemReason}</Text>
-                    <Pressable
-                      style={[styles.missingButton, { borderColor: theme.colors.borderStrong }]}
-                      onPress={loadIssue ? () => void loadNote() : retryRenderer}
-                      accessibilityRole="button"
-                      accessibilityLabel="Try again"
-                    >
-                      <Text style={[styles.missingText, { color: theme.colors.text }]}>Try again</Text>
-                    </Pressable>
-                  </>
-                )}
-                <Pressable
-                  style={[styles.missingButton, { borderColor: theme.colors.borderStrong }]}
-                  onPress={goBack}
-                  accessibilityRole="button"
-                  accessibilityLabel="Go back"
-                >
-                  <Text style={[styles.missingText, { color: theme.colors.text }]}>Go back</Text>
-                </Pressable>
-              </>
-            ) : (
-              <ActivityIndicator size="large" color={theme.colors.accent} accessibilityLabel="Loading note" />
-            )}
-          </View>
-        ) : (
+        {note !== null && rendererRecovery === null && (
           <>
-            {!writable && (
+            {!writable && spaces !== null && (
               <View style={[styles.banner, { backgroundColor: theme.colors.warningSoft }]}>
                 <Text style={[styles.bannerText, { color: theme.colors.text }]}>
                   This space is read-only on this device.
@@ -2481,27 +2497,118 @@ export default function Editor() {
                 </View>
               </Pressable>
             )}
+          </>
+        )}
 
-            <WebView
-              key={webVersion}
-              ref={webRef}
-              style={[styles.container, { backgroundColor: theme.colors.paper }]}
-              source={EDITOR_SOURCE}
-              originWhitelist={['*']}
-              javaScriptEnabled
-              domStorageEnabled={false}
-              onMessage={onWebMessage}
-              onRenderProcessGone={onRendererGone}
-              onContentProcessDidTerminate={onRendererGone}
-              keyboardDisplayRequiresUserAction={false}
-              hideKeyboardAccessoryView
-              automaticallyAdjustContentInsets={false}
-              overScrollMode="never"
-              setBuiltInZoomControls={false}
-              scalesPageToFit={false}
-              textZoom={Math.round(windowSize.fontScale * 100)}
-            />
+        <View style={styles.container}>
+          {rendererRecovery === null && (
+            <View
+              style={styles.container}
+              pointerEvents={webOpened ? 'auto' : 'none'}
+              importantForAccessibility={webOpened ? 'auto' : 'no-hide-descendants'}
+              accessibilityElementsHidden={!webOpened}
+            >
+              <WebView
+                key={webVersion}
+                ref={webRef}
+                style={[styles.container, { backgroundColor: theme.colors.paper }]}
+                source={EDITOR_SOURCE}
+                originWhitelist={['*']}
+                javaScriptEnabled
+                domStorageEnabled={false}
+                onMessage={onWebMessage}
+                onRenderProcessGone={onRendererGone}
+                onContentProcessDidTerminate={onRendererGone}
+                keyboardDisplayRequiresUserAction={false}
+                hideKeyboardAccessoryView
+                focusable={webOpened}
+                automaticallyAdjustContentInsets={false}
+                overScrollMode="never"
+                setBuiltInZoomControls={false}
+                scalesPageToFit={false}
+                textZoom={Math.round(windowSize.fontScale * 100)}
+              />
+            </View>
+          )}
+          {!webOpened && (
+            <View
+              style={[StyleSheet.absoluteFill, { backgroundColor: theme.colors.paper }]}
+              pointerEvents={problem ? 'auto' : 'none'}
+            >
+              {problem ? (
+                <View style={styles.missing}>
+                  <Text style={[styles.missingText, { color: theme.colors.text }]} accessibilityRole="alert">
+                    {problem}
+                  </Text>
+                  {problemReason && (
+                    <>
+                      <Text style={[styles.missingText, { color: theme.colors.textMuted }]}>{problemReason}</Text>
+                      <Pressable
+                        style={[styles.missingButton, { borderColor: theme.colors.borderStrong }]}
+                        onPress={loadIssue ? () => void loadNote() : retryRenderer}
+                        accessibilityRole="button"
+                        accessibilityLabel="Try again"
+                      >
+                        <Text style={[styles.missingText, { color: theme.colors.text }]}>Try again</Text>
+                      </Pressable>
+                    </>
+                  )}
+                  <Pressable
+                    style={[styles.missingButton, { borderColor: theme.colors.borderStrong }]}
+                    onPress={goBack}
+                    accessibilityRole="button"
+                    accessibilityLabel="Go back"
+                  >
+                    <Text style={[styles.missingText, { color: theme.colors.text }]}>Go back</Text>
+                  </Pressable>
+                </View>
+              ) : preview ? (
+                <View
+                  accessibilityElementsHidden
+                  importantForAccessibility="no-hide-descendants"
+                  style={[
+                    styles.openingPreview,
+                    { paddingHorizontal: marginsDp, paddingTop: reading ? spacing.lg + spacing.xs : spacing.xl }
+                  ]}
+                >
+                  <Text
+                    numberOfLines={reading ? undefined : 1}
+                    style={[
+                      styles.openingTitle,
+                      !reading && (spaces === null || writable) && styles.openingEditableTitle,
+                      { color: theme.colors.text, fontFamily: previewFont }
+                    ]}
+                  >
+                    {title || preview.title}
+                  </Text>
+                  {previewAtPosition ? (
+                    <View style={[styles.openingLine, { backgroundColor: theme.colors.border }]} />
+                  ) : (
+                    <Text
+                      style={{
+                        color: theme.colors.text,
+                        fontFamily: mode === 'source' ? 'monospace' : previewFont,
+                        fontSize: previewSize,
+                        lineHeight: previewSize * previewLeading,
+                        marginTop: reading ? spacing.xs : spacing.lg + spacing.xs,
+                        includeFontPadding: false
+                      }}
+                    >
+                      {preview.text}
+                    </Text>
+                  )}
+                </View>
+              ) : !note && !draft && !focusBody ? (
+                <View style={styles.missing}>
+                  <ActivityIndicator size="large" color={theme.colors.accent} accessibilityLabel="Loading note" />
+                </View>
+              ) : null}
+            </View>
+          )}
+        </View>
 
+        {webOpened && (
+          <>
             {writable && !reading && !findOpen && keyboardUp && !toolSheet && (
               <ScrollView
                 horizontal
@@ -2662,10 +2769,10 @@ export default function Editor() {
         onChanged={applyNoteChanges}
         onDetails={openSheet}
         onRename={focusTitle}
-        onInsert={editable && webReady && !reading ? () => openToolSheet('insert') : undefined}
+        onInsert={editable && !reading ? () => openToolSheet('insert') : undefined}
         onKeyboardShortcuts={() => openToolSheet('shortcuts')}
         kept={isKept}
-        onToggleKeep={webReady ? toggleKeep : undefined}
+        onToggleKeep={webOpened ? toggleKeep : undefined}
         beforeRead={flushForNoteAction}
         beforeDelete={confirmLeave}
         onDeleted={() => void nav.pop()}
@@ -2966,6 +3073,15 @@ const styles = StyleSheet.create({
     gap: spacing.lg
   },
   missingText: { fontSize: textSize.body, textAlign: 'center' },
+  openingPreview: { width: '100%', maxWidth: NOTE_COLUMN_WIDTH, alignSelf: 'center' },
+  openingTitle: {
+    fontSize: textSize.display,
+    lineHeight: textSize.display + spacing.sm,
+    fontWeight: textWeight.semibold,
+    includeFontPadding: false
+  },
+  openingEditableTitle: { minHeight: spacing.xxxl },
+  openingLine: { height: spacing.sm, width: '40%', marginTop: spacing.lg, borderRadius: corner.pill },
   missingButton: {
     minHeight: spacing.xxxl,
     justifyContent: 'center',

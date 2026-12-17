@@ -9,6 +9,21 @@ import * as saveReceipt from '../../../packages/shared/src/note-save-receipt.ts'
 import * as recovery from '../src/editor/recovery.ts'
 import * as saveQueue from '../src/saveQueue.ts'
 import * as screenMemory from '../src/screenMemory.ts'
+import * as format from '../src/format.ts'
+
+let cacheEvent
+const noteCache = {}
+new Function('require', 'exports', compile(read('../src/noteCache.ts')))((id) => {
+  if (id === './api') {
+    return {
+      onEvent: (listener) => {
+        cacheEvent = listener
+      }
+    }
+  }
+  assert.equal(id, './format')
+  return format
+}, noteCache)
 
 const native = Object.fromEntries(
   [
@@ -52,6 +67,8 @@ function setupEditor(respond, params = {}) {
   const route = { params: { spaceId: 'editor-space', noteId: 'editor-note', ...params } }
   const disk = new Map()
   const messages = []
+  const scripts = []
+  const events = new Map()
   const calls = []
   const back = []
   let beforePop
@@ -116,6 +133,7 @@ function setupEditor(respond, params = {}) {
     },
     '../canWrite': { canWrite: (space) => space?.writable === true },
     '../screenMemory': { ...screenMemory, getEditorMode: () => undefined },
+    '../noteCache': noteCache,
     '../saveQueue': saveQueue,
     '../editor/recovery': recovery,
     '../editor/pasteImage': {},
@@ -125,7 +143,7 @@ function setupEditor(respond, params = {}) {
     '../components/noteinfo/useNoteInfo': {},
     '../confirm': {},
     '../generated/editorHtml': { __esModule: true, default: '' },
-    '../hooks/useBackendEvent': { useBackendEvent() {} },
+    '../hooks/useBackendEvent': { useBackendEvent: (name, callback) => events.set(name, callback) },
     '../keptPlace': { getKeptPlace: () => null, loadKeptPlace: async () => {}, subscribeKeptPlace: () => () => {} },
     '../lifecycle': { registerFlush: () => () => {} },
     '../newNote': {},
@@ -146,6 +164,7 @@ function setupEditor(respond, params = {}) {
       view.ref.current = {
         injectJavaScript: (script) => {
           if (script.startsWith(prefix)) messages.push(JSON.parse(JSON.parse(script.slice(prefix.length, -7))))
+          else scripts.push(script)
         }
       }
     }
@@ -158,13 +177,132 @@ function setupEditor(respond, params = {}) {
   function ready() {
     const view = commit()
     receive(view, 'ready')
+    const opened = commit()
+    receive(opened, 'opened')
     return commit()
   }
   commit()
-  return { ...screen, web, commit, receive, ready, messages, calls, disk, back, beforePop: () => beforePop() }
+  return {
+    ...screen,
+    web,
+    commit,
+    receive,
+    ready,
+    messages,
+    scripts,
+    events,
+    calls,
+    disk,
+    back,
+    beforePop: () => beforePop()
+  }
 }
 
 const editorNote = { name: 'First ferry', body: 'Take the ferry.', ydoc: 'initial-state' }
+
+test('The WebView starts while the note loads and the preview stays until the editor has opened it', async () => {
+  const load = Promise.withResolvers()
+  const noteId = 'parallel'
+  const screen = setupEditor((method) => (method === 'notes.get' ? load.promise : undefined), { noteId })
+  const web = screen.commit()
+  assert.ok(web, 'the WebView mounts before notes.get resolves')
+  screen.receive(web, 'ready')
+  screen.commit()
+  assert.equal(
+    screen.messages.some(({ type }) => type === 'open'),
+    false
+  )
+  assert.ok(screen.messages.some(({ payload }) => payload?.name === 'readonly:true'))
+  screen.receive(web, 'localUpdate', { updateB64: 'too-early' })
+  screen.events.get('note.remoteUpdate')({ spaceId: 'editor-space', noteId, update: 'peer-edit' })
+
+  load.resolve({ ...editorNote, body: 'Take the **first** ferry.\n\n- Bring a ticket.' })
+  await flush()
+  const opening = screen.commit()
+  const preview = find(
+    screen.render(),
+    (node) => node.props?.accessibilityElementsHidden && text(node).includes('Bring a ticket.')
+  )
+  assert.match(text(preview), /Take the first ferry\.\n\nBring a ticket\./)
+  assert.deepEqual(
+    screen.messages.filter(({ type }) => ['open', 'applyRemote'].includes(type)),
+    [
+      { type: 'open', payload: { stateB64: 'initial-state', pendingUpdates: [] } },
+      { type: 'applyRemote', payload: { updateB64: 'peer-edit' } }
+    ]
+  )
+  assert.equal(
+    screen.calls.some(([method]) => method === 'notes.update'),
+    false
+  )
+  const acknowledgement = screen.scripts.find((script) => script.includes("type: 'opened'"))
+  assert.ok(acknowledgement)
+  screen.receive(opening, 'opened')
+  screen.commit()
+  assert.doesNotMatch(text(screen.render()), /Bring a ticket/)
+  assert.ok(screen.messages.some(({ payload }) => payload?.name === 'readonly:false'))
+})
+
+test('A reopened note shows cached text until the read returns, unless it opens at a remembered line', async () => {
+  const noteId = 'cached'
+  const open = setupEditor((method) => (method === 'notes.get' ? editorNote : undefined), { noteId })
+  await flush()
+  assert.match(text(open.render()), /First ferry.*Take the ferry/)
+  open.ready()
+
+  const load = Promise.withResolvers()
+  const reopened = setupEditor((method) => (method === 'notes.get' ? load.promise : undefined), { noteId })
+  assert.match(text(reopened.render()), /First ferry.*Take the ferry/)
+  load.resolve({ ...editorNote, body: 'Take the train.' })
+  await flush()
+  assert.match(text(reopened.render()), /Take the train/)
+
+  screenMemory.setEditorPosition({}, 'editor-space', noteId, { line: 9, anchor: 70, head: 70 })
+  const resumed = setupEditor(() => new Promise(() => {}), { noteId })
+  assert.match(text(resumed.render()), /First ferry/)
+  assert.doesNotMatch(text(resumed.render()), /Take the train/)
+})
+
+test('Cached previews are bounded and cleared when the spaces change or the account is erased', () => {
+  cacheEvent('account.erased')
+  const staleRead = noteCache.notePreviewWriter('old-space', 'stale')
+  for (let id = 0; id <= 20; id++) {
+    noteCache.notePreviewWriter('old-space', String(id))('Title', 'x'.repeat(10_000))
+  }
+  assert.equal(noteCache.getNotePreview('old-space', '0'), undefined)
+  assert.equal(noteCache.getNotePreview('old-space', '20').text.length, 2048)
+  cacheEvent('spaces.changed')
+  staleRead('Stale note', 'Stale body')
+  assert.equal(noteCache.getNotePreview('old-space', '20'), undefined)
+  assert.equal(noteCache.getNotePreview('old-space', 'stale'), undefined)
+  noteCache.notePreviewWriter('new-space', 'note')('New title', 'New body')
+  cacheEvent('account.erased')
+  assert.equal(noteCache.getNotePreview('new-space', 'note'), undefined)
+})
+
+test('A renderer that dies before the note loads remounts without touching the recovery journal', async () => {
+  const load = Promise.withResolvers()
+  const screen = setupEditor((method) => (method === 'notes.get' ? load.promise : undefined), { noteId: 'early-death' })
+  const dead = screen.web()
+  dead.onRenderProcessGone()
+  const replacement = screen.commit()
+  screen.receive(dead, 'ready')
+  assert.ok(replacement.key > dead.key)
+  assert.equal(screen.disk.size, 0)
+  load.resolve(editorNote)
+  await flush()
+  screen.commit()
+  assert.equal(
+    screen.messages.some(({ type }) => type === 'open'),
+    false
+  )
+  screen.ready()
+  assert.equal(screen.messages.filter(({ type }) => type === 'open').length, 1)
+  assert.equal(
+    screen.calls.some(([method]) => method === 'notes.diff'),
+    false
+  )
+})
 
 test('A temporary note load error gives its reason, Back and a working Try again', async () => {
   let failed = false
@@ -260,8 +398,16 @@ test('Back stops waiting for a flush reply when the renderer dies', async () => 
 
 test('New notes and the Reading Edit button still focus the body', async () => {
   const respond = (method) => (method === 'notes.get' ? editorNote : undefined)
-  const draft = setupEditor(respond, { draft: true, focus: 'body' })
+  const draft = setupEditor(
+    (method) => (method === 'notes.get' ? { ...editorNote, name: 'Untitled', body: '' } : undefined),
+    { noteId: 'empty-draft', draft: true, focus: 'body' }
+  )
+  assert.equal(
+    nodes(draft.render()).some((node) => node.type === 'ActivityIndicator'),
+    false
+  )
   await flush()
+  assert.doesNotMatch(text(draft.render()), /Untitled/)
   draft.ready()
   assert.equal(draft.messages.filter(({ type }) => type === 'focus').length, 1)
 

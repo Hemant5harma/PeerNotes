@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { bundleEditor } from '../build-html.mjs'
 import { fakeDocument, FakeElement, install, uninstall } from './fake-dom.mjs'
 import {
   CACHE_SIZE,
@@ -22,6 +23,14 @@ import {
   setDiagramEngine
 } from '../src/mermaid-render.ts'
 install()
+
+test('the Android page leaves out the diagram library and asks the host for it', async () => {
+  const { html, mermaid } = await bundleEditor()
+  assert.ok(mermaid.includes('__pnMermaidLoaded') && mermaid.includes('flowchart'))
+  assert.ok(html.includes('loadMermaid'))
+  assert.ok(!html.includes('flowchart-v2'), 'the library is absent from the page')
+  assert.ok(mermaid.includes('flowchart-v2'), 'the marker above identifies the library')
+})
 
 /** Engine that records calls and draws `<svg>` + source, or throws for `BAD`. */
 function fakeEngine() {

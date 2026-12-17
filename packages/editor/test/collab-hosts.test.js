@@ -510,6 +510,7 @@ test('Android ignores an initial read that races a reload or unmount', async (t)
       reloadingRef: { current: false },
       noteRef: { current: null },
       saveQueue: createSaveQueue(),
+      notePreviewWriter: () => () => {},
       setLoadIssue: () => {},
       recoveryJournal: { read: () => ({ title: null, updates: [] }) },
       call: () =>
@@ -592,6 +593,9 @@ for (const code of [null, 'NOT_READY']) {
         setWebReady: (ready) => {
           context.ready = ready
         },
+        setWebOpened: (opened) => {
+          context.opened = opened
+        },
         setWebVersion: (version) => {
           context.version = version
         },
@@ -638,6 +642,7 @@ for (const code of [null, 'NOT_READY']) {
       t.alike(errors, [null])
       t.alike(plain(context.reloadPendingRef.current), ['inflight', 'waiting', 'webview-batch'])
       t.is(context.ready, false)
+      t.is(context.opened, false)
       t.is(context.version, 1)
       peerEdit('during-remount')
       t.is(messages.length, 1, 'peer updates wait for the new WebView')
