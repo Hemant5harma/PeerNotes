@@ -212,6 +212,24 @@ assert.equal(errorMessage(undefined), 'Diagram could not be drawn: Unknown error
   assert.ok(root.childNodes[0].classList.contains('peernotes-mermaid-pending'), 'stale result not applied')
 }
 
+test('two copies of one diagram do not share ids, so both keep their arrowheads', () => {
+  const svg = '<svg id="peernotes-mmd-1"><path marker-end="url(#peernotes-mmd-1_point)"></path></svg>'
+  const written = [0, 1].map(() => {
+    const container = new FakeElement('div')
+    let html = ''
+    Object.defineProperty(container, 'innerHTML', {
+      set(value) {
+        html = value
+      }
+    })
+    fillDiagram(container, 'graph TD; a-->b', { svg })
+    return html
+  })
+  const ids = written.map((html) => html.match(/svg id="([^"]+)"/)[1])
+  assert.notEqual(ids[0], ids[1])
+  written.forEach((html, i) => assert.ok(html.includes(`url(#${ids[i]}_point)`)))
+})
+
 // --- fillDiagram keeps a wide SVG at its natural width ---------------------------------
 {
   const container = new FakeElement('div')

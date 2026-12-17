@@ -422,7 +422,7 @@ assert.equal(received[1].type, 'openLink')
 test('mobile Reading tags get native link semantics and forward clicks to the host', () => {
   assert.match(renderMarkdown('See #trip/ferries').html, /<a class="tag" data-tag="trip\/ferries">/)
   const editor = readFileSync(new URL('../src/editor.ts', import.meta.url), 'utf8')
-  assert.match(editor, /if \(this\.mobile\) \{\s*for \(const tag of .*'a\[data-tag\]'\)\) tag\.href = '#'/)
+  assert.match(editor, /if \(this\.mobile\) \{\s*for \(const tag of .*'a\[data-tag\]'\)\)\) tag\.href = '#'/)
   assert.match(editor, /if \(this\.mobile && a\.dataset\.tag\)[\s\S]*?new CustomEvent\('peernotes:open-tag'/)
   const bridge = readFileSync(new URL('../src/bridge.ts', import.meta.url), 'utf8')
   assert.match(bridge, /addEventListener\('peernotes:open-tag', onTagEvent\)/)
