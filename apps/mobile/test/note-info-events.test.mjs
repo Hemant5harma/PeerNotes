@@ -172,6 +172,8 @@ function editorFixture({
     { folderId: 'child', name: 'Portugal', parentId: 'parent' }
   ]
   const calls = []
+  const focusRequests = []
+  const titleTimers = []
   const messages = []
   const scripts = []
   const flushTimeouts = []
@@ -320,6 +322,7 @@ function editorFixture({
   const screen = component('../src/screens/Editor.tsx', {
     setTimeout: (callback, delay) => {
       if (delay === 1000) flushTimeouts.push(callback)
+      if (delay === 800) titleTimers.push(callback)
       // Space and sync refreshes are grouped for 500 ms.
       if (delay === 500) queueMicrotask(callback)
       return 1
@@ -510,11 +513,20 @@ function editorFixture({
     wasOpen = Boolean(props.note)
     return tree
   }
+  const keyboardField = () => nodes(tree).find((node) => node.props?.caretHidden)
   const ready = async () => {
     render()
     await flush()
     render()
+    keyboardField().props.ref.current = {
+      focus: () => {
+        focusRequests.push('keyboard')
+        keyboardField().props.onFocus()
+      },
+      clear() {}
+    }
     web().props.ref.current = {
+      requestFocus: () => focusRequests.push('page'),
       injectJavaScript: (code) => {
         const match = code.match(/__pnReceive\((".*")\);true;$/)
         if (!match) {
@@ -559,6 +571,9 @@ function editorFixture({
     control,
     receive,
     calls,
+    focusRequests,
+    keyboardField,
+    titleTimers,
     messages,
     routes,
     keyboard,
@@ -859,6 +874,10 @@ test('Android Back waits for a blurred title save and shows a rename failure', a
     editor.messages.filter(({ type }) => type === 'focus'),
     [{ type: 'focus', payload: {} }]
   )
+  // Seen on Android 15: without the native field the page takes focus and no keyboard appears.
+  assert.deepEqual(editor.focusRequests, ['keyboard', 'page'])
+  editor.keyboardField().props.onEndEditing({ nativeEvent: { text: 'Fe' } })
+  assert.deepEqual(editor.messages.at(-1), { type: 'command', payload: { name: 'insertText', arg: 'Fe' } })
   editor.settings.set('appearance.margins', 24)
   editor.render()
   assert.equal(editor.messages.filter(({ type }) => type === 'focus').length, 1)
@@ -1414,7 +1433,8 @@ test('Android toolbar honors saved order and offers actions that do not fit in o
   editor.render()
   assert.ok(editor.scripts.at(-1).includes('"title":"First ferry"'), 'WebView shows the generated title immediately')
   assert.equal(editor.control('Change destination'), undefined)
-  await editor.beforePop()
+  editor.titleTimers.at(-1)()
+  await new Promise(setImmediate)
   assert.deepEqual(
     editor.calls.find(([method]) => method === 'notes.rename'),
     ['notes.rename', { spaceId: S, noteId: N, name: 'First ferry' }]

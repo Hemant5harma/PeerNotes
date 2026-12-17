@@ -395,7 +395,8 @@ export default function Onboarding(props: Props) {
     content = (
       <View style={s.stack}>
         <Body>
-          If you wait to save the phrase in Settings and lose this phone, you could lose access to your account.
+          Without your recovery phrase, losing this phone could lock you out of your account. Save it now, or later in
+          Settings.
         </Body>
         {error !== '' ? <Notice tone="danger" text={error} /> : null}
         <Button

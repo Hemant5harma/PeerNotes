@@ -162,6 +162,7 @@ type EditorParams = {
 // asked to emit its pending batch and acknowledge the flush. Slow devices
 // can take longer than 400 ms to acknowledge.
 const FLUSH_ACK_TIMEOUT_MS = 1000
+const TITLE_SAVE_DELAY_MS = 800
 const RENDERER_RESTART_WINDOW_MS = 60_000
 
 function showUploadInProgress() {
@@ -417,6 +418,7 @@ export default function Editor() {
   const [replacement, setReplacement] = useState('')
   const findOpen = findQuery !== null
   const findInput = useRef<React.ComponentRef<typeof TextInput>>(null)
+  const keyboardInput = useRef<React.ComponentRef<typeof TextInput>>(null)
   const [recents, setRecents] = useState<PlusItemId[]>([])
   const focusedNewRef = useRef(focusBody && editorRouteViews.has(route))
   const focusOnEditRef = useRef(false)
@@ -961,10 +963,18 @@ export default function Editor() {
     [applyError, scheduleRecovery]
   )
 
+  // Leaving also saves the title, but Android can close the app before that happens.
+  useEffect(() => {
+    if (!titleDirtyRef.current) return
+    const timer = setTimeout(() => void flushTitle(), TITLE_SAVE_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [title, flushTitle])
+
   // --- WebView bridge ------------------------------------------------------
   const postToWeb = useCallback((type: string, payload: object = {}) => {
     const json = JSON.stringify({ type, payload })
     webRef.current?.injectJavaScript(`window.__pnReceive && window.__pnReceive(${JSON.stringify(json)});true;`)
+    if (type === 'focus') keyboardInput.current?.focus()
   }, [])
   postToWebRef.current = postToWeb
 
@@ -2149,6 +2159,7 @@ export default function Editor() {
     webRef.current?.injectJavaScript(
       '(function () {' + DOCUMENT_TITLE_SCRIPT + 'window.__pnDocumentTitle(' + JSON.stringify(state) + ');})();true;'
     )
+    if (state.focusTitle) keyboardInput.current?.focus()
     if (editable && mode !== 'reading' && (restoreDestinationFocus.current || (focusBody && !focusedNewRef.current))) {
       restoreDestinationFocus.current = false
       focusedNewRef.current = true
@@ -2225,6 +2236,7 @@ export default function Editor() {
 
   const focusTitle = useCallback(() => {
     webRef.current?.injectJavaScript('window.__pnFocusNoteTitle?.();true;')
+    keyboardInput.current?.focus()
   }, [])
 
   const menuVisible = menuOpen || imageMenu !== null || destinationOpen || toolSheet !== null || syncDetailsOpen
@@ -2533,6 +2545,22 @@ export default function Editor() {
         )}
 
         <View style={styles.container}>
+          {/* Android shows no keyboard for a page the user has not touched yet. This field opens it
+              and hands it to the page, which already has its own caret in place. */}
+          <TextInput
+            ref={keyboardInput}
+            style={styles.keyboardInput}
+            onFocus={() => webRef.current?.requestFocus()}
+            onEndEditing={({ nativeEvent: { text } }) => {
+              // Keys pressed before the page took over still belong in the note.
+              if (!text) return
+              keyboardInput.current?.clear()
+              postToWeb('command', { name: 'insertText', arg: text })
+            }}
+            accessibilityElementsHidden
+            importantForAccessibility="no"
+            caretHidden
+          />
           {rendererRecovery === null && (
             <View
               style={styles.container}
@@ -2553,7 +2581,6 @@ export default function Editor() {
                 onContentProcessDidTerminate={onRendererGone}
                 keyboardDisplayRequiresUserAction={false}
                 hideKeyboardAccessoryView
-                focusable={webOpened}
                 automaticallyAdjustContentInsets={false}
                 overScrollMode="never"
                 setBuiltInZoomControls={false}
@@ -3104,6 +3131,7 @@ const styles = StyleSheet.create({
     padding: spacing.xl,
     gap: spacing.lg
   },
+  keyboardInput: { position: 'absolute', width: 1, height: 1, padding: 0, opacity: 0 },
   missingText: { fontSize: textSize.body, textAlign: 'center' },
   openingPreview: { width: '100%', maxWidth: NOTE_COLUMN_WIDTH, alignSelf: 'center' },
   openingTitle: {
