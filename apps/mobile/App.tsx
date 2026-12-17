@@ -40,6 +40,9 @@ import Members from './src/screens/Members'
 import LinkApprovalPrompt from './src/screens/LinkApprovalPrompt'
 import FabMenu from './src/screens/FabMenu'
 import { canWrite } from './src/canWrite'
+import { clearNoteUndo, subscribeNoteUndo, undoNoteDelete } from './src/confirm'
+import { useLiveRefresh } from './src/hooks/useLiveRefresh'
+import { clearScreenMemory, forgetDeletedNotes, getListSpaces, refreshListSpaces } from './src/screenMemory'
 import { resolveCurrentSpace } from './src/currentSpace'
 import { userMessage } from './src/labels'
 import { createNewNote, type NewNoteKind } from './src/newNote'
@@ -78,7 +81,10 @@ function useTabSpace(route: Route, homeSpace: Space | null) {
     const refresh = async () => {
       const request = ++latest
       try {
-        const [spaces, selected] = await Promise.all([call<Space[]>('spaces.list', {}), loadSelectedSpace()])
+        const [spaces, selected] = await Promise.all([
+          refreshListSpaces(() => call<Space[]>('spaces.list', {})),
+          loadSelectedSpace()
+        ])
         const space =
           route.name === 'folderNotes'
             ? (spaces.find((item) => item.spaceId === route.params?.spaceId) ?? null)
@@ -99,7 +105,10 @@ function useTabSpace(route: Route, homeSpace: Space | null) {
   }, [route])
 
   if (route.name === 'home') return homeSpace
-  return resolved?.route === route ? resolved.space : null
+  if (resolved?.route === route) return resolved.space
+  return route.name === 'folderNotes'
+    ? (getListSpaces()?.find((space) => space.spaceId === route.params?.spaceId) ?? null)
+    : null
 }
 
 function TabBar({
@@ -211,10 +220,14 @@ function TabBar({
 // Boot a fresh engine on the now-empty directory; Starting then shows onboarding.
 function useEraseRestart() {
   const { reset } = useNav()
+  const [erasing, setErasing] = useState(false)
   useEffect(
     () =>
       onEvent((name) => {
         if (name !== 'account.erased') return
+        clearScreenMemory()
+        clearNoteUndo()
+        setErasing(true)
         void (async () => {
           try {
             await backend.restart()
@@ -222,21 +235,61 @@ function useEraseRestart() {
             /* Starting shows the backend error and a retry */
           }
           await reset('starting')
+          setErasing(false)
         })()
       }),
     [reset]
   )
+  return erasing
 }
 
 function Root() {
   const { current } = useNav()
   useDeepLinks()
-  useEraseRestart()
+  const erasing = useEraseRestart()
   const theme = useTheme()
   const insets = useSafeAreaInsets()
   const showTabBar = showsTabBar(current.name)
   const [homeSpace, setHomeSpace] = useState<Space | null>(null)
   const [homeScrollRequest, setHomeScrollRequest] = useState(0)
+  const [noteUndo, setNoteUndo] = useState<Parameters<typeof undoNoteDelete>[0] | null>(null)
+  useEffect(
+    () =>
+      subscribeNoteUndo((entry) => {
+        if (entry) forgetDeletedNotes(entry.spaceId, new Set(entry.notes.map((note) => note.noteId)))
+        setNoteUndo(entry)
+      }),
+    []
+  )
+  useLiveRefresh(() => void refreshListSpaces(() => call<Space[]>('spaces.list', {})).catch(() => {}), {
+    enabled: !erasing && !['home', 'folderNotes', 'starting'].includes(current.name)
+  })
+
+  const undoBar = noteUndo ? (
+    <SafeAreaView
+      edges={['left', 'right']}
+      style={[styles.undoBar, { backgroundColor: theme.colors.paper2, borderTopColor: theme.colors.border }]}
+    >
+      <Text
+        accessibilityLiveRegion="polite"
+        style={[styles.undoMessage, { color: theme.colors.text }]}
+        numberOfLines={1}
+      >
+        {noteUndo.notes.length === 1
+          ? `“${noteUndo.notes[0].name || 'Untitled'}” deleted`
+          : `${noteUndo.notes.length} notes deleted`}
+      </Text>
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel="Undo"
+        style={styles.undoButton}
+        onPress={() => void undoNoteDelete(noteUndo)}
+      >
+        <Text style={[styles.undoLabel, { color: theme.colors.accent }]}>Undo</Text>
+      </TouchableOpacity>
+    </SafeAreaView>
+  ) : null
+  if (erasing) return null
   const tabBar = showTabBar ? (
     <TabBar
       homeSpace={homeSpace}
@@ -251,7 +304,15 @@ function Root() {
       screen = <Starting {...current.params} />
       break
     case 'home':
-      screen = <Home scrollRequest={homeScrollRequest} onCurrentSpaceChange={setHomeSpace} bottomBar={tabBar} />
+      screen = (
+        <Home
+          key={current.key}
+          scrollRequest={homeScrollRequest}
+          onCurrentSpaceChange={setHomeSpace}
+          bottomBar={tabBar}
+          undoBar={undoBar}
+        />
+      )
       break
     case 'createSpace':
       screen = <CreateSpace {...current.params} />
@@ -263,7 +324,7 @@ function Root() {
       screen = <CreateFolder {...current.params} />
       break
     case 'folderNotes':
-      screen = <FolderNotes bottomBar={tabBar} />
+      screen = <FolderNotes bottomBar={tabBar} undoBar={undoBar} />
       break
     case 'editor':
       screen = <Editor key={`${current.params?.spaceId ?? ''}:${current.params?.noteId ?? ''}`} {...current.params} />
@@ -331,7 +392,12 @@ function Root() {
       ]}
     >
       {screen}
-      {current.name === 'home' || current.name === 'folderNotes' ? null : tabBar}
+      {current.name === 'home' || current.name === 'folderNotes' ? null : (
+        <>
+          {undoBar}
+          {tabBar}
+        </>
+      )}
     </View>
   )
 }
@@ -486,6 +552,22 @@ const styles = StyleSheet.create({
   shell: {
     flex: 1
   },
+  undoBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    borderTopWidth: StyleSheet.hairlineWidth
+  },
+  undoMessage: { flex: 1, fontSize: textSize.ui },
+  undoButton: {
+    minHeight: spacing.xxxl,
+    minWidth: spacing.xxxl,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.sm
+  },
+  undoLabel: { fontSize: textSize.ui, fontWeight: textWeight.semibold },
   tabBar: {
     flexDirection: 'row',
     alignItems: 'center',

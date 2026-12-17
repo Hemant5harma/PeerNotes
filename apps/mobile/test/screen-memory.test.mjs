@@ -4,7 +4,8 @@
 // for the app run: the last search query, each note's editor mode (bounded,
 // oldest evicted), and a once-per-app-run mark for the editor's scrollTo jump.
 import assert from 'node:assert/strict'
-import { component, find, flush, nodes, text } from './component-harness.mjs'
+import { component, compile, find, flush, nodes, read, text } from './component-harness.mjs'
+import * as memory from '../src/screenMemory.ts'
 import {
   __resetScreenMemory,
   getEditorMode,
@@ -76,6 +77,162 @@ assert.equal(getLastSearchQuery(), '')
 assert.equal(getEditorMode('s', 'n'), undefined)
 assert.equal(getEditorPosition('s', 'n', readerRoute), undefined)
 assert.equal(markScrollApplied('k'), true)
+
+{
+  const space = { spaceId: 'travel' }
+  const note = { noteId: 'lisbon', name: 'Trip to Lisbon' }
+  const rows = { notes: [note], folders: [{ folderId: 'portugal' }] }
+  await memory.refreshListSpaces(async () => [space])
+  memory.rememberNoteList('travel', undefined, rows)
+  memory.rememberNoteList('travel', 'portugal', rows)
+  memory.rememberWriterRoster('travel', {
+    persons: [{ personId: 'mira', displayName: 'Mira' }],
+    devices: [{ writer: 'phone', person: 'mira' }]
+  })
+  memory.rememberListScroll('travel', 'portugal', 740)
+  assert.equal(memory.getListScroll('travel', undefined), 0)
+  assert.equal(memory.getListScroll('travel', 'portugal'), 740)
+  assert.equal(memory.getWriterNames('travel').get('phone'), 'Mira')
+
+  const scrollModule = {}
+  new Function('require', 'exports', compile(read('../src/listScroll.ts')))(() => memory, scrollModule)
+  const jumps = []
+  const scroll = scrollModule.listScroll('travel', 'portugal', (jump) => jumps.push(jump))
+  assert.deepEqual(scroll.contentOffset, { x: 0, y: 740 })
+  scroll.onLayout({ nativeEvent: { layout: { height: 400 } } })
+  scroll.onContentSizeChange(360, 550)
+  scroll.onScroll({ nativeEvent: { contentOffset: { y: 150 } } })
+  assert.equal(memory.getListScroll('travel', 'portugal'), 740, 'partial Android layout keeps the saved offset')
+  scroll.onContentSizeChange(360, 1600)
+  assert.deepEqual(jumps, [
+    { offset: 150, animated: false },
+    { offset: 740, animated: false }
+  ])
+  scroll.onScroll({ nativeEvent: { contentOffset: { y: 740 } } })
+  scroll.scrollToTop()
+  assert.deepEqual(jumps.at(-1), { offset: 0, animated: true })
+  assert.equal(memory.getListScroll('travel', 'portugal'), 0)
+
+  let finishOldCatalogue
+  const oldCatalogue = memory.refreshListSpaces(() => new Promise((resolve) => (finishOldCatalogue = resolve)))
+  await memory.refreshListSpaces(async () => [])
+  finishOldCatalogue([space])
+  await oldCatalogue
+  assert.deepEqual(memory.getListSpaces(), [])
+  assert.equal(memory.getNoteList('travel'), undefined)
+  assert.equal(memory.getNoteList('travel', 'portugal'), undefined)
+  assert.equal(memory.getWriterNames('travel'), undefined)
+
+  await memory.refreshListSpaces(async () => [space])
+  memory.rememberNoteList('travel', undefined, rows)
+  await memory.refreshListSpaces(async () => [{ ...space, access: 'none' }])
+  memory.rememberNoteList('travel', undefined, rows)
+  assert.equal(memory.getNoteList('travel'), undefined, 'a late response cannot bring back revoked content')
+
+  const spaces = Array.from({ length: 6 }, (_, i) => ({ spaceId: 'cached-' + i }))
+  await memory.refreshListSpaces(async () => spaces)
+  for (const { spaceId } of spaces) memory.rememberNoteList(spaceId, undefined, rows)
+  assert.equal(memory.getNoteList(spaces[0].spaceId), undefined)
+  assert.equal(memory.getNoteList(spaces[5].spaceId), rows)
+  let finishAfterErase
+  const afterErase = memory.refreshListSpaces(() => new Promise((resolve) => (finishAfterErase = resolve)))
+  memory.clearScreenMemory()
+  finishAfterErase(spaces)
+  await afterErase
+  assert.equal(memory.getListSpaces(), null)
+  assert.equal(memory.getNoteList(spaces[5].spaceId), undefined)
+}
+
+{
+  const undo = {}
+  const writes = []
+  const alerts = []
+  const timers = []
+  let folderExists = true
+  let restoreAllowed = true
+  let deleted = true
+  const imports = {
+    'react-native': { Alert: { alert: (...args) => alerts.push(args) } },
+    './api': {
+      call: async (method, params) => {
+        if (method === 'folders.list') return folderExists ? [{ folderId: 'f' }] : []
+        if (method === 'notes.list') return [{ noteId: 'latest', deleted }]
+        if (method === 'notes.restore') {
+          writes.push([method, params])
+          if (restoreAllowed) deleted = false
+          return {}
+        }
+        if (method === 'notes.delete') return {}
+        assert.fail('Unexpected method ' + method)
+      }
+    },
+    './keptPlace': { loadKeptPlace: async () => {}, clearKeptPlace() {} },
+    './labels': { userMessage: String },
+    './settings': { getSetting: () => false }
+  }
+  new Function('require', 'exports', 'setTimeout', 'clearTimeout', compile(read('../src/confirm.ts')))(
+    (id) => imports[id],
+    undo,
+    (expire, delay) => timers.push({ expire, delay }),
+    () => {}
+  )
+  let entry
+  undo.subscribeNoteUndo((next) => (entry = next))
+  const offer = undo.noteUndoForSpace('s')
+  offer([{ noteId: 'old', name: 'Old' }])
+  const old = entry
+  offer([{ noteId: 'latest', name: 'New', folderId: 'f' }])
+  assert.equal(timers[1].delay, 10_000)
+  assert.equal(entry.notes[0].name, 'New')
+  timers[0].expire()
+  await undo.undoNoteDelete(old)
+  assert.deepEqual(writes, [])
+  await undo.undoNoteDelete(entry)
+  assert.deepEqual(writes, [['notes.restore', { spaceId: 's', noteId: 'latest' }]])
+  assert.equal(entry, null)
+
+  offer([{ noteId: 'latest' }])
+  timers.at(-1).expire()
+  assert.equal(entry, null)
+  offer([{ noteId: 'latest' }])
+  entry.expiresAt = Date.now() - 1
+  await undo.undoNoteDelete(entry)
+  assert.equal(writes.length, 1, 'a delayed timer cannot permit an expired Undo')
+
+  folderExists = false
+  offer([{ noteId: 'latest', folderId: 'f' }])
+  await undo.undoNoteDelete(entry)
+  assert.equal(writes.length, 1)
+  assert.deepEqual(alerts.pop(), ['Couldn’t restore the note', 'The original folder is gone.'])
+  restoreAllowed = false
+  deleted = true
+  offer([{ noteId: 'latest' }])
+  await undo.undoNoteDelete(entry)
+  assert.equal(alerts.pop()[0], 'Couldn’t restore the note')
+
+  const priorSession = undo.noteUndoForSpace('s')
+  undo.clearNoteUndo()
+  priorSession([{ noteId: 'latest' }])
+  assert.equal(entry, null)
+
+  let left = false
+  undo.requestNoteDelete({
+    spaceId: 's',
+    note: { noteId: 'latest', name: 'From the note' },
+    beforeDelete: async () => true,
+    onDeleted: () => {
+      assert.equal(entry.notes[0].name, 'From the note')
+      left = true
+    }
+  })
+  assert.equal(entry, null, 'the editor still confirms even with the setting toggled off')
+  alerts
+    .pop()[2]
+    .find((button) => button.text === 'Delete')
+    .onPress()
+  await flush()
+  assert.equal(left, true)
+}
 
 const todayRoute = { name: 'today' }
 const opened = []

@@ -16,11 +16,11 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 import { call, onEvent } from '../api'
 import { canWrite } from '../canWrite'
 import { useAccountStatus } from '../account'
-import { confirmDeleteNote, deleteNoteAndClearPlace, NOTE_DELETE_UNDO_MS } from '../confirm'
+import { noteUndoForSpace, requestNoteDelete } from '../confirm'
 import { PhraseReminder } from '../account/Reminder'
 import UpdateCard from '../updates/UpdateCard'
 import UpdateRequired from '../updates/UpdateRequired'
-import { syncLabels, userMessage } from '../labels'
+import { syncLabel, syncText, userMessage } from '../labels'
 import { useNav, useBackHandler, type Route } from '../nav'
 import { PENDING_REMOVAL_MESSAGE } from '../spaceActions'
 import { Drawer, sharedSpaceActions, showSharedSpaceActions } from '../components/Drawer'
@@ -28,7 +28,7 @@ import { DeleteSpaceModal } from '../components/DeleteSpaceModal'
 import { MoveNotePicker, NoteActionsSheet } from '../components/NoteActionsSheet'
 import { NoteRow } from '../components/NoteRow'
 import { ResumeCard, useResumePlace } from '../components/ResumeCard'
-import { applyToNotes, SelectionBar, SelectionHeader, useNoteSelection } from '../components/SelectionBar'
+import { SelectionBar, SelectionHeader, useNoteSelection } from '../components/SelectionBar'
 import { SpaceSwitcher } from '../components/SpaceSwitcher'
 import { buildFolderPaths, buildHomeList, type HomeListItem } from '../homeList'
 import { resolveCurrentSpace } from '../currentSpace'
@@ -36,6 +36,16 @@ import { getSelectedSpace, isSelectedSpaceLoaded, loadSelectedSpace, setSelected
 import { useBackendEvent } from '../hooks/useBackendEvent'
 import { useLiveRefresh } from '../hooks/useLiveRefresh'
 import { useTheme } from '../theme'
+import { ListLoadError } from '../components/ListLoadError'
+import { listScroll } from '../listScroll'
+import {
+  getListSpaces,
+  getNoteList,
+  getWriterNames,
+  refreshListSpaces,
+  rememberNoteList,
+  rememberWriterRoster
+} from '../screenMemory'
 import type { Folder, NoteSummary, Space, SyncStateName } from '../types'
 import {
   CheckCheck,
@@ -59,6 +69,8 @@ import {
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
 
 const HEADER_HEIGHT = 56
+const NO_NOTES: NoteSummary[] = []
+const NO_FOLDERS: Folder[] = []
 
 function personalFirst(a: Space, b: Space): number {
   if (a.kind === 'personal' && b.kind !== 'personal') return -1
@@ -80,7 +92,8 @@ const syncIcons: Record<SyncStateName, typeof CheckCheck> = {
 
 // Share the existing update-required polling with the Home header.
 function useHomeSyncStatus(spaceId: string | null) {
-  const [status, setStatus] = useState<{ spaceId: string; state: SyncStateName } | null>(null)
+  type SyncStatus = Parameters<typeof syncText>[0] & { spaceId: string }
+  const [status, setStatus] = useState<SyncStatus | null>(null)
   useEffect(() => {
     if (spaceId === null) return
     let live = true
@@ -89,12 +102,10 @@ function useHomeSyncStatus(spaceId: string | null) {
       if (busy || AppState.currentState !== 'active') return
       busy = true
       try {
-        const statuses = await call<{ spaceId: string; state: SyncStateName }[]>('sync.status', {})
+        const statuses = await call<SyncStatus[]>('sync.status', {})
         if (live) {
           const next = statuses.find((entry) => entry.spaceId === spaceId) ?? null
-          setStatus((previous) =>
-            previous?.spaceId === next?.spaceId && previous?.state === next?.state ? previous : next
-          )
+          setStatus((previous) => (JSON.stringify(previous) === JSON.stringify(next) ? previous : next))
         }
       } catch {
         // Retain the last known state while the backend is unavailable.
@@ -114,29 +125,34 @@ function useHomeSyncStatus(spaceId: string | null) {
     }
   }, [spaceId])
 
-  return status?.spaceId === spaceId ? status.state : null
+  return status?.spaceId === spaceId ? status : null
 }
 
 type HomeProps = {
   scrollRequest: number
   onCurrentSpaceChange: (space: Space | null) => void
   bottomBar?: React.ReactNode
+  undoBar?: React.ReactNode
 }
 
 // A pushed screen unmounts Home, but the original route can still be revisited.
 const openedLibraryRoutes = new WeakSet<Route>()
 
-export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }: HomeProps) {
+export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar, undoBar }: HomeProps) {
   const nav = useNav()
-  const { current, push } = nav
+  const { current, pop, push } = nav
   const theme = useTheme()
   const styles = useStyles()
   const listRef = useRef<FlatList<HomeListItem<NoteSummary>>>(null)
   const handledScrollRequest = useRef(scrollRequest)
   const [headerHeight, setHeaderHeight] = useState(HEADER_HEIGHT)
-  const [overlay, setOverlay] = useState<'library' | 'switcher' | 'options' | null>(null)
+  const opensLibrary = current.params?.openLibrary === true && !openedLibraryRoutes.has(current)
+  const [overlay, setOverlay] = useState<'library' | 'switcher' | 'options' | null>(() =>
+    opensLibrary ? 'library' : null
+  )
+  const returnToNote = useRef(opensLibrary && current.params?.returnToNote === true)
 
-  const [spaces, setSpaces] = useState<Space[] | null>(null)
+  const [spaces, setSpaces] = useState(() => getListSpaces()?.slice().sort(personalFirst) ?? null)
   // Remembered space (change mobile-remember-space): start from the id kept by
   // selectedSpace.ts, wait for its file to be read before the first fetch,
   // and save the id whenever the selection changes.
@@ -145,23 +161,24 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }:
   // A left or removed space falls back to the personal space, then the first one.
   const currentSpace = useMemo(() => spaces && resolveCurrentSpace(spaces, selectedSpaceId), [spaces, selectedSpaceId])
   const currentSpaceId = currentSpace?.spaceId ?? null
-  const syncState = useHomeSyncStatus(currentSpaceId)
-  const sync = syncState === null ? null : syncLabels[syncState]
-  const SyncIcon = sync === null || syncState === null ? null : syncIcons[syncState]
-  const [notes, setNotes] = useState<NoteSummary[]>([])
-  const [folders, setFolders] = useState<Folder[]>([])
-  const [listSpaceId, setListSpaceId] = useState<string | null>(null)
-  const [catalogueLoading, setCatalogueLoading] = useState(true)
-  const [notesLoading, setNotesLoading] = useState(false)
-  const [writers, setWriters] = useState<{ spaceId: string; names: Map<string, string> } | null>(null)
+  const status = useHomeSyncStatus(currentSpaceId)
+  const syncState = status?.state ?? null
+  const sync = syncState === null ? null : syncLabel(syncState, currentSpace?.kind)
+  const SyncIcon = syncState === null ? null : syncIcons[syncState]
+  const rows = currentSpaceId === null ? undefined : getNoteList(currentSpaceId)
+  const notes = rows?.notes ?? NO_NOTES
+  const folders = rows?.folders ?? NO_FOLDERS
+  const [, setListRevision] = useState(0)
+  const [catalogueError, setCatalogueError] = useState(false)
+  const [notesError, setNotesError] = useState<string | null>(null)
+  const { scrollToTop, ...scrollProps } = useMemo(
+    () => listScroll(currentSpaceId ?? '', undefined, (options) => listRef.current?.scrollToOffset(options)),
+    [currentSpaceId]
+  )
   const [deletingSpace, setDeletingSpace] = useState<Space | null>(null)
   const [actionNote, setActionNote] = useState<{ spaceId: string; noteId: string } | null>(null)
   const { status: accountStatus } = useAccountStatus(60000)
   const keptPlace = useResumePlace()
-
-  // Capture the space at delete time so Undo also works after switching spaces.
-  const [undoable, setUndoable] = useState<{ notes: NoteSummary[]; spaceId: string } | null>(null)
-  const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // Requests can finish out of order or after the screen or space changes.
   const catalogueRequest = useRef<{ seq: number } | null>(null)
@@ -173,13 +190,12 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }:
     if (request === null) return
     const seq = ++request.seq
     try {
-      const list = await call<Space[]>('spaces.list', {})
+      const list = await refreshListSpaces(() => call<Space[]>('spaces.list', {}))
       if (request !== catalogueRequest.current || seq !== request.seq) return
       setSpaces([...list].sort(personalFirst))
+      setCatalogueError(false)
     } catch {
-      // Keep the last catalogue and remembered selection on failure.
-    } finally {
-      if (request === catalogueRequest.current && seq === request.seq) setCatalogueLoading(false)
+      if (request === catalogueRequest.current && seq === request.seq) setCatalogueError(true)
     }
   }, [])
 
@@ -194,12 +210,14 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }:
         call<Folder[]>('folders.list', { spaceId })
       ])
       if (request !== notesRequest.current || seq !== request.seq) return
-      setNotes(spaceNotes.filter((n) => !n.deleted))
-      setFolders(spaceFolders.filter((f) => !f.deleted))
+      rememberNoteList(spaceId, undefined, {
+        notes: spaceNotes.filter((note) => !note.deleted),
+        folders: spaceFolders.filter((folder) => !folder.deleted)
+      })
+      setNotesError(null)
+      setListRevision((revision) => revision + 1)
     } catch {
-      // Keep the last list for this space on failure.
-    } finally {
-      if (request === notesRequest.current && seq === request.seq) setNotesLoading(false)
+      if (request === notesRequest.current && seq === request.seq) setNotesError(spaceId)
     }
   }, [])
 
@@ -221,12 +239,13 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }:
   useEffect(() => {
     if (handledScrollRequest.current === scrollRequest) return
     handledScrollRequest.current = scrollRequest
-    listRef.current?.scrollToOffset({ offset: 0, animated: true })
-  }, [scrollRequest])
+    scrollToTop()
+  }, [scrollRequest, scrollToTop])
 
   useEffect(() => {
     if (!isCurrent || current.params?.openLibrary !== true || openedLibraryRoutes.has(current)) return
     openedLibraryRoutes.add(current)
+    returnToNote.current = current.params?.returnToNote === true
     setOverlay('library')
   }, [current, isCurrent])
 
@@ -259,10 +278,6 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }:
   useEffect(() => {
     if (!isCurrent || currentSpaceId === null) return
     notesRequest.current = { spaceId: currentSpaceId, seq: 0 }
-    setListSpaceId(currentSpaceId)
-    setNotes([])
-    setFolders([])
-    setNotesLoading(true)
     void fetchNotes()
     return () => {
       notesRequest.current = null
@@ -285,145 +300,104 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }:
   // after the space was left or removed both land here.
   const catalogueReady = spaces !== null
   useEffect(() => {
-    if (!catalogueReady) return
+    if (!spaceReady || !catalogueReady) return
     setSelectedSpaceId(currentSpaceId)
     setSelectedSpace(currentSpaceId)
-  }, [catalogueReady, currentSpaceId])
+  }, [catalogueReady, currentSpaceId, spaceReady])
 
-  // The roster is loaded once per selected space. A note's updatedBy is a writer key.
   useEffect(() => {
     if (currentSpaceId === null) return
-    let cancelled = false
-    void (async () => {
-      try {
-        const res = await call<{
-          persons: { personId: string; displayName: string }[]
-          devices: { writer: string; person: string; label: string; thisDevice: boolean }[]
-        }>('members.list', {
-          spaceId: currentSpaceId
-        })
-        if (cancelled) return
-        const people = new Map(res.persons.map((person) => [person.personId, person.displayName]))
-        const names = new Map<string, string>()
-        for (const device of res.devices) {
-          const name = device.thisDevice ? 'You' : people.get(device.person)?.trim() || device.label?.trim()
-          if (name) names.set(device.writer, name)
-        }
-        setWriters({ spaceId: currentSpaceId, names })
-      } catch {
+    let active = true
+    void call<Parameters<typeof rememberWriterRoster>[1]>('members.list', { spaceId: currentSpaceId })
+      .then((roster) => {
+        if (!active) return
+        rememberWriterRoster(currentSpaceId, roster)
+        setListRevision((revision) => revision + 1)
+      })
+      .catch(() => {
         // Attribution is optional when the roster is unavailable.
-      }
-    })()
+      })
     return () => {
-      cancelled = true
+      active = false
     }
   }, [currentSpaceId])
-
-  // Let the undo bar's timer die with the screen.
-  useEffect(() => {
-    return () => {
-      if (undoTimer.current !== null) clearTimeout(undoTimer.current)
-    }
-  }, [])
 
   const closeOverlay = useCallback(() => {
     setOverlay(null)
     setDeletingSpace(null)
   }, [])
 
-  const listIsCurrent = listSpaceId === currentSpaceId
+  const closeLibrary = useCallback(() => {
+    closeOverlay()
+    if (!returnToNote.current) return
+    returnToNote.current = false
+    void pop()
+  }, [closeOverlay, pop])
+
   const folderPaths = useMemo(() => buildFolderPaths(folders), [folders])
-  const writerNames = writers?.spaceId === currentSpaceId ? writers.names : null
+  const writerNames = currentSpaceId === null ? undefined : getWriterNames(currentSpaceId)
   const interactive = canWrite(currentSpace)
   const selectedNote =
-    interactive && listIsCurrent && actionNote?.spaceId === currentSpaceId
+    interactive && actionNote?.spaceId === currentSpaceId
       ? notes.find((note) => note.noteId === actionNote.noteId)
       : undefined
+
+  const updateNotes = useCallback((spaceId: string, update: (notes: NoteSummary[]) => NoteSummary[]) => {
+    const rows = getNoteList(spaceId)
+    if (!rows) return
+    rememberNoteList(spaceId, undefined, { ...rows, notes: update(rows.notes) })
+    setListRevision((revision) => revision + 1)
+  }, [])
+
+  const afterDelete = useCallback(
+    (note: NoteSummary, spaceId: string) =>
+      updateNotes(spaceId, (notes) => notes.filter((n) => n.noteId !== note.noteId)),
+    [updateNotes]
+  )
 
   const togglePin = useCallback(
     async (note: NoteSummary) => {
       if (currentSpaceId === null) return
       try {
         await call('notes.pin', { spaceId: currentSpaceId, noteId: note.noteId, pinned: !note.pinned })
-        setNotes((prev) => prev.map((n) => (n.noteId === note.noteId ? { ...n, pinned: !n.pinned } : n)))
+        updateNotes(currentSpaceId, (notes) =>
+          notes.map((n) => (n.noteId === note.noteId ? { ...n, pinned: !n.pinned } : n))
+        )
       } catch (e) {
         Alert.alert('Couldn’t update the note', userMessage(e))
       }
     },
-    [currentSpaceId]
+    [currentSpaceId, updateNotes]
   )
 
-  const showUndoBar = useCallback((notes: NoteSummary[], spaceId: string) => {
-    setUndoable({ notes, spaceId })
-    if (undoTimer.current !== null) clearTimeout(undoTimer.current)
-    undoTimer.current = setTimeout(() => {
-      setUndoable(null)
-      undoTimer.current = null
-    }, NOTE_DELETE_UNDO_MS)
-  }, [])
-
+  const offerUndo = noteUndoForSpace(currentSpaceId ?? '')
   const selection = useNoteSelection({
     spaceId: currentSpaceId,
     writable: interactive && isCurrent,
-    notes: listIsCurrent ? notes : [],
+    notes,
     refresh: fetchNotes,
     onDeleted: (deleted, spaceId) => {
-      const request = notesRequest.current
-      if (request === null) return
-      if (request.spaceId === spaceId) {
-        const ids = new Set(deleted.map((note) => note.noteId))
-        setNotes((items) => items.filter((note) => !ids.has(note.noteId)))
-      }
-      showUndoBar(deleted, spaceId)
+      offerUndo(deleted)
+      if (notesRequest.current === null) return
+      const ids = new Set(deleted.map((note) => note.noteId))
+      updateNotes(spaceId, (items) => items.filter((note) => !ids.has(note.noteId)))
     }
   })
   const { ids: selectedIds, toggle: toggleSelection, cancel: cancelSelection } = selection
   const selecting = selectedIds !== null
   const keptNoteId = !selecting && keptPlace?.spaceId === currentSpaceId ? keptPlace.noteId : undefined
-  const items = useMemo(
-    () => buildHomeList(listIsCurrent ? notes.filter((note) => note.noteId !== keptNoteId) : []),
-    [listIsCurrent, notes, keptNoteId]
-  )
+  const items = useMemo(() => buildHomeList(notes.filter((note) => note.noteId !== keptNoteId)), [notes, keptNoteId])
 
   useBackHandler(() => {
     if (overlay !== null) {
-      closeOverlay()
+      if (overlay === 'library') closeLibrary()
+      else closeOverlay()
       return true
     }
     if (!selecting) return false
     cancelSelection()
     return true
   })
-
-  const deleteNote = useCallback(
-    async (note: NoteSummary) => {
-      if (currentSpaceId === null) return
-      if (undoable !== null) setUndoable(null)
-      try {
-        await deleteNoteAndClearPlace(currentSpaceId, note.noteId)
-        setNotes((prev) => prev.filter((n) => n.noteId !== note.noteId))
-        showUndoBar([note], currentSpaceId)
-      } catch (e) {
-        Alert.alert('Couldn’t delete the note', userMessage(e))
-      }
-    },
-    [currentSpaceId, undoable, showUndoBar]
-  )
-
-  const undoDelete = useCallback(async () => {
-    if (undoTimer.current !== null) {
-      clearTimeout(undoTimer.current)
-      undoTimer.current = null
-    }
-    setUndoable(null)
-    if (undoable === null) return
-    await applyToNotes(
-      undoable.notes,
-      ({ noteId }) => call('notes.restore', { spaceId: undoable.spaceId, noteId }),
-      undoable.notes.length === 1 ? 'Couldn’t restore the note' : 'Couldn’t restore the selected notes'
-    )
-    await fetchNotes()
-  }, [undoable, fetchNotes])
 
   // The Library and Home overlays share the same space operations.
   const doLeave = useCallback(async (space: Space) => {
@@ -466,8 +440,12 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }:
   }
 
   const confirmDelete = useCallback(
-    (note: NoteSummary) => confirmDeleteNote(note.name || 'Untitled', () => void deleteNote(note)),
-    [deleteNote]
+    (note: NoteSummary) => {
+      if (currentSpaceId !== null) {
+        requestNoteDelete({ spaceId: currentSpaceId, note, onDeleted: () => afterDelete(note, currentSpaceId) })
+      }
+    },
+    [currentSpaceId, afterDelete]
   )
 
   const longPressNote = useCallback(
@@ -534,8 +512,9 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }:
     ]
   )
 
-  const loading = catalogueLoading || (currentSpace !== null && (!listIsCurrent || notesLoading))
-  const empty = !loading && notes.length === 0 && currentSpace !== null
+  const loadError = catalogueError || (currentSpaceId !== null && notesError === currentSpaceId)
+  const loading = !loadError && (spaces === null || (currentSpace !== null && rows === undefined))
+  const empty = !loadError && rows !== undefined && notes.length === 0
 
   const listHeader = (
     <View>
@@ -567,7 +546,7 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }:
           </TouchableOpacity>
         ) : null}
       </View>
-      {keptPlace && !selecting ? (
+      {keptPlace && !selecting && spaces?.some(({ spaceId }) => spaceId === keptPlace.spaceId) ? (
         <ResumeCard
           place={keptPlace}
           onResume={() => {
@@ -622,13 +601,18 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }:
             </Text>
             <ChevronDown size={20} color={theme.colors.textMuted} strokeWidth={1.75} />
           </TouchableOpacity>
-          {sync && SyncIcon ? (
-            <View style={styles.syncStatus}>
+          {sync && SyncIcon && status ? (
+            <TouchableOpacity
+              style={styles.syncStatus}
+              accessibilityRole="button"
+              accessibilityLabel={`Devices and sync. ${syncText(status)}`}
+              onPress={() => void push('devices')}
+            >
               <SyncIcon size={20} color={theme.sync[sync.color]} strokeWidth={1.75} />
-              <Text style={[styles.syncLabel, { color: theme.colors.textMuted }]}>
-                {syncState === 'up-to-date' ? 'Synced' : sync.short}
+              <Text style={[styles.syncLabel, { color: theme.colors.textMuted }]} numberOfLines={1}>
+                {sync.short}
               </Text>
-            </View>
+            </TouchableOpacity>
           ) : null}
           {currentSpace ? (
             <TouchableOpacity
@@ -643,8 +627,11 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }:
         </View>
       )}
 
+      {loadError ? <ListLoadError onRetry={onRefresh} /> : null}
       <FlatList
+        key={currentSpaceId}
         ref={listRef}
+        {...scrollProps}
         data={items}
         renderItem={renderItem}
         keyExtractor={keyExtractor}
@@ -663,32 +650,6 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }:
           ) : undefined
         }
       />
-
-      {undoable !== null ? (
-        <View
-          style={[
-            styles.snackbar,
-            theme.elevation.raised,
-            { backgroundColor: theme.colors.bgElevated, borderColor: theme.colors.border }
-          ]}
-        >
-          <Text style={[styles.snackbarText, { color: theme.colors.text }]} numberOfLines={1} ellipsizeMode="tail">
-            {undoable.notes.length === 1
-              ? `“${undoable.notes[0].name || 'Untitled'}” deleted`
-              : `${undoable.notes.length} notes deleted`}
-          </Text>
-          <TouchableOpacity
-            onPress={() => {
-              void undoDelete()
-            }}
-            style={styles.undoButton}
-            accessibilityRole="button"
-            accessibilityLabel="Undo"
-          >
-            <Text style={[styles.snackbarAction, { color: theme.colors.primary }]}>Undo</Text>
-          </TouchableOpacity>
-        </View>
-      ) : null}
 
       {overlay === 'options' && currentSpace ? (
         <SpaceOptions
@@ -723,12 +684,16 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }:
         open={overlay === 'library'}
         spaces={spaces ?? []}
         currentSpaceId={currentSpaceId}
-        folders={listIsCurrent ? folders : []}
+        folders={folders}
         account={accountStatus}
-        onClose={closeOverlay}
-        onSelectSpace={setSelectedSpaceId}
+        onClose={closeLibrary}
+        onSelectSpace={(spaceId) => {
+          returnToNote.current = false
+          setSelectedSpaceId(spaceId)
+        }}
         onOpenFolder={(folderId, folderName) => {
           if (currentSpace) {
+            returnToNote.current = false
             nav.push('folderNotes', {
               spaceId: currentSpace.spaceId,
               spaceName: currentSpace.name,
@@ -749,6 +714,7 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }:
   return (
     <>
       {content}
+      {undoBar}
       {selecting ? <SelectionBar selection={selection} /> : bottomBar}
       <NoteActionsSheet
         spaceId={currentSpaceId ?? ''}
@@ -757,8 +723,7 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar }:
         onClose={() => setActionNote(null)}
         onChanged={() => void fetchNotes()}
         onDeleted={(note) => {
-          setNotes((items) => items.filter((item) => item.noteId !== note.noteId))
-          if (currentSpaceId !== null) showUndoBar([note], currentSpaceId)
+          if (currentSpaceId !== null) afterDelete(note, currentSpaceId)
         }}
       />
       {selection.movePicker && <MoveNotePicker {...selection.movePicker} />}
@@ -914,6 +879,8 @@ function useStyles() {
           fontWeight: textWeight.semibold
         },
         syncStatus: {
+          minWidth: spacing.xxxl,
+          minHeight: spacing.xxxl,
           maxWidth: '44%',
           flexDirection: 'row',
           alignItems: 'center',
@@ -968,31 +935,7 @@ function useStyles() {
           fontSize: textSize.body,
           textAlign: 'center',
           padding: 24
-        },
-        snackbar: {
-          position: 'absolute',
-          left: spacing.md,
-          right: spacing.md,
-          bottom: spacing.sm,
-          minHeight: 64,
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 12,
-          paddingHorizontal: 16,
-          paddingVertical: spacing.sm,
-          borderRadius: corner.card,
-          borderWidth: StyleSheet.hairlineWidth
-        },
-        snackbarText: {
-          flex: 1,
-          minWidth: 0,
-          fontSize: textSize.ui
-        },
-        snackbarAction: {
-          fontSize: textSize.ui,
-          fontWeight: textWeight.semibold
-        },
-        undoButton: { minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' }
+        }
       }),
     []
   )

@@ -10,7 +10,84 @@ import { clearKeptPlace, loadKeptPlace } from './keptPlace'
 import { userMessage } from './labels'
 import { getSetting } from './settings'
 
-export const NOTE_DELETE_UNDO_MS = 5000
+export const NOTE_DELETE_UNDO_MS = 10000
+
+type DeletedNote = { noteId: string; name?: string; folderId?: string }
+type NoteUndo = { spaceId: string; notes: DeletedNote[]; expiresAt: number }
+
+let noteUndo: NoteUndo | null = null
+let noteUndoTimer: ReturnType<typeof setTimeout> | undefined
+let undoSession = 0
+const undoListeners = new Set<(entry: NoteUndo | null) => void>()
+
+export function subscribeNoteUndo(listener: (entry: NoteUndo | null) => void): () => void {
+  undoListeners.add(listener)
+  listener(noteUndo)
+  return () => {
+    undoListeners.delete(listener)
+  }
+}
+
+function setNoteUndo(entry: NoteUndo | null): void {
+  clearTimeout(noteUndoTimer)
+  noteUndo = entry
+  noteUndoTimer = entry
+    ? setTimeout(() => {
+        if (noteUndo === entry) setNoteUndo(null)
+      }, NOTE_DELETE_UNDO_MS)
+    : undefined
+  for (const listener of undoListeners) listener(entry)
+}
+
+export function clearNoteUndo(): void {
+  undoSession++
+  setNoteUndo(null)
+}
+
+export function noteUndoForSpace(spaceId: string): (notes: DeletedNote[]) => void {
+  const session = undoSession
+  return (notes) => {
+    if (session === undoSession && notes.length > 0) {
+      setNoteUndo({ spaceId, notes, expiresAt: Date.now() + NOTE_DELETE_UNDO_MS })
+    }
+  }
+}
+
+export async function undoNoteDelete(entry: NoteUndo): Promise<void> {
+  if (noteUndo !== entry) return
+  setNoteUndo(null)
+  if (Date.now() >= entry.expiresAt) return
+  const { spaceId, notes } = entry
+  const session = undoSession
+  const errorTitle = notes.length === 1 ? 'Couldn’t restore the note' : 'Couldn’t restore the selected notes'
+  try {
+    const folders = notes.some((note) => note.folderId)
+      ? await call<{ folderId: string; deleted: boolean }[]>('folders.list', { spaceId })
+      : []
+    if (session !== undoSession) return
+    const liveFolders = new Set(folders.filter((folder) => !folder.deleted).map((folder) => folder.folderId))
+    const restorable = notes.filter((note) => !note.folderId || liveFolders.has(note.folderId))
+    const results = await Promise.allSettled(restorable.map(({ noteId }) => call('notes.restore', { spaceId, noteId })))
+    if (session !== undoSession) return
+    const failed = results.find((result) => result.status === 'rejected')
+    if (failed) {
+      Alert.alert(errorTitle, userMessage(failed.reason))
+      return
+    }
+    if (restorable.length !== notes.length) {
+      Alert.alert(errorTitle, 'The original folder is gone.')
+      return
+    }
+    // The engine can accept a write that the space later rejects.
+    const restored = await call<{ noteId: string; deleted: boolean }[]>('notes.list', { spaceId })
+    const visible = new Set(restored.filter((note) => !note.deleted).map((note) => note.noteId))
+    if (session === undoSession && notes.some((note) => !visible.has(note.noteId))) {
+      Alert.alert(errorTitle, 'The note couldn’t be restored in this space.')
+    }
+  } catch (error) {
+    if (session === undoSession) Alert.alert(errorTitle, userMessage(error))
+  }
+}
 
 export async function deleteNoteAndClearPlace(spaceId: string, noteId: string): Promise<void> {
   await call('notes.delete', { spaceId, noteId })
@@ -52,23 +129,30 @@ export function requestNoteDelete({
   onDeleteFailed
 }: {
   spaceId: string
-  note: { noteId: string; name?: string }
+  note: DeletedNote
   beforeDelete?: () => Promise<boolean>
   onDeleted: () => void
   onDeleteFailed?: () => void
 }): void {
+  const session = undoSession
+  const offerUndo = noteUndoForSpace(spaceId)
   confirmDeleteNote(
     note.name || 'Untitled',
     () => {
       void (async () => {
         try {
+          if (session !== undoSession) return
           if (beforeDelete && !(await beforeDelete())) return
+          if (session !== undoSession) return
           await deleteNoteAndClearPlace(spaceId, note.noteId)
         } catch (e) {
+          if (session !== undoSession) return
           onDeleteFailed?.()
           Alert.alert('Couldn’t delete the note', userMessage(e))
           return
         }
+        if (session !== undoSession) return
+        offerUndo([note])
         onDeleted()
       })()
     },
