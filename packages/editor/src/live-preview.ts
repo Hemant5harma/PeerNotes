@@ -71,6 +71,7 @@ import {
   type DiagramTheme
 } from './mermaid-render.ts'
 import {
+  FRONT_MATTER_RE,
   nodeSource,
   parsedCallout,
   parseLiveMarkdown,
@@ -380,6 +381,8 @@ interface BlockScan {
   frontMatter: FrontMatterBlock | null
   tables: TableBlock[]
   scannedTables: TableBlock[]
+  tablesReused: boolean
+  quotedHeadings: ReadonlySet<number>
   diagrams: MermaidBlock[]
   math: LiveMath[]
   callouts: FoldableCallout[]
@@ -394,30 +397,45 @@ interface BlockState {
   covered: readonly Span[]
 }
 
-function mapScannedTables(scan: BlockScan, changes: ChangeDesc, doc: Text, next: Text): TableBlock[] | undefined {
-  if (scan.tables.some((table) => changes.touchesRange(table.blockFrom, table.to))) return
-  const prose = /^[\p{L}\p{M}\p{N} .,!?'"\u2019-]*$/u
-  let proseOnly = true
+function mapScannedTables(
+  scan: BlockScan,
+  changes: ChangeDesc,
+  doc: Text,
+  next: Text,
+  quotedHeadings: ReadonlySet<number>
+): TableBlock[] | undefined {
+  if (
+    scan.quotedHeadings.size !== quotedHeadings.size ||
+    [...scan.quotedHeadings].some((pos) => !quotedHeadings.has(changes.mapPos(pos, 1))) ||
+    scan.tables.some((table) => changes.touchesRange(table.blockFrom, table.to))
+  ) {
+    return
+  }
+  const textStart = /^ {0,3}(?:(?:#{1,6}|[-+*]|[0-9]{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?\p{L}/u
+  const prose = /^[\p{L}\p{M}\p{N} .,!?'"\u2019]*$/u
+  const word = /^[\p{L}\p{M}]*$/u
+  const wordBefore = /[\p{L}\p{M}]$/u
+  const wordAfter = /^[\p{L}\p{M}]/u
+  let reuse = true
   changes.iterChangedRanges((from, to, fromB, toB) => {
-    if (!proseOnly) return
+    if (!reuse) return
     const line = doc.lineAt(from)
-    // Keep paragraph starts, delimiter candidates and block markers out of the reuse path.
-    const prefix = /^ {0,3}\p{L}/u.exec(doc.sliceString(line.from, from))
-    if (!prefix) {
-      proseOnly = false
+    const start = textStart.exec(line.text)
+    if (!start || from < line.from + start[0].length || to > line.to || /[:<>|\\]/.test(line.text)) {
+      reuse = false
       return
     }
-    const node = scan.syntax.tree.resolve(line.from + prefix[0].length, -1)
-    proseOnly =
-      node.name === 'Paragraph' &&
-      node.parent?.name === 'Document' &&
-      to <= line.to &&
-      !line.text.includes('|') &&
-      !line.text.includes('<') &&
-      prose.test(doc.sliceString(from, to)) &&
-      prose.test(next.sliceString(fromB, toB))
+    const removed = doc.sliceString(from, to)
+    const inserted = next.sliceString(fromB, toB)
+    // A blank line rules out a reference definition continuing from above.
+    const startsBlock = line.number === 1 || /^[ \t]*\r?$/.test(doc.line(line.number - 1).text)
+    reuse =
+      (startsBlock && prose.test(removed) && prose.test(inserted)) ||
+      (word.test(removed) &&
+        word.test(inserted) &&
+        (wordBefore.test(line.text.slice(0, from - line.from)) || wordAfter.test(line.text.slice(to - line.from))))
   })
-  if (!proseOnly) return
+  if (!reuse) return
   return scan.scannedTables.map((table) => {
     const offset = changes.mapPos(table.blockFrom, 1) - table.blockFrom
     if (!offset) return table
@@ -433,13 +451,24 @@ function mapScannedTables(scan: BlockScan, changes: ChangeDesc, doc: Text, next:
   })
 }
 
-function scanBlocks(
-  doc: Text,
-  fragments: readonly TreeFragment[] = [],
-  previousMath: readonly Span[] = [],
-  cachedTables?: TableBlock[]
-): BlockScan {
+export function scanBlocks(doc: Text, previous?: { scan: BlockScan; doc: Text; changes: ChangeDesc }): BlockScan {
   const text = doc.toString()
+  let fragments: readonly TreeFragment[] = []
+  let previousMath: readonly Span[] = []
+  if (previous) {
+    const { scan, changes } = previous
+    const ranges: ChangedRange[] = []
+    changes.iterChangedRanges((fromA, toA, fromB, toB) => ranges.push({ fromA, toA, fromB, toB }))
+    // A closing line far from the opener can create or invalidate front matter.
+    const hasFrontMatterOpener = FRONT_MATTER_RE.test(doc.line(1).text.replace(/^\uFEFF/, ''))
+    if (!hasFrontMatterOpener || (scan.frontMatter && !changes.touchesRange(0, scan.frontMatter.to))) {
+      fragments = TreeFragment.applyChanges(scan.syntax.fragments, ranges)
+    }
+    previousMath = [...scan.syntax.mathBlocks.values()].map(({ from, to }) => ({
+      from: changes.mapPos(from, 1),
+      to: changes.mapPos(to, -1)
+    }))
+  }
   const syntax = parseLiveMarkdown(text, fragments, previousMath)
   const read = (from: number, to: number) => text.slice(from, to)
   const lineAt = (pos: number) => doc.lineAt(pos)
@@ -467,7 +496,8 @@ function scanBlocks(
     }
   }
   // Share the row boundaries used by structural edits of editable tables.
-  const scannedTables = cachedTables ?? scanTables(text, quotedHeadings)
+  const mappedTables = previous && mapScannedTables(previous.scan, previous.changes, previous.doc, doc, quotedHeadings)
+  const scannedTables = mappedTables ?? scanTables(text, quotedHeadings)
   tables.push(...scannedTables)
   const math: LiveMath[] = []
   if (text.includes('$')) {
@@ -483,7 +513,17 @@ function scanBlocks(
       }
     })
   }
-  return { frontMatter, tables, scannedTables, diagrams, math, callouts, syntax }
+  return {
+    frontMatter,
+    tables,
+    scannedTables,
+    tablesReused: !!mappedTables,
+    quotedHeadings,
+    diagrams,
+    math,
+    callouts,
+    syntax
+  }
 }
 
 function buildBlocks(
@@ -601,25 +641,11 @@ const blockField = StateField.define<BlockState>({
     ) {
       return value
     }
-    let scan = value.scan
-    let cachedTables: TableBlock[] | undefined
-    if (tr.docChanged) {
-      const changes: ChangedRange[] = []
-      tr.changes.iterChangedRanges((fromA, toA, fromB, toB) => changes.push({ fromA, toA, fromB, toB }))
-      const previousMath = [...scan.syntax.mathBlocks.values()].map(({ from, to }) => ({
-        from: tr.changes.mapPos(from, 1),
-        to: tr.changes.mapPos(to, -1)
-      }))
-      cachedTables = mapScannedTables(scan, tr.changes, tr.startState.doc, tr.state.doc)
-      scan = scanBlocks(
-        tr.state.doc,
-        TreeFragment.applyChanges(scan.syntax.fragments, changes),
-        previousMath,
-        cachedTables
-      )
-    }
+    const scan = tr.docChanged
+      ? scanBlocks(tr.state.doc, { scan: value.scan, doc: tr.startState.doc, changes: tr.changes })
+      : value.scan
     const tableChange =
-      tr.docChanged && !cachedTables && value.scan.tables.length
+      tr.docChanged && !scan.tablesReused && value.scan.tables.length
         ? {
             changes: tr.changes,
             inverse: tr.changes.invertedDesc,
