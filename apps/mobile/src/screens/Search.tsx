@@ -21,26 +21,30 @@ import { useTheme } from '../theme'
 import { radii, space, type, weight } from '../theme/tokens'
 import type { Folder, NoteSummary, Space } from '../types'
 
-type Result = {
-  noteId: string
-  name: string
-  excerpt: string
-  updatedAt: number
-  pinned: boolean
-  spaceId: string
-  folderId: string
-  path: string
+type Snippet = { text: string; ranges: [number, number][]; matchLine: number }
+type Hit = Pick<NoteSummary, 'noteId' | 'name' | 'excerpt' | 'updatedAt' | 'pinned' | 'folderId'> & {
+  snippet?: Snippet
 }
+type Result = Hit & { spaceId: string; path: string }
 
 type Destination = Pick<Result, 'spaceId' | 'folderId' | 'path'>
 type Filters = { allSpaces: boolean; folder: Destination | null; pinned: boolean; recent: boolean }
 
-const DEBOUNCE_MS = 350
+const DEBOUNCE_MS = 150
 const RECENT_MS = 7 * 24 * 60 * 60 * 1000
-const pendingQueries = new Map<string, Promise<{ noteIds: string[] }>>()
+const pendingQueries = new Map<string, Promise<{ hits: Hit[] }>>()
 let recents: string[] = []
 let rememberedFilters: Filters = { allSpaces: true, folder: null, pinned: false, recent: false }
-let rememberedOffset = 0
+type RetainedSearch = {
+  text: string
+  spaces: Space[]
+  filters: Filters
+  results: Result[]
+  failures: string[]
+  searching: boolean
+  offset: number
+}
+const retainedSearches = new WeakMap<object, RetainedSearch>()
 
 function rememberQuery(query: string) {
   if (query) recents = [query, ...recents.filter((entry) => entry !== query)].slice(0, 8)
@@ -49,11 +53,23 @@ function rememberQuery(query: string) {
 function emphasise(value: string, query: string, accent: string, selected: string) {
   const needle = query.toLowerCase()
   const lower = value.toLowerCase()
+  const ranges: [number, number][] = []
+  for (
+    let match = needle ? lower.indexOf(needle) : -1;
+    match !== -1;
+    match = lower.indexOf(needle, match + needle.length)
+  ) {
+    ranges.push([match, match + needle.length])
+  }
+  return markMatches(value, ranges, accent, selected)
+}
+
+function markMatches(value: string, ranges: [number, number][], accent: string, selected: string) {
   const parts: React.ReactNode[] = []
   let from = 0
-  for (let match = needle ? lower.indexOf(needle) : -1; match !== -1; match = lower.indexOf(needle, from)) {
+  for (const [match, end] of ranges) {
     parts.push(value.slice(from, match))
-    from = match + needle.length
+    from = end
     parts.push(
       <Text key={match} style={{ color: accent, backgroundColor: selected, fontWeight: weight.semibold }}>
         {value.slice(match, from)}
@@ -67,19 +83,22 @@ function emphasise(value: string, query: string, accent: string, selected: strin
 function ResultContent({ item, query, open }: { item: Result; query: string; open: (item: Result) => void }) {
   const { colors } = useTheme()
   const name = item.name || 'Untitled'
+  const preview = item.snippet?.text ?? item.excerpt
   return (
     <TouchableOpacity
       style={[styles.row, { borderColor: colors.border }]}
       accessibilityRole="button"
-      accessibilityLabel={name + ', ' + item.path}
+      accessibilityLabel={[name, preview, item.path].filter(Boolean).join(', ')}
       onPress={() => open(item)}
     >
       <Text style={[styles.rowTitle, { color: colors.text }]} numberOfLines={1}>
         {emphasise(name, query, colors.accent, colors.selected)}
       </Text>
-      {item.excerpt ? (
+      {preview ? (
         <Text style={[styles.secondary, { color: colors.textMuted }]} numberOfLines={2}>
-          {emphasise(item.excerpt, query, colors.accent, colors.selected)}
+          {item.snippet
+            ? markMatches(preview, item.snippet.ranges, colors.accent, colors.selected)
+            : emphasise(preview, query, colors.accent, colors.selected)}
         </Text>
       ) : null}
       <Text style={[styles.meta, { color: colors.textMuted }]} numberOfLines={1}>
@@ -131,25 +150,39 @@ function renderChip({
 
 export default function Search() {
   const nav = useNav()
+  const route = nav.current
+  const routeQuery = typeof route.params?.query === 'string' ? route.params.query : undefined
+  const routeSpaceId = route.params?.spaceId
   const { colors } = useTheme()
-  const [spaces, setSpaces] = useState<Space[]>([])
-  const [spaceLoad, setSpaceLoad] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const [retained] = useState(() => retainedSearches.get(route))
+  const [spaces, setSpaces] = useState<Space[]>(() => retained?.spaces ?? [])
+  const [spaceLoad, setSpaceLoad] = useState<'loading' | 'ready' | 'failed'>(retained ? 'ready' : 'loading')
   const [spaceAttempt, setSpaceAttempt] = useState(0)
-  const [input, setInput] = useState(() => ({ text: getLastSearchQuery() }))
-  const [savedFilters, setFilters] = useState(() => rememberedFilters)
+  const [input, setInput] = useState(() => ({ text: retained?.text ?? routeQuery ?? getLastSearchQuery() }))
+  const [savedFilters, setFilters] = useState<Filters>(
+    () =>
+      retained?.filters ??
+      (routeQuery !== undefined || routeSpaceId !== undefined
+        ? { allSpaces: routeSpaceId === undefined, folder: null, pinned: false, recent: false }
+        : rememberedFilters)
+  )
   const [menu, setMenu] = useState<'scope' | 'folder' | null>(null)
   const [destinations, setDestinations] = useState<Destination[]>([])
   const [loadingFolders, setLoadingFolders] = useState(false)
-  const [results, setResults] = useState<Result[]>([])
-  const [searching, setSearching] = useState(false)
-  const [failures, setFailures] = useState<string[]>([])
+  const [results, setResults] = useState<Result[]>(() => retained?.results ?? [])
+  const [searching, setSearching] = useState(retained?.searching ?? false)
+  const [failures, setFailures] = useState<string[]>(() => retained?.failures ?? [])
   const runId = useRef<symbol | null>(null)
-  const openRequest = useRef<symbol | null>(null)
   const list = useRef<FlatList<Result>>(null)
-  const restoreOffset = useRef(rememberedOffset)
+  const offset = useRef(retained?.offset ?? 0)
+  const restoreOffset = useRef(offset.current)
+  const skipRestoredSearch = useRef(Boolean(retained && !retained.searching))
   const query = input.text.trim()
   const selectedSpaceId = getSelectedSpace()
-  const currentSpace = spaces.find((item) => item.spaceId === selectedSpaceId) ?? spaces[0]
+  const currentSpace =
+    routeSpaceId === undefined
+      ? (spaces.find((item) => item.spaceId === selectedSpaceId) ?? spaces[0])
+      : spaces.find((item) => item.spaceId === routeSpaceId)
   const filters = useMemo(
     () =>
       !savedFilters.allSpaces &&
@@ -160,7 +193,6 @@ export default function Search() {
         : savedFilters,
     [currentSpace, savedFilters]
   )
-  const isCurrent = nav.current.name === 'search'
   const scopePath = filters.folder?.path ?? (!filters.allSpaces ? currentSpace?.name : undefined)
 
   useBackHandler(() => {
@@ -170,6 +202,7 @@ export default function Search() {
   })
 
   useEffect(() => {
+    if (retained && spaceAttempt === 0) return
     let active = true
     void call<Space[]>('spaces.list', {})
       .then((items) => {
@@ -187,18 +220,18 @@ export default function Search() {
     return () => {
       active = false
     }
-  }, [spaceAttempt])
-
-  useEffect(() => {
-    return () => {
-      openRequest.current = null
-    }
-  }, [])
+  }, [retained, spaceAttempt])
 
   const scopedSpaces = useMemo(
     () => (filters.allSpaces ? spaces : spaces.filter((item) => item.spaceId === currentSpace?.spaceId)),
     [currentSpace, filters.allSpaces, spaces]
   )
+
+  useEffect(() => {
+    for (const { spaceId } of scopedSpaces) {
+      void call('search.build', { spaceId, warm: true }).catch(() => {})
+    }
+  }, [scopedSpaces])
 
   useEffect(() => {
     if (menu !== 'folder') return
@@ -234,52 +267,52 @@ export default function Search() {
       if (runId.current !== id) return
       setSearching(true)
       try {
-        const batches = await Promise.allSettled(
-          scopedSpaces.map(async ({ spaceId, name: spaceName }): Promise<Result[]> => {
-            // A replacement query must wait for the backend's first index build.
+        await Promise.all(
+          scopedSpaces.map(async ({ spaceId, name: spaceName }) => {
             const pending = pendingQueries.get(spaceId)
             if (pending) await pending.catch(() => {})
-            if (runId.current !== id) return []
-            const request = call<{ noteIds: string[] }>('search.query', { spaceId, query: text }).finally(() => {
-              pendingQueries.delete(spaceId)
-            })
+            if (runId.current !== id) return
+            const request = call<{ hits: Hit[] }>('search.query', { spaceId, query: text, details: true }).finally(
+              () => {
+                pendingQueries.delete(spaceId)
+              }
+            )
             pendingQueries.set(spaceId, request)
-            const { noteIds } = await request
-            if (runId.current !== id || noteIds.length === 0) return []
-
-            const notes = await call<NoteSummary[]>('notes.list', { spaceId })
-            if (runId.current !== id) return []
-            const byId = new Map(notes.map((note) => [note.noteId, note]))
-            const hits = noteIds.flatMap((noteId) => {
-              const note = byId.get(noteId)
-              return note && !note.deleted ? [note] : []
+            let batch: Result[] = []
+            let failed = false
+            try {
+              const { hits } = await request
+              if (runId.current !== id) return
+              const folders = hits.some((note) => note.folderId)
+                ? await call<Folder[]>('folders.list', { spaceId }).catch(() => [])
+                : []
+              const { byId } = indexFolderTree(folders)
+              batch = hits
+                .map((hit) => ({
+                  ...hit,
+                  spaceId,
+                  path: [spaceName, ...folderTrail(byId, hit.folderId ?? null).map((folder) => folder.name)].join(' › ')
+                }))
+                .sort((a, b) => b.updatedAt - a.updatedAt)
+            } catch {
+              failed = true
+            }
+            if (runId.current !== id) return
+            setResults((previous) => {
+              const start = previous.findIndex((hit) => hit.spaceId === spaceId)
+              if (start === -1) return [...previous, ...batch]
+              return [
+                ...previous.slice(0, start),
+                ...batch,
+                ...previous.slice(start).filter((hit) => hit.spaceId !== spaceId)
+              ]
             })
-            const folders = hits.some((note) => note.folderId)
-              ? await call<Folder[]>('folders.list', { spaceId }).catch(() => [])
-              : []
-            const { byId: byFolderId } = indexFolderTree(folders)
-            return hits.map(({ noteId, name, excerpt, folderId, pinned, updatedAt }) => ({
-              noteId,
-              name,
-              excerpt,
-              folderId,
-              pinned,
-              updatedAt,
-              spaceId,
-              path: [spaceName, ...folderTrail(byFolderId, folderId ?? null).map((folder) => folder.name)].join(' › ')
-            }))
+            setFailures((previous) => [
+              ...previous.filter((failedSpaceId) => failedSpaceId !== spaceId),
+              ...(failed ? [spaceId] : [])
+            ])
           })
         )
-        if (runId.current === id) {
-          setResults(
-            batches
-              .flatMap((batch) => (batch.status === 'fulfilled' ? batch.value : []))
-              .sort((a, b) => b.updatedAt - a.updatedAt)
-          )
-          setFailures(
-            batches.flatMap((batch, index) => (batch.status === 'rejected' ? [scopedSpaces[index].name] : []))
-          )
-        }
       } finally {
         if (runId.current === id) setSearching(false)
       }
@@ -288,7 +321,11 @@ export default function Search() {
   )
 
   useEffect(() => {
-    if (!isCurrent || !query || spaceLoad !== 'ready') return
+    if (!query || spaceLoad !== 'ready') return
+    if (skipRestoredSearch.current) {
+      skipRestoredSearch.current = false
+      return
+    }
     const id = Symbol()
     runId.current = id
     setSearching(true)
@@ -297,25 +334,24 @@ export default function Search() {
       runId.current = null
       clearTimeout(timer)
     }
-  }, [isCurrent, input, query, runSearch, spaceLoad])
+  }, [input, query, runSearch, spaceLoad])
 
   const resetOffset = useCallback(() => {
-    rememberedOffset = 0
+    offset.current = 0
     restoreOffset.current = 0
     list.current?.scrollToOffset({ offset: 0, animated: false })
   }, [])
 
   useEffect(() => {
     if (filters === savedFilters) return
-    rememberedFilters = filters
+    if (routeQuery === undefined && routeSpaceId === undefined) rememberedFilters = filters
     setFilters(filters)
     resetOffset()
-  }, [filters, savedFilters, resetOffset])
+  }, [filters, savedFilters, resetOffset, routeQuery, routeSpaceId])
 
   const changeQuery = useCallback(
     (value: string) => {
       runId.current = null
-      openRequest.current = null
       resetOffset()
       setLastSearchQuery(value)
       setResults([])
@@ -334,27 +370,31 @@ export default function Search() {
       setFailures([])
       setSearching(Boolean(query))
     }
-    rememberedFilters = next
+    if (routeQuery === undefined && routeSpaceId === undefined) rememberedFilters = next
     setFilters(next)
   }
 
   const open = useCallback(
-    async ({ spaceId, noteId }: Result) => {
+    ({ spaceId, noteId, snippet }: Result) => {
       rememberQuery(query)
-      const request = Symbol()
-      openRequest.current = request
-      const hit = await call<{ matchLine?: number }>('notes.get', { spaceId, noteId, query }).catch(() => null)
-      if (openRequest.current !== request) return
-
-      const scrollTo = hit?.matchLine
+      retainedSearches.set(route, {
+        text: input.text,
+        spaces,
+        filters,
+        results,
+        failures,
+        searching,
+        offset: offset.current
+      })
+      const scrollTo = snippet?.matchLine
       if (scrollTo !== undefined) {
         resetScrollApplied(spaceId, noteId, scrollTo)
-        await nav.push('editor', { spaceId, noteId, scrollTo })
+        void nav.push('editor', { spaceId, noteId, scrollTo }, route)
       } else {
-        await nav.push('editor', { spaceId, noteId })
+        void nav.push('editor', { spaceId, noteId }, route)
       }
     },
-    [nav, query]
+    [failures, filters, input.text, nav, query, results, route, searching, spaces]
   )
 
   const visibleResults = useMemo(() => {
@@ -381,11 +421,12 @@ export default function Search() {
   }
 
   const pending = spaceLoad === 'loading' || (spaceLoad === 'ready' && searching)
+  const failedSpaces = scopedSpaces.filter(({ spaceId }) => failures.includes(spaceId)).map(({ name }) => name)
   const searchFailure =
     spaceLoad === 'failed'
       ? 'Couldn’t search your spaces'
-      : failures.length
-        ? 'Couldn’t search ' + failures.join(', ')
+      : failedSpaces.length
+        ? 'Couldn’t search ' + failedSpaces.join(', ')
         : ''
 
   return (
@@ -406,6 +447,7 @@ export default function Search() {
             placeholderTextColor={colors.textMuted}
             returnKeyType="search"
             autoCorrect={false}
+            autoFocus={retained === undefined && routeQuery === undefined}
           />
           {input.text ? (
             <TouchableOpacity
@@ -426,14 +468,15 @@ export default function Search() {
             style={[styles.scopeButton, { backgroundColor: colors.paper2, borderColor: colors.border }]}
             accessibilityRole="button"
             accessibilityLabel={'Search scope, ' + (filters.allSpaces ? 'All spaces' : 'This space')}
-            accessibilityState={{ expanded: menu === 'scope' }}
+            accessibilityState={{ expanded: menu === 'scope', disabled: routeSpaceId !== undefined }}
+            disabled={routeSpaceId !== undefined}
             onPress={() => setMenu(menu === 'scope' ? null : 'scope')}
           >
             <Layers2 size={20} color={colors.text} strokeWidth={1.75} />
             <Text style={[styles.controlText, { color: colors.text }]}>
               {filters.allSpaces ? 'All spaces' : 'This space'}
             </Text>
-            <ChevronDown size={16} color={colors.text} strokeWidth={1.75} />
+            {routeSpaceId === undefined ? <ChevronDown size={16} color={colors.text} strokeWidth={1.75} /> : null}
           </TouchableOpacity>
           {scopePath ? (
             <Text style={[styles.scopeName, { color: colors.textMuted }]} numberOfLines={1}>
@@ -510,10 +553,6 @@ export default function Search() {
         </ScrollView>
       ) : null}
 
-      {query && pending ? (
-        <ActivityIndicator accessibilityLabel="Searching notes" style={styles.spinner} color={colors.accent} />
-      ) : null}
-
       {query ? (
         <FlatList
           ref={list}
@@ -523,7 +562,7 @@ export default function Search() {
           keyboardShouldPersistTaps="handled"
           scrollEventThrottle={16}
           onScroll={(event) => {
-            if (!restoreOffset.current) rememberedOffset = event.nativeEvent.contentOffset.y
+            if (!restoreOffset.current) offset.current = event.nativeEvent.contentOffset.y
           }}
           onContentSizeChange={() => {
             if (!visibleResults.length || !restoreOffset.current || !list.current) return
@@ -531,9 +570,9 @@ export default function Search() {
             restoreOffset.current = 0
           }}
           ListHeaderComponent={
-            !pending ? (
+            !pending || visibleResults.length > 0 ? (
               <>
-                {searchFailure ? (
+                {!pending && searchFailure ? (
                   <View style={styles.failure}>
                     <Text accessibilityLiveRegion="polite" style={[styles.secondary, { color: colors.text }]}>
                       {searchFailure}
@@ -567,6 +606,11 @@ export default function Search() {
           ListEmptyComponent={
             !pending && !searchFailure ? (
               <Text style={[styles.empty, { color: colors.textMuted }]}>No notes match this search.</Text>
+            ) : undefined
+          }
+          ListFooterComponent={
+            pending ? (
+              <ActivityIndicator accessibilityLabel="Searching notes" style={styles.spinner} color={colors.accent} />
             ) : undefined
           }
         />
