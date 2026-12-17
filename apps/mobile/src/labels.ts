@@ -12,7 +12,7 @@ export const syncLabels: Record<
   },
   offline: {
     short: 'Offline',
-    text: 'You appear to be offline. Notes are saved on this device and will sync later.',
+    text: "You're offline. You can keep writing. Notes sync when you're back online.",
     color: 'grey'
   },
   solo: {
@@ -26,18 +26,18 @@ export const syncLabels: Record<
     color: 'blue'
   },
   'no-peers': {
-    short: 'No devices online',
-    text: 'No other device in this space is online right now. Notes are saved here and sync when another device is open at the same time.',
+    short: 'Waiting for other devices',
+    text: 'Open PeerNotes on both devices at the same time to sync. An always-on server lets them sync at different times.',
     color: 'amber'
   },
   syncing: {
     short: 'Syncing…',
-    text: 'Exchanging changes with {n} device(s).',
+    text: 'Checking for changes from other devices.',
     color: 'blue'
   },
   'up-to-date': {
     short: 'Up to date',
-    text: 'Up to date with {names}.',
+    text: 'Up to date with a connected device.',
     color: 'green'
   },
   'update-required': {
@@ -52,25 +52,31 @@ export const syncLabels: Record<
   }
 }
 
+export function syncLabel(state: SyncStateName, kind?: 'personal' | 'shared' | null) {
+  const label = syncLabels[state]
+  return state === 'no-peers' && kind === 'personal' ? { ...label, short: 'Waiting for your other devices' } : label
+}
+
 export function syncText(state: {
   state: SyncStateName
-  peers: { displayName: string; deviceLabel: string; upToDate: boolean }[]
-  message: string | null
+  peers?: { displayName: string; deviceLabel: string; upToDate: boolean }[]
+  message?: string | null
 }): string {
-  const entry = syncLabels[state.state]
-  let text = entry.text
-  const activePeers = state.peers.filter((p) => !p.upToDate)
+  const { text } = syncLabels[state.state]
+  const peers = state.peers ?? []
   if (state.state === 'syncing') {
-    text = text.replace('{n}', String(activePeers.length || state.peers.length))
+    const count = peers.filter((peer) => !peer.upToDate).length || peers.length
+    if (count) return `Exchanging changes with ${count} ${count === 1 ? 'device' : 'devices'}.`
   }
   if (state.state === 'up-to-date') {
-    const names = state.peers.length
-      ? state.peers.map((p) => p.displayName || p.deviceLabel || 'Unknown device').join(', ')
-      : 'no other devices'
-    text = text.replace('{names}', names)
+    const names = peers
+      .filter((peer) => peer.upToDate)
+      .map((peer) => peer.deviceLabel || peer.displayName)
+      .filter(Boolean)
+    if (names.length) return `Up to date with ${names.join(', ')}.`
   }
   if (state.state === 'error') {
-    text = text.replace('{message}', state.message || 'unknown error')
+    return text.replace('{message}', state.message || 'unknown error')
   }
   return text
 }
@@ -128,6 +134,6 @@ export function userMessage(err: unknown): string {
 export const saveLabels = {
   editing: 'Editing…',
   saving: 'Saving…',
-  saved: 'Saved on this device',
+  saved: 'Saved here',
   error: 'Not saved — Retry'
 } as const

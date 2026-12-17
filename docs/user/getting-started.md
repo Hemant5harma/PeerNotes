@@ -30,6 +30,12 @@ To add a second device, choose **Link a device** on a device you already use. Yo
 
 The 8-digit code works once and lives for up to 10 minutes, and the device you already use must tap **Allow** before anything is shared. The QR code is different: it holds a single-use invite, so anyone who can photograph the screen within those 10 minutes can join without approval. Do not share a screenshot of the QR code.
 
+## Sync status on Android
+
+**Saved here** means your note is saved on this device. If this is the only device in the space, the editor shows **Only on this device**. If you're offline, you can keep writing and sync when you're back online.
+
+When other devices are out of reach, open PeerNotes on both devices at the same time. An always-on server lets them sync at different times. Tap the editor status for details and a link to **Your devices**.
+
 ## Background sync on Android
 
 You can change background sync under **Settings → Account & devices**. On Android 15 and later, sync rests after about five and a half hours in the background. Open PeerNotes to start syncing again.

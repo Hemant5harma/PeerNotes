@@ -60,6 +60,7 @@ function setupEditor(respond, params = {}) {
     '../theme': { useTheme: () => ({ ...style, fonts: {} }) },
     'react-native': {
       ...native,
+      AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
       Pressable: 'Pressable',
       Keyboard: { addListener: () => ({ remove() {} }), dismiss() {} },
       useWindowDimensions: () => ({ width: 400, fontScale: 1 })
@@ -107,7 +108,12 @@ function setupEditor(respond, params = {}) {
         return await respond(method, params)
       }
     },
-    '../labels': { userMessage: (error) => error.message },
+    '../labels': {
+      userMessage: (error) => error.message,
+      saveLabels: { saved: 'Saved here' },
+      syncLabel: (state) => ({ short: state }),
+      syncText: ({ state }) => state
+    },
     '../canWrite': { canWrite: (space) => space?.writable === true },
     '../screenMemory': { ...screenMemory, getEditorMode: () => undefined },
     '../saveQueue': saveQueue,

@@ -3,10 +3,16 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { createEditorRecovery, createRecoveryCheckpoint, editorRecoveryKey } from '../src/editor/recovery.ts'
 import { createSaveQueue } from '../src/saveQueue.ts'
-import { noteSaveReceipt } from '../../../packages/shared/src/note-save-receipt.ts'
+import { noteSaveReceipt, noteSyncState } from '../../../packages/shared/src/note-save-receipt.ts'
+import { compile, read } from './component-harness.mjs'
 
 const editor = readFileSync(new URL('../src/screens/Editor.tsx', import.meta.url), 'utf8')
 const android = readFileSync(new URL('../plugins/with-share-and-shortcuts.js', import.meta.url), 'utf8')
+const labels = {}
+new Function('require', 'exports', compile(read('../src/labels.ts')))(
+  () => ({ ApiError: class extends Error {} }),
+  labels
+)
 
 test('Android holds navigation for uploads and escapes picked file names', () => {
   assert.match(editor, /uploadsRef\.current > 0/)
@@ -190,7 +196,7 @@ test('Only compact Android Details hides the underlying editor from TalkBack', (
   assert.match(editor, /importantForAccessibility=\{hideEditor \? 'no-hide-descendants' : 'auto'\}/)
 })
 
-test('Android receipt delays Saving and makes a failed save actionable', () => {
+test('The local receipt delays Saving and makes a failed save actionable', () => {
   assert.equal(noteSaveReceipt('dirty', false, 'offline').saveLabel, 'Unsaved changes')
   assert.equal(noteSaveReceipt('saving', false, 'offline').saveLabel, 'Unsaved changes')
   assert.equal(noteSaveReceipt('clean', false, 'synced').syncLabel, 'Synced')
@@ -206,4 +212,69 @@ test('Android receipt delays Saving and makes a failed save actionable', () => {
     saveLabel: "Couldn't save · Retry",
     syncLabel: null
   })
+})
+
+test('Android tells a one-device space, an offline device, and unreachable devices apart', () => {
+  const { saveLabels, syncLabel, syncText } = labels
+  assert.equal(saveLabels.saved, 'Saved here')
+  assert.equal(syncLabel(noteSyncState({ state: 'solo', saveRevision: 0 }, 'clean', 1)).short, 'Only on this device')
+  assert.equal(syncLabel(noteSyncState({ state: 'offline', saveRevision: 0 }, 'clean', 1)).short, 'Offline')
+  assert.equal(
+    syncText({ state: 'offline' }),
+    "You're offline. You can keep writing. Notes sync when you're back online."
+  )
+  assert.equal(syncLabel('no-peers', 'personal').short, 'Waiting for your other devices')
+  assert.equal(syncLabel('no-peers', 'shared').short, 'Waiting for other devices')
+  assert.match(syncText({ state: 'no-peers' }), /both devices at the same time.*always-on server/)
+})
+
+test('Android only shows Up to date for a clean note with a sample started after the save acknowledgement', () => {
+  const { syncLabel, syncText } = labels
+  const sample = { state: 'up-to-date', saveRevision: 3 }
+  assert.equal(noteSyncState(null, 'clean', 3), null)
+  assert.equal(noteSyncState(sample, 'dirty', 3), 'syncing')
+  assert.equal(noteSyncState(sample, 'saving', 3), 'syncing')
+  assert.equal(noteSyncState(sample, 'clean', 4), 'syncing')
+  const state = noteSyncState({ ...sample, saveRevision: 4 }, 'clean', 4)
+  assert.equal(syncLabel(state).short, 'Up to date')
+  assert.equal(
+    syncText({ state, peers: [{ displayName: 'Sam', deviceLabel: 'Laptop', upToDate: true }] }),
+    'Up to date with Laptop.'
+  )
+  assert.match(
+    editor,
+    /const revision = saveRevisionRef\.current\s+try \{\s+const spaces = await call<SyncStatus\[\]>\('sync.status'\)/
+  )
+  assert.match(editor, /await call\('notes\.rename'.*\)\s+acknowledgeSave\(\)/)
+  assert.match(editor, /call\('notes\.update'.*\),\s+\(\) => \{\s+acknowledgeSave\(\)/)
+})
+
+test('Android coalesces permission checks and polls sync only in the foreground', () => {
+  assert.match(editor, /spaceTimer\.current === null[\s\S]*?void refreshSpace\(\)\s+\}, SPACE_REFRESH_MS\)/)
+  assert.match(
+    editor,
+    /clearTimeout\(spaceContentTimer.current\)[\s\S]*?void sendTitles\(\)[\s\S]*?SPACE_CONTENT_IDLE_MS/
+  )
+  assert.match(editor, /AppState\.currentState === 'active'/)
+  assert.match(editor, /stopPolling\(\)\s+if \(!isActive\(\)\) return[\s\S]*?setInterval/)
+  assert.match(editor, /useBackendEvent\('versions.changed', scheduleSync\)/)
+})
+
+test('Android Library keeps the reading route and flushes its position before leaving', () => {
+  assert.match(editor, /proposeLeave\(\(\) => nav\.push\('home', \{ openLibrary: true, returnToNote: true \}\)\)/)
+  assert.match(editor, /if \(position\) setEditorPosition\(route, spaceId, noteId, position\)/)
+  assert.match(editor, /const routePosition = getEditorPosition\(spaceId, noteId, route\)/)
+})
+
+test('Repeated WebView messages skip unchanged editor state', () => {
+  assert.match(editor, /if \(statusRef\.current !== next\) \{\s+statusRef\.current = next\s+setStatus\(/)
+  assert.match(editor, /if \(errRef\.current !== next\) \{\s+errRef\.current = next\s+setErrorMsg\(next\)/)
+  assert.match(
+    editor,
+    /if \(JSON\.stringify\(contextRef\.current\) !== JSON\.stringify\(next\)\) \{[\s\S]*?setContext\(next\)/
+  )
+  assert.match(
+    editor,
+    /hasText === true && !draftHasTextRef\.current\) \{\s+draftHasTextRef\.current = true\s+setDraftHasText\(true\)/
+  )
 })
