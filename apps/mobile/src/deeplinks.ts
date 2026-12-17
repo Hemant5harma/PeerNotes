@@ -32,13 +32,10 @@ async function captureSpace(): Promise<Space> {
   return space
 }
 
-async function inboxFolder(spaceId: string): Promise<string> {
+async function inboxFolder(spaceId: string): Promise<Folder | undefined> {
   const folders = (await call<Folder[]>('folders.list', { spaceId })).filter((f) => !f.deleted)
   const top = folders.filter((f) => f.parentId === null)
-  const inbox = top.find((f) => f.name.trim().toLowerCase() === 'inbox') ?? top[0] ?? folders[0]
-  if (inbox !== undefined) return inbox.folderId
-  const created = await call<{ folderId: string }>('folders.create', { spaceId, name: 'Inbox' })
-  return created.folderId
+  return top.find((f) => f.name.trim().toLowerCase() === 'inbox') ?? top[0] ?? folders[0]
 }
 
 async function handle(link: DeepLink, route: Route, push: ReturnType<typeof useNav>['push']): Promise<void> {
@@ -70,22 +67,19 @@ async function handle(link: DeepLink, route: Route, push: ReturnType<typeof useN
     return
   }
   if (link.kind === 'share') {
-    // Ask first: the note is created (and only then syncs) if the user taps Save.
     const plan = planShare(link.text, link.truncated === true)
-    const save = async () => {
-      const folderId = await inboxFolder(space.spaceId)
-      const created = await call<{ noteId: string }>('notes.createText', {
-        spaceId: space.spaceId,
-        folderId,
-        name: plan.name,
-        text: plan.text
-      })
-      await push('editor', { spaceId: space.spaceId, noteId: created.noteId })
-    }
-    confirmShareText(plan.preview, () => {
-      void save().catch((error) => Alert.alert('Couldn’t save shared text', userMessage(error)))
+    const folder = await inboxFolder(space.spaceId)
+    if (!(await confirmShareText(plan.preview, space.name, folder?.name ?? 'Inbox', space.kind !== 'personal'))) return
+    const folderId =
+      folder?.folderId ??
+      (await call<{ folderId: string }>('folders.create', { spaceId: space.spaceId, name: 'Inbox' })).folderId
+    const created = await call<{ noteId: string }>('notes.createText', {
+      spaceId: space.spaceId,
+      folderId,
+      name: plan.name,
+      text: plan.text
     })
-    return
+    await push('editor', { spaceId: space.spaceId, noteId: created.noteId })
   }
 }
 

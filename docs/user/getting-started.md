@@ -50,6 +50,10 @@ A shared space is a folder you share; everyone invited to it can see everything 
 
 If you remove someone, their changes stop reaching the space once the other devices learn about it — but notes they already have stay with them.
 
+On Android, a new note shows its space and folder before you start writing. Tap the destination to change it. PeerNotes remembers the last folder you used to create a note or move a draft in each space.
+
+When you share text from another Android app to PeerNotes, the confirmation shows where the text will be saved. If it will go into a shared space, the confirmation names who can read it.
+
 ## Desktop shortcuts
 
 - Press Ctrl+Shift+D (Cmd+Shift+D on macOS) to open today's daily note from anywhere in the workspace.

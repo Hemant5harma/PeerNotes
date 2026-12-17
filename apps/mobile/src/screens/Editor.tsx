@@ -126,7 +126,7 @@ import { clearKeptPlace, getKeptPlace, keepPlace, loadKeptPlace, subscribeKeptPl
 import { registerFlush } from '../lifecycle'
 import { saveLabels, syncLabel, syncText, userMessage } from '../labels'
 import { useBackHandler, useBeforePop, useNav } from '../nav'
-import { createNewNote } from '../newNote'
+import { createNewNote, rememberNoteDestination } from '../newNote'
 import { performImageAction, resolveNoteLink, type ImageAction, type ImageAttachment } from '../noteActions'
 import { getNotePreview, notePreviewWriter } from '../noteCache'
 import { createSaveQueue } from '../saveQueue'
@@ -165,7 +165,7 @@ const FLUSH_ACK_TIMEOUT_MS = 1000
 const RENDERER_RESTART_WINDOW_MS = 60_000
 
 function showUploadInProgress() {
-  Alert.alert('Upload in progress', 'Wait for the attachment to finish adding before leaving this note.')
+  Alert.alert('Still adding to this note', 'Wait for your photos or files to finish before leaving.')
 }
 
 const TOOLBAR_HEIGHT = 49
@@ -348,7 +348,7 @@ export default function Editor() {
   const [spaces, setSpaces] = useState<Space[] | null>(null)
   const [spaceError, setSpaceError] = useState<string | null>(null)
   const space = spaces?.find((item) => item.spaceId === spaceId)
-  const [folders, setFolders] = useState<Folder[]>([])
+  const [folders, setFolders] = useState<Folder[] | null>(null)
   const [sync, setSync] = useState<SyncSample | null>(null)
   const [syncDetailsOpen, setSyncDetailsOpen] = useState(false)
   const writable = canWrite(space)
@@ -479,6 +479,8 @@ export default function Editor() {
   const leavingAfterSaveRef = useRef(false)
   const leavePendingRef = useRef(false)
   const uploadsRef = useRef(0)
+  const photoRequestRef = useRef(0)
+  const photoWaitersRef = useRef(new Map<number, (ok: boolean) => void>())
 
   const updateStatus = useCallback(() => {
     const next: SaveStatus =
@@ -618,7 +620,7 @@ export default function Editor() {
       const list = await call<Folder[]>('folders.list', { spaceId })
       if (mountedRef.current) setFolders(list.filter((folder) => !folder.deleted))
     } catch {
-      // The breadcrumb can still show the space name.
+      if (mountedRef.current) setFolders((previous) => previous ?? [])
     }
   }, [spaceId])
 
@@ -844,6 +846,7 @@ export default function Editor() {
   useEffect(() => {
     mountedRef.current = true
     const params = { spaceId, noteId }
+    const photoWaiters = photoWaitersRef.current
     const opened = call('notes.open', params).catch((e) => {
       applyError(userMessage(e))
     })
@@ -851,6 +854,7 @@ export default function Editor() {
       if (!leavingAfterSaveRef.current && noteRef.current !== null) persistRecovery()
       // A reopened editor may already be journaling new edits when this save finishes.
       mountedRef.current = false
+      for (const finish of photoWaiters.values()) finish(false)
       reloadingRef.current = false
       reloadReadyRef.current?.finish(false)
       const flushed = leavingAfterSaveRef.current ? Promise.resolve() : flushRef.current()
@@ -1064,30 +1068,56 @@ export default function Editor() {
     postToWeb('command', { name: 'blur' })
   }, [postToWeb])
 
-  const insertImageAsset = useCallback(
-    async (asset: ImagePicker.ImagePickerAsset, photoIndex: number, photoCount: number) => {
-      let base64 = asset.base64
+  const insertImageAssets = useCallback(async (assets: ImagePicker.ImagePickerAsset[]) => {
+    const version = webVersionRef.current
+    const failures: string[] = []
+    for (const [index, asset] of assets.entries()) {
+      const photoIndex = index + 1
+      const description = `photo ${photoIndex} of ${assets.length}`
+      let base64: string | null | undefined
+      try {
+        base64 = asset.base64 || (await new File(asset.uri).base64())
+      } catch {
+        base64 = null
+      }
+      if (!mountedRef.current) return
       if (!base64) {
-        try {
-          base64 = await new File(asset.uri).base64()
-        } catch {
-          return
+        failures.push(`Couldn't read ${description}`)
+        continue
+      }
+      if (version !== webVersionRef.current) {
+        failures.push(`Couldn't add ${description}`)
+        break
+      }
+      const reqId = ++photoRequestRef.current
+      const added = await new Promise<boolean>((resolve) => {
+        const finish = (ok: boolean) => {
+          clearTimeout(timer)
+          photoWaitersRef.current.delete(reqId)
+          resolve(ok)
         }
-      }
-      if (!base64) return
-      const file = {
-        name: asset.fileName ?? 'Image.jpg',
-        mime: asset.mimeType ?? 'image/jpeg',
-        base64,
-        width: asset.width ?? 0,
-        height: asset.height ?? 0,
-        photoIndex,
-        photoCount
-      }
-      postToWebRef.current('command', { name: 'insertImage', arg: JSON.stringify(file) })
-    },
-    []
-  )
+        const timer = setTimeout(() => finish(false), ATTACHMENT_TIMEOUT_MS)
+        photoWaitersRef.current.set(reqId, finish)
+        postToWebRef.current('command', {
+          name: 'insertImage',
+          reqId,
+          arg: JSON.stringify({
+            name: asset.fileName ?? 'Image.jpg',
+            mime: asset.mimeType ?? 'image/jpeg',
+            base64,
+            width: asset.width ?? 0,
+            height: asset.height ?? 0,
+            photoIndex,
+            photoCount: assets.length
+          })
+        })
+      })
+      if (!added) failures.push(`Couldn't add ${description}`)
+      if (!mountedRef.current) return
+      if (version !== webVersionRef.current) break
+    }
+    if (failures.length > 0) Alert.alert(failures[0], failures.slice(1).join('\n') || undefined)
+  }, [])
 
   const alertPermission = useCallback((feature: string) => {
     Alert.alert(
@@ -1118,24 +1148,15 @@ export default function Editor() {
   const onPickPhoto = useCallback(
     () =>
       withUpload(async () => {
-        const response = await ImagePicker.requestMediaLibraryPermissionsAsync()
-        if (response.status !== 'granted') {
-          alertPermission('Photo library')
-          return
-        }
         const result = await ImagePicker.launchImageLibraryAsync({
           mediaTypes: ['images'],
           allowsMultipleSelection: true,
           selectionLimit: 10,
-          base64: true,
           quality: 1
         })
-        if (result.canceled) return
-        for (const [index, asset] of result.assets.entries()) {
-          await insertImageAsset(asset, index + 1, result.assets.length)
-        }
+        if (!result.canceled) await insertImageAssets(result.assets)
       }),
-    [alertPermission, insertImageAsset, withUpload]
+    [insertImageAssets, withUpload]
   )
 
   const onCamera = useCallback(
@@ -1147,12 +1168,9 @@ export default function Editor() {
           return
         }
         const result = await ImagePicker.launchCameraAsync({ base64: true })
-        if (result.canceled) return
-        for (const [index, asset] of result.assets.entries()) {
-          await insertImageAsset(asset, index + 1, result.assets.length)
-        }
+        if (!result.canceled) await insertImageAssets(result.assets)
       }),
-    [alertPermission, insertImageAsset, withUpload]
+    [alertPermission, insertImageAssets, withUpload]
   )
 
   const onPickFile = useCallback(
@@ -1321,6 +1339,8 @@ export default function Editor() {
           position?: EditorPosition
           wrapped?: boolean
           uploadsPending?: boolean
+          tag?: string
+          ok?: boolean
         }
       }
       try {
@@ -1468,6 +1488,13 @@ export default function Editor() {
         })()
       } else if (msg.type === 'openWikilink' && typeof msg.payload?.target === 'string') {
         void openWikilink(msg.payload.target)
+      } else if (msg.type === 'openTag' && mode === 'reading' && typeof msg.payload?.tag === 'string') {
+        const { tag } = msg.payload
+        void proposeLeave(() => nav.push('search', { query: `#${tag}`, spaceId })).catch((error) => {
+          Alert.alert('Couldn’t open search', userMessage(error))
+        })
+      } else if (msg.type === 'photoInserted' && typeof msg.payload?.reqId === 'number') {
+        photoWaitersRef.current.get(msg.payload.reqId)?.(msg.payload.ok === true)
       } else if (msg.type === 'openLink' && typeof msg.payload?.href === 'string') {
         openLink(msg.payload.href)
       } else if (
@@ -1670,6 +1697,7 @@ export default function Editor() {
     Keyboard.dismiss()
     if (hadNote) persistRecovery()
     for (const acknowledge of flushAckWaitersRef.current.values()) acknowledge('saved')
+    for (const finish of photoWaitersRef.current.values()) finish(false)
 
     const now = Date.now()
     const recent = rendererCrashesRef.current.filter((time) => now - time < RENDERER_RESTART_WINDOW_MS)
@@ -1779,7 +1807,7 @@ export default function Editor() {
     postToWeb('theme', editorTheme)
   }, [webReady, editorTheme, postToWeb])
 
-  const editable = webOpened && writable && !destinationOpen
+  const editable = webOpened && writable && !destinationOpen && (!draft || folders !== null)
   useEffect(() => {
     if (!webReady) return
     postToWeb('command', { name: `readonly:${editable ? 'false' : 'true'}` })
@@ -2053,10 +2081,11 @@ export default function Editor() {
       if (targetSpaceId === spaceId) {
         if (folderId !== noteRef.current.folderId) {
           await call('notes.move', { spaceId, noteId, folderId })
+          await rememberNoteDestination(spaceId, folderId)
           applyNoteChanges(noteRef.current, { folderId })
         }
       } else {
-        const created = await createNewNote(targetSpaceId, folderId, 'note')
+        const created = await createNewNote(targetSpaceId, folderId, 'note', { rememberDestination: false })
         replacement = created
         const notes = await call<NoteSummary[]>('notes.list', { spaceId: targetSpaceId, folderId })
         if (!notes.some((item) => item.noteId === created.noteId && item.folderId === folderId && !item.deleted)) {
@@ -2069,6 +2098,7 @@ export default function Editor() {
           throw new Error('The original draft was kept because it has edits.')
         }
         replacement = undefined
+        await rememberNoteDestination(targetSpaceId, folderId)
         leavingAfterSaveRef.current = true
         await nav.replace('editor', created)
       }
@@ -2099,7 +2129,7 @@ export default function Editor() {
     if (!webReady || !openedRef.current || !note) return
     const state = {
       mode,
-      editable: writable && !destinationOpen,
+      editable,
       opening: !webOpened,
       spellCheck,
       marginsDp,
@@ -2107,7 +2137,7 @@ export default function Editor() {
       revision,
       findOpen,
       focusTitle:
-        webOpened &&
+        editable &&
         !findOpen &&
         mode !== 'reading' &&
         !focusBody &&
@@ -2208,10 +2238,12 @@ export default function Editor() {
   }, [layer, typographyOpen, findQuery, closeFind, goBack])
   useBackHandler(onHardwareBack)
 
-  const folderNames = useMemo(() => new Map(folders.map((folder) => [folder.folderId, folder])), [folders])
+  const folderNames = useMemo(() => new Map(folders?.map((folder) => [folder.folderId, folder])), [folders])
   const breadcrumb = [space?.name, folderPath(folderNames, note?.folderId)].filter(Boolean).join(' › ')
+  const destinationLabel = space?.kind === 'shared' ? `${breadcrumb} · Shared` : breadcrumb
   const reading = mode === 'reading'
-  const showDestination = webOpened && draft && !draftHasText && title === 'Untitled' && writable && !reading
+  const showDestination =
+    note !== null && folders !== null && draft && !draftHasText && title === 'Untitled' && writable && !reading
   const receipt = noteSaveReceipt(status, showSaving, null)
   const saveLabel = status === 'clean' ? saveLabels.saved : receipt.saveLabel
   const syncState = noteSyncState(sync, status, saveRevision)
@@ -2475,7 +2507,7 @@ export default function Editor() {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Change destination"
-                accessibilityHint={breadcrumb}
+                accessibilityHint={destinationLabel}
                 accessibilityState={{ expanded: destinationOpen }}
                 style={styles.destinationTarget}
                 onPress={() => {
@@ -2491,7 +2523,7 @@ export default function Editor() {
                 >
                   <FolderIcon size={16} strokeWidth={ICON_STROKE} color={theme.colors.textMuted} />
                   <Text numberOfLines={1} style={[styles.destinationLabel, { color: theme.colors.text }]}>
-                    {breadcrumb}
+                    {destinationLabel}
                   </Text>
                   <ChevronDown size={16} strokeWidth={ICON_STROKE} color={theme.colors.textMuted} />
                 </View>

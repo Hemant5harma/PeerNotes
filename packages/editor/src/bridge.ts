@@ -47,6 +47,7 @@ export type BridgeMessageType =
   | 'blur'
   | 'ready'
   | 'openWikilink'
+  | 'openTag'
   | 'openLink'
   | 'copyText'
   | 'copyTextResult'
@@ -58,6 +59,7 @@ export type BridgeMessageType =
   | 'openAttachment'
   | 'insertImage'
   | 'insertImageResult'
+  | 'photoInserted'
   | 'imageMenu'
   | 'originalImages'
   | 'flushed'
@@ -111,6 +113,7 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'blur',
   'ready',
   'openWikilink',
+  'openTag',
   'openLink',
   'copyText',
   'copyTextResult',
@@ -122,6 +125,7 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'openAttachment',
   'insertImage',
   'insertImageResult',
+  'photoInserted',
   'imageMenu',
   'originalImages',
   'flushed',
@@ -212,6 +216,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
   localUpdate { updateB64: string, text?: string } Incremental Yjs update (local edits batched
                                                    50 ms / 50 ops, merged into one).
                                                    The Android WebView only sends the update.
+  openTag      { tag: string }                     User tapped a tag in mobile Reading mode.
   openWikilink { target: string }                  User opened a [[wikilink]] (Ctrl/Cmd+click in
                                                    live mode, plain click in reading mode); the
                                                    host should open (or create) that note. The
@@ -246,6 +251,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
   insertImage  { reqId, name, mime, base64,          Ask the host to persist a pasted/dropped image
                  width, height }                     and return its attachment hash. The host
                                                      replies with \`insertImageResult\`.
+  photoInserted { reqId, ok }                       Acknowledges handing a picked photo to the editor.
    flushed      { reqId?, position? }                Acknowledges a \`flush\` command, sent after any
                                                       \`localUpdate\` that the flush produced. Echoes the
                                                       command's reqId when supplied.
@@ -577,7 +583,10 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       return
     }
     if (name === 'insertImage') {
-      if (editor.view.state.readOnly) return
+      if (editor.view.state.readOnly) {
+        if (reqId !== undefined) opts.postToHost({ type: 'photoInserted', payload: { reqId, ok: false } })
+        return
+      }
       const payload = arg ? (JSON.parse(arg) as unknown) : null
       if (payload && typeof payload === 'object') {
         const p = payload as Record<string, unknown>
@@ -601,6 +610,7 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
         }
         editor.insertImageFile(file)
       }
+      if (reqId !== undefined) opts.postToHost({ type: 'photoInserted', payload: { reqId, ok: Boolean(payload) } })
       editor.focus()
       return
     }
@@ -908,6 +918,10 @@ export function mountEditorBridge(opts: {
     const detail = (event as CustomEvent<{ target?: string }>).detail
     if (detail && typeof detail.target === 'string') opts.onOpenWikilink?.(detail.target)
   }
+  const onTagEvent = (event: Event) => {
+    const detail = (event as CustomEvent<{ tag?: string }>).detail
+    if (detail && typeof detail.tag === 'string') bridgePost({ type: 'openTag', payload: { tag: detail.tag } })
+  }
   const onLinkEvent = (event: Event) => {
     const detail = (event as CustomEvent<{ href?: string }>).detail
     if (detail && typeof detail.href === 'string') opts.onOpenLink?.(detail.href)
@@ -949,6 +963,7 @@ export function mountEditorBridge(opts: {
     }
   }
   opts.root.addEventListener('peernotes:open-wikilink', onWikilinkEvent)
+  opts.root.addEventListener('peernotes:open-tag', onTagEvent)
   opts.root.addEventListener('peernotes:open-link', onLinkEvent)
   opts.root.addEventListener('peernotes:open-image', onOpenImageEvent)
   opts.root.addEventListener('peernotes:open-attachment', onOpenAttachmentEvent)
@@ -1020,6 +1035,7 @@ export function mountEditorBridge(opts: {
     core.destroy()
     unbindKeys?.()
     opts.root.removeEventListener('peernotes:open-wikilink', onWikilinkEvent)
+    opts.root.removeEventListener('peernotes:open-tag', onTagEvent)
     opts.root.removeEventListener('peernotes:open-link', onLinkEvent)
     opts.root.removeEventListener('peernotes:open-image', onOpenImageEvent)
     opts.root.removeEventListener('peernotes:open-attachment', onOpenAttachmentEvent)

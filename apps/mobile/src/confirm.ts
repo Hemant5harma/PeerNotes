@@ -174,14 +174,22 @@ export function confirmLeaveSpace(spaceName: string, onConfirm: () => void): voi
 
 /**
  * Confirm saving text that arrived from outside the app (a peernotes://share
- * deep link) before any note is created. `onSave` runs only when the user taps
- * Save; cancelling creates nothing. The message shows the start of the text.
+ * deep link) before creating a folder or note.
  */
-export function confirmShareText(preview: string, onSave: () => void): void {
-  Alert.alert('Save shared text?', preview, [
-    { text: 'Cancel', style: 'cancel' },
-    { text: 'Save', onPress: onSave }
-  ])
+export function confirmShareText(preview: string, space: string, folder: string, shared: boolean): Promise<boolean> {
+  const title = `Save to ${space} › ${folder}?`
+  const message = shared ? `Everyone in ${space} can read it.\n\n${preview}` : preview
+  return new Promise((resolve) => {
+    Alert.alert(
+      title,
+      message,
+      [
+        { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+        { text: 'Save', onPress: () => resolve(true) }
+      ],
+      { cancelable: true, onDismiss: () => resolve(false) }
+    )
+  })
 }
 
 /**

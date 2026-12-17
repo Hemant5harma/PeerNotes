@@ -413,9 +413,21 @@ assert.equal(link.nonce, 9)
 received.length = 0
 bridge.receive('{"type":"openWikilink","payload":{"target":"Ideas"}}')
 bridge.receive('{"type":"openLink","payload":{"href":"https://example.com"}}')
-assert.equal(received.length, 2)
+bridge.receive('{"type":"openTag","payload":{"tag":"trip/ferries"}}')
+assert.equal(received.length, 3)
+assert.deepEqual(received[2], { type: 'openTag', payload: { tag: 'trip/ferries' }, nonce: undefined })
 assert.equal(received[0].type, 'openWikilink')
 assert.equal(received[1].type, 'openLink')
+
+test('mobile Reading tags get native link semantics and forward clicks to the host', () => {
+  assert.match(renderMarkdown('See #trip/ferries').html, /<a class="tag" data-tag="trip\/ferries">/)
+  const editor = readFileSync(new URL('../src/editor.ts', import.meta.url), 'utf8')
+  assert.match(editor, /if \(this\.mobile\) \{\s*for \(const tag of .*'a\[data-tag\]'\)\) tag\.href = '#'/)
+  assert.match(editor, /if \(this\.mobile && a\.dataset\.tag\)[\s\S]*?new CustomEvent\('peernotes:open-tag'/)
+  const bridge = readFileSync(new URL('../src/bridge.ts', import.meta.url), 'utf8')
+  assert.match(bridge, /addEventListener\('peernotes:open-tag', onTagEvent\)/)
+  assert.match(bridge, /bridgePost\(\{ type: 'openTag', payload: \{ tag: detail\.tag \} \}\)/)
+})
 
 test('Android slash picker callbacks send photo and file bridge messages', () => {
   const messages = []
@@ -704,6 +716,12 @@ test('WebView reports plain draft titles and handles flush and reading position 
   assert.deepEqual(posted[0].payload.position, { line: 3, anchor: 17, head: 13 })
   controller.handle({ type: 'command', payload: { name: 'restorePosition', arg: '{"line":5,"anchor":23,"head":30}' } })
   assert.deepEqual(position, { line: 5, anchor: 23, head: 30 }, 'the WebView restores the source line and selection')
+  controller.handle({
+    type: 'command',
+    payload: { name: 'insertImage', reqId: 5, arg: '{"base64":"AA==","photoIndex":2,"photoCount":3}' }
+  })
+  assert.deepEqual(posted.at(-1), { type: 'photoInserted', payload: { reqId: 5, ok: true } })
+
   controller.handle({ type: 'command', payload: { name: 'getKeptPosition' } })
   assert.deepEqual(posted.at(-1), { type: 'keptPosition', payload: { line: 3, excerpt: 'Meet at the ticket hall.' } })
 

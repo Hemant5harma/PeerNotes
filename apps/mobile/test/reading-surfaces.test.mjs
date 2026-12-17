@@ -146,7 +146,7 @@ function setupEditor(respond, params = {}) {
     '../hooks/useBackendEvent': { useBackendEvent: (name, callback) => events.set(name, callback) },
     '../keptPlace': { getKeptPlace: () => null, loadKeptPlace: async () => {}, subscribeKeptPlace: () => () => {} },
     '../lifecycle': { registerFlush: () => () => {} },
-    '../newNote': {},
+    '../newNote': { rememberNoteDestination: async () => {} },
     '../noteActions': {},
     '../sheetState': { editorChromeLayer: () => 'editor' },
     '../settings': { useSetting: (_, value) => [value] },

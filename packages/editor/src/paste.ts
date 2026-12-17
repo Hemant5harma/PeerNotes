@@ -606,7 +606,7 @@ class PendingImageWidget extends WidgetType {
     }
     const el = document.createElement('span')
     el.className = 'peernotes-image-uploading'
-    el.textContent = 'Uploading…'
+    el.textContent = 'Adding photo…'
     return el
   }
 
@@ -623,14 +623,14 @@ class PendingImageWidget extends WidgetType {
     label.setAttribute('role', 'status')
     label.textContent =
       this.status === 'uploading'
-        ? `Uploading ${description}`
+        ? `Adding ${description}…`
         : this.status === 'oversized'
           ? UPLOAD_OVERSIZED_TEXT
           : `Couldn't add ${description}`
     card.appendChild(label)
     if (this.status === 'uploading') {
       const progress = document.createElement('progress')
-      progress.setAttribute('aria-label', `Uploading ${description}`)
+      progress.setAttribute('aria-label', `Adding ${description}…`)
       card.appendChild(progress)
     } else if (!this.readOnly) {
       const action = (text: string, run: () => void) => {

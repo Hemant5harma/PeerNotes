@@ -1110,6 +1110,13 @@ export class Editor implements EditorHandle {
         )
         return
       }
+      if (this.mobile && a.dataset.tag) {
+        event.preventDefault()
+        this.readingEl.dispatchEvent(
+          new CustomEvent('peernotes:open-tag', { detail: { tag: a.dataset.tag }, bubbles: true })
+        )
+        return
+      }
       const href = a.getAttribute('href')
       if (href !== null) {
         event.preventDefault()
@@ -1118,7 +1125,6 @@ export class Editor implements EditorHandle {
         }
         return
       }
-      // Anchor with no href (e.g. a #tag) — swallow the click.
       event.preventDefault()
     }
     this.readingEl.addEventListener('click', this.onReadingClick)
@@ -1431,6 +1437,9 @@ export class Editor implements EditorHandle {
         link.href = '#'
         link.setAttribute('aria-keyshortcuts', 'Control+Enter Meta+Enter')
       })
+    }
+    if (this.mobile) {
+      for (const tag of content.content.querySelectorAll<HTMLAnchorElement>('a[data-tag]')) tag.href = '#'
     }
     for (const placeholder of Array.from(content.content.querySelectorAll<HTMLElement>('[data-pn-active-upload]'))) {
       const card = readingPhotoCard(this.view, placeholder.dataset.pnActiveUpload!, () =>

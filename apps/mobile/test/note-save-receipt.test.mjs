@@ -16,7 +16,7 @@ new Function('require', 'exports', compile(read('../src/labels.ts')))(
 
 test('Android holds navigation for uploads and escapes picked file names', () => {
   assert.match(editor, /uploadsRef\.current > 0/)
-  assert.match(editor, /upload in progress/i)
+  assert.match(editor, /Still adding to this note/)
   assert.match(editor, /\$\{escapeLinkLabel\(name\)\}/)
 })
 

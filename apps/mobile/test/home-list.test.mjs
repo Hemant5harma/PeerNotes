@@ -1071,6 +1071,7 @@ assert.deepEqual(
   }
   const noteHelpers = {}
   new Function('require', 'exports', compile(read('../src/newNote.ts')))((id) => {
+    if (id === 'expo-file-system/legacy') return {}
     assert.equal(id, './api')
     return { call }
   }, noteHelpers)

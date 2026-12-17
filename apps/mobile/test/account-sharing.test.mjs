@@ -605,7 +605,10 @@ const codeProps = { spaceId: 'team', spaceName: 'Team', onMembersChanged() {} }
     calls.some((c) => c.method === 'link.create'),
     false
   )
-  await press(screen.render(codeProps), 'Create code')
+  const invite = screen.render(codeProps)
+  assert.ok(text(invite).includes('Everyone you invite can see every note in Team.'))
+  await press(invite, 'Create code')
+  assert.equal(calls.find((entry) => entry.method === 'link.create').params.role, 'editor')
   let tree = screen.render(codeProps)
   screen.effects()
   assert.equal(find(tree, (n) => n.props?.accessibilityLabel === 'Viewer').props.disabled, true)

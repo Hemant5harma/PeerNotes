@@ -155,6 +155,7 @@ function editorFixture({
   journaledBody,
   commitGate,
   acknowledgeFlush = true,
+  photoAssets = [],
   attachments = [],
   rename = async () => {},
   route
@@ -206,6 +207,7 @@ function editorFixture({
   const codeCopies = []
   const sharedAttachments = []
   const picked = []
+  const photoReads = []
   const call = async (method, params) => {
     calls.push([method, params])
     if (method === 'notes.get') {
@@ -219,7 +221,7 @@ function editorFixture({
     }
     if (method === 'spaces.list')
       return [
-        { spaceId: S, name: 'Family', writable, role },
+        { spaceId: S, name: 'Family', kind: 'shared', writable, role },
         { spaceId: 'other', name: 'Personal', writable: true },
         { spaceId: 'viewer', name: 'Viewer space', writable: true, role: 'viewer' },
         { spaceId: 'readonly', name: 'Read only', writable: false }
@@ -314,6 +316,7 @@ function editorFixture({
     keptListener?.(next)
   }
   const journalFiles = new Map()
+  const noteDestinations = new Map()
   const screen = component('../src/screens/Editor.tsx', {
     setTimeout: (callback, delay) => {
       if (delay === 1000) flushTimeouts.push(callback)
@@ -354,6 +357,12 @@ function editorFixture({
       File: class {
         constructor(_root, name) {
           this.name = name
+          this.uri = _root
+        }
+        async base64() {
+          photoReads.push(this.uri)
+          if (this.uri === 'broken') throw new Error('File missing')
+          return 'AA=='
         }
         get exists() {
           return journalFiles.has(this.name)
@@ -382,11 +391,12 @@ function editorFixture({
     },
     'expo-sharing': {},
     'expo-image-picker': {
-      requestMediaLibraryPermissionsAsync: async () => ({ status: 'granted' }),
+      requestMediaLibraryPermissionsAsync: async () => assert.fail('The system picker needs no permission prompt'),
       launchImageLibraryAsync: async (options) => {
         assert.equal(options.allowsMultipleSelection, true)
+        assert.equal(options.base64, undefined)
         picked.push('photo')
-        return { canceled: true }
+        return photoAssets.length > 0 ? { canceled: false, assets: photoAssets } : { canceled: true }
       }
     },
     'expo-document-picker': {
@@ -417,7 +427,16 @@ function editorFixture({
     '../components/TypographySheet': { TypographySheet: 'TypographySheet' },
     '../confirm': confirm,
     '../noteActions': noteActions,
-    '../newNote': loadOwned('../src/newNote.ts', { './api': { call } }),
+    '../newNote': loadOwned('../src/newNote.ts', {
+      './api': { call },
+      'expo-file-system/legacy': {
+        documentDirectory: 'file://documents/',
+        readAsStringAsync: async () => '[]',
+        writeAsStringAsync: async (_uri, saved) => {
+          for (const [space, folder] of JSON.parse(saved)) noteDestinations.set(space, folder)
+        }
+      }
+    }),
     '../keptPlace': {
       getKeptPlace: () => kept,
       loadKeptPlace: async () => kept,
@@ -533,6 +552,8 @@ function editorFixture({
     imageWrites,
     codeCopies,
     picked,
+    photoReads,
+    noteDestinations,
     ready,
     press,
     control,
@@ -562,6 +583,43 @@ test('Android slash messages open the native photo and file pickers', async () =
   await flush()
   assert.deepEqual(editor.picked, ['photo', 'file'])
   assert.ok(!editor.messages.some(({ payload }) => payload?.name === 'insertImage' || payload?.name === 'insertText'))
+})
+
+test('picked photos are read in order after handoff and an unreadable photo is reported once', async () => {
+  const editor = editorFixture({ photoAssets: ['first', 'broken', 'last'].map((uri) => ({ uri })) })
+  await editor.ready()
+  const inserts = () => editor.messages.filter(({ payload }) => payload?.name === 'insertImage')
+  editor.receive('pickPhoto')
+  await flush()
+  assert.deepEqual(editor.photoReads, ['first'])
+  assert.equal(inserts().length, 1)
+  assert.equal(await editor.beforePop(), false)
+  assert.deepEqual(editor.alerts.pop(), [
+    'Still adding to this note',
+    'Wait for your photos or files to finish before leaving.'
+  ])
+  editor.receive('photoInserted', { reqId: inserts()[0].payload.reqId, ok: true })
+  await flush()
+  assert.deepEqual(editor.photoReads, ['first', 'broken', 'last'])
+  assert.deepEqual(
+    inserts().map(({ payload }) => JSON.parse(payload.arg).photoIndex),
+    [1, 3]
+  )
+  editor.receive('photoInserted', { reqId: inserts()[1].payload.reqId, ok: true })
+  await flush()
+  assert.deepEqual(
+    editor.alerts.map(([title]) => title),
+    ["Couldn't read photo 2 of 3"]
+  )
+})
+
+test('a Reading tag opens Search in the note’s space through the leave flow', async () => {
+  const editor = editorFixture({ defaultView: 'reading' })
+  await editor.ready()
+  editor.receive('openTag', { tag: 'trip/ferries' })
+  await flush()
+  assert.ok(editor.messages.some(({ payload }) => payload?.name === 'flush' && payload.arg === 'leave'))
+  assert.deepEqual(editor.routes, [['search', { query: '#trip/ferries', spaceId: S }]])
 })
 
 test('Android heading completion looks up the linked note and replies with its headings', async () => {
@@ -1310,10 +1368,13 @@ test('Android toolbar honors saved order and offers actions that do not fit in o
 
 {
   const openPicker = async (editor, target) => {
+    editor.render()
+    await flush()
+    editor.render()
+    assert.equal(editor.control('Change destination').props.accessibilityHint, 'Family › Travel › Portugal · Shared')
     await editor.ready()
     assert.ok(editor.control('Read'), 'Drafts open Live even with a Reading default')
     assert.ok(editor.messages.some(({ type }) => type === 'focus'))
-    assert.equal(editor.control('Change destination').props.accessibilityHint, 'Family › Travel › Portugal')
     editor.press('Change destination')
     await flush()
     editor.render()
@@ -1339,14 +1400,15 @@ test('Android toolbar honors saved order and offers actions that do not fit in o
   editor.press('Select Travel')
   assert.ok(!editor.calls.some(([method]) => method === 'notes.move'))
   editor.press('Use this folder')
-  await flush()
+  await new Promise(setImmediate)
   editor.render()
   assert.deepEqual(
     editor.calls.find(([method]) => method === 'notes.move'),
     ['notes.move', { spaceId: S, noteId: N, folderId: 'parent' }]
   )
-  assert.equal(editor.control('Change destination').props.accessibilityHint, 'Family › Travel')
+  assert.equal(editor.control('Change destination').props.accessibilityHint, 'Family › Travel · Shared')
   assert.equal(editor.toasts.at(-1), 'Destination set to Family › Travel')
+  assert.equal(editor.noteDestinations.get(S), 'parent')
   assert.equal(editor.messages.filter(({ type }) => type === 'focus').length, 2)
   editor.receive('draftState', { hasText: true, firstLine: 'First ferry' })
   editor.render()
@@ -1375,6 +1437,7 @@ test('Android toolbar honors saved order and offers actions that do not fit in o
     if (failDelete) {
       assert.deepEqual(deletes[1], ['notes.deleteEmpty', { spaceId: 'other', noteId: 'replacement' }])
       assert.equal(transfer.routes.length, 0)
+      assert.equal(transfer.noteDestinations.has('other'), false)
     } else {
       assert.deepEqual(transfer.routes, [
         [
@@ -1389,6 +1452,7 @@ test('Android toolbar honors saved order and offers actions that do not fit in o
         ]
       ])
       assert.equal(transfer.toasts.at(-1), 'Destination set to Personal › Inbox')
+      assert.equal(transfer.noteDestinations.get('other'), 'inbox')
     }
   }
 
