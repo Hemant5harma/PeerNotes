@@ -1439,7 +1439,7 @@ export class Editor implements EditorHandle {
       })
     }
     if (this.mobile) {
-      for (const tag of content.content.querySelectorAll<HTMLAnchorElement>('a[data-tag]')) tag.href = '#'
+      for (const tag of Array.from(content.content.querySelectorAll<HTMLAnchorElement>('a[data-tag]'))) tag.href = '#'
     }
     for (const placeholder of Array.from(content.content.querySelectorAll<HTMLElement>('[data-pn-active-upload]'))) {
       const card = readingPhotoCard(this.view, placeholder.dataset.pnActiveUpload!, () =>
