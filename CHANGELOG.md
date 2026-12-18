@@ -6,6 +6,21 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Desktop split view shows two notes side by side. Use Open to the side, Ctrl/Cmd+Shift+O, or drag a note or tab to the right half of the editor.
+- Desktop shows the note's space and folders above the editor while the sidebar is closed.
+
+### Changed
+
+- The desktop sidebar is simpler and stays manageable with many spaces and folders.
+
+### Fixed
+
+- Desktop shortcuts such as Ctrl+N, Ctrl+P and Ctrl+F work again while a note is open.
+- A desktop note title that could not be saved is kept when you open another note, and is no longer lost.
+- Quitting the desktop app no longer discards edits that could not be saved. PeerNotes stays open and lets you try again or quit anyway.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added

@@ -254,6 +254,9 @@ function AppInner() {
   // loadNote). Title saves use this id, never noteIdRef, which may already point
   // at the next note while the next note is still loading.
   const titleNoteIdRef = useRef<string | null>(null)
+  const titleSpaceIdRef = useRef<string | null>(null)
+  // Titles whose save failed, kept by useSideNote for both panes.
+  const titleDraftsRef = useRef<Pick<ReturnType<typeof useSideNote>, 'keepTitle' | 'unsavedTitle'> | null>(null)
 
   const bodyFlushedRef = useRef(false)
   const titleDirtyRef = useRef(false)
@@ -559,6 +562,16 @@ function AppInner() {
     setTabs((prev) => tabsAfterList(prev, spaceId, available))
   }, [])
 
+  /** Before the title input leaves its note: keep an unsaved title with that note. */
+  const releaseTitle = useCallback(() => {
+    if (titleTimerRef.current) clearTimeout(titleTimerRef.current)
+    titleTimerRef.current = null
+    const spaceId = titleSpaceIdRef.current
+    const noteId = titleNoteIdRef.current
+    if (titleDirtyRef.current && spaceId && noteId) titleDraftsRef.current?.keepTitle(spaceId, noteId, titleRef.current)
+    titleDirtyRef.current = false
+  }, [])
+
   const loadNote = useCallback(
     async (spaceId: string, noteId: string) => {
       try {
@@ -567,11 +580,14 @@ function AppInner() {
         // the open note.
         if (spaceIdRef.current !== spaceId || noteIdRef.current !== noteId) return null
         setSelectedNote(note)
-        setTitle(note.name)
-        titleNoteIdRef.current = note.noteId
         lastRemoteBodyRef.current = note.body
-        titleDirtyRef.current = false
         bodyDirtyRef.current = saveQueue.hasUnsent(noteId)
+        // Refreshing the open note must not drop a typed title that is not saved yet.
+        if (titleDirtyRef.current && titleNoteIdRef.current === noteId) return note
+        releaseTitle()
+        setTitle(titleDraftsRef.current?.unsavedTitle(spaceId, noteId) ?? note.name)
+        titleNoteIdRef.current = note.noteId
+        titleSpaceIdRef.current = spaceId
         setError(null)
         return note
       } catch {
@@ -579,7 +595,7 @@ function AppInner() {
         return null
       }
     },
-    [setError, saveQueue]
+    [setError, saveQueue, releaseTitle]
   )
 
   const flushBody = useCallback(async () => {
@@ -631,6 +647,8 @@ function AppInner() {
   const flushSide = side.flush
   const refreshSide = side.refresh
   const renameElsewhere = side.renameElsewhere
+  const { hasUnsavedTitles, takeTitle } = side
+  titleDraftsRef.current = side
 
   const flushTitle = useCallback(async () => {
     if (titleTimerRef.current) {
@@ -638,21 +656,21 @@ function AppInner() {
       titleTimerRef.current = null
     }
     if (!titleDirtyRef.current) return
-    const spaceId = spaceIdRef.current
+    const spaceId = titleSpaceIdRef.current
     const noteId = titleNoteIdRef.current
     if (!spaceId || !noteId) return
     const snapshot = titleRef.current
-    titleDirtyRef.current = false
     savingRef.current += 1
     updateStatus()
     try {
       await renameElsewhere(spaceId, noteId, snapshot)
+      // Stays dirty until it is really saved, unless another title was typed meanwhile.
+      if (titleNoteIdRef.current === noteId && titleRef.current === snapshot) titleDirtyRef.current = false
       savingRef.current -= 1
       setError(null)
       updateStatus()
       if (selectedFolderId) await loadNotes(spaceId, selectedFolderId)
     } catch (e) {
-      titleDirtyRef.current = true
       savingRef.current -= 1
       setError(userMessage(e))
     }
@@ -725,6 +743,16 @@ function AppInner() {
     editorRef.current?.focus()
   }, [flush])
 
+  /** Save everything for Quit. Resolves true when an edit is still not saved. */
+  const flushForQuit = useCallback(async () => {
+    try {
+      await flush()
+      return titleDirtyRef.current || hasUnsavedTitles() || saveQueue.hasAnyUnsent()
+    } catch {
+      return true
+    }
+  }, [flush, saveQueue, hasUnsavedTitles])
+
   /**
    * The single path for every tab change that can alter the active tab (Ctrl+Tab,
    * Ctrl+1..9, close / close others / close right, the tab x and its context
@@ -751,6 +779,7 @@ function AppInner() {
       setTitle(value)
       titleRef.current = value
       titleDirtyRef.current = true
+      if (titleSpaceIdRef.current && titleNoteIdRef.current) takeTitle(titleSpaceIdRef.current, titleNoteIdRef.current)
       setError(null)
       updateStatus()
       pinPreviewIfActive(titleNoteIdRef.current)
@@ -759,7 +788,7 @@ function AppInner() {
         flushTitle()
       }, 400)
     },
-    [flushTitle, updateStatus, setError, pinPreviewIfActive]
+    [flushTitle, updateStatus, setError, pinPreviewIfActive, takeTitle]
   )
 
   const handleBodyUpdate = useCallback(
@@ -813,7 +842,6 @@ function AppInner() {
       setSelectedFolderId(null)
       setSelectedNoteId(null)
       setSelectedNote(null)
-      setTitle('')
     },
     [flush]
   )
@@ -998,12 +1026,14 @@ function AppInner() {
   useEffect(() => {
     if (!selectedSpaceId || !selectedNoteId) {
       setSelectedNote(null)
+      releaseTitle()
+      titleNoteIdRef.current = null
       setTitle('')
       setError(null)
       return
     }
     loadNote(selectedSpaceId, selectedNoteId)
-  }, [selectedSpaceId, selectedNoteId, loadNote, setError])
+  }, [selectedSpaceId, selectedNoteId, loadNote, setError, releaseTitle])
 
   // Focus + select the title as soon as the new note's input is mounted.
   const pendingTitle = titleSelectPendingRef.current
@@ -1110,10 +1140,10 @@ function AppInner() {
         quickNoteRef.current()
         return
       }
-      // Tray Quit: save everything pending, then tell main it may close the core.
+      // Quit: save everything pending, then tell main whether it may close the core.
       if (name === 'app.flush') {
-        void flush().finally(() => {
-          call('app.flushed', {}).catch(() => {})
+        void flushForQuit().then((unsaved) => {
+          call('app.flushed', { unsaved }).catch(() => {})
         })
         return
       }
@@ -1171,7 +1201,7 @@ function AppInner() {
         void loadSpaceNotes(spaceId)
       }
     })
-  }, [loadSpaces, loadFolders, loadNotes, loadSpaceNotes, loadDevices, flush, addToast, reloadOpenNote])
+  }, [loadSpaces, loadFolders, loadNotes, loadSpaceNotes, loadDevices, flushForQuit, addToast, reloadOpenNote])
 
   // Record every note the person opens so Back / Forward can return to it.
   useEffect(() => {
@@ -2024,6 +2054,8 @@ function AppInner() {
     if (!selectedSpaceId || !writable) return
     try {
       await renameElsewhere(selectedSpaceId, note.noteId, name)
+      // The new name replaces whatever was typed in the open note's title.
+      if (titleNoteIdRef.current === note.noteId) titleDirtyRef.current = false
       if (selectedFolderId) await loadNotes(selectedSpaceId, selectedFolderId)
       if (selectedNoteId === note.noteId) await loadNote(selectedSpaceId, note.noteId)
     } catch (e) {

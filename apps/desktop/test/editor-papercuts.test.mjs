@@ -460,6 +460,7 @@ test('a failed load for an old tab leaves the current note mounted', async () =>
     spaceIdRef: { current: 'space' },
     noteIdRef: { current: 'new' },
     setSelectedNote: () => assert.fail('the current note was unmounted'),
+    releaseTitle() {},
     setError() {},
     saveQueue: {}
   }

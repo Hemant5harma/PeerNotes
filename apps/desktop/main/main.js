@@ -71,6 +71,8 @@ function main() {
   let opening = null
   let coreModule = null
   let flushWaiter = null
+  let osEnding = false // the OS is shutting down or logging off: never ask, never wait long
+  let quitPrompt = null // AbortController of the open "not saved" question
   let mcp = null
   let tray = null
   let pauseTimer = null
@@ -732,7 +734,7 @@ function main() {
     // Closing the window hides it; the process keeps syncing in the
     // tray. Only an explicit quit (tray "Quit", or app.quit) exits.
     win.on('close', (e) => {
-      if (quitting) return
+      if (quitting === 'closing') return
       e.preventDefault()
       win.hide()
     })
@@ -751,31 +753,74 @@ function main() {
     win.loadFile(path.join(__dirname, '../dist/index.html'))
   }
 
+  // Ask the renderer to save. 'timeout' means it never answered.
+  async function flushRenderer() {
+    const flushed = new Promise((resolve) => {
+      flushWaiter = resolve
+    })
+    emitEvent('app.flush', {})
+    const result = await Promise.race([flushed, timeout(osEnding ? 500 : 2000).then(() => 'timeout')])
+    flushWaiter = null
+    // A page that never loaded has no edits to lose.
+    return result === 'timeout' && !winLoaded ? 'saved' : result
+  }
+
+  async function askUnsaved(result) {
+    showWindow()
+    quitPrompt = new AbortController()
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning',
+      title: 'PeerNotes',
+      message: 'Some changes are not saved',
+      detail:
+        result === 'timeout'
+          ? 'PeerNotes could not confirm that your latest changes are saved. If you quit now, you may lose them.'
+          : 'PeerNotes could not save your latest changes. If you quit now, you will lose them.',
+      buttons: ['Try again', 'Keep PeerNotes open', 'Quit anyway'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+      signal: quitPrompt.signal
+    })
+    quitPrompt = null
+    return ['retry', 'stay', 'quit'][response]
+  }
+
   async function quitApp(install = null, sessionEnding = false) {
+    if (sessionEnding) {
+      osEnding = true
+      if (quitPrompt !== null) quitPrompt.abort() // the quit already running finishes without asking
+    }
     if (quitting) return
     // Later means install on the next real quit, through the same flush path.
     if (!sessionEnding && install === null && updater !== null && updater.status().state === 'ready')
       return updater.install(false)
     quitting = 'flushing'
     try {
-      globalShortcut.unregisterAll()
-    } catch {
-      // The process releases its shortcuts on exit.
-    }
-    try {
-      const flushed = new Promise((resolve) => {
-        flushWaiter = resolve
-      })
-      emitEvent('app.flush', {})
-      await Promise.race([flushed, timeout(sessionEnding ? 500 : 2000)])
-      flushWaiter = null
+      for (;;) {
+        const result = await flushRenderer()
+        if (result === 'saved' || osEnding) break
+        const choice = await askUnsaved(result)
+        if (osEnding) continue // one last short save attempt
+        if (choice === 'quit') break
+        if (choice === 'stay') {
+          quitting = false
+          return
+        }
+      }
+      if (osEnding) install = null // do not start an installer during shutdown
+      try {
+        globalShortcut.unregisterAll()
+      } catch {
+        // The process releases its shortcuts on exit.
+      }
       mcpWanted = false // a pending retry must not start a server after quit
       if (mcp !== null) {
         mcp.close()
         mcp = null
       }
       if (core !== null) {
-        await Promise.race([core.close(), timeout(sessionEnding ? 500 : 5000)])
+        await Promise.race([core.close(), timeout(osEnding ? 500 : 5000)])
       }
     } catch {
       // exiting anyway
@@ -1231,7 +1276,7 @@ function main() {
         const waiter = flushWaiter
         if (waiter !== null) {
           flushWaiter = null
-          waiter()
+          waiter(params.unsaved === false ? 'saved' : 'unsaved')
         }
         return { ok: true, result: {} }
       }
@@ -1400,7 +1445,7 @@ function main() {
   // Installer / app.quit(): let the window close handler stand
   // aside so the quit isn't swallowed by "hide to tray".
   // Route every quit path through quitApp so the editor flushes and the core
-  // closes (both waits are time-limited, so quitting can never hang).
+  // closes. Both waits are time-limited; only the "not saved" question waits for the user.
   app.on('before-quit', (e) => {
     if (quitting === 'closing') return
     e.preventDefault()
@@ -1436,6 +1481,12 @@ function main() {
     // Power/wake/unlock triggers rediscovery + catch-up.
     powerMonitor.on('resume', () => triggerWake('resume'))
     powerMonitor.on('unlock-screen', () => triggerWake('unlock-screen'))
+    // macOS and Linux shutdown (Windows uses the session-end events): save, then
+    // exit without asking. preventDefault gives us the moment that takes on Linux.
+    powerMonitor.on('shutdown', (e) => {
+      e?.preventDefault()
+      void quitApp(null, true)
+    })
     if (process.platform === 'darwin')
       powerMonitor.on('user-did-become-active', () => triggerWake('user-did-become-active'))
 

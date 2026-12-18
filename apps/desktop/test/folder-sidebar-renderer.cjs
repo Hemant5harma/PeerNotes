@@ -618,7 +618,8 @@ app.whenReady().then(async () => {
     win.setSize(620, 880)
     await wait('!' + element('.panel-side'))
     await clickTab('Plan draft')
-    await waitLeft('Plan draft')
+    // The left pane shows the title the right pane could not save.
+    await waitLeft('Stale split draft')
     await inputTitle(left, 'Plan renamed left')
     await focus(left + '.cm-content')
     await until(() => currentPlan().name === 'Plan renamed left', 'left title saved')
@@ -633,7 +634,48 @@ app.whenReady().then(async () => {
       staleCount
     )
 
+    // A left title that failed to save stays with its note when another note opens.
+    const researchId = notes.find((n) => n.name === 'Research note').noteId
+    const researchName = () => notes.find((n) => n.noteId === researchId).name
+    const quitAnswer = async () => {
+      const before = calls.filter((c) => c.method === 'app.flushed').length
+      win.webContents.send('peernotes:event', { name: 'app.flush', data: {} })
+      await until(() => calls.filter((c) => c.method === 'app.flushed').length > before, 'Quit gets an answer')
+      return calls.filter((c) => c.method === 'app.flushed').at(-1).params.unsaved
+    }
     await click(row('Planning'))
+    await openExtra()
+    await clickTab('Research note')
+    await waitLeft('Research note')
+    rejectedNames.add('Research draft')
+    await inputTitle(left, 'Research draft')
+    await wait(exists('.status-retry'))
+    await clickTab('Plan renamed left')
+    await waitLeft('Plan renamed left')
+    await wait(exists('.status-retry'))
+    assert.equal(await quitAnswer(), true, 'Quit knows about the title of a note that is no longer open')
+    await clickTab('Research note')
+    await waitLeft('Research draft')
+    rejectedNames.delete('Research draft')
+    await click('.status-retry')
+    await until(() => researchName() === 'Research draft', 'Retry saves the kept title')
+    assert.equal(await quitAnswer(), false)
+    // The same when no note is open on the left; the cleared title box must never be saved.
+    rejectedNames.add('Research note')
+    await inputTitle(left, 'Research note')
+    await wait(exists('.status-retry'))
+    await click(row('Planning'))
+    await wait(exists('.status-retry'))
+    rejectedNames.delete('Research note')
+    assert.equal(await quitAnswer(), false)
+    assert.equal(researchName(), 'Research note', 'the title is saved after its note closed')
+    await wait('!' + element('.status-retry'))
+    assert.equal(
+      rpcCount('notes.rename', (p) => p.name === ''),
+      0
+    )
+
+    await openPlan('Plan renamed left')
     rejectedNames.add('Stale dialog draft')
     await inputTitle(right, 'Stale dialog draft')
     await wait(exists('.status-retry'))

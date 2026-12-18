@@ -28,7 +28,7 @@ interface SideNoteOptions {
   onGone: (spaceId: string, noteId: string) => void
 }
 
-type TitleEdit = { spaceId: string; noteId: string; name: string; failed?: boolean }
+type TitleEdit = { spaceId: string; noteId: string; name: string; failed: boolean }
 
 export function useSideNote(options: SideNoteOptions) {
   const { spaceId, noteId, openIn } = options
@@ -108,7 +108,7 @@ export function useSideNote(options: SideNoteOptions) {
   }, [])
 
   const titleRenamed = useCallback(
-    (edit: TitleEdit) => {
+    (edit: Omit<TitleEdit, 'failed'>) => {
       const { spaceId, noteId, name } = edit
       if (optionsRef.current.spaceId !== spaceId || optionsRef.current.noteId !== noteId) return
       invalidateRefresh()
@@ -130,7 +130,10 @@ export function useSideNote(options: SideNoteOptions) {
           await running
         } catch {
           await saveTitle(key)
+          return
         }
+        // Typed while the other save was running.
+        if (titleDrafts.current.get(key)?.failed === false) await saveTitle(key)
         return
       }
       if (!titleDrafts.current.has(key)) return
@@ -175,11 +178,14 @@ export function useSideNote(options: SideNoteOptions) {
     async (spaceId: string, noteId: string, name: string) => {
       const key = spaceId + ':' + noteId
       const previous = renames.current.get(key)
+      const draft = titleDrafts.current.get(key)
       const pending = (async () => {
         await previous?.catch(() => {})
         await call('notes.rename', { spaceId, noteId, name })
-        clearTitleTimer(key)
-        titleDrafts.current.delete(key)
+        if (titleDrafts.current.get(key) === draft) {
+          clearTitleTimer(key)
+          titleDrafts.current.delete(key)
+        }
         titleRenamed({ spaceId, noteId, name })
         updateTitleStatus()
       })()
@@ -193,11 +199,36 @@ export function useSideNote(options: SideNoteOptions) {
     [clearTitleTimer, titleRenamed, updateTitleStatus]
   )
 
+  /** Takes over a title the left pane could not save, and tries once more. */
+  const keepTitle = useCallback(
+    (spaceId: string, noteId: string, name: string) => {
+      const key = spaceId + ':' + noteId
+      titleDrafts.current.set(key, { spaceId, noteId, name, failed: false })
+      void saveTitle(key)
+    },
+    [saveTitle]
+  )
+
+  const unsavedTitle = useCallback(
+    (spaceId: string, noteId: string) => titleDrafts.current.get(spaceId + ':' + noteId)?.name,
+    []
+  )
+
+  /** The left pane is typing a newer title for this note. */
+  const takeTitle = useCallback(
+    (spaceId: string, noteId: string) => {
+      if (titleDrafts.current.delete(spaceId + ':' + noteId)) updateTitleStatus()
+    },
+    [updateTitleStatus]
+  )
+
+  const hasUnsavedTitles = useCallback(() => titleDrafts.current.size > 0, [])
+
   const onTitleChange = (e: ChangeEvent<HTMLInputElement>) => {
     if (!spaceId || !note) return
     const key = spaceId + ':' + note.noteId
     setTitle(e.target.value)
-    titleDrafts.current.set(key, { spaceId, noteId: note.noteId, name: e.target.value })
+    titleDrafts.current.set(key, { spaceId, noteId: note.noteId, name: e.target.value, failed: false })
     updateTitleStatus()
     clearTitleTimer(key)
     titleTimers.current.set(
@@ -317,6 +348,10 @@ export function useSideNote(options: SideNoteOptions) {
     onTitleChange,
     flushTitle: () => spaceId && noteId && saveTitle(spaceId + ':' + noteId),
     renameElsewhere,
+    keepTitle,
+    unsavedTitle,
+    takeTitle,
+    hasUnsavedTitles,
     titleStatus,
     loadError,
     onBodyUpdate,
