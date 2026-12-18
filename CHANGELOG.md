@@ -6,6 +6,10 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Quitting the desktop app no longer discards edits that could not be saved. PeerNotes stays open and lets you try again or quit anyway.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added

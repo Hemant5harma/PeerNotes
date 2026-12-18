@@ -112,3 +112,4 @@ function make(send, events = []) {
 console.log('save-queue tests passed')
 
 await import('./realtime.test.mjs')
+await import('./quit-flush.test.mjs')
