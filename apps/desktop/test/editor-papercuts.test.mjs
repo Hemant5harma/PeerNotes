@@ -759,3 +759,9 @@ test('the title input uses the saved spellcheck preference on mount', () => {
   assert.match(pane, /useSetting<boolean>\('editor\.spellCheck'\)/)
   assert.match(pane, /className="editor-title-input"[^>]*spellCheck=\{spellCheck === true\}/)
 })
+
+test('the always-mounted link preview does not count as an open dialog', () => {
+  // App shortcuts and Find stop while any [role=dialog] exists, so this box would disable them for every open note.
+  const hover = fs.readFileSync(new URL('../../../packages/editor/src/wikilink-hover.ts', import.meta.url), 'utf8')
+  assert.doesNotMatch(hover, /setAttribute\('role', '(alert)?dialog'\)/)
+})
