@@ -174,6 +174,7 @@ function editorFixture({
   const calls = []
   const focusRequests = []
   const titleTimers = []
+  const sheetTimers = []
   const messages = []
   const scripts = []
   const flushTimeouts = []
@@ -323,6 +324,7 @@ function editorFixture({
     setTimeout: (callback, delay) => {
       if (delay === 1000) flushTimeouts.push(callback)
       if (delay === 800) titleTimers.push(callback)
+      if (delay === 300) sheetTimers.push(callback)
       // Space and sync refreshes are grouped for 500 ms.
       if (delay === 500) queueMicrotask(callback)
       return 1
@@ -574,6 +576,7 @@ function editorFixture({
     focusRequests,
     keyboardField,
     titleTimers,
+    sheetTimers,
     messages,
     routes,
     keyboard,
@@ -1412,6 +1415,9 @@ test('Android toolbar honors saved order and offers actions that do not fit in o
     2,
     'closing the picker refocuses the draft'
   )
+  cancel.focusRequests.length = 0
+  cancel.sheetTimers.at(-1)()
+  assert.deepEqual(cancel.focusRequests, ['keyboard', 'page'], 'and reopens the keyboard once the sheet is gone')
   assert.ok(!cancel.calls.some(([method]) => method === 'notes.move'))
 
   const editor = editorFixture(options)

@@ -818,6 +818,34 @@ test('Flush commits the IME text and sends its localUpdate before flushed', (t) 
   assert.deepEqual(messages[1].payload, { reqId: 5 })
 })
 
+test('Flush answers once even when Android runs no animation frame', async (t) => {
+  // Seen with the destination sheet open: no frame came, so every same-space move failed.
+  const ydoc = new Y.Doc()
+  const messages = []
+  let frame
+  const view = { compositionStarted: false, requestMeasure: ({ write }) => (frame = write) }
+  const controller = createBridgeCore({
+    editor: { getYDoc: () => ydoc, getText: () => ydoc.getText('md').toString(), view },
+    onLocalUpdate: () => messages.push('localUpdate'),
+    postToHost: (msg) => messages.push(msg.type),
+    applyTheme() {},
+    setToolbar() {},
+    blurActive() {},
+    setNoteTitles() {}
+  })
+  t.after(() => {
+    controller.destroy()
+    ydoc.destroy()
+  })
+  ydoc.getText('md').insert(0, 'kept')
+  controller.handle({ type: 'command', payload: { name: 'flush', reqId: 1 } })
+  assert.deepEqual(messages, ['localUpdate'], 'edits leave before any wait')
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  assert.deepEqual(messages, ['localUpdate', 'flushed'])
+  frame()
+  assert.deepEqual(messages, ['localUpdate', 'flushed'], 'a late frame does not answer twice')
+})
+
 test('Leaving locks title and body before flush acknowledgement and can unlock', () => {
   const ydoc = new Y.Doc()
   const title = { readOnly: false, hasAttribute: () => false }

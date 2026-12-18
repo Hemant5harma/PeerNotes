@@ -2057,6 +2057,8 @@ export default function Editor() {
     if (movingDestinationRef.current) return
     restoreDestinationFocus.current = true
     setDestinationOpen(false)
+    // Android ignores a keyboard request until the closing sheet's window is gone.
+    setTimeout(() => keyboardInput.current?.focus(), 300)
   }
 
   const changeDestination = async (destination: NoteDestination) => {

@@ -17,6 +17,9 @@ import { bindMobileEditorKeys } from './mobile-keyboard.ts'
 import { slashInsertion } from './slash.ts'
 import { defaultTypography, type Typography } from './mobile-typography.ts'
 
+/** How long a flush waits for an animation frame that Android may never run. */
+const FLUSH_FRAME_WAIT_MS = 100
+
 export type BridgeMessageType =
   | 'open'
   | 'applyRemote'
@@ -560,9 +563,16 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
           target.addEventListener('compositionend', afterComposition, { once: true, signal: flushListeners.signal })
           opts.blurActive()
         } else {
-          // A backgrounded WebView might not run its next animation frame.
+          // A backgrounded or covered WebView might not run its next animation frame.
           flushPending()
-          afterComposition()
+          let replied = false
+          const once = () => {
+            if (replied) return
+            replied = true
+            reply()
+          }
+          view.requestMeasure({ read: () => null, write: once })
+          setTimeout(once, FLUSH_FRAME_WAIT_MS)
         }
       } else {
         reply()
