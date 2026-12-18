@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {
   buildTree,
   fallbackSelection,
+  folderAncestry,
   isSelfOrDescendant,
   sortSiblings,
   validateFolderName
@@ -27,6 +28,12 @@ assert.equal(isSelfOrDescendant('a', null, byId), false)
 assert.equal(isSelfOrDescendant('a', 'd', byId), false)
 assert.equal(buildTree(folders)[1].children[0].children[0].folder.folderId, 'c')
 assert.deepEqual(buildTree([folder('a', null, 'A', 'a0', true), b, c, folder('orphan', 'missing')]), [])
+const ancestry = (id, list) => folderAncestry(id, list).map((f) => f.folderId)
+assert.deepEqual(ancestry('c', folders), ['a', 'b', 'c'])
+assert.deepEqual(ancestry('d', folders), ['d'])
+assert.deepEqual(ancestry(null, folders), [])
+assert.deepEqual(ancestry('c', [b, c]), ['b', 'c'], 'a missing parent ends the path')
+assert.deepEqual(ancestry('x', [folder('x', 'y'), folder('y', 'x')]), ['y', 'x'], 'a parent loop ends')
 assert.equal(fallbackSelection('c', folders), 'b')
 assert.equal(fallbackSelection('a', folders), 'd')
 assert.equal(fallbackSelection('c', folders, [d]), 'd')

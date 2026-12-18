@@ -108,6 +108,8 @@ interface NoteEditorProps {
   onChange: (updateB64: string, noteId: string, spaceId?: string) => void | Promise<void>
   mode?: EditorMode
   focusOnMount?: boolean
+  /** Find keys are window-wide: in split view only the pane in use answers them. */
+  shortcuts?: boolean
   disabled?: boolean
   /** Called when the user Ctrl/Cmd+clicks a `[[wikilink]]`. `target` may include `#heading`. */
   onOpenWikilink?: (target: string) => void
@@ -154,6 +156,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     onChange,
     mode = 'live',
     focusOnMount = true,
+    shortcuts = true,
     disabled = false,
     onOpenWikilink,
     onOpenLink,
@@ -618,6 +621,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   }, [findOpen, query, findOptions, title, documentVersion])
 
   useEffect(() => {
+    if (!shortcuts) return
     function onKey(event: KeyboardEvent) {
       if (event.isComposing || document.querySelector('[role="dialog"], [role="alertdialog"]')) return
       const mac = isMacPlatform()
@@ -658,7 +662,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       window.removeEventListener('keydown', onKey, true)
       window.removeEventListener('keydown', onEscape)
     }
-  }, [findOpen, disabled, openFind, closeFind, moveFind, findResult.inTitle, titleInputRef])
+  }, [shortcuts, findOpen, disabled, openFind, closeFind, moveFind, findResult.inTitle, titleInputRef])
 
   useEffect(() => {
     editorRef.current?.setSpellCheck(spellCheck === true)
@@ -998,7 +1002,8 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       async insertImage(file) {
         const handle = editorRef.current
         if (!handle || disabledRef.current || modeRef.current === 'reading') return
-        await insertEditorImage(handle, file)
+        const image = await fileToImageFile(file)
+        if (editorRef.current === handle) handle.insertImageFile(image)
       },
 
       scrollToLine(line) {

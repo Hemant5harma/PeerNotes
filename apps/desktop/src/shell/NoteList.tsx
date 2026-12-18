@@ -24,6 +24,7 @@ export interface NoteListProps {
   onSelectSort: (sort: NoteSort) => void
   onSelectNote: (noteId: string) => void
   onOpenNoteInNewTab: (noteId: string) => void
+  onOpenNoteToSide: (noteId: string) => void
   onPinNote: (note: NoteSummary) => void
   onRenameNote: (note: NoteSummary) => void
   onMoveNote: (note: NoteSummary) => void
@@ -31,6 +32,9 @@ export interface NoteListProps {
   onNewNote: () => void
   onDragStart: (noteId: string) => void
   onDragEnd: () => void
+  /** The last load of this folder's notes failed; an empty list is not "empty". */
+  noteLoadError: boolean
+  onRetryNotes: () => void
 }
 
 export function NoteList({
@@ -44,13 +48,16 @@ export function NoteList({
   onSelectSort,
   onSelectNote,
   onOpenNoteInNewTab,
+  onOpenNoteToSide,
   onPinNote,
   onRenameNote,
   onMoveNote,
   onDeleteNote,
   onNewNote,
   onDragStart,
-  onDragEnd
+  onDragEnd,
+  noteLoadError,
+  onRetryNotes
 }: NoteListProps): React.JSX.Element {
   const PlusIcon = commandIcon('plus')
   const listRef = React.useRef<HTMLDivElement>(null)
@@ -115,6 +122,10 @@ export function NoteList({
           <EmptyState message="Select a space to see notes." />
         ) : !folder ? (
           <EmptyState message="No folder selected." />
+        ) : noteLoadError && notes.length === 0 ? (
+          <div role="status">
+            <EmptyState message="Couldn't load notes." action={{ label: 'Retry', onClick: onRetryNotes }} />
+          </div>
         ) : notes.length === 0 ? (
           <EmptyState
             message="This folder is empty."
@@ -133,6 +144,7 @@ export function NoteList({
               canWrite={writable}
               onClick={() => onSelectNote(note.noteId)}
               onOpenInNewTab={() => onOpenNoteInNewTab(note.noteId)}
+              onOpenToSide={note.noteId === selectedNoteId ? undefined : () => onOpenNoteToSide(note.noteId)}
               onPin={() => onPinNote(note)}
               onRename={() => onRenameNote(note)}
               onMove={() => onMoveNote(note)}
@@ -153,6 +165,7 @@ function NoteRow({
   canWrite,
   onClick,
   onOpenInNewTab,
+  onOpenToSide,
   onPin,
   onRename,
   onMove,
@@ -165,6 +178,7 @@ function NoteRow({
   canWrite: boolean
   onClick: () => void
   onOpenInNewTab: () => void
+  onOpenToSide?: () => void
   onPin: () => void
   onRename: () => void
   onMove: () => void
@@ -181,9 +195,20 @@ function NoteRow({
       onMove={onMove}
       onDelete={onDelete}
       onOpenInNewTab={onOpenInNewTab}
+      onOpenToSide={onOpenToSide}
     >
       <button
         className={`note-item ${selected ? 'selected' : ''}`}
+        aria-current={selected ? 'true' : undefined}
+        title={note.name || 'Untitled'}
+        // Delete and F2 act on this row, not on whichever note is open.
+        onKeyDown={(e) => {
+          if (!canWrite || (e.key !== 'Delete' && e.key !== 'F2')) return
+          e.preventDefault()
+          e.stopPropagation()
+          if (e.key === 'Delete') onDelete()
+          else onRename()
+        }}
         onClick={(e) => {
           if (e.ctrlKey || (e.button !== undefined && e.button === 1)) {
             onOpenInNewTab()

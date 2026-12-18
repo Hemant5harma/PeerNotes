@@ -1,19 +1,18 @@
 import * as Tooltip from '@radix-ui/react-tooltip'
 import React from 'react'
 import {
-  ChevronDown,
   ChevronRight,
   CircleUser,
   FolderIcon,
   Laptop,
+  LogIn,
   PanelLeftClose,
   Settings,
-  UserPlus,
   X,
   LockKeyhole,
   Users
 } from 'lucide-react'
-import { run } from '../commands'
+import { run, shortcutLabel } from '../commands'
 import { buildTree, isSelfOrDescendant, type TreeNode } from '../folderTree'
 import { commandIcon } from '../command-icons'
 import { FolderContextMenu, SpaceContextMenu } from '../components/AppContextMenu'
@@ -25,6 +24,8 @@ export interface SidebarProps {
   spaces: Space[]
   selectedSpaceId: string | null
   folderLoadError: boolean
+  /** Folders for the selected space have not arrived yet. */
+  foldersLoading: boolean
   onRetryFolders: () => void
   folders: Folder[]
   selectedFolderId: string | null
@@ -66,6 +67,7 @@ export function Sidebar({
   selectedSpaceId,
   folders,
   folderLoadError,
+  foldersLoading,
   onRetryFolders,
   selectedFolderId,
   writable,
@@ -103,6 +105,44 @@ export function Sidebar({
   const [focusedId, setFocusedId] = React.useState<string | null>(null)
   const rows = React.useRef(new Map<string, HTMLDivElement>())
   const byId = React.useMemo(() => new Map(folders.map((f) => [f.folderId, f])), [folders])
+  // Spaces and Folders can be folded away to give Notes the room; remembered across restarts.
+  const [closedSections, setClosedSections] = React.useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem('peernotes.sidebarClosedSections') ?? '[]') as string[])
+    } catch {
+      return new Set()
+    }
+  })
+  const toggleSection = (id: 'spaces' | 'folders') =>
+    setClosedSections((prev) => {
+      const next = new Set(prev)
+      if (!next.delete(id)) next.add(id)
+      try {
+        localStorage.setItem('peernotes.sidebarClosedSections', JSON.stringify([...next]))
+      } catch {
+        /* Storage can be unavailable. */
+      }
+      return next
+    })
+  const spacesOpen = !closedSections.has('spaces')
+  const foldersOpen = !closedSections.has('folders')
+  const visibleSpaces = spacesOpen ? spaces : spaces.filter((s) => s.spaceId === selectedSpaceId)
+
+  // With long lists, keep the selected space and folder in view (e.g. after search or a tab switch).
+  const spaceList = React.useRef<HTMLDivElement>(null)
+  React.useEffect(() => {
+    spaceList.current?.querySelector('.sidebar-space-row.selected')?.scrollIntoView({ block: 'nearest' })
+  }, [selectedSpaceId, spaces.length, spacesOpen])
+  React.useEffect(() => {
+    if (selectedFolderId) rows.current.get(selectedFolderId)?.scrollIntoView({ block: 'nearest' })
+  }, [selectedFolderId, collapsedFolders, folders.length, foldersOpen])
+
+  // Folded Folders still shows the open folder, like folded Spaces shows the open space.
+  const shownTree = React.useMemo(() => {
+    if (foldersOpen) return folderTree
+    const folder = selectedFolderId ? byId.get(selectedFolderId) : undefined
+    return folder ? [{ folder, children: [] }] : []
+  }, [foldersOpen, folderTree, byId, selectedFolderId])
   const visible = React.useMemo(() => {
     const result: TreeNode[] = []
     const visit = (nodes: TreeNode[]) => {
@@ -111,9 +151,9 @@ export function Sidebar({
         if (!collapsedFolders.has(node.folder.folderId)) visit(node.children)
       }
     }
-    visit(folderTree)
+    visit(shownTree)
     return result
-  }, [folderTree, collapsedFolders])
+  }, [shownTree, collapsedFolders])
   const tabStop = visible.some((n) => n.folder.folderId === focusedId)
     ? focusedId
     : (visible.find((n) => n.folder.folderId === selectedFolderId)?.folder.folderId ?? visible[0]?.folder.folderId)
@@ -202,19 +242,25 @@ export function Sidebar({
             <Tooltip.Trigger asChild>
               <button
                 className="button-ghost sidebar-header-button"
-                onClick={() => run('palette.open')}
-                aria-label="Search"
+                onClick={() => run('search.full')}
+                disabled={!selectedSpace}
+                aria-label="Search all notes"
               >
                 <SearchIcon size={16} />
               </button>
             </Tooltip.Trigger>
             <Tooltip.Content className="tooltip-content" side="bottom">
-              Search
+              Search all notes <span className="tooltip-shortcut">{shortcutLabel('search.full')}</span>
             </Tooltip.Content>
           </Tooltip.Root>
 
           {overlay ? (
-            <button className="button-ghost sidebar-header-button" onClick={onOverlayClose} aria-label="Close sidebar">
+            <button
+              className="button-ghost sidebar-header-button"
+              onClick={onOverlayClose}
+              aria-label="Close sidebar"
+              title="Close sidebar"
+            >
               <X size={16} />
             </button>
           ) : (
@@ -240,15 +286,20 @@ export function Sidebar({
         <>
           <div className="sidebar-section sidebar-spaces-section">
             <div className="sidebar-section-header">
-              <span>Spaces</span>
+              <SectionToggle
+                label="Spaces"
+                count={spaces.length}
+                open={spacesOpen}
+                onToggle={() => toggleSection('spaces')}
+              />
               <div className="sidebar-section-actions">
                 <button
                   className="button-ghost sidebar-section-action"
                   onClick={() => run('space.join')}
-                  title="Join a space"
+                  title="Join a space with an invite link"
                   aria-label="Join a space"
                 >
-                  <UserPlus size={14} />
+                  <LogIn size={14} />
                 </button>
                 <button
                   className="button-ghost sidebar-section-action"
@@ -260,14 +311,14 @@ export function Sidebar({
                 </button>
               </div>
             </div>
-            <div className="sidebar-space-list">
+            <div className="sidebar-space-list" ref={spaceList}>
               {spaces.length === 0 ? (
                 <EmptyStateSmall
                   message="No spaces yet."
                   action={{ label: 'New space', onClick: () => run('space.new') }}
                 />
               ) : (
-                spaces.map((space) => (
+                visibleSpaces.map((space) => (
                   <SpaceRow
                     key={space.spaceId}
                     space={space}
@@ -283,12 +334,23 @@ export function Sidebar({
             </div>
           </div>
 
-          <div className="sidebar-divider" />
-
           <div className="sidebar-section sidebar-folders-section">
             <div className="sidebar-section-header">
-              <span>Folders</span>
-              <span title={!writable ? 'You can view this space but not change it' : 'New folder'}>
+              <SectionToggle
+                label="Folders"
+                count={selectedSpace && !foldersLoading ? folders.filter((f) => !f.deleted).length : null}
+                open={foldersOpen}
+                onToggle={() => toggleSection('folders')}
+              />
+              <span
+                title={
+                  !selectedSpace
+                    ? 'Select a space first'
+                    : !writable
+                      ? 'You can view this space but not change it'
+                      : 'New top-level folder'
+                }
+              >
                 <button
                   className="button-ghost sidebar-section-action"
                   onClick={() => run('folder.new')}
@@ -307,11 +369,15 @@ export function Sidebar({
                 </button>
               </div>
             ) : null}
-            {selectedSpace === null ? (
+            {!foldersOpen && shownTree.length === 0 ? null : selectedSpace === null ? (
               <div className="sidebar-section-empty">
                 {spaces.length === 0 ? 'Create a space to see folders.' : 'Select a space to see its folders.'}
               </div>
-            ) : folders.filter((f) => !f.deleted).length === 0 ? (
+            ) : foldersLoading ? (
+              <div className="sidebar-section-empty" role="status">
+                Loading folders…
+              </div>
+            ) : folderLoadError && folders.length === 0 ? null : folders.filter((f) => !f.deleted).length === 0 ? (
               <EmptyStateSmall
                 message="No folders yet."
                 action={writable ? { label: 'New folder', onClick: () => run('folder.new') } : undefined}
@@ -324,26 +390,38 @@ export function Sidebar({
                 onDragOver={onRootDragOver}
                 onDrop={onRootDrop}
               >
-                {renderFolderTree(folderTree, selectedFolderId, onSelectFolder, writable, actions)}
+                {renderFolderTree(shownTree, selectedFolderId, onSelectFolder, writable, actions)}
               </div>
             )}
           </div>
-
-          <div className="sidebar-divider" />
         </>
       ) : null}
 
       <div className="sidebar-section sidebar-notes-section">{notesSlot}</div>
 
+      {/* One row: account on the left, Devices and Settings as icons, so Notes keeps the height. */}
       <div className="sidebar-footer">
-        <button className="sidebar-footer-item" onClick={() => run('profile.open')}>
-          <CircleUser size={16} /> {accountName || 'Profile'}
+        <button className="sidebar-footer-item sidebar-footer-profile" onClick={() => run('profile.open')}>
+          <CircleUser size={16} />
+          <span className="sidebar-footer-name" title={accountName || 'Profile'}>
+            {accountName || 'Profile'}
+          </span>
         </button>
-        <button className="sidebar-footer-item" onClick={onSettings}>
-          <Settings size={16} /> Settings
+        <button
+          className="button-ghost sidebar-section-action sidebar-footer-icon"
+          onClick={onDevices}
+          aria-label="Devices"
+          title="Devices"
+        >
+          <Laptop size={16} />
         </button>
-        <button className="sidebar-footer-item" onClick={onDevices}>
-          <Laptop size={16} /> Devices
+        <button
+          className="button-ghost sidebar-section-action sidebar-footer-icon"
+          onClick={onSettings}
+          aria-label="Settings"
+          title="Settings"
+        >
+          <Settings size={16} />
         </button>
       </div>
     </aside>
@@ -367,28 +445,35 @@ function SpaceRow({
   onShare: () => void
   isOwner: boolean
 }) {
+  const description =
+    space.kind === 'personal'
+      ? 'Private \u00b7 only your devices'
+      : space.memberCount == null
+        ? 'Shared'
+        : `Shared \u00b7 ${space.memberCount} ${space.memberCount === 1 ? 'person' : 'people'}`
+  const role =
+    space.kind !== 'personal' && space.role
+      ? isOwner
+        ? 'Owner'
+        : { admin: 'Admin', editor: 'Editor', viewer: 'Viewer' }[space.role]
+      : null
+  // One line per space so long lists stay short; the details are in the tooltip.
   const row = (
-    <button className={`sidebar-space-row ${selected ? 'selected' : ''}`} onClick={onClick} aria-pressed={selected}>
+    <button
+      className={`sidebar-space-row ${selected ? 'selected' : ''}`}
+      onClick={onClick}
+      aria-pressed={selected}
+      aria-description={role ? `${description}, ${role}` : description}
+      title={`${space.name}\n${description}${role ? ` \u00b7 ${role}` : ''}`}
+    >
       {space.kind === 'personal' ? (
-        <LockKeyhole size={14} aria-hidden="true" />
+        <LockKeyhole size={14} aria-hidden="true" className="sidebar-space-icon" />
       ) : (
-        <span className={`space-dot ${space.writable ? 'writable' : 'readonly'}`} />
+        <Users size={14} aria-hidden="true" className="sidebar-space-icon" />
       )}
-      <span className="sidebar-space-details">
-        <span className="sidebar-space-name">{space.name}</span>
-        <span className="sidebar-space-description">
-          {space.kind === 'personal'
-            ? 'Private \u00b7 only your devices'
-            : space.memberCount == null
-              ? 'Shared'
-              : `Shared \u00b7 ${space.memberCount} ${space.memberCount === 1 ? 'person' : 'people'}`}
-        </span>
-      </span>
-      {space.kind !== 'personal' && space.role ? (
-        <span className="sidebar-role-pill">
-          {isOwner ? 'Owner' : { admin: 'Admin', editor: 'Editor', viewer: 'Viewer' }[space.role]}
-        </span>
-      ) : null}
+      <span className="sidebar-space-name">{space.name}</span>
+      {/* Editor is the usual role: only the others get a label, leaving room for the name. */}
+      {role && role !== 'Editor' ? <span className="sidebar-role-pill">{role}</span> : null}
     </button>
   )
   // Personal space cannot be left or deleted; no context menu for it.
@@ -399,13 +484,46 @@ function SpaceRow({
         {row}
         {selected ? (
           <div className="sidebar-space-actions">
-            <button className="button-ghost" title="Share & members" aria-label="Share & members" onClick={onShare}>
-              <Users size={13} /> Share & members
+            <button
+              className="button-ghost sidebar-section-action"
+              title="Share & members"
+              aria-label="Share & members"
+              onClick={onShare}
+            >
+              <UserPlusIcon size={14} />
             </button>
           </div>
         ) : null}
       </div>
     </SpaceContextMenu>
+  )
+}
+
+const UserPlusIcon = commandIcon('user-plus')
+
+function SectionToggle({
+  label,
+  count,
+  open,
+  onToggle
+}: {
+  label: string
+  count: number | null
+  open: boolean
+  onToggle: () => void
+}) {
+  return (
+    <button
+      type="button"
+      className="sidebar-section-toggle"
+      aria-expanded={open}
+      onClick={onToggle}
+      title={open ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
+    >
+      <ChevronRight size={12} className={`sidebar-chevron ${open ? 'open' : ''}`} aria-hidden="true" />
+      <span>{label}</span>
+      {count != null && count > 0 ? <span className="notes-count">{count}</span> : null}
+    </button>
   )
 }
 
@@ -474,7 +592,7 @@ function renderFolderTree(
               paddingLeft: `${10 + depth * 16}px`,
               cursor: actions.dragPayload && actions.blocked(folderId) ? 'not-allowed' : undefined
             }}
-            title={!canWrite ? 'You can view this space but not change it' : undefined}
+            title={canWrite ? node.folder.name : `${node.folder.name}\nYou can view this space but not change it`}
             role="treeitem"
             aria-label={node.folder.name}
             aria-level={depth + 1}
@@ -513,7 +631,7 @@ function renderFolderTree(
                   actions.onToggle(folderId)
                 }}
               >
-                {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                <ChevronRight size={14} className={`sidebar-chevron ${open ? 'open' : ''}`} />
               </button>
             ) : (
               <span className="folder-toggle-spacer" aria-hidden="true" />

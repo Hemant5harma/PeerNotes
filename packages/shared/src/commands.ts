@@ -87,6 +87,7 @@ export type CommandId =
   | 'tab.closeOthers'
   | 'tab.closeRight'
   | 'panel.right'
+  | 'split.toggle'
   | 'note.saveVersion'
   | 'daily.open'
   | 'backup.now'
@@ -232,6 +233,16 @@ export const COMMANDS: Command[] = [
     aliases: ['focus mode', 'zen', 'distraction free'],
     category: 'Layout',
     platforms: DESKTOP
+  },
+  {
+    id: 'split.toggle',
+    title: 'Split view',
+    icon: 'columns-2',
+    shortcut: 'Ctrl+Shift+O',
+    aliases: ['side by side', 'two notes', 'open to the side'],
+    category: 'Layout',
+    platforms: DESKTOP,
+    when: 'space'
   },
   { id: 'space.new', title: 'New space', icon: 'plus', category: 'Spaces' },
   { id: 'space.share', title: 'Share space', icon: 'share-2', category: 'Spaces', when: 'space' },

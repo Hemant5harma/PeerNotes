@@ -12,6 +12,18 @@ export function isSelfOrDescendant(dragged: string, target: string | null, byId:
   return false
 }
 
+/** The folder and its ancestors, outermost first. */
+export function folderAncestry(folderId: string | null, folders: readonly Folder[]): Folder[] {
+  const byId = new Map(folders.map((f) => [f.folderId, f]))
+  const path: Folder[] = []
+  let current = folderId ? byId.get(folderId) : undefined
+  while (current && !path.includes(current)) {
+    path.unshift(current)
+    current = current.parentId ? byId.get(current.parentId) : undefined
+  }
+  return path
+}
+
 // Keep this comparator identical to packages/core/lib/order.js.
 export function sortSiblings(a: Folder, b: Folder): number {
   const order = a.order < b.order ? -1 : a.order > b.order ? 1 : 0

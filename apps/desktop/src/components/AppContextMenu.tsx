@@ -1,5 +1,16 @@
 import * as ContextMenu from '@radix-ui/react-context-menu'
-import { Pencil, Trash2, Pin, FilePlus, FolderPlus, FolderInput, ExternalLink, LogOut, Users } from 'lucide-react'
+import {
+  Pencil,
+  Trash2,
+  Pin,
+  FilePlus,
+  FolderPlus,
+  FolderInput,
+  ExternalLink,
+  Columns2,
+  LogOut,
+  Users
+} from 'lucide-react'
 import React from 'react'
 
 const ContextMenuContent = ({ children }: { children: React.ReactNode }) => (
@@ -130,6 +141,7 @@ export function NoteContextMenu({
   onPin,
   onMove,
   onOpenInNewTab,
+  onOpenToSide,
   canWrite
 }: {
   children: React.ReactNode
@@ -139,6 +151,8 @@ export function NoteContextMenu({
   onPin: () => void
   onMove?: () => void
   onOpenInNewTab: () => void
+  /** Omitted for the note already open on the left. */
+  onOpenToSide?: () => void
   canWrite: boolean
 }) {
   return (
@@ -147,6 +161,9 @@ export function NoteContextMenu({
       <ContextMenuContent>
         <ContextMenuItem onSelect={onOpenInNewTab}>
           <ExternalLink size={14} /> Open in new tab
+        </ContextMenuItem>
+        <ContextMenuItem onSelect={onOpenToSide} disabled={!onOpenToSide}>
+          <Columns2 size={14} /> Open to the side
         </ContextMenuItem>
         <ContextMenu.Separator className="context-menu-separator" />
         <ContextMenuItem
