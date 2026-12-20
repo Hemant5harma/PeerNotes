@@ -15,6 +15,8 @@ import { fileURLToPath } from 'node:url'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const outDir = path.join(__dirname, 'dist')
 const outHtml = path.join(outDir, 'editor.html')
+// Host apps inject this file when the page asks for it, so a note without diagrams never loads it.
+const outMermaid = path.join(outDir, 'mermaid.js')
 
 export function buildEditorHtml(js) {
   const readingStyles = fs.readFileSync(path.join(__dirname, 'src', 'reading.css'), 'utf8')
@@ -81,13 +83,8 @@ export function buildEditorHtml(js) {
 </html>`
 }
 
-async function main() {
-  if (!fs.existsSync(outDir)) {
-    fs.mkdirSync(outDir, { recursive: true })
-  }
-
-  const result = await build({
-    entryPoints: [path.join(__dirname, 'src', 'shell.ts')],
+export async function bundleEditor() {
+  const options = {
     bundle: true,
     write: false,
     format: 'iife',
@@ -95,10 +92,56 @@ async function main() {
     minify: true,
     sourcemap: false,
     treeShaking: true
-  })
+  }
+  const [editor, mermaid] = await Promise.all([
+    build({
+      ...options,
+      entryPoints: [path.join(__dirname, 'src', 'shell.ts')],
+      plugins: [
+        {
+          name: 'host-mermaid',
+          setup(builder) {
+            builder.onResolve({ filter: /^mermaid$/ }, () => ({ path: 'mermaid', namespace: 'host-mermaid' }))
+            builder.onLoad({ filter: /^mermaid$/, namespace: 'host-mermaid' }, () => ({
+              contents: `
+                let config
+                let loading
+                const load = () => (loading ??= new Promise((resolve) => {
+                  window.__pnMermaidLoaded = resolve
+                  window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'loadMermaid' }))
+                }))
+                export default {
+                  initialize: (value) => { config = value },
+                  async render(...args) {
+                    const current = config
+                    const mermaid = await load()
+                    mermaid.initialize(current)
+                    return mermaid.render(...args)
+                  }
+                }
+              `
+            }))
+          }
+        }
+      ]
+    }),
+    build({
+      ...options,
+      stdin: { contents: 'export { default } from "mermaid"', resolveDir: __dirname },
+      globalName: '__pnMermaid'
+    })
+  ])
+  return {
+    html: buildEditorHtml(editor.outputFiles[0].text),
+    mermaid: `${mermaid.outputFiles[0].text};window.__pnMermaidLoaded(window.__pnMermaid.default);true;`
+  }
+}
 
-  const html = buildEditorHtml(result.outputFiles[0].text)
+async function main() {
+  const { html, mermaid } = await bundleEditor()
+  fs.mkdirSync(outDir, { recursive: true })
   fs.writeFileSync(outHtml, html, 'utf8')
+  fs.writeFileSync(outMermaid, mermaid, 'utf8')
 
   const stat = fs.statSync(outHtml)
   console.log(`Wrote ${path.relative(__dirname, outHtml)} — ${stat.size} bytes`)

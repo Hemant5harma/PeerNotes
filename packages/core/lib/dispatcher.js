@@ -26,7 +26,7 @@ function createDispatcher(getCore, { mobile = false } = {}) {
     const core = getCore()
     const space = core ? core.spaces.get(spaceId) : null
     if (!space) throw new PeerNotesError('NOT_FOUND', 'Space not found')
-    const entry = { idx: new SearchIndex(), space, stale: false, ready: null, dispose: () => {} }
+    const entry = { idx: new SearchIndex({ details: mobile }), space, stale: false, ready: null, dispose: () => {} }
     const onUpdate = () => {
       entry.stale = true
     }
@@ -111,11 +111,13 @@ function createDispatcher(getCore, { mobile = false } = {}) {
     'notes.copyVersionAsNote': (core, p) => core.noteCopyVersionAsNote(p),
     'daily.open': (core, p) => core.dailyOpen(p),
     'search.build': async (core, p) => {
+      if (mobile && p.warm === true) return { count: (await ensureIndex(p.spaceId)).count }
       const entry = await buildIndex(p.spaceId)
       return { count: entry.idx.count }
     },
     'search.query': async (core, p) => {
       const idx = await ensureIndex(p.spaceId)
+      if (mobile && p.details === true) return idx.searchDetails(p.query)
       return { noteIds: idx.search(p.query) }
     },
     'link.create': (core, p) => core.linkCreate(p),

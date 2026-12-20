@@ -397,6 +397,7 @@ for (const fromSpace of [false, true]) {
   const nav = { current: { params: { space: fromSpace } }, reset: () => {} }
   const scanner = component('../../mobile/src/screens/ScanQr.tsx', {
     ...mobileMocks,
+    '../foreground': { requestSyncNotificationPermission: async () => {} },
     '../api': {
       ...api,
       call: async (method, params) => {

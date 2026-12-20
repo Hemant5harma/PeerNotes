@@ -86,6 +86,11 @@ export function NoteExporter() {
       request.sent = true
       const { format, name, body, attachments, noteTitles, webImages } = input
       send('exportNote', { id, format, name, body, attachments, noteTitles, webImages })
+    } else if (message?.type === 'loadMermaid') {
+      // The page leaves Mermaid to its host, so notes without diagrams never load it.
+      void import('../generated/mermaidJs').then(({ default: mermaidJs }) => {
+        if (active.current === request) web.current?.injectJavaScript(mermaidJs)
+      }, fail)
     } else if (request.sent && message?.payload?.id === id) {
       const { payload } = message
       if (message.type === 'exportAttachment' && typeof payload.hash === 'string') {

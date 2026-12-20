@@ -8,6 +8,17 @@ const { SpacesCore, createDispatcher, ndjson, constants } = require('@peernotes/
 
 const { APP_VERSION } = constants
 
+const WELCOME_NOTE_TEXT = [
+  '# Welcome to PeerNotes',
+  '',
+  '- Tap **New note** to start writing. Long-press it and choose **Quick checklist** to make a list.',
+  '- Your notes save on this phone as you write.',
+  '- Use **Search** to find words and #tags.',
+  '- To link another device, open **Settings**, then **Account & devices**, then **Add a device**.',
+  '',
+  'Notes sync directly between your devices. Keep PeerNotes open on both at the same time to sync.'
+].join('\n')
+
 let core = null
 const dispatcher = createDispatcher(() => (core && core.opened ? core : null), { mobile: true })
 const reply = (id, res) => IPC.write(ndjson.encode({ t: 'res', id, ...res }))
@@ -26,7 +37,7 @@ IPC.on(
           // Events are forwarded only here — registered exactly once.
           core.on('event', (name, data) => IPC.write(ndjson.encode({ t: 'evt', name, data })))
           await core.open()
-          await core.ensurePersonalSpace({ seed: true })
+          await core.ensurePersonalSpace({ seed: WELCOME_NOTE_TEXT })
         }
         reply(msg.id, { ok: true, result: { version: APP_VERSION, schemaVersion: 2 } })
       } catch {

@@ -216,7 +216,9 @@ export function fillDiagram(
   const markup = drawn ? result.svg : previousSvg
   if (markup) {
     // Strict-mode Mermaid output, never note HTML.
-    container.innerHTML = markup
+    // Reading and editing can hold the same diagram: shared ids leave one copy without arrowheads.
+    const id = `peernotes-mmd-${++nextId}`
+    container.innerHTML = markup.replace(/peernotes-mmd-\d+/g, id)
     const svg = container.querySelector('svg')
     if (svg) {
       const graphic = document.createElement('div')

@@ -116,6 +116,7 @@ function boot({ fail = false, failLoad = false, update = null, windows = false }
         return setTimeout(fn, ms).unref()
       },
       clearTimeout,
+      clearInterval,
       require(name) {
         if (name === 'electron') return electron
         if (name === './updater' && update)

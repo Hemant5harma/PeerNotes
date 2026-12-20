@@ -86,6 +86,11 @@ export default function LinkDevice() {
     endedRef.current = true
     setEndedReason(d.reason ?? 'expired')
     setPhase('ended')
+    if (d.reason === 'used') {
+      void import('../foreground')
+        .then(({ requestSyncNotificationPermission }) => requestSyncNotificationPermission())
+        .catch(() => {})
+    }
   }, [])
 
   useBackendEvent('link.ended', onLinkEnded)

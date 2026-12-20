@@ -5,6 +5,17 @@ export type SpaceSyncStatus = { spaceId: string; state: string; activeOthers?: n
 export const SAVE_RECEIPT_DELAY_MS = 650
 export const SYNC_RECEIPT_REFRESH_MS = 5000
 
+export function noteSyncState<State extends string>(
+  sample: { state: State; saveRevision: number } | null,
+  status: SaveStatus,
+  saveRevision: number
+) {
+  if (sample?.state === 'up-to-date' && (status !== 'clean' || sample.saveRevision !== saveRevision)) {
+    return 'syncing'
+  }
+  return sample?.state ?? null
+}
+
 export function spaceSyncReceipt(space: Omit<SpaceSyncStatus, 'spaceId'> | undefined): NoteSyncStatus {
   if (
     space?.state === 'solo' ||

@@ -414,9 +414,21 @@ assert.equal(link.nonce, 9)
 received.length = 0
 bridge.receive('{"type":"openWikilink","payload":{"target":"Ideas"}}')
 bridge.receive('{"type":"openLink","payload":{"href":"https://example.com"}}')
-assert.equal(received.length, 2)
+bridge.receive('{"type":"openTag","payload":{"tag":"trip/ferries"}}')
+assert.equal(received.length, 3)
+assert.deepEqual(received[2], { type: 'openTag', payload: { tag: 'trip/ferries' }, nonce: undefined })
 assert.equal(received[0].type, 'openWikilink')
 assert.equal(received[1].type, 'openLink')
+
+test('mobile Reading tags get native link semantics and forward clicks to the host', () => {
+  assert.match(renderMarkdown('See #trip/ferries').html, /<a class="tag" data-tag="trip\/ferries">/)
+  const editor = readFileSync(new URL('../src/editor.ts', import.meta.url), 'utf8')
+  assert.match(editor, /if \(this\.mobile\) \{\s*for \(const tag of .*'a\[data-tag\]'\)\)\) tag\.href = '#'/)
+  assert.match(editor, /if \(this\.mobile && a\.dataset\.tag\)[\s\S]*?new CustomEvent\('peernotes:open-tag'/)
+  const bridge = readFileSync(new URL('../src/bridge.ts', import.meta.url), 'utf8')
+  assert.match(bridge, /addEventListener\('peernotes:open-tag', onTagEvent\)/)
+  assert.match(bridge, /bridgePost\(\{ type: 'openTag', payload: \{ tag: detail\.tag \} \}\)/)
+})
 
 test('Android slash picker callbacks send photo and file bridge messages', () => {
   const messages = []
@@ -767,6 +779,12 @@ test('WebView reports plain draft titles and handles flush and reading position 
   assert.deepEqual(posted[0].payload.position, { line: 3, anchor: 17, head: 13 })
   controller.handle({ type: 'command', payload: { name: 'restorePosition', arg: '{"line":5,"anchor":23,"head":30}' } })
   assert.deepEqual(position, { line: 5, anchor: 23, head: 30 }, 'the WebView restores the source line and selection')
+  controller.handle({
+    type: 'command',
+    payload: { name: 'insertImage', reqId: 5, arg: '{"base64":"AA==","photoIndex":2,"photoCount":3}' }
+  })
+  assert.deepEqual(posted.at(-1), { type: 'photoInserted', payload: { reqId: 5, ok: true } })
+
   controller.handle({ type: 'command', payload: { name: 'getKeptPosition' } })
   assert.deepEqual(posted.at(-1), { type: 'keptPosition', payload: { line: 3, excerpt: 'Meet at the ticket hall.' } })
 
@@ -795,6 +813,27 @@ test('WebView reports plain draft titles and handles flush and reading position 
   assert.equal(posted.at(-1), lastDraft, 'edits below the first nonblank line need no new draft state')
   controller.destroy()
   ydoc.destroy()
+})
+
+test('Changing spell check never moves focus', () => {
+  const ydoc = new Y.Doc()
+  const enabled = []
+  let focused = 0
+  const controller = createBridgeCore({
+    editor: { getYDoc: () => ydoc, setSpellCheck: (on) => enabled.push(on), focus: () => focused++ }
+  })
+  try {
+    for (const arg of ['true', 'false']) {
+      controller.handle({ type: 'command', payload: { name: 'setSpellCheck', arg } })
+    }
+    assert.deepEqual(enabled, [true, false])
+    assert.equal(focused, 0)
+    controller.handle({ type: 'focus' })
+    assert.equal(focused, 1)
+  } finally {
+    controller.destroy()
+    ydoc.destroy()
+  }
 })
 
 test('Flush commits the IME text and sends its localUpdate before flushed', (t) => {
@@ -840,6 +879,34 @@ test('Flush commits the IME text and sends its localUpdate before flushed', (t) 
   Y.applyUpdate(reopened, __decodeBase64ForTests(messages[0].payload.updateB64))
   assert.equal(reopened.getText('md').toString(), '漢')
   assert.deepEqual(messages[1].payload, { reqId: 5 })
+})
+
+test('Flush answers once even when Android runs no animation frame', async (t) => {
+  // Seen with the destination sheet open: no frame came, so every same-space move failed.
+  const ydoc = new Y.Doc()
+  const messages = []
+  let frame
+  const view = { compositionStarted: false, requestMeasure: ({ write }) => (frame = write) }
+  const controller = createBridgeCore({
+    editor: { getYDoc: () => ydoc, getText: () => ydoc.getText('md').toString(), view },
+    onLocalUpdate: () => messages.push('localUpdate'),
+    postToHost: (msg) => messages.push(msg.type),
+    applyTheme() {},
+    setToolbar() {},
+    blurActive() {},
+    setNoteTitles() {}
+  })
+  t.after(() => {
+    controller.destroy()
+    ydoc.destroy()
+  })
+  ydoc.getText('md').insert(0, 'kept')
+  controller.handle({ type: 'command', payload: { name: 'flush', reqId: 1 } })
+  assert.deepEqual(messages, ['localUpdate'], 'edits leave before any wait')
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  assert.deepEqual(messages, ['localUpdate', 'flushed'])
+  frame()
+  assert.deepEqual(messages, ['localUpdate', 'flushed'], 'a late frame does not answer twice')
 })
 
 test('Leaving locks title and body before flush acknowledgement and can unlock', () => {

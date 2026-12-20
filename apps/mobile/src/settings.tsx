@@ -13,6 +13,7 @@ import { readBackgroundSyncPreference, setBackgroundSyncEnabled } from './foregr
 import { normalizeUpdateChannel } from './updates/store'
 
 const SETTINGS_FILE = 'settings.json'
+const BACKGROUND_SYNC = 'sync.backgroundSync'
 
 function documentUri(): string {
   return (LegacyFileSystem as { documentDirectory?: string | null }).documentDirectory ?? ''
@@ -51,7 +52,7 @@ async function writeFile(values: Record<string, unknown>): Promise<void> {
   if (base === '') return
   try {
     const local = { ...values }
-    delete local['sync.backgroundSync']
+    delete local[BACKGROUND_SYNC]
     await LegacyFileSystem.writeAsStringAsync(base + SETTINGS_FILE, JSON.stringify(local))
   } catch {
     // The settings stay in memory for this session.
@@ -92,14 +93,12 @@ function validateSetting(key: string, value: unknown): unknown {
 
 async function loadSettings(): Promise<void> {
   if (loaded) return
-  const stored = await readFile()
+  const [stored, backgroundSync] = await Promise.all([readFile(), readBackgroundSyncPreference()])
   const values: Record<string, unknown> = { ...allDefaults, ...stored }
-  // The service file also holds Pause choices made by older versions.
-  const backgroundSync = await readBackgroundSyncPreference()
-  if (backgroundSync !== null) values['sync.backgroundSync'] = backgroundSync
+  if (backgroundSync !== null) values[BACKGROUND_SYNC] = backgroundSync
   for (const key of Object.keys(values)) {
     values[key] = validateSetting(key, values[key])
-    if (!appliers.has(key)) continue
+    if (key === BACKGROUND_SYNC || !appliers.has(key)) continue
     try {
       values[key] = await applySetting(key, values[key])
     } catch {
@@ -108,6 +107,10 @@ async function loadSettings(): Promise<void> {
   }
   cache = values
   loaded = true
+  const preferred = values[BACKGROUND_SYNC]
+  if (typeof preferred === 'boolean') {
+    void setBackgroundSyncEnabled(preferred, backgroundSync === null ? 'legacy' : 'saved').catch(() => {})
+  }
 }
 
 // Provider and updater startup share the same read, so late initialization
@@ -137,7 +140,7 @@ export function setSetting<T = unknown>(key: string, value: T): Promise<void> {
     await initializeInner()
     const effective = await applySetting(key, validateSetting(key, value))
     setInCache(key, effective)
-    if (key !== 'sync.backgroundSync') {
+    if (key !== BACKGROUND_SYNC) {
       const snapshot = cache
       pendingWrite = pendingWrite.then(() => writeFile(snapshot))
     }
@@ -246,7 +249,9 @@ export function stepTypographyNumber(key: TypographyNumberKey, value: number, di
 }
 
 registerApplier('sync.backgroundSync', async (value) => {
-  return await setBackgroundSyncEnabled(value === true)
+  const preferred = value === true
+  await setBackgroundSyncEnabled(preferred)
+  return preferred
 })
 registerApplier('updates.channel', normalizeUpdateChannel)
 registerApplier('updates.autoCheck', (value) => value !== false)

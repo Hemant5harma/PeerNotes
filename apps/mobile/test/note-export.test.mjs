@@ -197,6 +197,7 @@ test('the idle WebView bridge handles attachment replies, results, failures, tim
       'react-native': { View: 'View', StyleSheet: { create: (styles) => styles } },
       'react-native-webview': { WebView: 'WebView' },
       '../generated/editorHtml': { __esModule: true, default: '<html />' },
+      '../generated/mermaidJs': { __esModule: true, default: `window.__pnReceive('{"type":"mermaid"}')` },
       setTimeout: (callback, ms) => timers.push({ callback, ms })
     },
     'NoteExporter'
@@ -245,6 +246,10 @@ test('the idle WebView bridge handles attachment replies, results, failures, tim
     { type: 'exportAttachmentData', payload: { id, hash, dataUrl: 'data:image/png;base64,bytes' } },
     { type: 'exportAttachmentData', payload: { id, hash: 'missing', dataUrl: null } }
   ])
+  // A note with a diagram asks for Mermaid; without an answer the export would time out.
+  receive('loadMermaid')
+  await flush()
+  assert.deepEqual(messages.slice(3), [{ type: 'mermaid' }])
   receive('exportNoteResult', { id, content: pdfHtml, missing: 1 })
   assert.deepEqual(await result, { content: pdfHtml, missing: 1 })
   assert.equal(host.render(), null)

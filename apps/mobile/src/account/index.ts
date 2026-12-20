@@ -117,8 +117,7 @@ export function dismissReminder(): void {
   reminderDismissed = true
 }
 
-// The reminder's button says "Save it now"; the text only states the risk.
-export const PHRASE_REMINDER = "Your notes can't be recovered without a recovery phrase."
+export const PHRASE_REMINDER = "If you lose every device, your account can't be recovered without a phrase or file."
 
 // ---- names -----------------------------------------------------------------------------
 

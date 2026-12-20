@@ -1019,7 +1019,7 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
     const { editablePendingImages, pendingImageStatuses, mobileLineOffset } = env as RenderEnv
     const status = pendingImageStatuses?.get(id)
     const active = mobileLineOffset !== undefined && status ? ` data-pn-active-upload="${id}"` : ''
-    if (status === 'uploading') return `<span class="peernotes-image-uploading"${active}>Uploading…</span>`
+    if (status === 'uploading') return `<span class="peernotes-image-uploading"${active}>Adding photo…</span>`
     if (status === 'error' && editablePendingImages) {
       return `<button type="button" class="peernotes-image-upload-error" data-pn-retry-image="${id}"${active}>${escapeHtml(UPLOAD_ERROR_TEXT)}</button>`
     }

@@ -18,13 +18,14 @@ const common = {
   '../theme': { useTheme: () => theme }
 }
 
-function searchScreen(spaceIds, folders = {}) {
+function searchScreen(spaceIds, folders = {}, params = {}) {
   const calls = []
   const pending = []
   const timers = []
   const routes = []
   let back
   let selectedSpaceId = spaceIds[0]
+  const current = { name: 'search', params }
   const screen = component('../src/screens/Search.tsx', {
     ...common,
     'react-native': { ...common['react-native'], ScrollView: 'ScrollView' },
@@ -35,7 +36,7 @@ function searchScreen(spaceIds, folders = {}) {
       useBackHandler: (handler) => {
         back = handler
       },
-      useNav: () => ({ current: { name: 'search' }, push: (...args) => routes.push(args) })
+      useNav: () => ({ current, push: (name, params) => routes.push([name, params]) })
     },
     '../screenMemory': { getLastSearchQuery: () => '', setLastSearchQuery: () => {}, resetScrollApplied() {} },
     '../api': {
@@ -43,13 +44,14 @@ function searchScreen(spaceIds, folders = {}) {
         calls.push([method, params])
         if (method === 'spaces.list') return spaceIds.map((spaceId) => ({ spaceId, name: spaceId }))
         if (method === 'folders.list') return folders[params.spaceId] ?? []
+        if (method === 'search.build') return { count: 0 }
         const response = Promise.withResolvers()
         pending.push({ method, ...params, ...response })
         return response.promise
       }
     },
     setTimeout: (fn, delay) => {
-      assert.equal(delay, 350)
+      assert.equal(delay, 150)
       return timers.push(fn)
     }
   })
@@ -87,46 +89,62 @@ function searchScreen(spaceIds, folders = {}) {
   }
 }
 
-const queryCall = (spaceId, query) => ['search.query', { spaceId, query }]
-const listCall = (spaceId) => ['notes.list', { spaceId }]
-const note = (noteId, name, updatedAt, deleted = false) => ({ noteId, name, updatedAt, deleted })
+const queryCall = (spaceId, query) => ['search.query', { spaceId, query, details: true }]
+const warmCall = (spaceId) => ['search.build', { spaceId, warm: true }]
+const note = (noteId, name, updatedAt) => ({ noteId, name, updatedAt })
 
-test('search queries spaces concurrently and lists summaries once per space with hits', async () => {
-  const search = searchScreen(['A', 'B', 'C', 'D'])
+test('search warms the scope, publishes each space as it answers and keeps displayed rows in place', async () => {
+  const search = searchScreen(['A', 'B', 'C'])
   await flush()
+  search.commit()
+  assert.deepEqual(search.calls, [['spaces.list', {}], ...['A', 'B', 'C'].map(warmCall)])
+  assert.equal(find(search.render(), (node) => node.type === 'TextInput').props.autoFocus, true)
   search.changeQuery('  match  ')
-  assert.deepEqual(search.calls, [['spaces.list', {}]])
+  const before = search.calls.length
   search.runDebounce()
-  const queries = ['A', 'B', 'C', 'D'].map((spaceId) => queryCall(spaceId, 'match'))
-  assert.deepEqual(search.calls.slice(1), queries)
+  const queries = ['A', 'B', 'C'].map((spaceId) => queryCall(spaceId, 'match'))
+  assert.deepEqual(search.calls.slice(before), queries)
 
-  search.response('search.query', 'D', 'match').resolve({ noteIds: ['removed-space-note'] })
+  search.response('search.query', 'B', 'match').resolve({ hits: [note('same-id', 'In B', 20)] })
   await flush()
-  assert.deepEqual(search.calls.slice(1), [...queries, listCall('D')])
-  search.response('search.query', 'B', 'match').resolve({ noteIds: ['same-id'] })
-  search.response('search.query', 'C', 'match').resolve({ noteIds: [] })
-  search.response('search.query', 'A', 'match').resolve({ noteIds: ['same-id', 'empty', 'deleted', 'missing'] })
+  assert.deepEqual(
+    search.results().map(({ spaceId }) => spaceId),
+    ['B']
+  )
+  assert.ok(search.listProps().ListFooterComponent)
+  search.response('search.query', 'C', 'match').reject(new Error('Space was removed'))
+  search.response('search.query', 'A', 'match').resolve({
+    hits: [note('same-id', 'In A', 21), note('empty', '', 30)]
+  })
   await flush()
-  assert.deepEqual(search.calls.slice(1), [...queries, listCall('D'), listCall('B'), listCall('A')])
-  search.response('notes.list', 'D').reject(new Error('Space was removed'))
-  search.response('notes.list', 'B').resolve([note('same-id', 'In B', 20)])
-  search
-    .response('notes.list', 'A')
-    .resolve([
-      { ...note('empty', '', 30), excerpt: '' },
-      note('same-id', 'Legacy note in A', 20),
-      note('deleted', 'Deleted', 40, true),
-      note('unmatched', 'Unmatched', 50)
-    ])
-  await flush()
-  assert.match(text(search.listProps().ListHeaderComponent), /Couldn’t search D/)
+  assert.deepEqual(search.calls.slice(before), queries)
+  assert.equal(search.listProps().ListFooterComponent, undefined)
+  assert.match(text(search.listProps().ListHeaderComponent), /Couldn’t search C/)
   assert.deepEqual(
     search.results().map(({ spaceId, noteId, name }) => [spaceId, noteId, name]),
     [
+      ['B', 'same-id', 'In B'],
       ['A', 'empty', ''],
-      ['A', 'same-id', 'Legacy note in A'],
-      ['B', 'same-id', 'In B']
+      ['A', 'same-id', 'In A']
     ]
+  )
+})
+
+test('a route query searches its space with the keyboard closed', async () => {
+  const search = searchScreen(['A', 'B'], {}, { query: '#travel', spaceId: 'B' })
+  const input = find(search.render(), (node) => node.type === 'TextInput')
+  assert.equal(input.props.value, '#travel')
+  assert.equal(input.props.autoFocus, false)
+  await flush()
+  search.runDebounce()
+  assert.deepEqual(search.calls, [['spaces.list', {}], warmCall('B'), queryCall('B', '#travel')])
+  const scope = find(search.render(), (node) => node.props?.accessibilityLabel === 'Search scope, This space')
+  assert.equal(scope.props.disabled, true)
+  search.response('search.query', 'B', '#travel').resolve({ hits: [note('travel', 'Travel', 1)] })
+  await flush()
+  assert.deepEqual(
+    search.results().map(({ spaceId, noteId }) => [spaceId, noteId]),
+    [['B', 'travel']]
   )
 })
 
@@ -144,7 +162,7 @@ test('a failed query shows Retry and a successful empty retry shows zero results
   assert.ok(retry.props.style.minHeight >= 48 && retry.props.style.minWidth >= 48)
   retry.props.onPress()
   search.runDebounce()
-  search.response('search.query', 'A', 'ferry').resolve({ noteIds: [] })
+  search.response('search.query', 'A', 'ferry').resolve({ hits: [] })
   await flush()
   assert.match(text(search.listProps().ListHeaderComponent), /0 results/)
   assert.match(text(search.listProps().ListEmptyComponent), /No notes match/)
@@ -167,41 +185,45 @@ test('This space clears a folder from another space', async () => {
   assert.doesNotMatch(text(search.render()), /B › Travel/)
 })
 
-test('typing stops stale follow-up RPCs and late summaries cannot replace newer results', async () => {
+test('typing drops stale results and only the newest query waits for a busy space', async () => {
   const search = searchScreen(['A', 'B', 'C'])
   await flush()
+  search.commit()
   search.changeQuery('old')
   search.runDebounce()
-  search.response('search.query', 'A', 'old').resolve({ noteIds: ['old'] })
+  search.response('search.query', 'A', 'old').resolve({ hits: [note('old', 'Old', 1)] })
   await flush()
-  const oldSummary = search.response('notes.list', 'A')
+  assert.deepEqual(
+    search.results().map(({ noteId }) => noteId),
+    ['old']
+  )
   search.changeQuery('new')
   const before = search.calls.length
-  search.response('search.query', 'B', 'old').resolve({ noteIds: ['stale'] })
+  search.response('search.query', 'B', 'old').resolve({ hits: [note('stale', 'Stale', 2)] })
   await flush()
   assert.equal(search.calls.length, before, 'typing invalidates the old run before the next debounce')
+  assert.deepEqual(search.results(), [])
 
   search.runDebounce()
   assert.deepEqual(search.calls.slice(before), [queryCall('A', 'new'), queryCall('B', 'new')])
-  search.response('search.query', 'C', 'old').resolve({ noteIds: ['stale'] })
+  search.changeQuery('newest')
+  search.runDebounce()
+  assert.equal(search.calls.length, before + 2)
+  search.response('search.query', 'C', 'old').resolve({ hits: [note('stale', 'Stale', 2)] })
   await flush()
-  assert.deepEqual(search.calls.slice(before), [queryCall('A', 'new'), queryCall('B', 'new'), queryCall('C', 'new')])
-  search.response('search.query', 'C', 'new').resolve({ noteIds: [] })
-  search.response('search.query', 'B', 'new').resolve({ noteIds: [] })
-  search.response('search.query', 'A', 'new').resolve({ noteIds: ['new'] })
+  assert.deepEqual(search.calls.slice(before), [queryCall('A', 'new'), queryCall('B', 'new'), queryCall('C', 'newest')])
+  search.response('search.query', 'C', 'newest').resolve({ hits: [note('newest', 'Newest', 1)] })
+  search.response('search.query', 'A', 'new').resolve({ hits: [note('superseded', 'Superseded', 2)] })
+  search.response('search.query', 'B', 'new').reject(new Error('Superseded'))
   await flush()
-  search.response('notes.list', 'A').resolve([note('new', 'New', 1)])
-  await flush()
-  assert.deepEqual(
-    search.results().map(({ noteId }) => noteId),
-    ['new']
-  )
-  oldSummary.resolve([note('old', 'Old', 2)])
+  search.response('search.query', 'A', 'newest').resolve({ hits: [] })
+  search.response('search.query', 'B', 'newest').resolve({ hits: [] })
   await flush()
   assert.deepEqual(
     search.results().map(({ noteId }) => noteId),
-    ['new']
+    ['newest']
   )
+  assert.doesNotMatch(text(search.listProps().ListHeaderComponent), /Couldn’t search/)
 })
 
 test('unmount during search prevents follow-up RPCs and result publication', async () => {
@@ -209,18 +231,16 @@ test('unmount during search prevents follow-up RPCs and result publication', asy
   await flush()
   search.changeQuery('match')
   search.runDebounce()
-  search.response('search.query', 'A', 'match').resolve({ noteIds: ['a'] })
-  await flush()
   search.unmount()
   const before = search.calls.length
-  search.response('search.query', 'B', 'match').resolve({ noteIds: ['b'] })
-  search.response('notes.list', 'A').resolve([note('a', 'A', 1)])
+  search.response('search.query', 'A', 'match').resolve({ hits: [note('a', 'A', 1)] })
+  search.response('search.query', 'B', 'match').resolve({ hits: [{ ...note('b', 'B', 1), folderId: 'folder' }] })
   await flush()
   assert.equal(search.calls.length, before)
   assert.deepEqual(search.results(), [])
 })
 
-test('search intersects folder, pinned, recent and current space filters using batched summaries', async () => {
+test('search intersects filters, marks the matching line and opens a note without fetching it', async () => {
   const folder = (folderId, name, parentId = null) => ({ folderId, name, parentId, deleted: false })
   const search = searchScreen(['A', 'B'], {
     A: [folder('travel', 'Travel'), folder('portugal', 'Portugal', 'travel')],
@@ -231,18 +251,15 @@ test('search intersects folder, pinned, recent and current space filters using b
   search.runDebounce()
   const now = Date.now()
   const current = { ...note('hit', 'Ferry timetable', now), pinned: true, folderId: 'portugal', excerpt: 'First ferry' }
-  search.response('search.query', 'A', 'ferry').resolve({ noteIds: ['hit', 'unpinned', 'old', 'elsewhere'] })
-  search.response('search.query', 'B', 'ferry').resolve({ noteIds: ['hit'] })
-  await flush()
-  search
-    .response('notes.list', 'A')
-    .resolve([
+  search.response('search.query', 'A', 'ferry').resolve({
+    hits: [
       current,
       { ...current, noteId: 'unpinned', pinned: false },
       { ...current, noteId: 'old', updatedAt: now - 8 * 24 * 60 * 60 * 1000 },
       { ...current, noteId: 'elsewhere', folderId: 'travel' }
-    ])
-  search.response('notes.list', 'B').resolve([current])
+    ]
+  })
+  search.response('search.query', 'B', 'ferry').resolve({ hits: [current] })
   await flush()
 
   assert.equal(search.results()[0].path, 'A › Travel › Portugal')
@@ -275,27 +292,29 @@ test('search intersects folder, pinned, recent and current space filters using b
   search.press('This space')
   const before = search.calls.length
   search.runDebounce()
-  assert.deepEqual(search.calls.slice(before), [queryCall('A', 'ferry')])
-  search.response('search.query', 'A', 'ferry').resolve({ noteIds: ['hit'] })
-  await flush()
-  search.response('notes.list', 'A').resolve([current])
+  assert.deepEqual(search.calls.slice(before), [warmCall('A'), queryCall('A', 'ferry')])
+  search.response('search.query', 'A', 'ferry').resolve({
+    hits: [{ ...current, snippet: { text: 'Later FERRY home', ranges: [[6, 11]], matchLine: 3 } }]
+  })
   await flush()
 
   const list = find(search.render(), (node) => node.type === 'FlatList')
   const row = list.props.renderItem({ item: search.results()[0] })
   const control = row.type(row.props)
   assert.equal(
-    text(find(control, (node) => node.props?.style?.fontWeight === '600' && text(node) === 'Ferry')),
-    'Ferry'
+    text(find(control, (node) => node.props?.style?.fontWeight === '600' && text(node) === 'FERRY')),
+    'FERRY'
   )
+  assert.match(control.props.accessibilityLabel, /Later FERRY home/)
+  assert.doesNotMatch(text(control), /First ferry/)
   control.props.onPress()
-  search.response('notes.get', 'A', 'ferry').resolve({ matchLine: 3 })
-  await flush()
   assert.deepEqual(search.routes, [['editor', { spaceId: 'A', noteId: 'hit', scrollTo: 3 }]])
-  control.props.onPress()
-  search.response('notes.get', 'A', 'ferry').resolve({})
-  await flush()
+  const fallback = list.props.renderItem({ item: { ...search.results()[0], snippet: undefined } })
+  const fallbackControl = fallback.type(fallback.props)
+  assert.match(text(fallbackControl), /First ferry/)
+  fallbackControl.props.onPress()
   assert.deepEqual(search.routes.at(-1), ['editor', { spaceId: 'A', noteId: 'hit' }])
+  assert.ok(search.calls.every(([method]) => method !== 'notes.get'))
   search.press('Clear search')
   assert.match(text(search.render()), /Recent searches.*ferry/)
   search.press('Search for ferry')
@@ -323,9 +342,7 @@ test('changing the current space clears the retained Search folder filter', asyn
   search.changeQuery('ferry')
   search.runDebounce()
   assert.deepEqual(search.calls.slice(callIndex), [queryCall('Personal', 'ferry')])
-  search.response('search.query', 'Personal', 'ferry').resolve({ noteIds: ['ferry'] })
-  await flush()
-  search.response('notes.list', 'Personal').resolve([note('ferry', 'Ferry', Date.now())])
+  search.response('search.query', 'Personal', 'ferry').resolve({ hits: [note('ferry', 'Ferry', Date.now())] })
   await flush()
   assert.deepEqual(
     search.results().map(({ noteId }) => noteId),

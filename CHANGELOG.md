@@ -10,10 +10,26 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 - Desktop can copy a note as a PDF, Markdown or plain text file to paste into a chat, email or folder, or save it.
 - Android can share a note as a PDF, Markdown or plain text file, or save it to the device.
+- Android offers Undo for ten seconds after any note is deleted, including from inside the note.
+- Android search shows the matching sentence and opens the note there. Tapping a tag in Reading view searches for it.
+- Android shows the space and folder of a new note and of text shared from other apps, and says who can read it in a shared space.
 
 ### Changed
 
 - A single note exported as Markdown keeps the note exactly as written, without added metadata, and includes its images in the file. "Export as Markdown" on desktop is now "Share or export…".
+- Sync status says "Up to date" only when a connected device has your notes, and "Waiting for other devices" when none is connected.
+- Android first launch is shorter, and recovery wording explains what the phrase can and cannot restore.
+- Android shows a note's text at once while the editor starts, and the editor starts faster.
+- Android Home, folders and search reopen where you left them.
+
+### Fixed
+
+- Android saves waiting edits together, so Back no longer stalls after fast typing.
+- Android reopens the editor with your unsaved edits when the system closes it.
+- Android reports the sync engine as stuck only when it does not answer.
+- Android background sync rests before the system's six-hour limit instead of crashing.
+- Android says when notes could not be loaded instead of showing an empty list.
+- Android adds several photos one at a time and names any it could not read.
 
 ## [0.2.0] - 2026-12-16
 

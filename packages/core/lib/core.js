@@ -63,6 +63,8 @@ const DAILY_FOLDER_NAME = 'Daily'
 
 const LINK_FLUSH_TIMEOUT_MS = 10000
 const SPACE_CHANGED_DEBOUNCE_MS = 150
+const SYNC_CHANGED_INTERVAL_MS = 1000
+const SYNC_SEARCH_MS = 15000
 const REMOVAL_POLL_MS = 3000
 
 // Attachment seeding: an always-on server downloads every
@@ -209,6 +211,15 @@ class SpacesCore extends EventEmitter {
       if (this.bootstrap !== undefined) swarmOpts.bootstrap = this.bootstrap
       this.swarm = new Hyperswarm(swarmOpts)
       this.swarm.on('connection', (conn) => this._onConnection(conn))
+      this._startSyncSearch()
+      const dht = this.swarm.dht
+      let online = dht.online
+      dht.on('network-update', () => {
+        if (this._closed || online === dht.online) return
+        online = dht.online
+        if (online) this._startSyncSearch()
+        else for (const space of this.spaces.values()) this._scheduleSyncChanged(space)
+      })
       this.pairing = new BlindPairing(this.swarm, { poll: 5000 })
       this.scheduler = new SyncScheduler({ core: this, log: this.log })
 
@@ -298,6 +309,7 @@ class SpacesCore extends EventEmitter {
     // still call pairing.addMember. Destroying the swarm first would make that
     // throw "Swarm destroyed" and crash the process.
     const spaces = [...this.spaces.values(), ...this._removing.values()]
+    clearTimeout(this._syncSearchTimer)
     this.spaces.clear()
     this._removing.clear()
     for (const space of spaces) {
@@ -366,6 +378,7 @@ class SpacesCore extends EventEmitter {
     if (this.suspended) return
     await this._flushPending(true)
     this.suspended = true
+    for (const space of this.spaces.values()) this._scheduleSyncChanged(space)
     for (const link of this.links.values()) {
       if (!link.done) {
         try {
@@ -402,6 +415,7 @@ class SpacesCore extends EventEmitter {
       this.log('warn', 'pairing-resume-error', { message: err.message })
     }
     this.suspended = false
+    this._startSyncSearch()
     if (this.scheduler) this.scheduler.trigger('resume')
     this.account.refresh()
     for (const space of this.spaces.values()) {
@@ -555,6 +569,7 @@ class SpacesCore extends EventEmitter {
       const net = hex(peer.stream.remotePublicKey)
       space._deliveredLengths.set(net, Math.max(space._deliveredLengths.get(net) || 0, peer.remoteLength))
     })
+    this._watchSync(space)
     this._startPresence(space)
     if (this.liveSync) this._startLive(space)
     if (this.opened) this.emit('event', 'spaces.changed', {})
@@ -562,6 +577,7 @@ class SpacesCore extends EventEmitter {
     space.on('update', () => {
       this._invalidateBacklinks(space)
       this._scheduleSpaceChanged(space)
+      this._scheduleSyncChanged(space)
       this.account.scheduleReconcile()
       this.versions.refresh()
       this._checkRemovedSpace(space)
@@ -706,6 +722,7 @@ class SpacesCore extends EventEmitter {
       }, 50)
     })
     space.journal = new Journal({ dir: path.join(this.storageDir, 'journal'), name: space.localId, log: this.log })
+    space._journalOpening = true
     space.syncReady = (async () => {
       let records
       try {
@@ -735,7 +752,10 @@ class SpacesCore extends EventEmitter {
         // first rather than overtaking those records.
         space._replayBlocked = true
       }
-    })()
+    })().finally(() => {
+      space._journalOpening = false
+      this._scheduleSyncChanged(space)
+    })
     space.on('update', () => {
       if (space._replayBlocked && !space.closing && !this._closed) {
         space.track(space.syncReady.then(() => this._replayPending(space))).catch(() => {})
@@ -2543,14 +2563,15 @@ class SpacesCore extends EventEmitter {
       const folderId = newId()
       await space.write('folder.create', { folderId, parentId: null, name: 'Notes', order: 'a0' })
       if (opts.welcome) {
+        const text = typeof opts.welcome === 'string' ? opts.welcome : WELCOME_NOTE_TEXT
         const noteId = newId()
         const doc = new Y.Doc()
-        doc.getText('md').insert(0, WELCOME_NOTE_TEXT)
+        doc.getText('md').insert(0, text)
         const update = b4a.toString(Y.encodeStateAsUpdate(doc), 'base64')
         await space.write('note.create', { noteId, folderId, name: WELCOME_NOTE_NAME, order: 'a0' })
         await space.write('note.update', { noteId, update })
         // Lists show the stored excerpt, so the seeded note needs one too.
-        await space.write('note.excerpt', { noteId, excerpt: excerptOf(WELCOME_NOTE_TEXT, WELCOME_NOTE_NAME) })
+        await space.write('note.excerpt', { noteId, excerpt: excerptOf(text, WELCOME_NOTE_NAME) })
       }
     }
 
@@ -2563,8 +2584,11 @@ class SpacesCore extends EventEmitter {
   }
 
   // seed (default true): when this call CREATES the Personal space, add a "Notes"
-  // folder and a welcome note. Pass { seed: false } for an empty space.
+  // folder and a welcome note. A string supplies the note text; false leaves the space empty.
   async ensurePersonalSpace({ seed = true } = {}) {
+    // Cancelling a restore seeds later; it must use the text this app supplied.
+    if (typeof seed === 'string') this._welcomeText = seed
+    else if (seed === true && this._welcomeText) seed = this._welcomeText
     // a restore from phrase is pending: the Personal space arrives from another device
     if (this.account.data.restore && !this.account.personal()) return null
     for (const space of this.spaces.values()) {
@@ -3048,33 +3072,190 @@ class SpacesCore extends EventEmitter {
     return list
   }
 
+  _startSyncSearch() {
+    this._syncSearchUntil = this.now() + SYNC_SEARCH_MS
+    clearTimeout(this._syncSearchTimer)
+    const notify = () => {
+      for (const space of this.spaces.values()) this._scheduleSyncChanged(space)
+    }
+    notify()
+    this._syncSearchTimer = setTimeout(() => {
+      this._syncSearchUntil = 0
+      notify()
+    }, SYNC_SEARCH_MS)
+    if (this._syncSearchTimer.unref) this._syncSearchTimer.unref()
+  }
+
+  _scheduleSyncChanged(space) {
+    if (space._syncChangeTimer || this._closed || this.spaces.get(space.id) !== space) return
+    space._syncChangeTimer = setTimeout(() => {
+      space._syncChangeTimer = null
+      if (this.opened && !space.closing && this.spaces.get(space.id) === space) {
+        this.emit('event', 'sync.changed', { spaceId: space.id })
+      }
+    }, SYNC_CHANGED_INTERVAL_MS)
+    if (space._syncChangeTimer.unref) space._syncChangeTimer.unref()
+  }
+
+  _watchSync(space) {
+    const base = space.base
+    const changed = () => this._scheduleSyncChanged(space)
+    const events = ['peer-add', 'peer-remove', 'append', 'upload']
+    let cores = []
+    const unbind = () => {
+      for (const core of cores) for (const event of events) core.off(event, changed)
+    }
+    const bind = () => {
+      unbind()
+      cores = [base.local, base._viewStore.getSystemCore()]
+      for (const core of cores) for (const event of events) core.on(event, changed)
+      changed()
+    }
+    bind()
+    base.on('reboot', bind)
+    base.once('close', () => {
+      unbind()
+      base.off('reboot', bind)
+      clearTimeout(space._syncChangeTimer)
+    })
+  }
+
+  async _syncDetails(space) {
+    const view = space.view
+    const { version } = view
+    const { fork } = view.core
+    let cached = space._syncDetails
+    if (!cached || cached.view !== view || cached.version !== version || cached.fork !== fork) {
+      cached = {
+        view,
+        version,
+        fork,
+        read: Promise.all([reader.getMeta(view), reader.listDevices(view), reader.listPersons(view)])
+      }
+      space._syncDetails = cached
+    }
+    try {
+      const [meta, devices, persons] = await cached.read
+      return { meta, devices, persons, current: version === view.version && fork === view.core.fork }
+    } catch (err) {
+      if (space._syncDetails === cached) space._syncDetails = null
+      throw err
+    }
+  }
+
+  _syncPeers(space, devices, persons, current) {
+    const base = space.base
+    if (!base || base.closing || space.closing) return { connected: false, peers: [] }
+    const local = base.local
+    const system = base._viewStore.getSystemCore()
+    const streams = new Map()
+    const inspect = (core, check) => {
+      for (const peer of core.peers) {
+        if (peer.stream.destroyed) continue
+        let status = streams.get(peer.stream)
+        if (!status) {
+          status = { delivered: local.length === 0, system: false, caughtUp: true }
+          streams.set(peer.stream, status)
+        }
+        const sameLog = peer.remoteSynced && peer.remoteFork === core.fork
+        check(peer, status, sameLog)
+      }
+    }
+    inspect(local, (peer, status, sameLog) => {
+      // A peer can know the signed length while still missing blocks.
+      status.delivered = sameLog && Math.min(peer.remoteLength, peer.remoteContiguousLength) >= local.length
+      if (!sameLog || peer.remoteLength > local.length) status.caughtUp = false
+    })
+    inspect(system, (peer, status, sameLog) => {
+      // Replication advertises the signed system core. Autobase also has an unsigned local tip.
+      status.system = sameLog && peer.remoteLength <= base.indexedLength
+    })
+    const checkWriter = (core, applied) => {
+      inspect(core, (peer, status, sameLog) => {
+        if (!sameLog || peer.remoteLength > Math.min(applied, core.contiguousLength)) status.caughtUp = false
+      })
+    }
+    const bootstrap = base._primaryBootstrap
+    if (bootstrap && !b4a.equals(bootstrap.key, local.key)) checkWriter(bootstrap, bootstrap.length)
+    let writersCaughtUp = base._wakeupHints.size === 0
+    for (const writer of base.activeWriters) {
+      if (writer.seenLength > writer.length) writersCaughtUp = false
+      if (writer.core !== local) checkWriter(writer.core, writer.length)
+    }
+
+    const settled =
+      current &&
+      !this.suspended &&
+      this.swarm?.dht?.online !== false &&
+      !space.interrupted &&
+      !space.error &&
+      !space.pendingNotes?.size &&
+      !space._journalOpening &&
+      !space.journalFailed &&
+      !space._replaying &&
+      !space._replayBlocked &&
+      !base.appending &&
+      !base._draining &&
+      writersCaughtUp
+    const people = new Map(persons.map((person) => [person.personId, person]))
+    const knownNets = new Set()
+    const activeNets = new Map()
+    for (const device of devices) {
+      if (!device.net) continue
+      knownNets.add(device.net)
+      if (
+        device.writer !== space.myWriter &&
+        device.status === 'active' &&
+        people.get(device.person)?.status === 'active'
+      ) {
+        activeNets.set(device.net, device)
+      }
+    }
+
+    let connected = false
+    const peers = []
+    for (const [stream, status] of streams) {
+      const net = hex(stream.remotePublicKey)
+      const device = activeNets.get(net)
+      if (!device && knownNets.has(net)) continue
+      connected = true
+      if (!device) continue
+      const person = people.get(device.person)
+      peers.push({
+        displayName: person.displayName || (device.person === this.personId ? this.account.data.displayName || '' : ''),
+        deviceLabel: device.label || '',
+        upToDate: settled && status.delivered && status.system && status.caughtUp
+      })
+    }
+    return { connected, peers }
+  }
+
   async syncStatus() {
     const list = []
-    const online = this.swarm && this.swarm.dht && typeof this.swarm.dht.online === 'boolean'
     for (const space of this.spaces.values()) {
-      let name = ''
-      try {
-        const meta = await reader.getMeta(space.view)
-        name = meta ? meta.name : space._registryEntry ? space._registryEntry.name : ''
-      } catch {
-        // The space list can still return this entry with an empty name.
-      }
+      let name = space._registryEntry?.name || ''
       let activeOthers = 0
+      let connection = { connected: false, peers: [] }
+      let readFailed = false
       try {
-        const devices = await reader.listDevices(space.view)
+        const { meta, devices, persons, current } = await this._syncDetails(space)
+        if (meta) name = meta.name
         activeOthers = devices.filter((d) => d.status === 'active' && d.writer !== space.myWriter).length
+        connection = this._syncPeers(space, devices, persons, current)
       } catch {
-        // A failed device read reports zero peers and can show a false solo state.
+        readFailed = true
       }
+      const { connected, peers } = connection
       let state
       if (space.interrupted) state = 'update-required'
-      else if (space.error) state = 'error'
+      else if (space.error || readFailed) state = 'error'
       else if (this.suspended) state = 'paused'
       else if (activeOthers === 0) state = 'solo'
-      else if (online && this.swarm.dht.online === false) state = 'offline'
-      else state = 'syncing'
+      else if (this.swarm?.dht?.online === false) state = 'offline'
+      else if (!connected) state = this.now() < this._syncSearchUntil ? 'searching' : 'no-peers'
+      else state = peers.some((peer) => peer.upToDate) ? 'up-to-date' : 'syncing'
       const seeder = this._seeders.get(space.id)
-      const entry = { spaceId: space.id, name, state, activeOthers }
+      const entry = { spaceId: space.id, name, state, activeOthers, peers }
       if (seeder) entry.attachments = { have: seeder.have.size, total: seeder.total }
       list.push(entry)
     }
