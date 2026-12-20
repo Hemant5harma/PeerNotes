@@ -68,7 +68,7 @@ const ICONS: Record<string, React.ComponentType<{ size?: number; className?: str
 export interface FormatToolbarProps {
   context: EditorContext | null
   onCommand: (command: string, arg?: string) => void
-  onInsertImage: (file: File) => void
+  onPickImage: () => (file: File) => void
 }
 
 function isDisabled(item: FormatToolbarItem, ctx: EditorContext | null): boolean {
@@ -78,18 +78,18 @@ function isDisabled(item: FormatToolbarItem, ctx: EditorContext | null): boolean
   return false
 }
 
-export function FormatToolbar({ context, onCommand, onInsertImage }: FormatToolbarProps) {
+export function FormatToolbar({ context, onCommand, onPickImage }: FormatToolbarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const onFileChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0]
-      e.target.value = ''
-      if (!file) return
-      onInsertImage(file)
-    },
-    [onInsertImage]
-  )
+  const imageTarget = useRef<((file: File) => void) | null>(null)
+
+  const onFileChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    const insert = imageTarget.current
+    imageTarget.current = null
+    e.target.value = ''
+    if (file) insert?.(file)
+  }, [])
 
   const formatting = context?.formatting ?? {}
   const textBlock = textBlockStyle(formatting)
@@ -118,6 +118,7 @@ export function FormatToolbar({ context, onCommand, onInsertImage }: FormatToolb
                 disabled={disabled}
                 onClick={() => {
                   if (item.id === 'image') {
+                    imageTarget.current = onPickImage()
                     fileInputRef.current?.click()
                     return
                   }

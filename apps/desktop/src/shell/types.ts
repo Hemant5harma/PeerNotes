@@ -5,7 +5,7 @@ export type SaveStatus = 'clean' | 'dirty' | 'saving' | 'error'
 export type EditorMode = 'live' | 'source' | 'reading'
 
 /** What is being dragged in the sidebar/note-list drag-and-drop. */
-export type DragPayload = { kind: 'note'; noteId: string } | { kind: 'folder'; folderId: string } | null
+export type DragPayload = { kind: 'note' | 'tab'; noteId: string } | { kind: 'folder'; folderId: string } | null
 
 /** Where a drag is currently hovering (highlighted drop target). */
 export type DropTarget = { kind: 'folder'; folderId: string } | { kind: 'root' } | null

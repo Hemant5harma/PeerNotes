@@ -21,7 +21,10 @@ const MembersIcon = commandIcon('users')
 const AttachmentsIcon = commandIcon('paperclip')
 const SettingsIcon = commandIcon('settings')
 const CloseIcon = commandIcon('x')
+const SplitIcon = commandIcon('columns-2')
 const NoteIcon = commandIcon('file-text')
+
+export type TabAction = 'close' | 'closeOthers' | 'closeRight' | 'openToSide'
 
 export interface TabInfo {
   noteId: string
@@ -37,6 +40,7 @@ const LAYOUT_COMMANDS: Record<string, CommandId> = {
 
 export interface TitleBarProps {
   layout: LayoutMode
+  splitOpen: boolean
   showExpand: boolean
   hasSpace: boolean
   canShare: boolean
@@ -48,13 +52,15 @@ export interface TitleBarProps {
   onTabClick: (noteId: string) => void
   onTabPin: (noteId: string) => void
   onTabClose: (noteId: string) => void
-  onTabContextMenu: (action: 'close' | 'closeOthers' | 'closeRight', noteId: string) => void
+  onTabContextMenu: (action: TabAction, noteId: string) => void
   onTabReorder: (fromIndex: number, toIndex: number) => void
+  onTabDragStart: (noteId: string) => void
   onNewTab: () => void
 }
 
 export function TitleBar({
   layout,
+  splitOpen,
   showExpand,
   hasSpace,
   canShare,
@@ -68,6 +74,7 @@ export function TitleBar({
   onTabClose,
   onTabContextMenu,
   onTabReorder,
+  onTabDragStart,
   onNewTab
 }: TitleBarProps) {
   const stripRef = useRef<HTMLDivElement>(null)
@@ -168,17 +175,19 @@ export function TitleBar({
               }}
               onContextMenu={(action) => onTabContextMenu(action, tab.noteId)}
               onDragStart={(e) => {
-                e.dataTransfer.setData('text/plain', String(index))
+                e.dataTransfer.setData('application/x-peernotes-tab', String(index))
+                onTabDragStart(tab.noteId)
                 e.dataTransfer.effectAllowed = 'move'
               }}
               onDragOver={(e) => {
+                if (!e.dataTransfer.types.includes('application/x-peernotes-tab')) return
                 e.preventDefault()
                 e.dataTransfer.dropEffect = 'move'
                 setDragOverIndex(index)
               }}
               onDrop={(e) => {
                 e.preventDefault()
-                const from = parseInt(e.dataTransfer.getData('text/plain'), 10)
+                const from = parseInt(e.dataTransfer.getData('application/x-peernotes-tab'), 10)
                 setDragOverIndex(null)
                 if (!Number.isNaN(from) && from !== index) {
                   onTabReorder(from, index)
@@ -257,6 +266,19 @@ export function TitleBar({
                         <span className="menu-shortcut">{shortcutLabel('layout.focus')}</span>
                       </DropdownMenu.RadioItem>
                     </DropdownMenu.RadioGroup>
+                    <DropdownMenu.Separator className="menu-separator" />
+                    <DropdownMenu.CheckboxItem
+                      className="menu-item"
+                      checked={splitOpen}
+                      disabled={!hasSpace}
+                      onCheckedChange={() => run('split.toggle')}
+                    >
+                      <DropdownMenu.ItemIndicator className="menu-item-indicator">
+                        <Check size={14} />
+                      </DropdownMenu.ItemIndicator>
+                      Split view
+                      <span className="menu-shortcut">{shortcutLabel('split.toggle')}</span>
+                    </DropdownMenu.CheckboxItem>
                   </DropdownMenu.SubContent>
                 </DropdownMenu.Portal>
               </DropdownMenu.Sub>
@@ -313,7 +335,7 @@ function TabItem({
   onActivate: () => void
   onPin: () => void
   onClose: (e: React.MouseEvent) => void
-  onContextMenu: (action: 'close' | 'closeOthers' | 'closeRight') => void
+  onContextMenu: (action: TabAction) => void
   onDragStart: (e: React.DragEvent) => void
   onDragOver: (e: React.DragEvent) => void
   onDrop: (e: React.DragEvent) => void
@@ -356,6 +378,14 @@ function TabItem({
       </ContextMenu.Trigger>
       <ContextMenu.Portal>
         <ContextMenu.Content className="context-menu-content" alignOffset={-4}>
+          <ContextMenu.Item
+            className="context-menu-item"
+            disabled={active}
+            onSelect={() => onContextMenu('openToSide')}
+          >
+            <SplitIcon size={14} /> Open to the side
+          </ContextMenu.Item>
+          <ContextMenu.Separator className="context-menu-separator" />
           <ContextMenu.Item className="context-menu-item" onSelect={() => onContextMenu('close')}>
             <CloseIcon size={14} /> Close
           </ContextMenu.Item>

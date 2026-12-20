@@ -53,7 +53,9 @@ export class SaveQueue {
   async flush(): Promise<void> {
     await Promise.all([...this.inflight])
     const ids = [...this.entries.keys()].filter((id) => this.hasUnsent(id))
-    await Promise.all(ids.map((id) => this.drain(id)))
+    for (const id of ids) void this.drain(id)
+    // Includes retries that another flush started while this one was waiting.
+    await Promise.all([...this.inflight])
   }
 
   private drain(noteId: string): Promise<void> {

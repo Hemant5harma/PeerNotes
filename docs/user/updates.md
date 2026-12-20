@@ -15,7 +15,8 @@ the background while you keep working. When the download is complete and
 verified, a banner appears: **Update ready — Restart to update**.
 
 - **Restart to update** saves your open notes, closes the sync engine
-  cleanly, installs, and starts the new version.
+  cleanly, installs, and starts the new version. If a change cannot be saved,
+  PeerNotes asks before it closes.
 - **Later** hides the banner. The update installs by itself the next time you
   quit the app.
 - **What's new** opens the release notes.

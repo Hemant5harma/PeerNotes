@@ -64,6 +64,7 @@ When you share text from another Android app to PeerNotes, the confirmation show
 ## Desktop shortcuts
 
 - Press Ctrl+Shift+D (Cmd+Shift+D on macOS) to open today's daily note from anywhere in the workspace.
+- To see two notes side by side on the desktop, right-click a note and choose **Open to the side**, press Ctrl+Shift+O (Cmd+Shift+O on macOS), or drag a note row or tab onto the right half of the editor. The split returns when you restart the app. It hides in narrow windows and while you work in another space.
 - In Live or Source mode, press Ctrl+D (Cmd+D on macOS) to select the word at the caret.
   Press it again to add the next occurrence. If text is already selected, the first press adds the next match.
 

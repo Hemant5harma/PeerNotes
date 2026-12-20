@@ -14,6 +14,11 @@ let folders = [
   { folderId: 'c', parentId: 'b', name: 'Research', order: 'a2' },
   { folderId: 'd', parentId: null, name: 'Journal', order: 'b0' }
 ]
+// Open with ?many to check long lists: 25 spaces, 40 folders, 30 notes.
+const many = location.search.includes('many')
+const moreSpaces = many ? Array.from({ length: 22 }, (_, i) => ({ ...team, spaceId: 'extra' + i, name: 'Client workspace ' + (i + 1) + (i % 4 === 0 ? ' with a long name' : ''), role: ['editor', 'viewer', 'admin'][i % 3] })) : []
+if (many) for (let i = 0; i < 36; i++) folders.push({ folderId: 'm' + i, parentId: i % 5 === 0 ? null : 'm' + (i - (i % 5)), name: 'Folder ' + (i + 1), order: 'c' + String(i).padStart(2, '0') })
+const manyNotes = many ? Array.from({ length: 30 }, (_, i) => ({ noteId: 'n' + i, folderId: 'a', name: 'Meeting notes ' + (i + 1), excerpt: '', order: 'a' + i, deleted: false, updatedAt: Date.now() - i * 3600e3, seq: 0 })) : []
 const listeners = new Set()
 let saved = []
 window.peernotes = {
@@ -37,7 +42,7 @@ window.peernotes = {
     }
     if (method === 'folders.restore') folders = saved
     const results = {
-      'spaces.list': [personal, team, viewer], 'folders.list': structuredClone(folders), 'notes.list': [],
+      'spaces.list': [personal, team, viewer, ...moreSpaces], 'folders.list': structuredClone(folders), 'notes.list': manyNotes,
       'members.list': { persons: [
         { personId: 'me', isMe: true, role: params.spaceId === 'viewer' ? 'viewer' : 'editor', status: 'active' },
         { personId: 'other', role: 'admin', status: 'active', owner: true },

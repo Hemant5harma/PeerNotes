@@ -20,7 +20,14 @@ const deferred = () => {
   return { promise, resolve }
 }
 
-function boot({ fail = false, failLoad = false, update = null, windows = false } = {}) {
+function boot({
+  fail = false,
+  failLoad = false,
+  update = null,
+  windows = false,
+  answers = [],
+  fastTimers = false
+} = {}) {
   const opened = deferred()
   const seeded = deferred()
   const handlers = new Map()
@@ -32,6 +39,7 @@ function boot({ fail = false, failLoad = false, update = null, windows = false }
   const lifecycle = []
   const sent = []
   const timeouts = []
+  const prompts = []
   let window
   let updateOptions
   const updateApi = {
@@ -95,8 +103,27 @@ function boot({ fail = false, failLoad = false, update = null, windows = false }
         return false
       }
       loadFile() {}
+      isMinimized() {
+        return false
+      }
+      show() {
+        lifecycle.push('window.show')
+      }
+      focus() {}
+      hide() {
+        lifecycle.push('window.hide')
+      }
     },
     nativeTheme: { shouldUseDarkColors: false },
+    dialog: {
+      // Answers by button label; with no answer left the question stays open until aborted.
+      showMessageBox: (_win, options) =>
+        new Promise((resolve) => {
+          prompts.push(options)
+          options.signal.addEventListener('abort', () => resolve({ response: options.cancelId }))
+          if (answers.length > 0) resolve({ response: options.buttons.indexOf(answers.shift()) })
+        })
+    },
     globalShortcut: { unregisterAll() {}, register: () => true },
     protocol: { registerSchemesAsPrivileged() {} },
     ipcMain: {
@@ -114,9 +141,10 @@ function boot({ fail = false, failLoad = false, update = null, windows = false }
       process: { argv: [], platform: windows ? 'win32' : undefined },
       setTimeout: (fn, ms) => {
         timeouts.push(ms)
-        return setTimeout(fn, ms).unref()
+        return fastTimers ? setImmediate(fn) : setTimeout(fn, ms).unref()
       },
       clearTimeout,
+      AbortController,
       clearInterval,
       require(name) {
         if (name === 'electron') return electron
@@ -174,6 +202,7 @@ function boot({ fail = false, failLoad = false, update = null, windows = false }
     window,
     sent,
     timeouts,
+    prompts,
     invoke,
     opened,
     seeded,
@@ -249,7 +278,7 @@ for (const update of ['install', 'cancel']) {
   await f.invoke('app.update.check')
   const installing = f.invoke('app.update.install')
   assert.deepEqual(f.lifecycle, ['check'], 'installation waits for the flush acknowledgement')
-  await f.invoke('app.flushed')
+  await f.invoke('app.flushed', undefined, { unsaved: false })
   assert.equal((await installing).ok, true)
   assert.deepEqual(f.lifecycle, ['check', 'core.close', 'quitAndInstall'])
   assert.equal(f.opens, update === 'cancel' ? 2 : 1)
@@ -281,7 +310,7 @@ console.log('PASS updater main-process IPC and clean quit integration')
   const flushes = f.sent.filter(([channel, event]) => channel === 'peernotes:event' && event.name === 'app.flush')
   assert.equal(flushes.length, 1, 'only one renderer flush is requested')
   assert.deepEqual(f.lifecycle, [], 'the core stays open pending the flush acknowledgement')
-  await f.invoke('app.flushed')
+  await f.invoke('app.flushed', undefined, { unsaved: false })
   await new Promise(setImmediate)
   assert.deepEqual(f.lifecycle, ['core.close', 'app.exit'])
   assert.deepEqual(f.timeouts.slice(-2), [500, 500], 'both shutdown waits are bounded')
@@ -315,11 +344,107 @@ console.log('PASS restore preview keeps its one-time token; other backup calls d
   assert.equal(held, 1, 'shutdown is held while edits are saved')
   const flushes = f.sent.filter(([channel, event]) => channel === 'peernotes:event' && event.name === 'app.flush')
   assert.equal(flushes.length, 1, 'one renderer flush for both events')
-  await f.invoke('app.flushed')
+  await f.invoke('app.flushed', undefined, { unsaved: false })
   await new Promise(setImmediate)
   assert.deepEqual(f.lifecycle, ['core.close', 'app.exit'])
 }
 console.log('PASS Windows query-session-end holds shutdown for one bounded save')
+
+// Ordinary Quit (tray menu, app.quit) must not drop edits that failed to save.
+async function bootToQuit(options) {
+  const f = boot({ windows: true, ...options })
+  f.opened.resolve()
+  f.seeded.resolve()
+  await f.invoke('spaces.list')
+  f.window.webContents.emit('did-finish-load')
+  return Object.assign(f, {
+    quit: () => f.app.emit('before-quit', { preventDefault() {} }),
+    flushed: async (unsaved) => {
+      await f.invoke('app.flushed', undefined, { unsaved })
+      await new Promise(setImmediate)
+    },
+    flushes: () => f.sent.filter(([, event]) => event.name === 'app.flush').length
+  })
+}
+
+{
+  const f = await bootToQuit()
+  f.quit()
+  await f.flushed(false)
+  assert.deepEqual(f.lifecycle, ['core.close', 'app.exit'], 'a clean quit asks nothing')
+  assert.equal(f.prompts.length, 0)
+}
+
+{
+  // Keep open, then a later Quit: try again (still failing), then quit anyway.
+  const f = await bootToQuit({ answers: ['Keep PeerNotes open', 'Try again', 'Quit anyway'] })
+  f.quit()
+  await f.flushed(true)
+  assert.deepEqual(f.lifecycle, ['window.show'], 'the app stays open and shows why')
+  assert.match(f.prompts[0].detail, /could not save your latest changes/)
+  assert.equal(f.prompts[0].buttons[f.prompts[0].cancelId], 'Keep PeerNotes open', 'Escape never discards edits')
+  assert.equal((await f.invoke('spaces.list')).ok, true, 'the backend is still open')
+  f.window.emit('close', { preventDefault() {} })
+  assert.equal(f.lifecycle.at(-1), 'window.hide', 'closing the window hides it again')
+
+  f.quit()
+  await f.flushed(true)
+  assert.equal(f.flushes(), 3, 'Try again saves again')
+  assert.equal(f.lifecycle.includes('core.close'), false)
+  await f.flushed(true)
+  assert.equal(f.prompts.length, 3)
+  assert.deepEqual(f.lifecycle.slice(-2), ['core.close', 'app.exit'])
+}
+
+{
+  const f = await bootToQuit({ answers: ['Try again'] })
+  f.quit()
+  await f.flushed(true)
+  await f.flushed(false)
+  assert.equal(f.prompts.length, 1)
+  assert.deepEqual(f.lifecycle, ['window.show', 'core.close', 'app.exit'], 'a retry that works quits')
+}
+
+{
+  // No answer from a loaded page is not proof that the edits are saved.
+  const f = await bootToQuit({ fastTimers: true })
+  f.quit()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(f.lifecycle, ['window.show'])
+  assert.match(f.prompts[0].detail, /could not confirm/)
+}
+
+{
+  // A failed save also stops "Restart to update", and the update stays ready.
+  const f = await bootToQuit({ update: 'install', answers: ['Keep PeerNotes open'] })
+  const installing = f.invoke('app.update.install')
+  await new Promise(setImmediate)
+  await f.flushed(true)
+  assert.equal((await installing).result.state, 'ready')
+  assert.deepEqual(f.lifecycle, ['window.show'])
+}
+
+{
+  // OS shutdown never asks, and closes a question that is already open.
+  const ending = await bootToQuit()
+  ending.window.emit('session-end')
+  await ending.flushed(true)
+  assert.deepEqual(ending.lifecycle, ['core.close', 'app.exit'])
+  assert.equal(ending.prompts.length, 0)
+
+  const asking = await bootToQuit()
+  asking.quit()
+  await asking.flushed(true)
+  assert.equal(asking.prompts.length, 1)
+  asking.window.emit('query-session-end', { preventDefault() {} })
+  await new Promise(setImmediate)
+  assert.equal(asking.flushes(), 2, 'one last save attempt')
+  await asking.flushed(true)
+  assert.equal(asking.prompts.length, 1)
+  assert.deepEqual(asking.lifecycle, ['window.show', 'core.close', 'app.exit'])
+  assert.deepEqual(asking.timeouts.slice(-2), [500, 500], 'shutdown waits stay short')
+}
+console.log('PASS Quit keeps unsaved edits (rejected save, retry, timeout, update, OS shutdown)')
 
 {
   const f = boot({ windows: true })

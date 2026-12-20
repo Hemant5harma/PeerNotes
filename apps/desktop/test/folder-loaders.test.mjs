@@ -31,6 +31,9 @@ function setup() {
     setFolderLoadError: (error) => {
       state.error = error
     },
+    setNoteLoadError: (error) => {
+      state.noteError = error
+    },
     setFolderLoadedSpace: (id) => {
       state.loadedSpace = id
     },
@@ -127,6 +130,15 @@ const f = (folderId, parentId = null, order = 'a0') => ({ folderId, parentId, or
   h.pending[2].reject(new Error('Offline'))
   await failed
   assert.equal(h.state.notes[0].noteId, 'b-note')
+  assert.equal(h.state.noteError, true, 'a failed load is reported, not shown as an empty folder')
+  const stale = h.loadNotes('s1', 'b')
+  const retry = h.loadNotes('s1', 'b')
+  assert.equal(h.state.noteError, false, 'a new load clears the error')
+  h.pending[3].reject(new Error('Offline'))
+  await stale
+  assert.equal(h.state.noteError, false, 'a superseded failure does not show the error')
+  h.pending[4].resolve([{ noteId: 'b-note' }])
+  await retry
 }
 {
   const h = setup()
@@ -196,7 +208,7 @@ function drop(dragPayload, target, writable = true) {
     dragPayload,
     isSelfOrDescendant,
     dropTarget: null,
-    setDragPayload: () => {},
+    handleDragEnd: () => {},
     setDropTarget: (value) => targets.push(value),
     moveFolderToParent: (folderId, parentId) => sent.push({ folderId, parentId }),
     moveNoteToFolder: (noteId, folderId) => sent.push({ noteId, folderId })

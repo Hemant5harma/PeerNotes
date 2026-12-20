@@ -60,7 +60,8 @@ export function bindWikilinkHover(
   const panel = doc.createElement('div')
   panel.className = 'pn-wikilink-preview'
   panel.setAttribute('popover', 'manual')
-  panel.setAttribute('role', 'dialog')
+  // Not 'dialog': it is always in the page, and hosts turn their shortcuts off while a dialog exists.
+  panel.setAttribute('role', 'group')
   const title = doc.createElement('strong')
   const body = doc.createElement('div')
   body.className = 'peernotes-reading pn-wikilink-preview-body'

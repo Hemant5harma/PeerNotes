@@ -3,7 +3,7 @@
 
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import React from 'react'
-import { ArrowLeft, BookOpen, MoreHorizontal, PanelRight, Pencil, Check, Search } from 'lucide-react'
+import { ArrowLeft, BookOpen, MoreHorizontal, PanelRight, Pencil, Check, Search, X } from 'lucide-react'
 import { run } from '../commands'
 import { useSetting } from '../settings-runtime'
 import { commandIcon } from '../command-icons'
@@ -12,7 +12,7 @@ import { EmptyState } from './EmptyState'
 import { FormatToolbar } from './FormatToolbar'
 import type { EditorContext } from '@peernotes/editor'
 import type { EditorMode } from './types'
-import type { Note } from '../types'
+import type { Folder, Note } from '../types'
 
 // Registry icons so the glyphs match the palette, menus and tooltips.
 const PinIcon = commandIcon('pin')
@@ -27,6 +27,7 @@ export interface EditorPaneProps {
   title: string
   titleInputRef: React.RefObject<HTMLInputElement | null>
   focusTitle: boolean
+  focusEditor?: boolean
   onTitleChange: (e: React.ChangeEvent<HTMLInputElement>) => void
   onTitleBlur: () => void
   onTitleKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void
@@ -42,6 +43,9 @@ export interface EditorPaneProps {
   onBack: () => void
   hasSpace: boolean
   hasFolder: boolean
+  /** Where the note lives, outermost folder first; null while the sidebar shows it. */
+  location: { space: string; folders: Folder[] } | null
+  onOpenFolder: (folderId: string) => void
   onBodyUpdate: (updateB64: string, noteId: string, spaceId?: string) => void
   onOpenWikilink: (target: string) => void
   onOpenLink: (href: string) => void
@@ -52,11 +56,47 @@ export interface EditorPaneProps {
   onContext?: (ctx: EditorContext) => void
   onWritingStats?: (stats: NoteWritingStats) => void
   onRunCommand?: (command: string, arg?: string) => void
-  onInsertImage?: (file: File) => void
+  onImageError?: (error: unknown) => void
   showToolbar: boolean
   context?: EditorContext | null
   displayName?: string
   personId?: string
+  /** This pane answers the window-wide find keys. */
+  shortcuts: boolean
+  /** Right-hand pane of split view: show a Close button. */
+  onClose?: () => void
+}
+
+/** Space › folder › folder. Long names shrink; the note's own folder shrinks last. */
+function NotePath({
+  space,
+  folders,
+  onOpenFolder
+}: {
+  space: string
+  folders: Folder[]
+  onOpenFolder: (folderId: string) => void
+}) {
+  return (
+    <nav className="note-path" aria-label="Note location">
+      <span className="note-path-item" title={space}>
+        {space}
+      </span>
+      {folders.map((folder) => (
+        <React.Fragment key={folder.folderId}>
+          <span aria-hidden="true">›</span>
+          <button
+            type="button"
+            className="note-path-item note-path-folder"
+            title={folder.name}
+            onClick={() => onOpenFolder(folder.folderId)}
+          >
+            {folder.name}
+          </button>
+        </React.Fragment>
+      ))}
+    </nav>
+  )
 }
 
 export function EditorPane({
@@ -64,6 +104,7 @@ export function EditorPane({
   title,
   titleInputRef,
   focusTitle,
+  focusEditor = !focusTitle,
   onTitleChange,
   onTitleBlur,
   onTitleKeyDown,
@@ -78,6 +119,8 @@ export function EditorPane({
   onBack,
   hasSpace,
   hasFolder,
+  location,
+  onOpenFolder,
   onBodyUpdate,
   onOpenWikilink,
   onOpenLink,
@@ -88,20 +131,23 @@ export function EditorPane({
   onContext,
   onWritingStats,
   onRunCommand,
-  onInsertImage,
+  onImageError,
   showToolbar,
   context,
   displayName,
-  personId
+  personId,
+  shortcuts,
+  onClose
 }: EditorPaneProps) {
   const [spellCheck] = useSetting<boolean>('editor.spellCheck')
   return (
-    <div className="editor-column" role="region" aria-label="Editor" tabIndex={-1}>
+    <div className="editor-column" role="region" aria-label={onClose ? 'Side editor' : 'Editor'} tabIndex={-1}>
       {errorMsg ? <div className="editor-banner error">{errorMsg}</div> : null}
       {!writable && note ? <div className="editor-banner warning">This space is read-only on this device.</div> : null}
 
       {note ? (
         <>
+          {location ? <NotePath {...location} onOpenFolder={onOpenFolder} /> : null}
           <div className="editor-header">
             {showBack ? (
               <button
@@ -204,9 +250,31 @@ export function EditorPane({
                 </DropdownMenu.Content>
               </DropdownMenu.Portal>
             </DropdownMenu.Root>
+            {onClose ? (
+              <button
+                className="button-ghost toolbar-button"
+                aria-label="Close split view"
+                title="Close split view"
+                onClick={onClose}
+              >
+                <X size={16} />
+              </button>
+            ) : null}
           </div>
-          {showToolbar && writable && mode !== 'reading' && onRunCommand && onInsertImage ? (
-            <FormatToolbar context={context ?? null} onCommand={onRunCommand} onInsertImage={onInsertImage} />
+          {showToolbar && writable && mode !== 'reading' && onRunCommand && onImageError ? (
+            <FormatToolbar
+              context={context ?? null}
+              onCommand={onRunCommand}
+              onPickImage={() => {
+                const target = editorRef.current
+                return (file) => {
+                  const editor = editorRef.current
+                  if (target && editor && editor.spaceId === target.spaceId && editor.noteId === target.noteId) {
+                    void editor.insertImage(file).catch(onImageError)
+                  }
+                }
+              }}
+            />
           ) : null}
           <div className="editor-body">
             <NoteEditor
@@ -215,7 +283,8 @@ export function EditorPane({
               ref={editorRef}
               title={title}
               titleInputRef={titleInputRef}
-              focusOnMount={!focusTitle}
+              focusOnMount={focusEditor}
+              shortcuts={shortcuts}
               initialText={note.body}
               initialState={note.ydoc}
               onChange={onBodyUpdate}

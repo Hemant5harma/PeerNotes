@@ -4709,3 +4709,313 @@ button:disabled {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+
+/* ---------- Sidebar: long lists and motion ----------
+   Collapsible Spaces/Folders headers, one-line space rows, one-row footer.
+   Motion is short and only fades/slides 2px; the global reduced-motion rule turns it off. */
+.sidebar-section-header {
+  padding-left: 8px;
+}
+
+.sidebar-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px 0 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+  transition:
+    background var(--motion-fast) var(--ease),
+    color var(--motion-fast) var(--ease);
+}
+
+.sidebar-section-toggle:hover {
+  background: var(--paper-hover);
+  color: var(--ink);
+}
+
+.sidebar-section-toggle:focus-visible,
+.sidebar-space-row:focus-visible,
+.note-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Line the Notes label up with the Spaces and Folders labels (which follow a chevron). */
+.sidebar .notes-column-header {
+  padding-left: 30px;
+}
+
+.sidebar-chevron {
+  flex-shrink: 0;
+  transition: transform var(--motion-fast) var(--ease);
+}
+
+.sidebar-chevron.open {
+  transform: rotate(90deg);
+}
+
+/* Rows: soft hover/selection change and a small entrance when a list (re)appears. */
+.sidebar-space-row,
+.folder-item,
+.note-item {
+  transition: background var(--motion-fast) var(--ease);
+}
+
+.sidebar-space-row,
+.folder-item,
+.note-item,
+.sidebar-section-empty,
+.sidebar-empty {
+  animation: sidebar-row-in var(--motion-base) var(--ease) both;
+}
+
+@keyframes sidebar-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* One-line space rows: icon, name, role. */
+.sidebar-space-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+
+.sidebar-space-icon {
+  flex-shrink: 0;
+  color: var(--ink-3);
+}
+
+.sidebar-space-row.selected .sidebar-space-icon {
+  color: var(--ink);
+}
+
+.sidebar-space-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-role-pill {
+  flex-shrink: 0;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+/* The selected shared space shows its Share button on the same line: no layout jump. */
+.sidebar-space-entry {
+  display: flex;
+  align-items: center;
+}
+
+.sidebar-space-entry .sidebar-space-row {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.sidebar-space-actions {
+  padding: 0 8px 1px 0;
+  margin-left: -6px;
+  animation: sidebar-row-in var(--motion-base) var(--ease) both;
+}
+
+/* Bigger target for the folder expand arrow; the chevron itself stays 14px. */
+.folder-toggle {
+  width: 22px;
+  height: 22px;
+  margin: -4px -5px -4px -4px;
+}
+
+.folder-toggle:hover {
+  background: var(--rule);
+}
+
+/* One-row footer. */
+.sidebar-footer {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 8px;
+}
+
+.sidebar-footer-item.sidebar-footer-profile {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  margin: 0;
+  gap: 8px;
+  padding: 6px 8px;
+}
+
+.sidebar-footer-profile svg,
+.sidebar-footer-icon {
+  flex-shrink: 0;
+}
+
+.sidebar-footer-icon {
+  width: 30px;
+  height: 30px;
+}
+
+.sidebar-footer-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Long lists: Spaces and Folders get more room before they scroll, Notes keeps at least a third. */
+.sidebar-spaces-section {
+  max-height: 30%;
+}
+
+.sidebar-folders-section {
+  max-height: 38%;
+}
+
+.sidebar-notes-section {
+  min-height: 33%;
+}
+
+/* Where the open note lives; shown above the title only while the sidebar is closed. */
+.note-path {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 16px 0;
+  color: var(--ink-2);
+  font-size: var(--text-small);
+  line-height: 18px;
+  white-space: nowrap;
+  animation: fade-in var(--motion-base) var(--ease);
+}
+
+.note-path + .editor-header {
+  padding-top: 0;
+}
+
+.note-path-item {
+  min-width: 0;
+  flex-shrink: 4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.note-path-item:last-child {
+  flex-shrink: 1;
+}
+
+.note-path-folder {
+  margin: 0 -4px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.note-path-folder:hover {
+  background: var(--paper-hover);
+  color: var(--ink);
+}
+
+.note-path-folder:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Split view: two notes side by side. */
+.panel-main,
+.panel-side {
+  display: flex;
+  min-width: 0;
+}
+
+.panel-side {
+  animation: fade-in var(--motion-base) var(--ease);
+}
+
+/* One gap between the two cards, not two margins plus the divider. */
+.panel-split .editor-column {
+  margin-right: 0;
+}
+
+.panel-side .editor-column {
+  margin-left: 0;
+}
+
+/* The quieter title marks the pane that commands do not act on. */
+.pane-idle .editor-title-input {
+  color: var(--ink-3);
+}
+
+.panel-editor,
+.panel-side {
+  position: relative;
+}
+
+.split-drop-zone {
+  position: absolute;
+  inset: 8px 8px 8px 50%;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--accent) 14%, var(--paper));
+  color: var(--ink);
+  animation: fade-in var(--motion-fast) var(--ease);
+}
+
+.panel-side .split-drop-zone {
+  left: 0;
+}
+
+.split-load-error {
+  align-self: center;
+  width: 100%;
+  padding: 16px;
+  text-align: center;
+}
+
+.editor-column + .split-load-error {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  left: 8px;
+  z-index: 1;
+  width: auto;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--paper);
+}
+
+.split-load-error > div {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}

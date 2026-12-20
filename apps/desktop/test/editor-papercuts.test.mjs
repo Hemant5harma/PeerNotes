@@ -123,7 +123,7 @@ function runFragment(source, start, end, context) {
   )
 }
 
-test('Delete and F2 belong to the focused folder row', () => {
+test('Delete and F2 in the sidebar never act on the open note', () => {
   const ran = []
   const context = {
     window: {
@@ -133,7 +133,7 @@ test('Delete and F2 belong to the focused folder row', () => {
     },
     document: {
       querySelector: () => null,
-      activeElement: { closest: (selector) => (selector === '.folder-item[role="treeitem"]' ? {} : null) }
+      activeElement: { closest: (selector) => (selector === '.sidebar' ? {} : null) }
     },
     useEffect: (effect) => effect(),
     chordForEvent: (event) => event.key,
@@ -142,6 +142,7 @@ test('Delete and F2 belong to the focused folder row', () => {
       ['F2', 'note.rename']
     ]),
     getCommand: () => ({ when: 'note' }),
+    sideEditorRef: { current: null },
     isEditableTarget: () => false,
     run: (id) => {
       ran.push(id)
@@ -159,6 +160,40 @@ test('Delete and F2 belong to the focused folder row', () => {
     selector === 'button.peernotes-img-wrap, button.pn-attachment-open' ? {} : null
   press('Delete')
   assert.deepEqual(ran, ['note.delete', 'note.rename'])
+})
+
+test('F6 moves on from the notes column instead of looping inside the sidebar', () => {
+  // The notes column is nested in the sidebar, so focus in Notes is inside both panes.
+  const pane = (name, inner = []) => ({
+    name,
+    contains: (el) => el === name || inner.includes(el),
+    getClientRects: () => [1],
+    focus: () => (context.document.activeElement = name)
+  })
+  const panes = {
+    '.sidebar': pane('sidebar', ['notes']),
+    '.notes-column': pane('notes'),
+    '.editor-column': pane('editor'),
+    '.panel-side .editor-column': null,
+    '.right-panel': null
+  }
+  const context = {
+    window: {
+      addEventListener(_type, handler) {
+        context.onF6 = handler
+      }
+    },
+    document: { activeElement: 'sidebar', querySelector: (sel) => (sel.startsWith('[') ? null : panes[sel]) },
+    useEffect: (effect) => effect()
+  }
+  runFragment(app, '  // F6 and Shift+F6', '  // Register every command handler', context)
+  const press = () => context.onF6({ key: 'F6', preventDefault() {} })
+  press()
+  assert.equal(context.document.activeElement, 'notes')
+  press()
+  assert.equal(context.document.activeElement, 'editor')
+  press()
+  assert.equal(context.document.activeElement, 'sidebar')
 })
 
 test('a new note focuses its title only when that note mounts', () => {
@@ -184,7 +219,8 @@ test('a new note focuses its title only when that note mounts', () => {
   focus()
   assert.deepEqual(focused, ['focus', 'select'])
   assert.match(app, /focusTitle=\{focusNewNoteTitle\}/)
-  assert.match(read('shell/EditorPane.tsx'), /focusOnMount=\{!focusTitle\}/)
+  assert.match(read('shell/EditorPane.tsx'), /focusEditor = !focusTitle/)
+  assert.match(read('shell/EditorPane.tsx'), /focusOnMount=\{focusEditor\}/)
   assert.match(editor, /if \(focusOnMount\) editor\.focus\(\)/)
 })
 
@@ -424,10 +460,11 @@ test('a failed load for an old tab leaves the current note mounted', async () =>
     spaceIdRef: { current: 'space' },
     noteIdRef: { current: 'new' },
     setSelectedNote: () => assert.fail('the current note was unmounted'),
+    releaseTitle() {},
     setError() {},
     saveQueue: {}
   }
-  runFragment(app, '  const loadNote = useCallback(', '  const flushTitle =', ctx)
+  runFragment(app, '  const loadNote = useCallback(', '  const flushBody =', ctx)
   assert.equal(await runInNewContext("loadNote('space', 'old')", ctx), null)
 })
 
@@ -665,11 +702,14 @@ test('desktop stores accepted files and rejects oversized attachments before rea
 console.log('PASS editor-papercuts.test.mjs')
 
 test('Escape closes Find only after the editor has handled the key', () => {
-  const start = editor.indexOf('  useEffect(() => {\n    function onKey(event: KeyboardEvent)')
+  const start = editor.indexOf(
+    '  useEffect(() => {\n    if (!shortcuts) return\n    function onKey(event: KeyboardEvent)'
+  )
   const end = editor.indexOf('\n  useEffect(', start + 1)
   const listeners = []
   let closed = 0
-  runInNewContext(stripTypeScriptTypes(editor.slice(start, end)), {
+  const context = {
+    shortcuts: false,
     useEffect: (run) => run(),
     document: { querySelector: () => null },
     window: {
@@ -683,7 +723,11 @@ test('Escape closes Find only after the editor has handled the key', () => {
     moveFind: () => {},
     findResult: { inTitle: false },
     titleInputRef: { current: null }
-  })
+  }
+  const effect = stripTypeScriptTypes(editor.slice(start, end))
+  runInNewContext(effect, context)
+  assert.equal(listeners.length, 0, 'the idle pane of split view ignores the find keys')
+  runInNewContext(effect, { ...context, shortcuts: true })
   const pressEscape = (handledByEditor) => {
     const event = {
       key: 'Escape',
@@ -758,4 +802,10 @@ test('the title input uses the saved spellcheck preference on mount', () => {
   const pane = read('shell/EditorPane.tsx')
   assert.match(pane, /useSetting<boolean>\('editor\.spellCheck'\)/)
   assert.match(pane, /className="editor-title-input"[^>]*spellCheck=\{spellCheck === true\}/)
+})
+
+test('the always-mounted link preview does not count as an open dialog', () => {
+  // App shortcuts and Find stop while any [role=dialog] exists, so this box would disable them for every open note.
+  const hover = fs.readFileSync(new URL('../../../packages/editor/src/wikilink-hover.ts', import.meta.url), 'utf8')
+  assert.doesNotMatch(hover, /setAttribute\('role', '(alert)?dialog'\)/)
 })

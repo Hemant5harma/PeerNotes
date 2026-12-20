@@ -57,4 +57,48 @@ const actions = sidebar.slice(
 assert.equal((actions.match(/<button/g) || []).length, 1, 'the selected space shows one action button')
 assert.match(actions, /aria-label="Share & members"/, 'the button is labelled Share & members')
 
+// ---------- a focused note row owns Delete and F2 ----------
+const noteList = read('shell/NoteList.tsx')
+assert.match(noteList, /e\.key === 'Delete'\) onDelete\(\)/, 'Delete on a note row deletes that row')
+assert.match(noteList, /aria-current=\{selected \? 'true' : undefined\}/, 'the open note is announced')
+
+// ---------- a failed note load is not shown as an empty folder ----------
+assert.ok(
+  noteList.indexOf('noteLoadError && notes.length === 0') < noteList.indexOf('This folder is empty.'),
+  'the load error is checked before the empty state'
+)
+assert.match(app, /setNoteLoadError\(true\)/, 'loadNotes records a failure')
+
+// ---------- the overlay stays open until a note is picked ----------
+assert.doesNotMatch(
+  app,
+  /selectFolderFromSidebar|selectSpaceFromSidebar/,
+  'choosing a space or folder keeps the overlay'
+)
+assert.match(
+  app,
+  /onSelectNote: async \(noteId: string\) => \{\s*await openNoteInTabs\(noteId\)\s*if \(!leftInline\) setSidebarOpen\(false\)/,
+  'choosing a note closes the overlay'
+)
+
+// ---------- other spaces' collapsed folders are kept ----------
+assert.doesNotMatch(
+  app,
+  /\[\.\.\.prev\]\.filter\(\(id\) => byId\.has\(id\)\)/,
+  'collapsed folders are not pruned per space'
+)
+
+// ---------- long lists: foldable sections, one-line spaces, selected rows in view ----------
+assert.match(sidebar, /peernotes\.sidebarClosedSections/, 'folded sections are remembered')
+assert.match(
+  sidebar,
+  /spaces\.filter\(\(s\) => s\.spaceId === selectedSpaceId\)/,
+  'folded Spaces still shows the open space'
+)
+assert.doesNotMatch(sidebar, /sidebar-space-description/, 'space rows are one line')
+assert.match(sidebar, /\.sidebar-space-row\.selected'\)\?\.scrollIntoView/, 'the open space scrolls into view')
+assert.match(sidebar, /rows\.current\.get\(selectedFolderId\)\?\.scrollIntoView/, 'the open folder scrolls into view')
+assert.match(sidebar, /foldersLoading \? \(/, 'folders show a loading state, not "No folders yet"')
+assert.match(sidebar, /run\('search\.full'\)/, 'the sidebar search button searches note text')
+
 console.log('sidebar papercut tests passed')
