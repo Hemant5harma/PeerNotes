@@ -10,16 +10,38 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 - Desktop split view shows two notes side by side. Use Open to the side, Ctrl/Cmd+Shift+O, or drag a note or tab to the right half of the editor.
 - Desktop shows the note's space and folders above the editor while the sidebar is closed.
+- Desktop can copy a note as a PDF, Markdown or plain text file to paste into a chat, email or folder, or save it.
+- Android can share a note as a PDF, Markdown or plain text file, or save it to the device.
+- Android offers Undo for ten seconds after any note is deleted, including from inside the note.
+- Android search shows the matching sentence and opens the note there. Tapping a tag in Reading view searches for it.
+- Android shows the space and folder of a new note and of text shared from other apps, and says who can read it in a shared space.
 
 ### Changed
 
 - The desktop sidebar is simpler and stays manageable with many spaces and folders.
+- A single note exported as Markdown keeps the note exactly as written, without added metadata, and includes its images in the file. "Export as Markdown" on desktop is now "Share or export…".
+- Sync status says "Up to date" only when a connected device has your notes, and "Waiting for other devices" when none is connected.
+- Android first launch is shorter, and recovery wording explains what the phrase can and cannot restore.
+- Android shows a note's text at once while the editor starts, and the editor starts faster.
+- Android Home, folders and search reopen where you left them.
+- Android release APKs are much smaller to download and support arm64 only. Native libraries are compressed in the APK and unpacked when the app is installed.
+- The desktop app, the Android app and the server can now be released separately, so
+  their version numbers can differ. Each one checks its own update feed. A server that
+  sets `PEERNOTES_UPDATE_FEED` to a mirror must now mirror `server-stable.json` and
+  `server-beta.json` with their `.sig` files.
+- The Devices list shows the version of the app itself, not of the shared sync engine.
 
 ### Fixed
 
 - Desktop shortcuts such as Ctrl+N, Ctrl+P and Ctrl+F work again while a note is open.
 - A desktop note title that could not be saved is kept when you open another note, and is no longer lost.
 - Quitting the desktop app no longer discards edits that could not be saved. PeerNotes stays open and lets you try again or quit anyway.
+- Android saves waiting edits together, so Back no longer stalls after fast typing.
+- Android reopens the editor with your unsaved edits when the system closes it.
+- Android reports the sync engine as stuck only when it does not answer.
+- Android background sync rests before the system's six-hour limit instead of crashing.
+- Android says when notes could not be loaded instead of showing an empty list.
+- Android adds several photos one at a time and names any it could not read.
 
 ## [0.2.0] - 2026-12-16
 

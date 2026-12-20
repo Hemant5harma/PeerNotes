@@ -35,6 +35,7 @@ import { useAccountStatus } from './screens/account/useAccount'
 import { ProfileDialog } from './screens/ProfileDialog'
 import { AttachmentsDialog } from './screens/AttachmentsDialog'
 import { HistoryDialog } from './screens/HistoryDialog'
+import { ExportDialog } from './screens/ExportDialog'
 import { ShareDialog } from './screens/ShareDialog'
 import { LinkApprovalPrompt } from './screens/LinkApprovalPrompt'
 import { AiWriteApprovalPrompt } from './screens/ai/AiWriteApprovalPrompt'
@@ -179,6 +180,9 @@ function AppInner() {
   const widthRef = useRef(window.innerWidth)
   const [devices, setDevices] = useState<StatusDevice[] | null>(null)
   const [history, setHistory] = useState<(NoteTarget & { name: string; canWrite: boolean }) | null>(null)
+  const [exportTarget, setExportTarget] = useState<{ spaceId: string; noteId: string; noteTitles: string[] } | null>(
+    null
+  )
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [paletteMode, setPaletteMode] = useState<PaletteMode>('command')
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -1513,17 +1517,11 @@ function AppInner() {
     })
     registerCommand('attachments.open', () => setAttachmentsOpen(true))
     registerCommand('note.history', openHistory)
-    registerCommand('note.export', async () => {
-      const spaceId = spaceIdRef.current
+    registerCommand('note.export', () => {
+      const spaceId = selectedSpaceId
       const noteId = activeNote?.noteId
       if (!spaceId || !noteId) return
-      try {
-        const res = await call<{ name: string; content: string }>('export.note', { spaceId, noteId })
-        await navigator.clipboard.writeText(res.content)
-        addToast({ message: 'Copied as Markdown — paste it anywhere.' })
-      } catch (e) {
-        setError(userMessage(e))
-      }
+      setExportTarget((target) => target ?? { spaceId, noteId, noteTitles: spaceNotes.map((note) => note.name) })
     })
     registerCommand('fmt.bold', format('bold'))
     registerCommand('fmt.italic', format('italic'))
@@ -3265,6 +3263,23 @@ function AppInner() {
         >
           <p>{errorMsg}</p>
         </Modal>
+      ) : null}
+
+      {exportTarget ? (
+        <ExportDialog
+          {...exportTarget}
+          flush={async () => {
+            const { spaceId, noteId } = exportTarget
+            // Saves both panes of split view, whichever holds this note.
+            await flush()
+            return (
+              !(titleNoteIdRef.current === noteId && titleDirtyRef.current) &&
+              side.unsavedTitle(spaceId, noteId) === undefined &&
+              !saveQueue.hasUnsent(noteId)
+            )
+          }}
+          onClose={() => setExportTarget(null)}
+        />
       ) : null}
 
       {history ? (

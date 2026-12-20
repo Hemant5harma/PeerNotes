@@ -29,6 +29,7 @@ const { SpacesCore, createDispatcher } = nodeRequire('@peernotes/core') as {
   SpacesCore: new (opts: {
     storageDir: string
     platform: 'server'
+    appVersion: string
     secretsCodec: ReturnType<typeof createSecretsCodec>
     seedAttachments: ServerConfig['attachments']
     maxBlobBytes: number
@@ -136,6 +137,7 @@ export async function startServer(opts: StartServerOptions): Promise<ServerRunti
   const core = new SpacesCore({
     storageDir: p.core,
     platform: 'server',
+    appVersion: INSTALLED_VERSION,
     secretsCodec: createSecretsCodec(key),
     seedAttachments: config.attachments,
     maxBlobBytes: maxBlobBytes(config),

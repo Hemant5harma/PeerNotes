@@ -241,6 +241,14 @@ function resolve_method() {
 # Version
 # ---------------------------------------------------------------------------
 
+function url_exists() {
+  if command -v curl >/dev/null 2>&1; then
+    curl --connect-timeout 10 --max-time 20 -fsSLI -o /dev/null "$1" 2>/dev/null
+  else
+    wget -q --timeout=20 --spider "$1" 2>/dev/null
+  fi
+}
+
 function resolve_version() {
   if [[ -n "$ARG_VERSION" ]]; then
     VERSION="$ARG_VERSION"
@@ -255,6 +263,7 @@ function resolve_version() {
     fi
     if [[ "$effective" == */tag/* ]]; then
       tag="${effective##*/tag/}"
+      tag="${tag#desktop-}"
       tag="${tag#v}"
     fi
     if [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -266,6 +275,9 @@ function resolve_version() {
   # The default release URL is derived from the version; keep them in sync.
   if [[ -z "${PEERNOTES_RELEASE_URL:-}" ]]; then
     RELEASE_URL="https://github.com/Hemant5harma/PeerNotes/releases/download/v${VERSION}"
+    # Desktop-only releases have their own tag.
+    local desktop_url="https://github.com/Hemant5harma/PeerNotes/releases/download/desktop-v${VERSION}"
+    if [[ -z "$ARG_FROM" ]] && url_exists "${desktop_url}/SHA256SUMS"; then RELEASE_URL="$desktop_url"; fi
   fi
   info "PeerNotes version: ${VERSION}"
 }

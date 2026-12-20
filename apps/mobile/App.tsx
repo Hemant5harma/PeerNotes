@@ -8,6 +8,7 @@ import type { NetInfoState } from '@react-native-community/netinfo'
 import { CalendarDays, PanelsTopLeft, Search, SquarePen } from 'lucide-react-native'
 
 import { backend, call, onEvent } from './src/api'
+import { NoteExporter } from './src/components/NoteExporter'
 import { flushAll } from './src/lifecycle'
 import { initBackgroundSync, isBackgroundSyncEnabled, onBackgroundSyncEnabledChanged } from './src/foreground'
 import { NavProvider, useNav, type Route } from './src/nav'
@@ -40,6 +41,9 @@ import Members from './src/screens/Members'
 import LinkApprovalPrompt from './src/screens/LinkApprovalPrompt'
 import FabMenu from './src/screens/FabMenu'
 import { canWrite } from './src/canWrite'
+import { clearNoteUndo, subscribeNoteUndo, undoNoteDelete } from './src/confirm'
+import { useLiveRefresh } from './src/hooks/useLiveRefresh'
+import { clearScreenMemory, forgetDeletedNotes, getListSpaces, refreshListSpaces } from './src/screenMemory'
 import { resolveCurrentSpace } from './src/currentSpace'
 import { userMessage } from './src/labels'
 import { createNewNote, type NewNoteKind } from './src/newNote'
@@ -78,7 +82,10 @@ function useTabSpace(route: Route, homeSpace: Space | null) {
     const refresh = async () => {
       const request = ++latest
       try {
-        const [spaces, selected] = await Promise.all([call<Space[]>('spaces.list', {}), loadSelectedSpace()])
+        const [spaces, selected] = await Promise.all([
+          refreshListSpaces(() => call<Space[]>('spaces.list', {})),
+          loadSelectedSpace()
+        ])
         const space =
           route.name === 'folderNotes'
             ? (spaces.find((item) => item.spaceId === route.params?.spaceId) ?? null)
@@ -99,7 +106,10 @@ function useTabSpace(route: Route, homeSpace: Space | null) {
   }, [route])
 
   if (route.name === 'home') return homeSpace
-  return resolved?.route === route ? resolved.space : null
+  if (resolved?.route === route) return resolved.space
+  return route.name === 'folderNotes'
+    ? (getListSpaces()?.find((space) => space.spaceId === route.params?.spaceId) ?? null)
+    : null
 }
 
 function TabBar({
@@ -211,10 +221,14 @@ function TabBar({
 // Boot a fresh engine on the now-empty directory; Starting then shows onboarding.
 function useEraseRestart() {
   const { reset } = useNav()
+  const [erasing, setErasing] = useState(false)
   useEffect(
     () =>
       onEvent((name) => {
         if (name !== 'account.erased') return
+        clearScreenMemory()
+        clearNoteUndo()
+        setErasing(true)
         void (async () => {
           try {
             await backend.restart()
@@ -222,21 +236,61 @@ function useEraseRestart() {
             /* Starting shows the backend error and a retry */
           }
           await reset('starting')
+          setErasing(false)
         })()
       }),
     [reset]
   )
+  return erasing
 }
 
 function Root() {
   const { current } = useNav()
   useDeepLinks()
-  useEraseRestart()
+  const erasing = useEraseRestart()
   const theme = useTheme()
   const insets = useSafeAreaInsets()
   const showTabBar = showsTabBar(current.name)
   const [homeSpace, setHomeSpace] = useState<Space | null>(null)
   const [homeScrollRequest, setHomeScrollRequest] = useState(0)
+  const [noteUndo, setNoteUndo] = useState<Parameters<typeof undoNoteDelete>[0] | null>(null)
+  useEffect(
+    () =>
+      subscribeNoteUndo((entry) => {
+        if (entry) forgetDeletedNotes(entry.spaceId, new Set(entry.notes.map((note) => note.noteId)))
+        setNoteUndo(entry)
+      }),
+    []
+  )
+  useLiveRefresh(() => void refreshListSpaces(() => call<Space[]>('spaces.list', {})).catch(() => {}), {
+    enabled: !erasing && !['home', 'folderNotes', 'starting'].includes(current.name)
+  })
+
+  const undoBar = noteUndo ? (
+    <SafeAreaView
+      edges={['left', 'right']}
+      style={[styles.undoBar, { backgroundColor: theme.colors.paper2, borderTopColor: theme.colors.border }]}
+    >
+      <Text
+        accessibilityLiveRegion="polite"
+        style={[styles.undoMessage, { color: theme.colors.text }]}
+        numberOfLines={1}
+      >
+        {noteUndo.notes.length === 1
+          ? `“${noteUndo.notes[0].name || 'Untitled'}” deleted`
+          : `${noteUndo.notes.length} notes deleted`}
+      </Text>
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel="Undo"
+        style={styles.undoButton}
+        onPress={() => void undoNoteDelete(noteUndo)}
+      >
+        <Text style={[styles.undoLabel, { color: theme.colors.accent }]}>Undo</Text>
+      </TouchableOpacity>
+    </SafeAreaView>
+  ) : null
+  if (erasing) return null
   const tabBar = showTabBar ? (
     <TabBar
       homeSpace={homeSpace}
@@ -251,7 +305,15 @@ function Root() {
       screen = <Starting {...current.params} />
       break
     case 'home':
-      screen = <Home scrollRequest={homeScrollRequest} onCurrentSpaceChange={setHomeSpace} bottomBar={tabBar} />
+      screen = (
+        <Home
+          key={current.key}
+          scrollRequest={homeScrollRequest}
+          onCurrentSpaceChange={setHomeSpace}
+          bottomBar={tabBar}
+          undoBar={undoBar}
+        />
+      )
       break
     case 'createSpace':
       screen = <CreateSpace {...current.params} />
@@ -263,7 +325,7 @@ function Root() {
       screen = <CreateFolder {...current.params} />
       break
     case 'folderNotes':
-      screen = <FolderNotes bottomBar={tabBar} />
+      screen = <FolderNotes bottomBar={tabBar} undoBar={undoBar} />
       break
     case 'editor':
       screen = <Editor key={`${current.params?.spaceId ?? ''}:${current.params?.noteId ?? ''}`} {...current.params} />
@@ -331,14 +393,18 @@ function Root() {
       ]}
     >
       {screen}
-      {current.name === 'home' || current.name === 'folderNotes' ? null : tabBar}
+      {current.name === 'home' || current.name === 'folderNotes' ? null : (
+        <>
+          {undoBar}
+          {tabBar}
+        </>
+      )}
     </View>
   )
 }
 
 function useBackendLifecycle() {
   const chain = useRef<Promise<void>>(Promise.resolve())
-  const suspended = useRef(false)
   const backgroundSync = useRef(isBackgroundSyncEnabled())
 
   useEffect(() => {
@@ -349,12 +415,10 @@ function useBackendLifecycle() {
       return chain.current
     }
     const flushAndSuspend = async () => {
-      if (backend.worklet === null || suspended.current) return
+      if (backend.worklet === null || backend.suspended) return
       await flushAll()
       if (backgroundSync.current) return
-      suspended.current = true
-      await backend.call('app.suspend', {}, { timeoutMs: 3000 }).catch(() => {})
-      backend.worklet?.suspend()
+      await backend.suspend()
     }
     const stopWatchingSync = onBackgroundSyncEnabledChanged((on) => {
       const wasOn = backgroundSync.current
@@ -369,13 +433,7 @@ function useBackendLifecycle() {
       if (next === 'background') {
         enqueue(flushAndSuspend)
       } else if (next === 'active') {
-        enqueue(async () => {
-          if (!suspended.current) return
-          suspended.current = false
-          if (backend.worklet === null) return
-          backend.worklet.resume()
-          await backend.call('app.resume', {}).catch(() => {})
-        })
+        enqueue(() => backend.resume())
       }
     })
     return () => {
@@ -387,16 +445,23 @@ function useBackendLifecycle() {
 
 function useNetworkState() {
   useEffect(() => {
+    let reported = false
     const report = (state: NetInfoState) => {
+      reported = true
       const online = state.isConnected === true
       const expensive = state.details?.isConnectionExpensive === true
-      call('app.networkChanged', { online, expensive }).catch(() => {})
+      backend.networkChanged({ online, expensive })
     }
     const unsubscribe = NetInfo.addEventListener(report)
     NetInfo.fetch()
-      .then(report)
+      .then((state) => {
+        if (!reported) report(state)
+      })
       .catch(() => {})
-    return unsubscribe
+    return () => {
+      reported = true
+      unsubscribe()
+    }
   }, [])
 }
 
@@ -404,12 +469,23 @@ function UnhealthyOverlay() {
   const { current, reset } = useNav()
   const theme = useTheme()
   const insets = useSafeAreaInsets()
-  const [unhealthy, setUnhealthy] = useState(false)
+  const [unhealthy, setUnhealthy] = useState(backend.unhealthy)
   const [restarting, setRestarting] = useState(false)
   const [failed, setFailed] = useState(false)
   const onStarting = current.name === 'starting'
 
-  useEffect(() => backend.on('backend-unhealthy', () => setUnhealthy(true)), [])
+  useEffect(() => {
+    const offUnhealthy = backend.on('backend-unhealthy', () => setUnhealthy(true))
+    const offRecovered = backend.on('backend-recovered', () => {
+      setUnhealthy(false)
+      setFailed(false)
+    })
+    setUnhealthy(backend.unhealthy)
+    return () => {
+      offUnhealthy()
+      offRecovered()
+    }
+  }, [])
 
   const restart = useCallback(async () => {
     if (restarting) return
@@ -442,6 +518,9 @@ function UnhealthyOverlay() {
         style={[styles.overlayButton, { backgroundColor: theme.colors.primary }]}
         onPress={restart}
         disabled={restarting}
+        accessibilityRole="button"
+        accessibilityLabel={restarting ? 'Restarting' : 'Restart'}
+        accessibilityState={{ disabled: restarting, busy: restarting }}
       >
         <Text style={[styles.overlayButtonText, { color: theme.colors.onPrimary }]}>
           {restarting ? 'Restarting…' : 'Restart'}
@@ -461,6 +540,7 @@ export default function App() {
           <NavProvider initial="starting">
             <StatusBar style="auto" />
             <Root />
+            <NoteExporter />
             <UnhealthyOverlay />
             <LinkApprovalPrompt />
           </NavProvider>
@@ -474,6 +554,22 @@ const styles = StyleSheet.create({
   shell: {
     flex: 1
   },
+  undoBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    borderTopWidth: StyleSheet.hairlineWidth
+  },
+  undoMessage: { flex: 1, fontSize: textSize.ui },
+  undoButton: {
+    minHeight: spacing.xxxl,
+    minWidth: spacing.xxxl,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.sm
+  },
+  undoLabel: { fontSize: textSize.ui, fontWeight: textWeight.semibold },
   tabBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -543,7 +639,10 @@ const styles = StyleSheet.create({
   },
   overlayButton: {
     marginTop: 24,
-    paddingVertical: 12,
+    minWidth: spacing.xxxl,
+    minHeight: spacing.xxxl,
+    justifyContent: 'center',
+    paddingVertical: spacing.md,
     paddingHorizontal: spacing.xxl,
     borderRadius: corner.card
   },

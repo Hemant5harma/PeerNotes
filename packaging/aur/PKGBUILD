@@ -20,6 +20,7 @@ provides=('peernotes')
 conflicts=('peernotes')
 options=('!strip')
 
+# Desktop-only releases are tagged desktop-v${pkgver}: use that tag in the source URL for them.
 # Variant A (active): package the electron-builder .pacman release artifact.
 # The artifact already contains /opt/PeerNotes/* (binary + app files; asar is
 # off), /usr/share/applications/peernotes.desktop and icons.

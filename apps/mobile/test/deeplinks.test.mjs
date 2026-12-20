@@ -6,9 +6,11 @@ import { stripTypeScriptTypes } from 'node:module'
 import { compileFunction } from 'node:vm'
 import { resolveCurrentSpace } from '../src/currentSpace.ts'
 import * as parsed from '../src/deeplinkParse.ts'
-import { component, compile, flush, read } from './component-harness.mjs'
+import { component, compile, read } from './component-harness.mjs'
 
-const { linkNeedsConfirm, parseDeepLink, planShare, shareNoteName, sharePreview } = parsed
+const flush = () => new Promise(setImmediate)
+
+const { linkNeedsConfirm, parseDeepLink, planShare, shareNoteName } = parsed
 
 // Only code links start a join; other peernotes:// hosts are unknown.
 for (const url of ['peernotes://join?i=ybndrfg8ejkmcpqx', 'peernotes://join']) {
@@ -84,23 +86,23 @@ assert.equal(planShare('abc').preview, 'abc')
   const src = readFileSync(new URL('../src/confirm.ts', import.meta.url), 'utf8')
   const confirm = /^export (function confirmShareText\([\s\S]*?^})/m.exec(src)?.[1]
   assert.ok(confirm)
-  let message
-  const Alert = {
-    alert: (_title, text) => {
-      message = text
-    }
-  }
-  const run = compileFunction(stripTypeScriptTypes(confirm + '\nconfirmShareText(preview, () => {})'), [
-    'Alert',
-    'preview',
-    'sharePreview'
-  ])
-  run(Alert, planShare(link.text, link.truncated).preview, sharePreview)
-  assert.equal(
-    message,
-    'a'.repeat(120) + '…\n\nOnly the first 20,000 characters will be saved.',
-    'the dialog shows the truncation warning'
+  let dialog
+  const Alert = { alert: (...args) => (dialog = args) }
+  const run = compileFunction(
+    stripTypeScriptTypes(confirm) + '\nreturn confirmShareText(preview, space, folder, shared)',
+    ['Alert', 'preview', 'space', 'folder', 'shared']
   )
+  const personal = run(Alert, planShare(link.text, link.truncated).preview, 'Personal', 'Inbox', false)
+  assert.deepEqual(dialog.slice(0, 2), [
+    'Save to Personal › Inbox?',
+    'a'.repeat(120) + '…\n\nOnly the first 20,000 characters will be saved.'
+  ])
+  dialog[2][1].onPress()
+  assert.equal(await personal, true)
+  const shared = run(Alert, 'Preview', 'Family', 'Travel', true)
+  assert.deepEqual(dialog.slice(0, 2), ['Save to Family › Travel?', 'Everyone in Family can read it.\n\nPreview'])
+  dialog[3].onDismiss()
+  assert.equal(await shared, false)
 }
 
 // Requests from outside the app always ask, even if a caller supplies a shortcut marker.
@@ -128,7 +130,6 @@ assert.equal(linkNeedsConfirm(parseDeepLink('peernotes://link?c=12345678')), fal
     'deeplinks.ts asks before new / today'
   )
   assert.match(handler, /planShare\(link\.text, link\.truncated === true\)/)
-  assert.match(handler, /confirmShareText\(plan\.preview,/, 'the dialog receives the full preview')
 }
 
 // JoinSpace (harden-untrusted-input 2.1): a prefilled code from a link or QR only fills
@@ -150,19 +151,22 @@ assert.equal(linkNeedsConfirm(parseDeepLink('peernotes://link?c=12345678')), fal
       if (!from || from === nav.current) routes.push([name, params])
     }
   }
-  const shared = { spaceId: 'selected', kind: 'shared', writable: true }
+  const personal = { spaceId: 'personal', name: 'Personal', kind: 'personal', writable: true }
+  const shared = { spaceId: 'selected', name: 'Family', kind: 'shared', writable: true }
   let listen
-  let acceptShare
+  let answerShare
+  let sharePrompt
   const asked = []
   let gate = null
   let failCreation = false
   let pendingCreation
+  let sharedFolders = []
   const api = {
     call: async (method, params) => {
       calls.push([method, params])
-      if (method === 'spaces.list') return [{ spaceId: 'personal', kind: 'personal', writable: true }, shared]
+      if (method === 'spaces.list') return [personal, shared]
       if (method === 'folders.list') {
-        return params.spaceId === 'personal' ? [{ folderId: 'inbox', parentId: null, name: 'Inbox' }] : []
+        return params.spaceId === 'personal' ? [{ folderId: 'inbox', parentId: null, name: 'Inbox' }] : sharedFolders
       }
       if (method === 'folders.create') return { folderId: 'notes' }
       if (method === 'daily.open') return { noteId: 'today' }
@@ -173,11 +177,7 @@ assert.equal(linkNeedsConfirm(parseDeepLink('peernotes://link?c=12345678')), fal
       assert.fail(`Unexpected RPC: ${method}`)
     }
   }
-  const creator = {}
-  new Function('require', 'exports', compile(read('../src/newNote.ts')))((id) => {
-    assert.equal(id, './api')
-    return api
-  }, creator)
+  const creator = loadNewNote(api)
   const hook = component(
     '../src/deeplinks.ts',
     {
@@ -197,8 +197,9 @@ assert.equal(linkNeedsConfirm(parseDeepLink('peernotes://link?c=12345678')), fal
           asked.push(kind)
           return gate ?? true
         },
-        confirmShareText: (_preview, save) => {
-          acceptShare = save
+        confirmShareText: (...args) => {
+          sharePrompt = args
+          return new Promise((resolve) => (answerShare = resolve))
         }
       },
       './deeplinkParse': parsed,
@@ -243,10 +244,26 @@ assert.equal(linkNeedsConfirm(parseDeepLink('peernotes://link?c=12345678')), fal
   listen('peernotes://share?text=Shared')
   await flush()
   assert.equal(calls.filter(([method]) => method === 'notes.createText').length, 1)
-  acceptShare()
+  assert.deepEqual(sharePrompt, ['Shared', 'Personal', 'Inbox', false])
+  answerShare(true)
   await flush()
   assert.deepEqual(notices.at(-1), ['Couldn’t save shared text', 'Storage is unavailable'])
   assert.equal(routes.length, 2)
+
+  personal.writable = false
+  sharedFolders = [{ folderId: 'travel', parentId: null, name: 'Travel' }]
+  calls.length = 0
+  listen('peernotes://share?text=Shared')
+  await flush()
+  assert.deepEqual(sharePrompt, ['Shared', 'Family', 'Travel', true])
+  answerShare(false)
+  await flush()
+  assert.deepEqual(calls, [
+    ['spaces.list', {}],
+    ['folders.list', { spaceId: 'selected' }]
+  ])
+  personal.writable = true
+  sharedFolders = []
 
   nav.current = { name: 'home' }
   shared.writable = false
@@ -305,6 +322,56 @@ assert.equal(linkNeedsConfirm(parseDeepLink('peernotes://link?c=12345678')), fal
     calls.filter(([method]) => method === 'notes.createText').map(([, params]) => params.folderId),
     ['notes', 'notes']
   )
+}
+
+function loadNewNote(api, filesystem = {}) {
+  const creator = {}
+  new Function('require', 'exports', compile(read('../src/newNote.ts')))((id) => {
+    if (id === 'expo-file-system/legacy') return filesystem
+    assert.equal(id, './api')
+    return api
+  }, creator)
+  return creator
+}
+
+{
+  let saved
+  const filesystem = {
+    documentDirectory: 'file://documents/',
+    readAsStringAsync: async () => saved,
+    writeAsStringAsync: async (_uri, value) => {
+      saved = value
+    }
+  }
+  const folders = [
+    { folderId: 'first', name: 'First' },
+    { folderId: 'notes', name: 'Notes' },
+    { folderId: 'trip', name: 'Trip' }
+  ]
+  const createdIn = []
+  const api = {
+    call: async (method, params) => {
+      if (method === 'folders.list') return folders
+      assert.equal(method, 'notes.createText')
+      createdIn.push(params.folderId)
+      return { noteId: 'draft' }
+    }
+  }
+  const creator = loadNewNote(api, filesystem)
+  await creator.createNewNote('personal', null, 'note')
+  await creator.createNewNote('family', 'trip', 'note')
+  const restarted = loadNewNote(api, filesystem)
+  await restarted.createNewNote('family', null, 'note')
+  await restarted.createNewNote('personal', null, 'note')
+  folders[2].deleted = true
+  await restarted.createNewNote('family', null, 'note')
+  folders[1].deleted = true
+  await restarted.createNewNote('personal', null, 'note')
+  assert.deepEqual(createdIn, ['notes', 'trip', 'trip', 'notes', 'notes', 'first'])
+  for (let index = 0; index < 55; index++) await restarted.rememberNoteDestination('space-' + index, 'first')
+  await flush()
+  assert.equal(JSON.parse(saved).length, 50)
+  assert.deepEqual(JSON.parse(saved).at(-1), ['space-54', 'first'])
 }
 
 console.log('deeplinks.test: ok')

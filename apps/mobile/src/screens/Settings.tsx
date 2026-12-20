@@ -98,7 +98,7 @@ const groups = [
         id: 'sync',
         title: 'Devices & sync',
         icon: RefreshCw,
-        keywords: 'Effective state, your devices, sync by space'
+        keywords: 'Background sync, your devices, sync by space'
       },
       { id: 'privacy', title: 'Privacy', icon: Shield, keywords: '' }
     ]
@@ -599,10 +599,8 @@ function SyncDetails() {
     <>
       <SettingsRow
         icon={<RefreshCw size={20} color={colors.textMuted} strokeWidth={1.75} />}
-        label="Effective state"
-        detail={
-          background ? 'On · Syncing can continue while the app is closed' : 'Off · Syncing while the app is open'
-        }
+        label="Background sync"
+        detail={background ? 'On · Syncing in the background may pause' : 'Off · Syncing while the app is open'}
       />
       <SettingsHeading>Sync by space</SettingsHeading>
       <ProfileSyncRows sync={sync} error={syncError} />

@@ -122,7 +122,7 @@ test('failed upload replaces the uploading widget with a working retry', async (
   t.after(uninstall)
   insertImageFile(view, photo())
   const uploading = widget()
-  assert.equal(uploading.toDOM(view).textContent, 'Uploading…')
+  assert.equal(uploading.toDOM(view).textContent, 'Adding photo…')
   await settle()
   const failed = widget()
   assert.equal(uploading.eq(failed), false)
@@ -150,7 +150,8 @@ test('picked photo cards show thumbnails, announce batch progress, and offer Ret
   const card = widgets()[1].toDOM(view)
   assert.equal(card.querySelector('img').src, 'data:image/png;base64,AA==')
   const progress = card.querySelector('progress')
-  assert.equal(progress.getAttribute('aria-label'), 'Uploading photo 2 of 2')
+  assert.equal(card.querySelector('span').textContent, 'Adding photo 2 of 2…')
+  assert.equal(progress.getAttribute('aria-label'), 'Adding photo 2 of 2…')
   assert.equal(progress.getAttribute('value') ?? null, null)
   const html = renderMarkdown(view.state.doc.toString(), {
     mobileReading: true,
@@ -232,6 +233,7 @@ function shell(t) {
         post: (msg) => messages.push(msg),
         receive: (json) => onMessage(JSON.parse(json))
       }),
+      createNoteExportHandler: () => () => false,
       mountEditorBridge: ({ onInsertImage }) => {
         upload = onInsertImage
         return { handle() {} }

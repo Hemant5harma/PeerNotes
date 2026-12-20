@@ -7,6 +7,7 @@ const {
   BrowserWindow,
   Menu,
   dialog,
+  clipboard,
   globalShortcut,
   ipcMain,
   protocol,
@@ -22,6 +23,7 @@ const { startMcpServer } = require('./mcp')
 const { retryOnAddrInUse } = require('./mcp-retry')
 const { cleanWriteMode, cleanAlwaysAllow, isChoice, createApprovalBroker } = require('./mcp-approval')
 const { writeExport } = require('./export-utils')
+const { createNoteFile, validNoteFile } = require('./note-file')
 const { settingsAfterErase } = require('./erase')
 const spell = require('./spellcheck-utils')
 
@@ -60,6 +62,7 @@ if (!app.requestSingleInstanceLock()) {
 
 function main() {
   let win = null
+  const noteFile = createNoteFile({ app, clipboard, dialog, shell })
   let winLoaded = false
   let pendingQuickNote = false
   // peernotes:// links received before the renderer finished loading (cold start).
@@ -76,7 +79,8 @@ function main() {
   let mcp = null
   let tray = null
   let pauseTimer = null
-  let syncStatusLabel = 'Syncing…'
+  let syncStatusLabel = 'Searching…'
+  let traySyncTimer = null
   let settings = loadSettings()
   let updater = null
 
@@ -456,6 +460,7 @@ function main() {
       core = new coreModule.SpacesCore({
         storageDir: path.join(app.getPath('userData'), 'spaces'),
         platform: 'windows',
+        appVersion: app.getVersion(),
         // OS keystore (DPAPI / Keychain / libsecret) protects the identity seed on disk.
         // safeStorage only works after app 'ready'; availability is checked at each use.
         secretsCodec: {
@@ -471,10 +476,6 @@ function main() {
         }
       })
       core.on('event', (name, data) => {
-        if (name === 'sync.changed' && data && data.state && typeof data.state.state === 'string') {
-          syncStatusLabel = syncLabelFor(data.state.state)
-          rebuildTrayMenu()
-        }
         // A device is waiting for approval: the prompt lives in the window, so
         // bring it up even when it was minimized or closed to the tray.
         if (name === 'link.request' && win !== null && !win.isDestroyed()) {
@@ -496,6 +497,7 @@ function main() {
       // Git backup: hand the stored token (safeStorage) to the engine, in memory only.
       applyStoredBackupToken()
       await core.ensurePersonalSpace({ seed: true })
+      void refreshTraySync()
 
       dispatcher = coreModule.createDispatcher(() => (core !== null && core.opened === true ? core : null))
       applyMcpSetting()
@@ -786,6 +788,15 @@ function main() {
     return ['retry', 'stay', 'quit'][response]
   }
 
+  function cleanupNoteFiles(quit = false) {
+    try {
+      if (quit) noteFile.close()
+      else noteFile.cleanupShared()
+    } catch {
+      console.warn('Could not clean up temporary note files')
+    }
+  }
+
   async function quitApp(install = null, sessionEnding = false) {
     if (sessionEnding) {
       osEnding = true
@@ -837,7 +848,9 @@ function main() {
       return
     }
     if (updater !== null) updater.stop()
+    cleanupNoteFiles(true)
     removeIgnoredWords()
+    clearInterval(traySyncTimer)
     if (tray !== null) tray.destroy()
     tray = null
     // quitAndInstall schedules app.quit itself, only after a successful install.
@@ -976,11 +989,40 @@ function main() {
     )
   }
 
+  async function refreshTraySync() {
+    const engine = core
+    if (!engine?.opened || pauseTimer !== null || quitting) return
+    try {
+      const spaces = await engine.syncStatus()
+      if (core !== engine || pauseTimer !== null || quitting) return
+      const states = [
+        'update-required',
+        'error',
+        'paused',
+        'offline',
+        'syncing',
+        'searching',
+        'no-peers',
+        'up-to-date',
+        'solo'
+      ]
+      const state = states.find((state) => spaces.some((space) => space.state === state))
+      const label = state ? syncLabelFor(state) : 'Searching…'
+      if (label === syncStatusLabel) return
+      syncStatusLabel = label
+      rebuildTrayMenu()
+    } catch {
+      // The core may be restarting.
+    }
+  }
+
   function createTray() {
     if (tray !== null) return
     tray = new Tray(createTrayIcon())
     rebuildTrayMenu()
     tray.on('click', () => showWindow())
+    traySyncTimer = setInterval(() => void refreshTraySync(), 5000)
+    traySyncTimer.unref()
   }
 
   // Settings -> Your data -> Export as Markdown. The notes never leave the
@@ -1123,6 +1165,7 @@ function main() {
         // A failed clear may leave renderer data on disk.
       }
     } finally {
+      cleanupNoteFiles(true)
       app.relaunch()
       app.exit(0)
     }
@@ -1314,6 +1357,19 @@ function main() {
         if (key === 'appearance.theme' || key === 'appearance.mode') applyThemePref()
         return { ok: true, result: {} }
       }
+      if (method === 'app.noteFile' || method === 'app.showNoteFile') {
+        if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame || quitting) {
+          return { ok: false, error: { code: 'INTERNAL', message: 'Note export unavailable' } }
+        }
+        if (method === 'app.noteFile' ? !validNoteFile(params) : Object.keys(params).length > 0) {
+          return { ok: false, error: { code: 'INVALID_INPUT', message: 'Invalid note export request' } }
+        }
+        if (method === 'app.showNoteFile') {
+          noteFile.showSaved()
+          return { ok: true, result: {} }
+        }
+        return { ok: true, result: await noteFile.write(params, win) }
+      }
       if (method === 'app.exportMarkdown') {
         return await exportMarkdown(params)
       }
@@ -1467,6 +1523,7 @@ function main() {
   })
 
   app.whenReady().then(() => {
+    cleanupNoteFiles()
     app.setAppUserModelId('app.peernotes.desktop')
     Menu.setApplicationMenu(null)
     // "Show images from web links" is also enforced here: the CSP lets http(s)

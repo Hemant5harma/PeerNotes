@@ -16,6 +16,7 @@ import {
 import { call } from '../api'
 import { LINK_TIMEOUT_MS, defaultDeviceName, formatCodeInput, markOnboarded } from '../account'
 import { Body, Button, Header, Notice, Screen } from '../account/ui'
+import { requestSyncNotificationPermission } from '../foreground'
 import { useBackendEvent } from '../hooks/useBackendEvent'
 import { userMessage } from '../labels'
 import { useBackHandler, useNav } from '../nav'
@@ -50,7 +51,8 @@ export default function Join() {
     try {
       await call('account.link.join', { code: digits, deviceName: deviceName.trim() }, { timeoutMs: LINK_TIMEOUT_MS })
       await markOnboarded()
-      nav.reset('home')
+      await nav.reset('home')
+      void requestSyncNotificationPermission()
     } catch (e) {
       setBusy(false)
       setError(userMessage(e))

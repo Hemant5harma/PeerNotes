@@ -80,6 +80,7 @@ function component(file, mocks, name = 'default', exposeLocal = false) {
     mocks.navigator
   )
   return {
+    exports,
     render: (props = {}) => {
       cursor = 0
       return exports[name](props)

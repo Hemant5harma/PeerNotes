@@ -5,6 +5,7 @@
 // selected date, editor mode and position, and applied scrollTo jumps) in module-level
 // state that lives for the app run only; nothing is persisted to disk.
 import type { EditorPosition } from '@peernotes/editor/position'
+import type { Folder, NoteSummary, Space } from './types'
 
 // Last query typed on the Search screen ('' = fresh search).
 let lastSearchQuery = ''
@@ -101,8 +102,116 @@ export function resetScrollApplied(spaceId: string, noteId: string, line: number
   scrollApplied.delete(`${spaceId}:${noteId}:${line}`)
 }
 
-// Tests only: clear everything, as if the app had just started.
-export function __resetScreenMemory(): void {
+type ListRows = { notes: NoteSummary[]; folders: Folder[] }
+type ListKey = string | null | undefined
+type ListMemory = { rows?: ListRows; offset: number }
+type SpaceMemory = { lists: Map<ListKey, ListMemory>; writers?: Map<string, string> }
+
+const LIST_SPACE_CAP = 5
+const FOLDER_LIST_CAP = 12
+const listMemory = new Map<string, SpaceMemory>()
+let listSpaces: Space[] | null = null
+let catalogueRequest = 0
+let catalogueApplied = 0
+let listSession = 0
+
+export function getListSpaces(): Space[] | null {
+  return listSpaces
+}
+
+export async function refreshListSpaces(load: () => Promise<Space[]>): Promise<Space[]> {
+  const session = listSession
+  const request = ++catalogueRequest
+  const spaces = (await load()).filter(
+    (space: Space & { access?: string }) => space.access !== 'none' && String(space.role) !== 'none'
+  )
+  if (session !== listSession) return []
+  if (request > catalogueApplied) {
+    catalogueApplied = request
+    listSpaces = spaces
+    const available = new Set(spaces.map((space) => space.spaceId))
+    for (const id of listMemory.keys()) {
+      if (!available.has(id)) listMemory.delete(id)
+    }
+  }
+  return listSpaces ?? []
+}
+
+function rememberSpace(spaceId: string): SpaceMemory | undefined {
+  if (!listSpaces?.some((space) => space.spaceId === spaceId)) return
+  const memory = listMemory.get(spaceId) ?? { lists: new Map() }
+  remember(listMemory, spaceId, memory, LIST_SPACE_CAP)
+  return memory
+}
+
+export function getNoteList(spaceId: string, folderId?: string | null): ListRows | undefined {
+  return listMemory.get(spaceId)?.lists.get(folderId)?.rows
+}
+
+export function rememberNoteList(spaceId: string, folderId: ListKey, rows: ListRows): void {
+  const space = rememberSpace(spaceId)
+  if (!space) return
+  const lists = space.lists
+  const memory = lists.get(folderId) ?? { offset: 0 }
+  memory.rows = rows
+  lists.delete(folderId)
+  lists.set(folderId, memory)
+  if (lists.size > FOLDER_LIST_CAP + 1) {
+    for (const key of lists.keys()) {
+      if (key === undefined) continue
+      lists.delete(key)
+      break
+    }
+  }
+}
+
+export function forgetNoteList(spaceId: string, folderId: ListKey): void {
+  listMemory.get(spaceId)?.lists.delete(folderId)
+}
+
+export function forgetDeletedNotes(spaceId: string, noteIds: ReadonlySet<string>): void {
+  for (const memory of listMemory.get(spaceId)?.lists.values() ?? []) {
+    if (memory.rows) {
+      memory.rows = { ...memory.rows, notes: memory.rows.notes.filter((note) => !noteIds.has(note.noteId)) }
+    }
+  }
+}
+
+export function getWriterNames(spaceId: string): Map<string, string> | undefined {
+  return listMemory.get(spaceId)?.writers
+}
+
+export function rememberWriterRoster(
+  spaceId: string,
+  roster: {
+    persons: { personId: string; displayName: string }[]
+    devices: { writer: string; person: string; label: string; thisDevice: boolean }[]
+  }
+): void {
+  const memory = rememberSpace(spaceId)
+  if (!memory) return
+  const people = new Map(roster.persons.map(({ personId, displayName }) => [personId, displayName]))
+  const names = new Map<string, string>()
+  for (const device of roster.devices) {
+    const name = device.thisDevice ? 'You' : people.get(device.person)?.trim() || device.label?.trim()
+    if (name) names.set(device.writer, name)
+  }
+  memory.writers = names
+}
+
+export function getListScroll(spaceId: string, folderId: ListKey): number {
+  return listMemory.get(spaceId)?.lists.get(folderId)?.offset ?? 0
+}
+
+export function rememberListScroll(spaceId: string, folderId: ListKey, offset: number): void {
+  const memory = listMemory.get(spaceId)?.lists.get(folderId)
+  if (memory) memory.offset = Math.max(0, offset)
+}
+
+export function clearScreenMemory(): void {
+  listSession++
+  listSpaces = null
+  listMemory.clear()
   lastSearchQuery = ''
   todayDates = new WeakMap()
   editorModes.clear()
@@ -112,3 +221,5 @@ export function __resetScreenMemory(): void {
   routePositions = new WeakMap()
   notePositions.clear()
 }
+
+export const __resetScreenMemory = clearScreenMemory

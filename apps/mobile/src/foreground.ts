@@ -8,8 +8,16 @@
 // runtime below rather than by a config plugin. Notifee itself is picked up
 // by autolinking, and the FGS permissions live in app.json.
 
-import { Platform } from 'react-native'
-import notifee, { AndroidForegroundServiceType, AndroidImportance, EventType, type Event } from '@notifee/react-native'
+import { AppState, PermissionsAndroid, Platform, TurboModuleRegistry, type TurboModule } from 'react-native'
+import notifee, {
+  AlarmType,
+  AndroidForegroundServiceType,
+  AndroidImportance,
+  AuthorizationStatus,
+  EventType,
+  TriggerType,
+  type Event
+} from '@notifee/react-native'
 import { Paths } from 'expo-file-system'
 import * as LegacyFileSystem from 'expo-file-system/legacy'
 
@@ -17,7 +25,11 @@ import { effectiveBackgroundSyncEnabled } from './backgroundSyncDecision'
 
 const CHANNEL_ID = 'sync'
 const NOTIFICATION_ID = 'peernotes-sync'
+const REST_NOTIFICATION_ID = 'peernotes-sync-rest'
+const REST_AFTER_MS = 5.5 * 60 * 60 * 1000
 const PREFERENCES_FILE = 'background-sync.json'
+const NOTIFICATION_PERMISSION_FILE = 'sync-notification-requested'
+const hasDataSyncTimeLimit = Platform.OS === 'android' && Number(Platform.Version) >= 35
 
 // ---- persisted preference -------------------------------------------------
 
@@ -56,6 +68,35 @@ async function writePersisted(on: boolean): Promise<void> {
   }
 }
 
+let permissionRequest: Promise<void> | null = null
+
+export function requestSyncNotificationPermission(): Promise<void> {
+  if (Platform.OS !== 'android' || Number(Platform.Version) < 33) return Promise.resolve()
+  permissionRequest ??= (async () => {
+    const settings = await notifee.getNotificationSettings()
+    if (settings.authorizationStatus !== AuthorizationStatus.DENIED) return
+    // Android's Notifee status is also DENIED before the first prompt.
+    const base = documentUri()
+    const file = base + NOTIFICATION_PERMISSION_FILE
+    if (base && (await LegacyFileSystem.readAsStringAsync(file).catch(() => '')) === 'true') return
+    const permissions = TurboModuleRegistry.get<
+      TurboModule & {
+        shouldShowRequestPermissionRationale(permission: string): Promise<boolean>
+      }
+    >('PermissionsAndroid')
+    if (await permissions?.shouldShowRequestPermissionRationale(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS))
+      return
+    if (AppState.currentState !== 'active') return
+    await notifee.requestPermission()
+    if (base) await LegacyFileSystem.writeAsStringAsync(file, 'true')
+  })()
+    .catch(() => {})
+    .finally(() => {
+      permissionRequest = null
+    })
+  return permissionRequest
+}
+
 // ---- in-memory state + listeners -------------------------------------------
 
 let backgroundSyncEnabled = false
@@ -91,9 +132,27 @@ export function onBackgroundSyncEnabledChanged(cb: (on: boolean) => void | Promi
 // ---- foreground service ------------------------------------------------------
 
 let runnerRegistered = false
-let pauseWired = false
+let preferred = false
+let backgroundSince = AppState.currentState === 'background' ? Date.now() : null
+let restAt: number | null = null
 
 async function handleSyncEvent(event: Event): Promise<void> {
+  if (event.type === EventType.DELIVERED && event.detail.notification?.id === REST_NOTIFICATION_ID) {
+    const deadline = event.detail.notification.data?.restAt
+    await enqueueChange(async () => {
+      if (
+        backgroundSince !== null &&
+        restAt !== null &&
+        deadline === String(restAt) &&
+        Date.now() >= restAt &&
+        backgroundSyncEnabled
+      ) {
+        await restBackgroundSync()
+      }
+      return backgroundSyncEnabled
+    })
+    return
+  }
   if (event.type !== EventType.ACTION_PRESS) return
   if (event.detail.pressAction?.id !== 'pause') return
   if (event.detail.notification?.id !== NOTIFICATION_ID) return
@@ -102,31 +161,37 @@ async function handleSyncEvent(event: Event): Promise<void> {
   await setSetting('sync.backgroundSync', false)
 }
 
-// Notifee expects its background handler at startup (it warns otherwise), so
-// register it when this module loads; it only acts on the sync "Pause" action.
 if (Platform.OS === 'android') {
   notifee.onBackgroundEvent(handleSyncEvent)
+  notifee.onForegroundEvent(handleSyncEvent)
+  AppState.addEventListener('change', (next) => {
+    if (next === 'background' && backgroundSince === null) {
+      backgroundSince = Date.now()
+      void enqueueChange(async () => {
+        if (backgroundSyncEnabled) await scheduleRest()
+        return backgroundSyncEnabled
+      })
+    } else if (next === 'active') {
+      backgroundSince = null
+      void enqueueChange(async () => {
+        const deadlinePassed = restAt !== null && Date.now() >= restAt
+        await cancelRest()
+        if (preferred && (!backgroundSyncEnabled || deadlinePassed)) return applyBackgroundSync(true)
+        return backgroundSyncEnabled
+      })
+    }
+  })
 }
 
 /**
  * Notifee requires a registered long-running task before any notification
- * with `asForegroundService` is displayed. The runner resolves only when the
- * service is stopped (`stopForegroundService`), which is what keeps the
- * worklet alive for the service's lifetime.
+ * with `asForegroundService` is displayed. Resolving it would drop the service
+ * out of the foreground before the app is ready to stop syncing.
  */
 function ensureForegroundRunner(): void {
   if (runnerRegistered) return
   runnerRegistered = true
-  notifee.registerForegroundService(() => {
-    return new Promise<void>(() => {
-      // Wire the notification's "Pause" quick action once. Notifee routes
-      // events to onForegroundEvent while the app is open and to
-      // onBackgroundEvent while it is backgrounded, so handle both.
-      if (pauseWired) return
-      pauseWired = true
-      notifee.onForegroundEvent(handleSyncEvent)
-    })
-  })
+  notifee.registerForegroundService(() => new Promise<void>(() => {}))
 }
 
 /** Start the sync foreground service. Resolves false when it could not start. */
@@ -134,10 +199,6 @@ export async function startForegroundService(): Promise<boolean> {
   if (Platform.OS !== 'android') return false
   try {
     ensureForegroundRunner()
-    // Fires the Android 13+ POST_NOTIFICATIONS prompt when needed. The
-    // service still runs if the user declines — the OS only hides the
-    // notification — so the result is intentionally not gated on.
-    await notifee.requestPermission().catch(() => {})
     await notifee.createChannel({
       id: CHANNEL_ID,
       name: 'Sync',
@@ -176,31 +237,84 @@ export async function stopForegroundService(): Promise<void> {
   }
 }
 
-/**
- * Turn background sync on/off: starts/stops the foreground service, persists
- * the resulting state, and resolves to the new effective state (starting can
- * fail, e.g. when native bits are unavailable).
- */
-export async function setBackgroundSyncEnabled(on: boolean): Promise<boolean> {
-  const change = pendingChange.then(() => applyBackgroundSync(on))
-  // A failed change must not block the ones queued after it.
-  pendingChange = change.catch(() => isBackgroundSyncEnabled())
-  return change
+async function scheduleRest(): Promise<void> {
+  if (!hasDataSyncTimeLimit || backgroundSince === null || restAt !== null) return
+  restAt = backgroundSince + REST_AFTER_MS
+  try {
+    // Notifee emits DELIVERED even if Android hides the notification.
+    await notifee.createTriggerNotification(
+      {
+        id: REST_NOTIFICATION_ID,
+        title: 'Sync is resting',
+        body: 'Open PeerNotes to keep your notes in sync.',
+        data: { restAt: String(restAt) },
+        android: { channelId: CHANNEL_ID, pressAction: { id: 'default' } }
+      },
+      { type: TriggerType.TIMESTAMP, timestamp: restAt, alarmManager: { type: AlarmType.SET_AND_ALLOW_WHILE_IDLE } }
+    )
+  } catch {
+    if (backgroundSince !== null) await restBackgroundSync()
+  }
+}
+
+async function cancelRest(): Promise<void> {
+  if (!hasDataSyncTimeLimit) return
+  restAt = null
+  try {
+    await notifee.cancelNotification(REST_NOTIFICATION_ID)
+  } catch {
+    // The delivery handler ignores alarms after the deadline is cleared.
+  }
+}
+
+async function restBackgroundSync(): Promise<void> {
+  await stopForegroundService()
+  await setState(false)
 }
 
 let pendingChange = Promise.resolve(false)
+// A new choice must reach disk even if the native start is still pending.
+let pendingPreference = Promise.resolve(false)
+
+function enqueueChange(task: () => Promise<boolean>): Promise<boolean> {
+  const change = pendingChange.then(task)
+  // A failed change must not block the ones queued after it.
+  pendingChange = change.catch(isBackgroundSyncEnabled)
+  return change
+}
+
+/** Save the user's choice and resolve to the service's effective state. */
+export function setBackgroundSyncEnabled(on: boolean, restored?: 'legacy' | 'saved'): Promise<boolean> {
+  const saved = pendingPreference.then(async () => {
+    const ask = restored === undefined && on && !preferred
+    preferred = on
+    if (restored !== 'saved') await writePersisted(on)
+    return ask
+  })
+  pendingPreference = saved
+  return enqueueChange(async () => {
+    const ask = await saved
+    if (on === preferred) {
+      // Android can keep a trigger from a previous app process.
+      if (restored && on) await cancelRest()
+      await applyBackgroundSync(on)
+    }
+    if (ask && preferred) void requestSyncNotificationPermission()
+    return backgroundSyncEnabled
+  })
+}
 
 async function applyBackgroundSync(on: boolean): Promise<boolean> {
-  let enabled = false
-  if (on) {
-    enabled = await startForegroundService()
-  } else {
+  if (!on) {
+    await cancelRest()
     await stopForegroundService()
-    enabled = effectiveBackgroundSyncEnabled(false, false)
   }
-  await writePersisted(enabled)
+  const started = on && (await startForegroundService())
+  const enabled = effectiveBackgroundSyncEnabled(on && preferred, started)
+  if (started && !enabled) await stopForegroundService()
   await setState(enabled)
-  return enabled
+  if (backgroundSyncEnabled) await scheduleRest()
+  return backgroundSyncEnabled
 }
 
 let initialized: Promise<boolean> | null = null
@@ -212,11 +326,10 @@ let initialized: Promise<boolean> | null = null
 export function initBackgroundSync(): Promise<boolean> {
   if (initialized === null) {
     initialized = (async () => {
-      // Settings startup applies the same preference as the toggle and Pause.
       const { initializeSettings } = await import('./settings')
       await initializeSettings()
-      return isBackgroundSyncEnabled()
-    })().catch(() => isBackgroundSyncEnabled())
+      return pendingChange
+    })().catch(isBackgroundSyncEnabled)
   }
   return initialized
 }

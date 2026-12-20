@@ -60,12 +60,18 @@ export default function Starting(_props: StartingProps) {
   }, [bootstrap])
 
   useEffect(() => {
-    return backend.on('backend-unhealthy', () => setUnhealthy(true))
+    const offUnhealthy = backend.on('backend-unhealthy', () => setUnhealthy(true))
+    const offRecovered = backend.on('backend-recovered', () => setUnhealthy(false))
+    return () => {
+      offUnhealthy()
+      offRecovered()
+    }
   }, [])
 
   const restart = useCallback(async () => {
     if (retrying) return
     setRetrying(true)
+    setLoading(true)
     try {
       await backend.restart()
       setUnhealthy(false)
@@ -74,6 +80,7 @@ export default function Starting(_props: StartingProps) {
       setError("PeerNotes couldn't restart its sync engine.\n" + formatError(err))
     } finally {
       setRetrying(false)
+      setLoading(false)
     }
   }, [retrying, bootstrap])
 
@@ -107,7 +114,7 @@ export default function Starting(_props: StartingProps) {
             numberOfLines={1}
             ellipsizeMode="tail"
           >
-            Backend unhealthy
+            PeerNotes isn’t responding
           </Text>
           <TouchableOpacity
             style={[styles.button, { backgroundColor: theme.colors.primary }]}

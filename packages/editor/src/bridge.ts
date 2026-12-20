@@ -6,6 +6,7 @@
 // protocol used by the React Native WebView.
 
 import * as Y from 'yjs'
+import { exportNoteAs } from './note-export.ts'
 import { draftTitle, type EmbedAttachment } from './markdown.ts'
 import { parseEditorPosition } from '../position.ts'
 import { createEditor } from './editor.ts'
@@ -16,6 +17,9 @@ import { hasPendingUploads, setOriginalImagesEffect, type ImageFile, type Insert
 import { bindMobileEditorKeys } from './mobile-keyboard.ts'
 import { slashInsertion } from './slash.ts'
 import { defaultTypography, type Typography } from './mobile-typography.ts'
+
+/** How long a flush waits for an animation frame that Android may never run. */
+const FLUSH_FRAME_WAIT_MS = 100
 
 export type BridgeMessageType =
   | 'open'
@@ -31,6 +35,7 @@ export type BridgeMessageType =
   | 'findShortcut'
   | 'findResult'
   | 'scrollDir'
+  | 'scrollPosition'
   | 'codeWrap'
   | 'keptPosition'
   | 'draftState'
@@ -40,12 +45,17 @@ export type BridgeMessageType =
   | 'noteTitles'
   | 'noteHeadings'
   | 'noteHeadingsResult'
+  | 'exportNote'
+  | 'exportNoteResult'
+  | 'exportAttachment'
+  | 'exportAttachmentData'
   | 'pickPhoto'
   | 'pickFile'
   | 'focus'
   | 'blur'
   | 'ready'
   | 'openWikilink'
+  | 'openTag'
   | 'openLink'
   | 'copyText'
   | 'copyTextResult'
@@ -57,6 +67,7 @@ export type BridgeMessageType =
   | 'openAttachment'
   | 'insertImage'
   | 'insertImageResult'
+  | 'photoInserted'
   | 'imageMenu'
   | 'originalImages'
   | 'flushed'
@@ -94,6 +105,7 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'findShortcut',
   'findResult',
   'scrollDir',
+  'scrollPosition',
   'codeWrap',
   'keptPosition',
   'draftState',
@@ -103,12 +115,17 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'noteTitles',
   'noteHeadings',
   'noteHeadingsResult',
+  'exportNote',
+  'exportNoteResult',
+  'exportAttachment',
+  'exportAttachmentData',
   'pickPhoto',
   'pickFile',
   'focus',
   'blur',
   'ready',
   'openWikilink',
+  'openTag',
   'openLink',
   'copyText',
   'copyTextResult',
@@ -120,6 +137,7 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'openAttachment',
   'insertImage',
   'insertImageResult',
+  'photoInserted',
   'imageMenu',
   'originalImages',
   'flushed',
@@ -198,6 +216,11 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
   insets    { top?: number, bottom?: number } Extra scroll margin in CSS px (e.g. the
                                              native toolbar height) so the caret stays
                                              above overlays; also re-scrolls the caret.
+  exportNote { id: string, format: 'md'|'txt'|'pdf', name: string, body: string,
+               attachments, noteTitles?: string[], webImages?: boolean }
+                                             Export a note independently of the open editor.
+  exportAttachmentData { id: string, hash: string, dataUrl: string|null }
+                                             Attachment bytes for an export. Reply within 30 seconds.
   noteTitles { titles: string[] }            Note titles for the [[ autocomplete.
   focus     {}                               Focus the editor.
   blur      {}                               Blur the active editor element.
@@ -207,9 +230,13 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
  Direction: editor → RN host (bridge.post(msg))
  --------------------------------------------
   ready       {}                                   Editor is mounted; host may send 'open'.
+  exportAttachment { id: string, hash: string }    Request attachment bytes for an export.
+  exportNoteResult { id: string, content: string, missing: number } or { id: string, error: string }
+                                                   PDF content is standalone printable HTML.
   localUpdate { updateB64: string, text?: string } Incremental Yjs update (local edits batched
                                                    50 ms / 50 ops, merged into one).
                                                    The Android WebView only sends the update.
+  openTag      { tag: string }                     User tapped a tag in mobile Reading mode.
   openWikilink { target: string }                  User opened a [[wikilink]] (Ctrl/Cmd+click in
                                                    live mode, plain click in reading mode); the
                                                    host should open (or create) that note. The
@@ -220,6 +247,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
                                              Current match is 1-based; index is 0 when there are no matches.
   findShortcut { action: 'open'|'close'|'next'|'prev' } Hardware keyboard action from the WebView.
   scrollDir   { dir: 'up'|'down' }                  Reading scroll changed direction, at most once every 150 ms.
+  scrollPosition { position: EditorPosition }       Visible line and selection for restoring a mobile renderer.
   codeWrap    { line: number, wrapped: boolean }  A Reading code block's wrap setting changed.
   keptPosition { line: number, excerpt: string }    Top visible Markdown line and its first sentence.
   draftState  { hasText: boolean, firstLine: string } Body metadata for an open draft.
@@ -243,6 +271,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
   insertImage  { reqId, name, mime, base64,          Ask the host to persist a pasted/dropped image
                  width, height }                     and return its attachment hash. The host
                                                      replies with \`insertImageResult\`.
+  photoInserted { reqId, ok }                       Acknowledges handing a picked photo to the editor.
    flushed      { reqId?, position? }                Acknowledges a \`flush\` command, sent after any
                                                       \`localUpdate\` that the flush produced. Echoes the
                                                       command's reqId when supplied.
@@ -323,6 +352,90 @@ export function createBridge({ onMessage }: { onMessage: (msg: BridgeMessage) =>
 // ---------------------------------------------------------------------------
 // Editor mount
 // ---------------------------------------------------------------------------
+
+const EXPORT_ATTACHMENT_TIMEOUT_MS = 30000
+
+function standalonePrintHtml(name: string, article: string): string {
+  const title = document.createElement('title')
+  title.textContent = name
+  const styles = ['pn-print-css', 'pn-source-serif']
+  if (/\bclass="math-(?:inline|block)\b/.test(article)) styles.push('pn-katex-css')
+  const css = styles.map((id) => document.getElementById(id)?.textContent ?? '').join('\n')
+  return (
+    '<!doctype html>\n<html><head><meta charset="utf-8">' +
+    title.outerHTML +
+    '<style>@page { margin: 18mm }\n' +
+    css +
+    '</style></head><body style="margin:0">' +
+    article +
+    '</body></html>'
+  )
+}
+
+export function createNoteExportHandler(
+  post: (msg: BridgeMessage) => void,
+  scheduleTimeout = (callback: () => void, delay: number) => {
+    const timer = setTimeout(callback, delay)
+    return () => clearTimeout(timer)
+  }
+): (msg: BridgeMessage) => boolean {
+  const exports = new Map<string, Map<string, (url: string | null) => void>>()
+  return (msg) => {
+    if (msg.type !== 'exportNote' && msg.type !== 'exportAttachmentData') return false
+    const id = readOptionalString(msg.payload, 'id')
+    if (id === undefined) return true
+    if (msg.type === 'exportAttachmentData') {
+      const hash = readString(msg.payload, 'hash')
+      exports.get(id)?.get(hash)?.(readOptionalString(msg.payload, 'dataUrl') ?? null)
+      return true
+    }
+    if (exports.has(id)) return true
+    const format = readString(msg.payload, 'format')
+    const name = readString(msg.payload, 'name')
+    const pending = new Map<string, (url: string | null) => void>()
+    exports.set(id, pending)
+    const loadAttachment = (hash: string) =>
+      new Promise<string | null>((resolve) => {
+        const finish = (url: string | null) => {
+          cancelTimeout()
+          pending.delete(hash)
+          resolve(url)
+        }
+        const cancelTimeout = scheduleTimeout(() => finish(null), EXPORT_ATTACHMENT_TIMEOUT_MS)
+        pending.set(hash, finish)
+        post({ type: 'exportAttachment', payload: { id, hash } })
+      })
+    const attachments = (msg.payload as { attachments?: unknown }).attachments
+    const run = async () => {
+      if (format !== 'md' && format !== 'txt' && format !== 'pdf') throw new Error('Unknown note export format')
+      const { content, missing } = await exportNoteAs(format, {
+        name,
+        body: readString(msg.payload, 'body'),
+        attachments: Array.isArray(attachments)
+          ? attachments.filter(
+              (file): file is EmbedAttachment =>
+                typeof file?.hash === 'string' && typeof file.name === 'string' && typeof file.mime === 'string'
+            )
+          : [],
+        noteTitles: readStringArray(msg.payload, 'noteTitles'),
+        webImages: readBoolean(msg.payload, 'webImages'),
+        loadAttachment
+      })
+      return { content: format === 'pdf' ? standalonePrintHtml(name, content) : content, missing }
+    }
+    void run()
+      .then(
+        (result) => post({ type: 'exportNoteResult', payload: { id, ...result } }),
+        (error: unknown) =>
+          post({
+            type: 'exportNoteResult',
+            payload: { id, error: error instanceof Error ? error.message : String(error) }
+          })
+      )
+      .finally(() => exports.delete(id))
+    return true
+  }
+}
 
 function encodeBase64(bytes: Uint8Array): string {
   let binary = ''
@@ -551,9 +664,16 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
           target.addEventListener('compositionend', afterComposition, { once: true, signal: flushListeners.signal })
           opts.blurActive()
         } else {
-          // A backgrounded WebView might not run its next animation frame.
+          // A backgrounded or covered WebView might not run its next animation frame.
           flushPending()
-          afterComposition()
+          let replied = false
+          const once = () => {
+            if (replied) return
+            replied = true
+            reply()
+          }
+          view.requestMeasure({ read: () => null, write: once })
+          setTimeout(once, FLUSH_FRAME_WAIT_MS)
         }
       } else {
         reply()
@@ -574,7 +694,10 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       return
     }
     if (name === 'insertImage') {
-      if (editor.view.state.readOnly) return
+      if (editor.view.state.readOnly) {
+        if (reqId !== undefined) opts.postToHost({ type: 'photoInserted', payload: { reqId, ok: false } })
+        return
+      }
       const payload = arg ? (JSON.parse(arg) as unknown) : null
       if (payload && typeof payload === 'object') {
         const p = payload as Record<string, unknown>
@@ -598,6 +721,7 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
         }
         editor.insertImageFile(file)
       }
+      if (reqId !== undefined) opts.postToHost({ type: 'photoInserted', payload: { reqId, ok: Boolean(payload) } })
       editor.focus()
       return
     }
@@ -674,7 +798,6 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       }
       case 'setSpellCheck': {
         editor.setSpellCheck(arg === 'true')
-        editor.focus()
         break
       }
       case 'applyPresence': {
@@ -906,6 +1029,10 @@ export function mountEditorBridge(opts: {
     const detail = (event as CustomEvent<{ target?: string }>).detail
     if (detail && typeof detail.target === 'string') opts.onOpenWikilink?.(detail.target)
   }
+  const onTagEvent = (event: Event) => {
+    const detail = (event as CustomEvent<{ tag?: string }>).detail
+    if (detail && typeof detail.tag === 'string') bridgePost({ type: 'openTag', payload: { tag: detail.tag } })
+  }
   const onLinkEvent = (event: Event) => {
     const detail = (event as CustomEvent<{ href?: string }>).detail
     if (detail && typeof detail.href === 'string') opts.onOpenLink?.(detail.href)
@@ -947,6 +1074,7 @@ export function mountEditorBridge(opts: {
     }
   }
   opts.root.addEventListener('peernotes:open-wikilink', onWikilinkEvent)
+  opts.root.addEventListener('peernotes:open-tag', onTagEvent)
   opts.root.addEventListener('peernotes:open-link', onLinkEvent)
   opts.root.addEventListener('peernotes:open-image', onOpenImageEvent)
   opts.root.addEventListener('peernotes:open-attachment', onOpenAttachmentEvent)
@@ -997,6 +1125,16 @@ export function mountEditorBridge(opts: {
     }
   })
   bridgePost = bridge.post
+  let scrollTimer: ReturnType<typeof setTimeout> | undefined
+  const onScroll = (event: Event) => {
+    const target = event.target
+    if (target !== editor.view.scrollDOM && !(target instanceof Element && target.matches('.peernotes-reading'))) return
+    scrollTimer ??= setTimeout(() => {
+      scrollTimer = undefined
+      bridgePost({ type: 'scrollPosition', payload: { position: editor.getPosition() } })
+    }, 100)
+  }
+  if (nativeWebView()) opts.root.addEventListener('scroll', onScroll, true)
   const unbindKeys = nativeWebView()
     ? bindMobileEditorKeys(opts.root, editor, () => bridgePost({ type: 'openFind', payload: {} }))
     : undefined
@@ -1008,11 +1146,14 @@ export function mountEditorBridge(opts: {
     core.destroy()
     unbindKeys?.()
     opts.root.removeEventListener('peernotes:open-wikilink', onWikilinkEvent)
+    opts.root.removeEventListener('peernotes:open-tag', onTagEvent)
     opts.root.removeEventListener('peernotes:open-link', onLinkEvent)
     opts.root.removeEventListener('peernotes:open-image', onOpenImageEvent)
     opts.root.removeEventListener('peernotes:open-attachment', onOpenAttachmentEvent)
     opts.root.removeEventListener('peernotes:image-menu', onImageMenuEvent)
     editor.destroy()
+    clearTimeout(scrollTimer)
+    opts.root.removeEventListener('scroll', onScroll, true)
     ydoc.destroy()
   }
 

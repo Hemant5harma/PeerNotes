@@ -90,6 +90,8 @@ export const highlightSyntax: MarkdownConfig = {
 
 interface LiveInput extends Input {
   mathBlocks: ReadonlyMap<number, PreviewMathBlock>
+  attachmentSource?: boolean
+  footnoteBody?: boolean
 }
 
 function mathBlockAt(cx: BlockContext, from: number): PreviewMathBlock | undefined {
@@ -104,24 +106,70 @@ interface FootnoteLine {
 }
 
 function footnoteInlineNodes(cx: BlockContext, body: readonly FootnoteLine[]): Element[] {
-  if (!body.some(({ text }) => text.includes('$') || text.includes('![['))) return []
+  const input = (cx as unknown as { input?: LiveInput }).input
+  if (input?.footnoteBody) return []
+  const attachmentSource = input?.attachmentSource === true
+  if (!body.some(({ text }) => text.includes('$') || text.includes('![[') || (attachmentSource && text.includes('['))))
+    return []
   const children: Element[] = []
+  const links: { end: number; from: number; to: number; parts: Element[] }[] = []
   let index = 0
   let offset = 0
   // Parse the body as Markdown so code and escaped delimiters stay literal.
-  cx.parser.parse(body.map(({ text }) => text).join('\n')).iterate({
+  const source = body.map(({ text }) => text).join('\n')
+  const parsed = attachmentSource
+    ? cx.parser.parse({
+        length: source.length,
+        lineChunks: false,
+        chunk: (from) => source.slice(from),
+        read: (from, to) => source.slice(from, to),
+        mathBlocks: previewMathBlocks(source),
+        footnoteBody: true
+      } as LiveInput)
+    : cx.parser.parse(source)
+  parsed.iterate({
     enter(ref) {
-      if (ref.name !== 'InlineMath' && ref.name !== 'InlineDisplayMath' && ref.name !== 'Embed') return
+      const attachment = attachmentSource && (ref.name === 'Image' || ref.name === 'Link' || ref.name === 'Autolink')
+      if (ref.name !== 'InlineMath' && ref.name !== 'InlineDisplayMath' && ref.name !== 'Embed' && !attachment) return
       while (ref.from >= offset + body[index].text.length + 1) offset += body[index++].text.length + 1
       const from = body[index].from + ref.from - offset
       const prefixes: Element[] = []
-      while (ref.to > offset + body[index].text.length) {
-        offset += body[index++].text.length + 1
-        const line = body[index]
+      let endIndex = index
+      let endOffset = offset
+      while (ref.to > endOffset + body[endIndex].text.length) {
+        endOffset += body[endIndex++].text.length + 1
+        const line = body[endIndex]
         if (line.start < line.from) prefixes.push(cx.elt('FootnoteIndent', line.start, line.from))
       }
-      children.push(cx.elt(ref.name, from, body[index].from + ref.to - offset, prefixes))
+      if (attachmentSource) {
+        for (let parent = ref.node.parent; parent; parent = parent.parent) {
+          if (parent.name !== 'TableCell') continue
+          prefixes.unshift(cx.elt('TableAttachment', from, from))
+          break
+        }
+      }
+      const to = body[endIndex].from + ref.to - endOffset
+      const siblings = links.at(-1)?.parts ?? children
+      if (attachmentSource && ref.name === 'Link') {
+        links.push({ end: ref.to, from, to, parts: prefixes })
+        return
+      }
+      siblings.push(cx.elt(ref.name, from, to, prefixes))
       return false
+    },
+    leave(ref) {
+      const link = links.at(-1)
+      if (ref.name !== 'Link' || link?.end !== ref.to) return
+      links.pop()
+      const siblings = links.at(-1)?.parts ?? children
+      siblings.push(
+        cx.elt(
+          'Link',
+          link.from,
+          link.to,
+          link.parts.sort((a, b) => a.from - b.from)
+        )
+      )
     }
   })
   return children
@@ -135,6 +183,7 @@ const previewExtension: MarkdownConfig = {
     'InlineMath',
     'InlineDisplayMath',
     'FootnoteIndent',
+    'TableAttachment',
     { name: 'DisplayMath', block: true },
     { name: 'TableMetadata', block: true },
     { name: 'FootnoteDefinition', block: true }
@@ -313,19 +362,21 @@ export function isMermaidFence(node: SyntaxNode, read: ReadSource): boolean {
 export function parseLiveMarkdown(
   text: string,
   fragments: readonly TreeFragment[] = [],
-  previousMath: readonly { from: number; to: number }[] = []
+  previousMath: readonly { from: number; to: number }[] = [],
+  attachmentSource = false
 ): LiveSyntax {
   const markdownParser = (liveParser ??= parser.configure([GFM, frontMatterExtension, previewExtension]))
   // Treat CRLF as a single line break while keeping the original offsets.
   const input = text.includes('\r') ? text.replace(/\r(?=\n)/g, ' ') : text
   const parse = (source: string, mathBlocks: Map<number, PreviewMathBlock>, reuse: readonly TreeFragment[] = []) => {
-    if (!mathBlocks.size) return markdownParser.parse(source, reuse)
+    if (!mathBlocks.size && !attachmentSource) return markdownParser.parse(source, reuse)
     const input: LiveInput = {
       length: source.length,
       lineChunks: false,
       chunk: (from) => source.slice(from),
       read: (from, to) => source.slice(from, to),
-      mathBlocks
+      mathBlocks,
+      attachmentSource
     }
     return markdownParser.parse(input, reuse)
   }
@@ -346,7 +397,7 @@ export function parseLiveMarkdown(
 
   // An unfinished diagram is still being typed. Keep the opener visible and
   // let the normal parser recover at the next block using the same offsets.
-  if (unclosedMermaidMarks.length) {
+  if (unclosedMermaidMarks.length && !attachmentSource) {
     let source = input
     for (const mark of unclosedMermaidMarks) {
       source = source.slice(0, mark.from) + '!'.repeat(mark.to - mark.from) + source.slice(mark.to)

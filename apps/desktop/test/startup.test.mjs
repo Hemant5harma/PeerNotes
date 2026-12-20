@@ -33,6 +33,7 @@ function boot({
   const handlers = new Map()
   const requests = []
   const calls = []
+  const noteFiles = []
   let opens = 0
   let loads = 0
   const lifecycle = []
@@ -84,6 +85,7 @@ function boot({
   Object.assign(app, {
     requestSingleInstanceLock: () => true,
     getPath: () => '/unused-test-profile',
+    getVersion: () => '0.1.0',
     whenReady: () => new Promise(() => {}),
     exit: () => lifecycle.push('app.exit')
   })
@@ -94,6 +96,7 @@ function boot({
         super()
         window = this
         this.webContents = new EventEmitter()
+        this.webContents.mainFrame = { url: 'file:///app/index.html' }
         this.webContents.send = (...args) => sent.push(args)
       }
       isDestroyed() {
@@ -142,6 +145,7 @@ function boot({
       },
       clearTimeout,
       AbortController,
+      clearInterval,
       require(name) {
         if (name === 'electron') return electron
         if (name === './updater' && update)
@@ -162,6 +166,19 @@ function boot({
         if (name === 'url') return { pathToFileURL }
         if (name === './spellcheck-utils') return nodeRequire(path.join(mainDir, 'spellcheck-utils.js'))
         if (name === './erase') return nodeRequire(path.join(mainDir, 'erase.js'))
+        if (name === './note-file') {
+          return {
+            createNoteFile: () => ({
+              close() {},
+              write: (params) => {
+                noteFiles.push(params)
+                return { fileName: 'Note.md' }
+              },
+              showSaved: () => noteFiles.push('reveal')
+            }),
+            validNoteFile: nodeRequire(path.join(mainDir, 'note-file.js')).validNoteFile
+          }
+        }
         if (name === './mcp-approval') return nodeRequire(path.join(mainDir, 'mcp-approval.js'))
         if (name === 'fs')
           return {
@@ -191,6 +208,7 @@ function boot({
     seeded,
     requests,
     calls,
+    noteFiles,
     lifecycle,
     get updateOptions() {
       return updateOptions
@@ -427,3 +445,19 @@ async function bootToQuit(options) {
   assert.deepEqual(asking.timeouts.slice(-2), [500, 500], 'shutdown waits stay short')
 }
 console.log('PASS Quit keeps unsaved edits (rejected save, retry, timeout, update, OS shutdown)')
+
+{
+  const f = boot({ windows: true })
+  const sender = f.window.webContents
+  const event = { sender, senderFrame: sender.mainFrame }
+  const request = { action: 'copy', format: 'md', name: 'Note', content: 'body' }
+  assert.equal((await f.invoke('app.noteFile', undefined, request)).ok, false)
+  assert.equal((await f.invoke('app.noteFile', { ...event, senderFrame: { ...sender.mainFrame } }, request)).ok, false)
+  assert.equal((await f.invoke('app.noteFile', event, { ...request, format: 'zip' })).error.code, 'INVALID_INPUT')
+  assert.equal((await f.invoke('app.showNoteFile', event, { path: 'arbitrary' })).error.code, 'INVALID_INPUT')
+  assert.equal((await f.invoke('app.noteFile', event, request)).result.fileName, 'Note.md')
+  assert.equal((await f.invoke('app.showNoteFile', event)).ok, true)
+  assert.deepEqual(f.noteFiles, [request, 'reveal'])
+  assert.equal(f.opens, 0, 'desktop file operations run without the engine')
+}
+console.log('PASS note-file IPC accepts only the main renderer and reveals a main-owned path')

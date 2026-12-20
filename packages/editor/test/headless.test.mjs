@@ -17,6 +17,7 @@ import {
   attachmentCacheField,
   livePreview,
   nextRetryDelay,
+  scanBlocks,
   refreshAttachmentsEffect
 } from '../src/live-preview.ts'
 import { isPreviewableImageUrl } from '../src/live-preview-plan.ts'
@@ -455,7 +456,7 @@ test('Reading shows the source of invalid equations with KaTeX error styling', (
 
 test('Android WebView bundles the KaTeX MathML hiding rule and only WOFF2 fonts', () => {
   const html = buildEditorHtml('')
-  const css = Array.from(html.matchAll(/<style>([\s\S]*?)<\/style>/g), (match) => match[1]).join('\n')
+  const css = Array.from(html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g), (match) => match[1]).join('\n')
   assert.ok(/\.katex \.katex-mathml\s*\{[^}]*clip-path:\s*inset\(50%\)[^}]*position:\s*absolute/.test(css))
   const fonts = css.match(/@font-face\s*\{[^}]*font-family:\s*KaTeX_[^}]*\}/g) ?? []
   assert.ok(fonts.length > 1)
@@ -463,5 +464,99 @@ test('Android WebView bundles the KaTeX MathML hiding rule and only WOFF2 fonts'
     const sources = [...font.matchAll(/url\(([^)]+)\)/g)]
     assert.equal(sources.length, 1, font.slice(0, font.indexOf('src:')))
     assert.match(sources[0][1], /^"data:font\/woff2;base64,d09GMg[A-Za-z0-9+/=]*"$/)
+  }
+})
+
+test('typing in headings and lists reuses unaffected table rows', () => {
+  const state = EditorState.create({
+    doc: '| Name |\n| --- |\n| Alice |\n\n## Heading\n\n- [ ] Task with **bold** text\n'
+  })
+  const scan = scanBlocks(state.doc)
+  assert.equal(scan.scannedTables.length, 1)
+  for (const word of ['Heading', 'Task']) {
+    const from = state.sliceDoc().indexOf(word) + 2
+    for (const insert of ['x', ' ']) {
+      const { newDoc, changes } = state.update({ changes: { from, insert } })
+      const updated = scanBlocks(newDoc, { scan, doc: state.doc, changes })
+      assert.equal(updated.scannedTables[0], scan.scannedTables[0])
+    }
+  }
+})
+
+test('a distant closing delimiter can turn the leading rule into front matter', () => {
+  const state = EditorState.create({ doc: '---\ntitle: Example\n' + '# comment\n'.repeat(200) })
+  const scan = scanBlocks(state.doc)
+  assert.equal(scan.frontMatter, null)
+  const { newDoc, changes } = state.update({ changes: { from: state.doc.length, insert: '---\nBody' } })
+  const updated = scanBlocks(newDoc, { scan, doc: state.doc, changes })
+  assert.deepEqual(updated.frontMatter, scanBlocks(newDoc).frontMatter)
+  assert.equal(updated.syntax.tree.topNode.firstChild.name, 'FrontMatter')
+})
+
+test('incremental Live blocks and syntax match a full scan through seeded edits', () => {
+  const blocks = [
+    '## Heading with *emphasis* and [a reference][ref]',
+    'Ordinary prose with **bold** and `code`.\nAnother line.',
+    '- [ ] Task with ![[photo.png]]\n  - Nested item\n\n    | a | b |\n    | - | - |\n    | x | y |',
+    '> [!note]- Fold this\n> Text with $$x$$\n>\n> | Heading |\n> ---\n> | row |',
+    '<!-- table cols=120,auto full -->\n\n| a | b |\n| :- | -: |\n| 1 | 2 |',
+    '````js\n| outside? |\n| --- |\n````',
+    '```mermaid\ngraph TD\n  A --> B\n```',
+    '$$\nx + y\n$$',
+    '<div>\n\n| a |\n| - |\n\n</div>',
+    '[ref]: https://example.test\n\nA footnote[^1].\n\n[^1]: Footnote content',
+    'A title\n-------'
+  ]
+  let seed = 0x73c064ae
+  const rand = (max) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return Math.floor((seed / 2 ** 32) * max)
+  }
+  const snapshot = ({ syntax, ...scan }) => {
+    delete scan.tablesReused
+    const { tree, references, footnotes, mathBlocks, unclosedMermaidMarks } = syntax
+    const nodes = []
+    tree.iterate({ enter: ({ name, from, to }) => void nodes.push([name, from, to]) })
+    return {
+      ...scan,
+      nodes,
+      references,
+      footnotes,
+      mathBlocks,
+      unclosedMermaidMarks: unclosedMermaidMarks.map(({ from, to }) => ({ from, to }))
+    }
+  }
+  for (const ending of ['', '\n\n```unclosed\nCode\n', '\n\n```mermaid\nUnfinished\n']) {
+    for (const separator of ['\n', '\r\n']) {
+      const prefixes = [
+        '---\ntitle: A note\n---\n\n',
+        '---\ntitle: A note\n# comment\n',
+        '\uFEFF---\ntitle: A note\n---\n\n',
+        ''
+      ]
+      for (const prefix of prefixes) {
+        const doc = (prefix + blocks.join('\n\n') + ending).replaceAll('\n', separator)
+        let state = EditorState.create({ doc, extensions: EditorState.lineSeparator.of('\n') })
+        let scan = scanBlocks(state.doc)
+        for (let i = 0; i < 125; i++) {
+          const from = rand(state.doc.length + 1)
+          const to = Math.min(from + (i % 4 === 0 ? rand(60) : rand(5)), state.doc.length)
+          const insert = ['', 'word', ' ', '\n', '\r\n', '\n---\n', '\n```\n', '\n$$\n', '|', '> ', '\t', '\u00e9'][
+            rand(12)
+          ]
+          const first = { from, to, insert }
+          const second = i % 9 === 0 && to < state.doc.length ? { from: to + 1, insert: 'a' } : []
+          const tr = state.update({ changes: [first, second] })
+          const updated = scanBlocks(tr.newDoc, { scan, doc: state.doc, changes: tr.changes })
+          assert.deepEqual(
+            snapshot(updated),
+            snapshot(scanBlocks(tr.newDoc)),
+            `edit ${i} at ${from} (seed ${seed}) in ${JSON.stringify(state.sliceDoc())}`
+          )
+          scan = updated
+          state = tr.state
+        }
+      }
+    }
   }
 })

@@ -137,7 +137,7 @@ function createUpdater({
     const timeout = setTimer(() => controller.abort(), 30000)
     let manifest
     try {
-      const url = FEED + channel + '.json'
+      const url = FEED + 'desktop-' + channel + '.json'
       const options = {
         headers: { 'User-Agent': 'PeerNotes/' + app.getVersion() },
         signal: controller.signal,
@@ -151,7 +151,7 @@ function createUpdater({
         })
       )
       manifest = verifyManifest(json, sig.trim(), keys)
-      if (channel === 'stable' && manifest.channel !== 'stable') {
+      if (manifest.app !== 'desktop' || (channel === 'stable' && manifest.channel !== 'stable')) {
         fail('unverified')
         return status()
       }
@@ -184,7 +184,7 @@ function createUpdater({
     const notesUrl =
       typeof manifest.notes === 'string' && /^https:\/\//.test(manifest.notes)
         ? manifest.notes
-        : 'https://github.com/Hemant5harma/PeerNotes/releases/tag/v' + manifest.version
+        : 'https://github.com/Hemant5harma/PeerNotes/releases'
     release = { version: manifest.version, notesUrl }
     artifact = pickArtifact(manifest, platform)
     const type = platform && platform.split('-').pop()

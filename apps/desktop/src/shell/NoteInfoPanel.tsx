@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Copy,
   FileText,
+  Share2,
   History,
   ImageIcon,
   Link2,
@@ -589,7 +590,7 @@ export function NoteInfoPanel({
               <Copy size={14} /> Duplicate
             </button>
             <button className="right-panel-action" onClick={onExport}>
-              <FileText size={14} /> Export
+              <Share2 size={14} /> Share or export…
             </button>
             <button className="right-panel-action right-panel-action-danger" onClick={onDelete} disabled={!writable}>
               <Trash2 size={14} /> Trash

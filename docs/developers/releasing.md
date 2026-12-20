@@ -5,25 +5,59 @@ The pipeline is
 (`packages/core/lib/release-keys.js`). This page is for maintainers with push
 rights — nothing here is needed to build or contribute.
 
-## One version line, one tag
+## What to release
 
-The repository carries a single version line: the root `package.json` and
-every package and app under `packages/` and `apps/` share the same version.
-`npm run check-versions` (`scripts/check-versions.js`) verifies it — run it
-before tagging.
+Release only the app you changed. The tag picks what is built:
 
-- Tag `vX.Y.Z` for a stable release.
-- Tag `vX.Y.Z-beta.N` for a beta release.
-- The tag must equal the version line exactly (`v` plus the version). The
-  workflow compares the two and fails before building anything if they differ.
+| Tag              | Builds and updates                  | Version to raise                                               |
+| ---------------- | ----------------------------------- | -------------------------------------------------------------- |
+| `desktop-vX.Y.Z` | Windows, macOS and Linux            | `apps/desktop/package.json`                                    |
+| `mobile-vX.Y.Z`  | Android                             | `apps/mobile/package.json`, `apps/mobile/app.json`             |
+| `server-vX.Y.Z`  | The self-hosted server              | `packages/server/package.json`                                 |
+| `vX.Y.Z`         | Everything, all at the same version | The root `package.json` and every workspace, and all the above |
+
+Add `-beta.N` for a beta release, for example `mobile-v0.3.1-beta.1`.
+
+The MCP server has no release of its own: it is compiled into the desktop app
+and the server. To ship an MCP change, release those two. The same goes for the
+other shared packages: release each app that needs the change.
+
+**Use a `vX.Y.Z` release when:**
+
+- the data schema (`SCHEMA_VERSION`) changes. Devices on an older schema stop
+  syncing, so every app must get it together. The workflow refuses a single-app
+  release in this case;
+- it is the first release after 0.2.0. Apps up to 0.2.0 read only the shared
+  feed, so one joint release must move them to the per-app feeds. The workflow
+  refuses single-app releases until this is done.
+
+A joint version must be higher than every app's current version.
+
+### Releasing one app
+
+1. Raise the version, for example
+   `npm version 0.3.1 -w peernotes-desktop --no-git-tag-version`
+   (`peernotes-mobile` or `@peernotes/server` for the others). Then:
+   - desktop: set the default `VERSION` in `scripts/install.sh`;
+   - mobile: set `expo.version` in `apps/mobile/app.json` and raise
+     `expo.android.versionCode` by one;
+   - server: set the default `VERSION` in `scripts/install-server.sh`.
+2. Update [CHANGELOG.md](../../CHANGELOG.md), with the app in the heading, for
+   example `## [Desktop 0.3.1] - 2027-01-15`.
+3. Run `npm run check-versions` and `npm test`, and merge to `main`.
+4. Tag and push: `git tag desktop-v0.3.1 && git push origin desktop-v0.3.1`.
+
+The tag must equal the app's version exactly; the workflow fails before building
+anything if they differ. Push one tag at a time and wait for its run: GitHub
+keeps only one waiting run and cancels any older waiting one.
 
 ## What the release workflow does
 
-`.github/workflows/release.yml` runs on a pushed `v*` tag:
+`.github/workflows/release.yml` runs on the tags above:
 
-1. **Check.** Verify the tag matches the repository version, then run
+1. **Check.** Verify the tag matches the app version, then run
    `npm test`. Any failure stops the release with nothing published.
-2. **Build** (five jobs in parallel): the Windows installer with its
+2. **Build** (only the jobs the tag needs, in parallel): the Windows installer with its
    `latest.yml`; the Linux AppImage, deb and pacman packages with
    `latest-linux.yml`; the macOS zips for Apple Silicon and Intel
    (`PeerNotes-<version>-mac-arm64.zip` and `-mac-x64.zip`, unsigned, built
@@ -38,7 +72,9 @@ before tagging.
    the artifacts and the electron-builder yml files, then update the feeds.
 
 The release is created as a draft and goes public only complete, and the
-feeds are updated last, so a half-finished release is never advertised. Runs
+feeds are updated last, so a half-finished release is never advertised. Mobile
+and server releases are never marked "latest" on GitHub, because the desktop
+install scripts download from the latest release. Runs
 are serialized, so two tags cannot overwrite each other's feeds.
 
 ## The `feed` release and the channel feeds
@@ -46,12 +82,16 @@ are serialized, so two tags cannot overwrite each other's feeds.
 Each channel is advertised by a **feed**: a signed manifest uploaded to a
 permanent GitHub release tagged `feed`:
 
-- `stable.json` + `stable.json.sig` — the newest stable release only;
-- `beta.json` + `beta.json.sig` — the newest release, beta or stable,
+- `<app>-stable.json` + `.sig` — the app's newest stable release only;
+- `<app>-beta.json` + `.sig` — the app's newest release, beta or stable,
   whichever is newer. A stable release therefore updates both feeds.
 
+`<app>` is `desktop`, `mobile` or `server`. A `vX.Y.Z` release updates the feeds
+of all three, plus `stable.json` and `beta.json`, which apps up to 0.2.0 read.
+Each signed feed names its app, and an app refuses another app's feed.
+
 Devices fetch
-`https://github.com/Hemant5harma/PeerNotes/releases/download/feed/<channel>.json`.
+`https://github.com/Hemant5harma/PeerNotes/releases/download/feed/<app>-<channel>.json`.
 The first release run creates the `feed` release; every later run overwrites
 the feed files (`gh release upload --clobber`) after the versioned release is
 complete.
@@ -126,7 +166,7 @@ updating and need a manual install from the releases page.
       private key as the `RELEASE_SIGNING_KEY` secret.
 - [ ] Add the Android secrets: `ANDROID_KEYSTORE_B64` (the base64 keystore)
       and `ANDROID_KEYSTORE_PROPERTIES` (passwords and alias).
-- [ ] Set the version line: the root `package.json` and every workspace carry
+- [ ] Set every version: the root `package.json` and every workspace carry
       the same version, and `npm run check-versions` passes. Also raise
       `expo.android.versionCode` in `apps/mobile/app.json` by one.
 - [ ] Update [CHANGELOG.md](../../CHANGELOG.md): move the `[Unreleased]`

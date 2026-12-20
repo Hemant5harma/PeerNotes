@@ -9,7 +9,7 @@
 No cloud, no account. End-to-end encrypted, local-first and open source.
 
 [![CI](https://github.com/Hemant5harma/PeerNotes/actions/workflows/ci.yml/badge.svg)](https://github.com/Hemant5harma/PeerNotes/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/Hemant5harma/PeerNotes?include_prereleases&label=release)](https://github.com/Hemant5harma/PeerNotes/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/Hemant5harma/PeerNotes?label=release)](https://github.com/Hemant5harma/PeerNotes/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-lightgrey)](#download)
 
@@ -61,14 +61,14 @@ No analytics and no telemetry. Diagnostics stay local and exclude your content. 
 
 ## Download
 
-Every build is on the [latest release](https://github.com/Hemant5harma/PeerNotes/releases/latest) page, with SHA-256 checksums.
+Desktop builds are on the [latest release](https://github.com/Hemant5harma/PeerNotes/releases/latest) page. Android and the server are released separately: take the newest one on the [releases page](https://github.com/Hemant5harma/PeerNotes/releases). Every release has SHA-256 checksums.
 
 | Platform    | Download                                                                                   | Notes                                             |
 | ----------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------- |
 | **Windows** | [Installer (`.exe`)](https://github.com/Hemant5harma/PeerNotes/releases/latest)            | Per-user install, no admin rights needed          |
 | **macOS**   | [One-line installer](#one-line-installers)                                                 | Unsigned preview, Apple Silicon and Intel         |
 | **Linux**   | [AppImage · `.deb` · `.pacman`](https://github.com/Hemant5harma/PeerNotes/releases/latest) | x86-64; see the [Linux guide](docs/user/linux.md) |
-| **Android** | [APK](https://github.com/Hemant5harma/PeerNotes/releases/latest)                           | arm64 devices                                     |
+| **Android** | [APK](https://github.com/Hemant5harma/PeerNotes/releases)                                  | arm64 devices                                     |
 | **Server**  | [`peernotes-server`](docs/self-hosting/server.md)                                          | Optional, for Linux (systemd or Docker)           |
 
 ### One-line installers
@@ -147,7 +147,7 @@ PeerNotes needs no server, but you can run your own: a small always-on peer (VPS
 
 - Node.js 24 (CI, `.nvmrc` and the server require it) and npm 10 or newer
 - Git
-- For Android only: Android Studio, JDK 17 and an arm64 device
+- Android development requires Android Studio, JDK 17 and an arm64 device or arm64 emulator on Apple Silicon
 
 ### Setup and run
 

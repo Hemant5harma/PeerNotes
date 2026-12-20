@@ -15,9 +15,12 @@ import { fileURLToPath } from 'node:url'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const outDir = path.join(__dirname, 'dist')
 const outHtml = path.join(outDir, 'editor.html')
+// Host apps inject this file when the page asks for it, so a note without diagrams never loads it.
+const outMermaid = path.join(outDir, 'mermaid.js')
 
 export function buildEditorHtml(js) {
   const readingStyles = fs.readFileSync(path.join(__dirname, 'src', 'reading.css'), 'utf8')
+  const printStyles = fs.readFileSync(path.join(__dirname, 'src', 'print.css'), 'utf8')
   const FONT_PATH = path.join(__dirname, 'assets', 'SourceSerif4-latin.woff2')
   const FONT_SIZE_LIMIT = 600 * 1024
 
@@ -26,7 +29,7 @@ export function buildEditorHtml(js) {
     const stat = fs.statSync(FONT_PATH)
     if (stat.size <= FONT_SIZE_LIMIT) {
       const base64 = fs.readFileSync(FONT_PATH).toString('base64')
-      fontFace = `@font-face { font-family: "Source Serif 4 Variable"; src: url("data:font/woff2;base64,${base64}") format("woff2"); font-display: swap; }`
+      fontFace = `@font-face { font-family: "Source Serif 4 Variable"; src: url("data:font/woff2;base64,${base64}") format("woff2"); font-weight: 200 900; font-display: swap; }`
       console.log(`Inlined Source Serif 4 woff2 (${stat.size} bytes)`)
     } else {
       console.log(`Source Serif 4 woff2 is ${stat.size} bytes (limit ${FONT_SIZE_LIMIT}); skipping inline font`)
@@ -64,10 +67,11 @@ export function buildEditorHtml(js) {
   .cm-editor { height: 100%; background: transparent; color: var(--pn-foreground, #1a1a1a); }
   .cm-cursor { border-left-color: var(--pn-foreground, #1a1a1a) !important; }
   .cm-selectionBackground { background: var(--pn-selection, rgba(10,132,255,.25)) !important; }
-  ${fontFace}
-  ${katexStyles}
   ${readingStyles}
 </style>
+<style id="pn-source-serif">${fontFace}</style>
+<style id="pn-katex-css">${katexStyles}</style>
+<style id="pn-print-css" media="not all">${printStyles}</style>
 </head>
 <body>
 <div id="app">
@@ -79,13 +83,8 @@ export function buildEditorHtml(js) {
 </html>`
 }
 
-async function main() {
-  if (!fs.existsSync(outDir)) {
-    fs.mkdirSync(outDir, { recursive: true })
-  }
-
-  const result = await build({
-    entryPoints: [path.join(__dirname, 'src', 'shell.ts')],
+export async function bundleEditor() {
+  const options = {
     bundle: true,
     write: false,
     format: 'iife',
@@ -93,10 +92,56 @@ async function main() {
     minify: true,
     sourcemap: false,
     treeShaking: true
-  })
+  }
+  const [editor, mermaid] = await Promise.all([
+    build({
+      ...options,
+      entryPoints: [path.join(__dirname, 'src', 'shell.ts')],
+      plugins: [
+        {
+          name: 'host-mermaid',
+          setup(builder) {
+            builder.onResolve({ filter: /^mermaid$/ }, () => ({ path: 'mermaid', namespace: 'host-mermaid' }))
+            builder.onLoad({ filter: /^mermaid$/, namespace: 'host-mermaid' }, () => ({
+              contents: `
+                let config
+                let loading
+                const load = () => (loading ??= new Promise((resolve) => {
+                  window.__pnMermaidLoaded = resolve
+                  window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'loadMermaid' }))
+                }))
+                export default {
+                  initialize: (value) => { config = value },
+                  async render(...args) {
+                    const current = config
+                    const mermaid = await load()
+                    mermaid.initialize(current)
+                    return mermaid.render(...args)
+                  }
+                }
+              `
+            }))
+          }
+        }
+      ]
+    }),
+    build({
+      ...options,
+      stdin: { contents: 'export { default } from "mermaid"', resolveDir: __dirname },
+      globalName: '__pnMermaid'
+    })
+  ])
+  return {
+    html: buildEditorHtml(editor.outputFiles[0].text),
+    mermaid: `${mermaid.outputFiles[0].text};window.__pnMermaidLoaded(window.__pnMermaid.default);true;`
+  }
+}
 
-  const html = buildEditorHtml(result.outputFiles[0].text)
+async function main() {
+  const { html, mermaid } = await bundleEditor()
+  fs.mkdirSync(outDir, { recursive: true })
   fs.writeFileSync(outHtml, html, 'utf8')
+  fs.writeFileSync(outMermaid, mermaid, 'utf8')
 
   const stat = fs.statSync(outHtml)
   console.log(`Wrote ${path.relative(__dirname, outHtml)} — ${stat.size} bytes`)
