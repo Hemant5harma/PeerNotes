@@ -836,7 +836,7 @@ test('Changing spell check never moves focus', () => {
   }
 })
 
-test('Flush commits the IME text and sends its localUpdate before flushed', (t) => {
+test('Flush commits the IME text and sends its localUpdate before flushed', async (t) => {
   const ydoc = new Y.Doc()
   const messages = []
   const reopened = new Y.Doc()
@@ -871,6 +871,7 @@ test('Flush commits the IME text and sends its localUpdate before flushed', (t) 
   assert.deepEqual(messages, [], 'CodeMirror still needs to read the final DOM change')
   ydoc.getText('md').insert(0, '漢')
   afterMeasure()
+  await Promise.resolve()
   assert.deepEqual(
     messages.map(({ type }) => type),
     ['localUpdate', 'flushed']
@@ -882,7 +883,6 @@ test('Flush commits the IME text and sends its localUpdate before flushed', (t) 
 })
 
 test('Flush answers once even when Android runs no animation frame', async (t) => {
-  // Seen with the destination sheet open: no frame came, so every same-space move failed.
   const ydoc = new Y.Doc()
   const messages = []
   let frame
@@ -906,7 +906,53 @@ test('Flush answers once even when Android runs no animation frame', async (t) =
   await new Promise((resolve) => setTimeout(resolve, 150))
   assert.deepEqual(messages, ['localUpdate', 'flushed'])
   frame()
+  await Promise.resolve()
   assert.deepEqual(messages, ['localUpdate', 'flushed'], 'a late frame does not answer twice')
+})
+
+test('Flush reads the scroll position only after CodeMirror finishes measuring', async (t) => {
+  // CodeMirror throws when the layout is read while it measures, and the host then never got its answer.
+  for (const composing of [false, true]) {
+    const ydoc = new Y.Doc()
+    const messages = []
+    const content = new EventTarget()
+    const position = { line: 3, anchor: 1, head: 1 }
+    let measuring = false
+    const view = {
+      compositionStarted: composing,
+      contentDOM: content,
+      requestMeasure: ({ write }) => {
+        measuring = true
+        write()
+        measuring = false
+      }
+    }
+    const controller = createBridgeCore({
+      editor: {
+        getYDoc: () => ydoc,
+        getText: () => '',
+        getPosition: () => {
+          if (measuring) throw new Error("Reading the editor layout isn't allowed during an update")
+          return position
+        },
+        view
+      },
+      onLocalUpdate() {},
+      postToHost: (msg) => messages.push(msg),
+      applyTheme() {},
+      setToolbar() {},
+      blurActive() {},
+      setNoteTitles() {}
+    })
+    t.after(() => {
+      controller.destroy()
+      ydoc.destroy()
+    })
+    controller.handle({ type: 'command', payload: { name: 'flush', reqId: 4 } })
+    if (composing) content.dispatchEvent(new Event('compositionend'))
+    await Promise.resolve()
+    assert.deepEqual(messages, [{ type: 'flushed', payload: { reqId: 4, position } }])
+  }
 })
 
 test('Leaving locks title and body before flush acknowledgement and can unlock', () => {

@@ -657,7 +657,8 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
         // Send edits already in Yjs even if Android pauses animation frames.
         flushPending()
         // Android CodeMirror can defer the final composition edit to its next frame.
-        const afterComposition = () => view.requestMeasure({ read: () => null, write: reply })
+        // CodeMirror throws if the reply reads the scroll position while it is still measuring.
+        const afterComposition = () => view.requestMeasure({ read: () => null, write: () => queueMicrotask(reply) })
         if (view.compositionStarted) {
           const content = view.contentDOM as HTMLElement & { editContext?: EventTarget | null }
           const target = content.editContext ?? content
@@ -672,7 +673,7 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
             replied = true
             reply()
           }
-          view.requestMeasure({ read: () => null, write: once })
+          view.requestMeasure({ read: () => null, write: () => queueMicrotask(once) })
           setTimeout(once, FLUSH_FRAME_WAIT_MS)
         }
       } else {
