@@ -6,6 +6,8 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [Mobile 0.2.6] - 2026-12-20
+
 ### Fixed
 
 - Android can again choose a folder for a new note, and share, duplicate, save to the device or show details of a note that is open for editing. These stopped with "Couldn't save · Retry" or "The editor did not finish saving", although the note's text was saved.
