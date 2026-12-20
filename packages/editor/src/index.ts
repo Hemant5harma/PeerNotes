@@ -18,6 +18,9 @@ export type { DecorationSpec, DecorationSpecType } from './live-preview'
 export { renderMarkdown, splitWikilinkTarget } from './markdown'
 export type { EmbedAttachment, FrontMatter, RenderMarkdownResult, RenderOptions } from './markdown'
 
+export { exportNoteAs } from './note-export'
+export type { NoteExportFormat, NoteExportInput, NoteExportResult } from './note-export'
+
 // Android WebView bridge + single-file bundle.
 export { bridgeProtocol, createBridge, mountEditorBridge } from './bridge'
 export type { Bridge, BridgeController, BridgeMessage, BridgeMessageType } from './bridge'

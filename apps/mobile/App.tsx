@@ -8,6 +8,7 @@ import type { NetInfoState } from '@react-native-community/netinfo'
 import { CalendarDays, PanelsTopLeft, Search, SquarePen } from 'lucide-react-native'
 
 import { backend, call, onEvent } from './src/api'
+import { NoteExporter } from './src/components/NoteExporter'
 import { flushAll } from './src/lifecycle'
 import { initBackgroundSync, isBackgroundSyncEnabled, onBackgroundSyncEnabledChanged } from './src/foreground'
 import { NavProvider, useNav, type Route } from './src/nav'
@@ -461,6 +462,7 @@ export default function App() {
           <NavProvider initial="starting">
             <StatusBar style="auto" />
             <Root />
+            <NoteExporter />
             <UnhealthyOverlay />
             <LinkApprovalPrompt />
           </NavProvider>

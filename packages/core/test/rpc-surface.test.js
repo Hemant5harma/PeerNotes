@@ -27,6 +27,8 @@ const ALLOWLIST = new Set([
   'app.flushed',
   'app.openExternal',
   'app.exportMarkdown',
+  'app.noteFile',
+  'app.showNoteFile',
   'app.mcpInfo',
   'app.setSettings',
   'app.mcpSetSpace',

@@ -129,6 +129,7 @@ test('Android Reading wraps sized table cells and gives Copy a visible 48 px tar
 import {
   createBridge,
   createBridgeCore,
+  createNoteExportHandler,
   shellCallbacks,
   __encodeBase64ForTests,
   __decodeBase64ForTests
@@ -436,6 +437,68 @@ test('Android heading requests and replies are accepted by the bridge', () => {
   channel.receive(JSON.stringify(request))
   channel.receive(JSON.stringify(reply))
   assert.deepEqual(messages, [request, reply])
+})
+
+test('Android export requests are independent of the editor and time out missing images', async () => {
+  const timeouts = new Set()
+  const messages = []
+  const handled = createNoteExportHandler(
+    (message) => messages.push(message),
+    (callback, delay) => {
+      assert.equal(delay, 30_000)
+      timeouts.add(callback)
+      return () => void timeouts.delete(callback)
+    }
+  )
+  const forwarded = []
+  const channel = createBridge({
+    onMessage: (message) => {
+      if (!handled(message)) forwarded.push(message.type)
+    }
+  })
+  const send = (type, payload) => channel.receive(JSON.stringify({ type, payload }))
+  const hash = 'a'.repeat(64)
+  const missing = 'b'.repeat(64)
+  const request = {
+    format: 'md',
+    name: 'Before open',
+    body: '![a](attachment:' + hash + ') ![b](attachment:' + missing + ')'
+  }
+  send('exportNote', { id: 'before', ...request })
+  await new Promise(setImmediate)
+  assert.deepEqual(forwarded, [])
+  assert.deepEqual(
+    messages,
+    [hash, missing].map((hash) => ({
+      type: 'exportAttachment',
+      payload: { id: 'before', hash }
+    }))
+  )
+
+  send('open', {})
+  send('exportNote', { ...request, id: 'after', format: 'txt' })
+  send('exportAttachmentData', { id: 'after', hash: missing, dataUrl: 'data:image/png;base64,Yg==' })
+  send('exportAttachmentData', { id: 'before', hash, dataUrl: 'data:image/png;base64,YQ==' })
+  await new Promise(setImmediate)
+  assert.deepEqual(forwarded, ['open'])
+  assert.deepEqual(messages.at(-1), {
+    type: 'exportNoteResult',
+    payload: { id: 'after', content: 'Before open\n\n[Image: a] [Image: b]\n', missing: 0 }
+  })
+  assert.equal(messages.length, 3)
+  assert.equal(timeouts.size, 1)
+  timeouts.values().next().value()
+  await new Promise(setImmediate)
+  assert.deepEqual(messages.at(-1), {
+    type: 'exportNoteResult',
+    payload: { id: 'before', content: '![a][pn-image-1] b\n\n[pn-image-1]: data:image/png;base64,YQ==\n', missing: 1 }
+  })
+  send('exportNote', { id: 'bad', format: 'json' })
+  await new Promise(setImmediate)
+  assert.deepEqual(messages.at(-1), {
+    type: 'exportNoteResult',
+    payload: { id: 'bad', error: 'Unknown note export format' }
+  })
 })
 
 // --- New `context` editor→host message and the `command` arg -----------------

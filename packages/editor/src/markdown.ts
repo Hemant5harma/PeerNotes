@@ -220,11 +220,11 @@ function imageStyle(size: ImageSize | null): string {
   return `width:${width}px;height:auto;${height === undefined ? '' : `aspect-ratio:${width}/${height};`}max-width:100%`
 }
 
-function attachmentPlaceholder(hash: string, size: ImageSize | null, alt?: string): string {
+function attachmentPlaceholder(hash: string, size: ImageSize | null, alt: string, embed = false): string {
   const dataW = size ? ` data-w="${size.width}"` : ''
   const dataH = size?.height !== undefined ? ` data-h="${size.height}"` : ''
   const style = size ? ` style="${imageStyle(size)}"` : ''
-  const dataAlt = alt === undefined ? '' : ` data-pn-embed-image="${escapeHtml(alt)}"`
+  const dataAlt = ` data-pn-${embed ? 'embed-image' : 'image-alt'}="${escapeHtml(alt)}"`
   return `<span class="peernotes-attachment-placeholder" data-peernotes-attachment="${escapeHtml(hash)}"${dataW}${dataH}${dataAlt}${style}>Image not available yet</span>`
 }
 
@@ -249,7 +249,7 @@ function renderEmbed(target: string, suffix: string, resolvers: EmbedResolvers):
     if (mime.startsWith('image/')) {
       const dimensions = parseImageAlt(`|${suffix}`).size
       const url = resolvers.imageUrl?.(hash)
-      if (!url) return attachmentPlaceholder(hash, dimensions, attachment.name)
+      if (!url) return attachmentPlaceholder(hash, dimensions, attachment.name, true)
       const style = dimensions ? ` style="${imageStyle(dimensions)}"` : ''
       return `<button type="button" class="pn-attachment-open pn-embed-image" data-peernotes-attachment="${hash}" aria-label="Open image: ${name}"><img src="${escapeHtml(url)}" alt="${name}" loading="lazy"${style}></button>`
     }
@@ -704,7 +704,7 @@ function calloutRule(state: StateCore): void {
 // Renderer rules
 // ---------------------------------------------------------------------------
 
-interface RenderedFootnote {
+export interface RenderedFootnote {
   number: number
   occurrences: number
   line: number
@@ -991,7 +991,7 @@ export function draftTitle(text: string): string {
 }
 
 /** Flatten inline tokens to plain text, mirroring markdown-it's renderInlineAsText. */
-function renderInlineAsText(tokens: Token[]): string {
+export function renderInlineAsText(tokens: Token[]): string {
   return tokens
     .map((token) => {
       if (token.type === 'text' || token.type === 'code_inline') return token.content
@@ -1041,7 +1041,7 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
   else token.attrs = token.attrs?.filter(([name]) => name !== 'style') ?? null
   if (isAttachmentUrl(src)) {
     const hash = src.slice('attachment:'.length)
-    return attachmentPlaceholder(hash, parsed.size)
+    return attachmentPlaceholder(hash, parsed.size, parsed.text)
   }
   if (isRemoteImageUrl(src) && !renderFlags(env).webImages) {
     return `<span class="image-blocked peernotes-image-blocked" title="Web images are off (Settings → Privacy)">${escapeHtml(imagePlaceholderText(src))}</span>`
@@ -1141,6 +1141,10 @@ export function renderMarkdown(body: string, options: RenderOptions = {}): Rende
   return { html, frontMatter }
 }
 
+export function parseNoteMarkdown(body: string): Token[] {
+  return md.parse(splitFrontMatter(body.replace(/^\uFEFF/, '')).markdown, {})
+}
+
 export function previewTaskMarker(source: string): RegExpExecArray | null {
   return TASK_ITEM_RE.exec(source)
 }
@@ -1186,14 +1190,25 @@ export function previewLink(source: string, references?: PreviewReferences): str
   return typeof href === 'string' ? href : null
 }
 
-export function previewImage(source: string, references?: PreviewReferences): { url: string; alt: string } | null {
+export function previewImage(source: string, references?: PreviewReferences, includeSource = false) {
   const tokens = md.parseInline(source, { references })[0].children
   const image = tokens?.[0]
   if (tokens?.length !== 1 || image?.type !== 'image') return null
   const url = image.attrGet('src')
   return typeof url === 'string'
-    ? { url, alt: image.children?.length ? renderInlineAsText(image.children) : image.content }
+    ? {
+        url,
+        alt: image.children?.length ? renderInlineAsText(image.children) : image.content,
+        ...(includeSource && {
+          title: image.attrGet('title'),
+          label: source.slice(2, md.helpers.parseLinkLabel(new md.inline.State(source, md, {}, []), 1, false))
+        })
+      }
     : null
+}
+
+export function previewAttachmentLabel(source: string, references: PreviewReferences): string {
+  return renderInlineAsText(md.parseInline(source, { references })[0].children ?? [])
 }
 
 md.renderer.rules.wikilink_open = (tokens, idx, options, env, self) =>

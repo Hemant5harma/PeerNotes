@@ -232,6 +232,7 @@ function shell(t) {
         post: (msg) => messages.push(msg),
         receive: (json) => onMessage(JSON.parse(json))
       }),
+      createNoteExportHandler: () => () => false,
       mountEditorBridge: ({ onInsertImage }) => {
         upload = onInsertImage
         return { handle() {} }

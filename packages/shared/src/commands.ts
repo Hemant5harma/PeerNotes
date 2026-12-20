@@ -150,9 +150,9 @@ export const COMMANDS: Command[] = [
   },
   {
     id: 'note.export',
-    title: 'Export as Markdown',
-    icon: 'file-text',
-    aliases: ['copy markdown', 'share as markdown'],
+    title: 'Share or export…',
+    icon: 'share-2',
+    aliases: ['copy markdown', 'share as markdown', 'export as markdown', 'pdf', 'plain text'],
     category: 'Notes',
     platforms: DESKTOP,
     when: 'note'

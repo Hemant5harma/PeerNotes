@@ -7,6 +7,7 @@ import {
   Check,
   Copy,
   FileDown,
+  FileText,
   FolderInput,
   History,
   Keyboard,
@@ -27,7 +28,8 @@ import { requestNoteDelete } from '../confirm'
 import { folderTrail, indexFolderTree } from '../folderTree'
 import { userMessage } from '../labels'
 import { useBackHandler, useNav } from '../nav'
-import { setNotePinned, shareNoteCopy } from '../noteActions'
+import { exportNoteFile, setNotePinned, shareNoteMessage } from '../noteActions'
+import type { NoteExportFormat } from './NoteExporter'
 import { useTheme } from '../theme'
 import { radii, space, type, weight } from '../theme/tokens'
 import type { Folder, Note, NoteSummary, Space } from '../types'
@@ -89,6 +91,7 @@ function OpenNoteActions({
 }: Omit<NoteActionsSheetProps, 'note'> & { note: NoteSummary }) {
   const { push } = useNav()
   const [moving, setMoving] = useState(false)
+  const [exportAction, setExportAction] = useState<'share' | 'save' | null>(null)
   const { noteId } = note
   const run = (action: () => void) => () => {
     onClose()
@@ -98,11 +101,28 @@ function OpenNoteActions({
     run(() => {
       void action().catch((e) => Alert.alert(error, userMessage(e)))
     })
-  const share = (exportMarkdown: boolean) =>
-    perform(exportMarkdown ? 'Couldn’t export note' : 'Couldn’t share note', async () => {
-      if (beforeRead && !(await beforeRead())) return
-      await shareNoteCopy(spaceId, noteId, exportMarkdown)
-    })
+  if (exportAction) {
+    const sharing = exportAction === 'share'
+    const select = (format: NoteExportFormat | 'message') =>
+      perform(sharing ? 'Couldn’t share note' : 'Couldn’t save note', async () => {
+        if (beforeRead && !(await beforeRead())) return
+        if (format === 'message') await shareNoteMessage(spaceId, noteId)
+        else await exportNoteFile(spaceId, noteId, format, exportAction)
+      })
+    return (
+      <ActionPanel
+        title={sharing ? 'Share as' : 'Save as'}
+        closeLabel="Close format picker"
+        onClose={onClose}
+        onBack={() => setExportAction(null)}
+      >
+        <ActionRow label="PDF" icon={FileText} onPress={select('pdf')} />
+        <ActionRow label="Markdown" icon={FileText} onPress={select('md')} />
+        <ActionRow label="Plain text" icon={FileText} onPress={select('txt')} />
+        {sharing && <ActionRow label="Message text" icon={FileText} onPress={select('message')} />}
+      </ActionPanel>
+    )
+  }
 
   if (moving && writable) {
     return (
@@ -137,7 +157,7 @@ function OpenNoteActions({
             />
           </>
         )}
-        <ActionRow tile label="Share a copy" icon={Share2} onPress={share(false)} />
+        <ActionRow tile label="Share" icon={Share2} onPress={() => setExportAction('share')} />
       </View>
       {onToggleKeep && (
         <ActionRow
@@ -177,7 +197,7 @@ function OpenNoteActions({
           />
         </>
       )}
-      <ActionRow label="Export Markdown" icon={FileDown} onPress={share(true)} />
+      <ActionRow label="Save to device" icon={FileDown} onPress={() => setExportAction('save')} />
       {writable && (
         <ActionRow
           label="Delete"

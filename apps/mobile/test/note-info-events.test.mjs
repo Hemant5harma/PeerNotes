@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import vm from 'node:vm'
 import ts from 'typescript'
 import { isNoteInfoEvent } from '../src/components/noteinfo/noteInfoEvents.ts'
-import { attachmentFileName } from '../src/components/noteinfo/attachmentFileName.ts'
+import { attachmentFileName, sanitizeFileName } from '../src/components/noteinfo/attachmentFileName.ts'
 import * as formatToolbar from '../../../packages/shared/src/format-toolbar.ts'
 import * as saveReceipt from '../../../packages/shared/src/note-save-receipt.ts'
 import * as linkLabels from '../../../packages/editor/src/html-to-markdown.ts'
@@ -99,37 +99,23 @@ function makeNoteActions(call, mocks = {}) {
     'expo-file-system': {},
     'expo-file-system/legacy': {},
     'expo-sharing': {},
+    'expo-print': {},
     '@peernotes/shared/note-info': markdown,
     './api': { call },
+    './components/NoteExporter': {},
+    './components/noteinfo/attachmentFileName': { sanitizeFileName },
+    './settings': { getSetting: () => false },
     ...mocks
   })
 }
 
 {
   const shared = []
-  class ExportFile {
-    uri = 'file://export-note1.md'
-    exists = false
-    create() {
-      shared.push('create')
-    }
-    write(content) {
-      shared.push(content)
-    }
-  }
   const actions = makeNoteActions(async () => ({ name: 'Ferries', body: '# Morning trips' }), {
-    'react-native': { Share: { share: (data) => shared.push(data) } },
-    'expo-file-system': { File: ExportFile, Paths: { cache: 'file://cache' } },
-    'expo-sharing': { shareAsync: (...args) => shared.push(args) }
+    'react-native': { Share: { share: (data) => shared.push(data) } }
   })
-  await actions.shareNoteCopy(S, N, false)
-  await actions.shareNoteCopy(S, N, true)
-  assert.deepEqual(shared, [
-    { title: 'Ferries', message: 'Ferries\n\n# Morning trips' },
-    'create',
-    'Ferries\n\n# Morning trips',
-    ['file://export-note1.md', { mimeType: 'text/markdown', dialogTitle: 'Ferries' }]
-  ])
+  await actions.shareNoteMessage(S, N)
+  assert.deepEqual(shared, [{ title: 'Ferries', message: 'Ferries\n\n# Morning trips' }])
 }
 
 function editorFixture({
@@ -253,17 +239,33 @@ function editorFixture({
   }
   const Alert = { alert: (...args) => alerts.push(args) }
   const noteActions = makeNoteActions(call, {
-    'react-native': { Platform: { OS: 'android' }, Share: { share: (data) => sharedCopies.push(data.message) } },
+    'react-native': {
+      Alert,
+      Platform: { OS: 'android' },
+      Share: { share: (data) => sharedCopies.push(data.message) },
+      ToastAndroid: { show() {} }
+    },
+    './components/NoteExporter': {
+      requestNoteExport: async ({ name, body, format }) => {
+        assert.equal(format, 'md')
+        return { content: [name, body].join('\n\n'), missing: 0 }
+      }
+    },
     'expo-file-system': {
+      Directory: class {
+        create() {}
+      },
       File: class {
         create() {}
         write(body) {
           sharedCopies.push(body)
         }
+        base64() {
+          return ''
+        }
       },
       Paths: { cache: 'cache' }
     },
-    'expo-sharing': { shareAsync() {} },
     'expo-file-system/legacy': {
       EncodingType: { Base64: 'base64' },
       StorageAccessFramework: {
@@ -901,7 +903,7 @@ test('Android Back waits for a blurred title save and shows a rename failure', a
     ['draft', 'draft']
   )
   editor.press('More note actions')
-  for (const label of ['Version history', 'Details', 'Share a copy', 'Export Markdown', 'Rename', 'Duplicate']) {
+  for (const label of ['Version history', 'Details', 'Share', 'Save to device', 'Rename', 'Duplicate']) {
     assert.ok(editor.control(label))
   }
   editor.press('Pin')
@@ -1058,6 +1060,10 @@ test('Android Find closes the Insert sheet and keeps the editing toolbar hidden'
   assert.equal(editor.control('Delete'), undefined)
   assert.equal(editor.control('Duplicate'), undefined)
   assert.ok(editor.control('Version history'))
+  assert.ok(editor.control('Share'))
+  editor.press('Save to device')
+  assert.ok(editor.control('PDF'))
+  assert.equal(editor.control('Message text'), undefined)
 }
 
 {
@@ -1169,7 +1175,7 @@ for (const destination of ['imageViewer', 'history', 'detailsHistory']) {
   assert.ok(!search.messages.some(({ payload }) => payload.name === 'restorePosition'), 'a search jump wins')
 }
 
-for (const action of ['Share a copy', 'Export Markdown', 'Duplicate', 'Details']) {
+for (const action of ['Share', 'Save to device', 'Duplicate', 'Details']) {
   const journaledBody = '# Last edit'
   const commit = Promise.withResolvers()
   const editor = editorFixture({ journaledBody, commitGate: commit.promise })
@@ -1177,6 +1183,13 @@ for (const action of ['Share a copy', 'Export Markdown', 'Duplicate', 'Details']
   editor.receive('localUpdate', { updateB64: 'journaled' })
   editor.press('More note actions')
   editor.press(action)
+  if (action === 'Share' || action === 'Save to device') {
+    const sharing = action === 'Share'
+    for (const label of ['PDF', 'Markdown', 'Plain text']) assert.ok(editor.control(label))
+    assert.equal(Boolean(editor.control('Message text')), sharing)
+    assert.ok(!editor.calls.some(([method, params]) => method === 'notes.get' && params.commitPending))
+    editor.press(sharing ? 'Message text' : 'Markdown')
+  }
   await flush()
   assert.ok(editor.calls.some(([method, params]) => method === 'notes.get' && params.commitPending))
   assert.deepEqual(editor.sharedCopies, [])
@@ -1620,7 +1633,7 @@ test('Android toolbar honors saved order and offers actions that do not fit in o
   assert.equal(find(tree, (node) => node.props.label === 'Edited').props.value, '12 min ago')
   assert.equal(row(tree, 'DetailRow', (props) => props.label === 'Folder').value, 'Travel › Portugal')
   assert.equal(row(tree, 'AttachmentRow').attachment.hash, attachmentHash)
-  for (const label of ['Move', 'Delete', 'Share a copy', 'Export Markdown']) {
+  for (const label of ['Move', 'Delete', 'Share', 'Save to device']) {
     assert.ok(nodes(tree).every((node) => node.props.label !== label && node.props.accessibilityLabel !== label))
   }
 

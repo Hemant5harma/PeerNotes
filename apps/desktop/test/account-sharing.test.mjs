@@ -883,4 +883,82 @@ for (const code of ['NO_ACCOUNT_KEY', 'LAST_ACCOUNT_KEY']) {
   assert.equal(userMessage(new ApiError(code, 'raw engine message')), errorMessages[code])
 }
 
+{
+  const reads = []
+  const toasts = []
+  const clipboard = []
+  let saveReady
+  let closed = 0
+  let failSave = false
+  const ui = component(
+    '../src/screens/ExportDialog.tsx',
+    {
+      '@peernotes/editor': {
+        exportNoteAs: async (format, input) => {
+          assert.equal(input.webImages, false)
+          assert.equal(input.body, 'saved Markdown')
+          assert.equal(await input.loadAttachment('abc'), 'data:image/png;base64,aA==')
+          return { content: 'embedded images', missing: format === 'txt' ? 2 : 0 }
+        }
+      },
+      '../components/Modal': { Modal: 'Modal' },
+      '../hooks/useToasts': { useToasts: () => ({ add: (toast) => toasts.push(toast) }) },
+      '../settings-runtime': { useSetting: () => [false] },
+      '../labels': { userMessage: (e) => e.message },
+      '../api': {
+        call: async (method, params) => {
+          reads.push([method, params])
+          if (method === 'notes.get') return { name: 'Quarterly', body: 'saved Markdown' }
+          if (method === 'attachments.list') return []
+          if (method === 'attachment.get') return { mime: 'image/png', data: 'aA==' }
+          if (method === 'app.noteFile') {
+            if (failSave) throw new Error('Drive unavailable')
+            return { fileName: 'Quarterly.txt' }
+          }
+        }
+      },
+      navigator: { clipboard: { writeText: async (content) => clipboard.push(content) } }
+    },
+    'ExportDialog'
+  )
+  const props = {
+    spaceId: 'space',
+    noteId: 'opened-note',
+    noteTitles: [],
+    flush: () =>
+      new Promise((resolve) => {
+        saveReady = resolve
+      }),
+    onClose: () => closed++
+  }
+  const save = () => find(ui.render(props), (node) => node.props['aria-label'] === 'Save Plain text')
+  failSave = true
+  save().props.onClick()
+  assert.equal(save().props['aria-disabled'], true)
+  save().props.onClick()
+  assert.deepEqual(reads, [], 'no data is read before pending edits are flushed')
+  saveReady(true)
+  await flush()
+  assert.deepEqual(reads[0], ['notes.get', { spaceId: 'space', noteId: 'opened-note' }])
+  assert.equal(reads.filter(([method]) => method === 'app.noteFile').length, 1)
+  assert.equal(text(find(ui.render(props), (node) => node.props.role === 'alert')), 'Drive unavailable')
+  assert.equal(closed, 0)
+
+  failSave = false
+  save().props.onClick()
+  saveReady(true)
+  await flush()
+  assert.equal(closed, 1)
+  assert.equal(toasts[0].message, 'Saved Quarterly.txt 2 images not on this device were left out.')
+  assert.equal(toasts[0].action.label, 'Show in folder')
+  toasts[0].action.onClick()
+  assert.deepEqual(reads.at(-1), ['app.showNoteFile', undefined])
+
+  button(ui.render(props), 'Copy as Markdown text').props.onClick()
+  saveReady(true)
+  await flush()
+  assert.deepEqual(clipboard, ['saved Markdown'], 'copied text never carries embedded image data')
+  assert.equal(closed, 2)
+}
+
 console.log('account-sharing desktop regressions passed')

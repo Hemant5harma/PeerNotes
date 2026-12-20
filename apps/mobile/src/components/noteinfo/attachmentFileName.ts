@@ -15,10 +15,12 @@ const EXT_BY_MIME: Record<string, string> = {
   'text/plain': 'txt'
 }
 
+export function sanitizeFileName(name: string): string {
+  return name.replace(/[^\p{L}\p{M}\p{N} ._()-]/gu, '_').replace(/^[\s.]+|[\s.]+$/g, '')
+}
+
 export function attachmentFileName(name: string, mime: string, hash: string): string {
-  const base = (name.split(/[\\/]/).pop() ?? '')
-    .replace(/[^\p{L}\p{M}\p{N} ._()-]/gu, '_')
-    .replace(/^[\s.]+|[\s.]+$/g, '')
+  const base = sanitizeFileName(name.split(/[\\/]/).pop() ?? '')
   const m = /^(.*?)\.([A-Za-z0-9]{1,10})$/.exec(base)
   const stem = (m ? m[1] : base).slice(0, 80) || `attach-${hash.slice(0, 8)}`
   const ext = m ? m[2].toLowerCase() : (EXT_BY_MIME[mime.toLowerCase()] ?? 'bin')

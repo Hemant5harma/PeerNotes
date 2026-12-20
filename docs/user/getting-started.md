@@ -34,6 +34,13 @@ A shared space is a folder you share; everyone invited to it can see everything 
 
 If you remove someone, their changes stop reaching the space once the other devices learn about it — but notes they already have stay with them.
 
+## Share or export a note
+
+- **Desktop** — click the share button above the note, or open the note menu and choose **Share or export…**. Next to PDF, Markdown or Plain text, choose **Copy file** to paste the file into a chat, email or folder, or **Save…** to keep it.
+- **Android** — open the note menu and tap **Share** or **Save to device**, then pick a format. To send the note title and body directly in a message, choose **Share** → **Message text**.
+
+**PDF** keeps the rendered layout, including images, diagrams and math. **Markdown** keeps the editable Markdown source and embeds available note images in the file. **Plain text** keeps the words in a simple text file without images or rich formatting.
+
 ## Desktop shortcuts
 
 - Press Ctrl+Shift+D (Cmd+Shift+D on macOS) to open today's daily note from anywhere in the workspace.

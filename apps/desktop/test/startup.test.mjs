@@ -26,6 +26,7 @@ function boot({ fail = false, failLoad = false, update = null, windows = false }
   const handlers = new Map()
   const requests = []
   const calls = []
+  const noteFiles = []
   let opens = 0
   let loads = 0
   const lifecycle = []
@@ -86,6 +87,7 @@ function boot({ fail = false, failLoad = false, update = null, windows = false }
         super()
         window = this
         this.webContents = new EventEmitter()
+        this.webContents.mainFrame = { url: 'file:///app/index.html' }
         this.webContents.send = (...args) => sent.push(args)
       }
       isDestroyed() {
@@ -134,6 +136,19 @@ function boot({ fail = false, failLoad = false, update = null, windows = false }
         if (name === 'url') return { pathToFileURL }
         if (name === './spellcheck-utils') return nodeRequire(path.join(mainDir, 'spellcheck-utils.js'))
         if (name === './erase') return nodeRequire(path.join(mainDir, 'erase.js'))
+        if (name === './note-file') {
+          return {
+            createNoteFile: () => ({
+              close() {},
+              write: (params) => {
+                noteFiles.push(params)
+                return { fileName: 'Note.md' }
+              },
+              showSaved: () => noteFiles.push('reveal')
+            }),
+            validNoteFile: nodeRequire(path.join(mainDir, 'note-file.js')).validNoteFile
+          }
+        }
         if (name === './mcp-approval') return nodeRequire(path.join(mainDir, 'mcp-approval.js'))
         if (name === 'fs')
           return {
@@ -162,6 +177,7 @@ function boot({ fail = false, failLoad = false, update = null, windows = false }
     seeded,
     requests,
     calls,
+    noteFiles,
     lifecycle,
     get updateOptions() {
       return updateOptions
@@ -302,3 +318,19 @@ console.log('PASS restore preview keeps its one-time token; other backup calls d
   assert.deepEqual(f.lifecycle, ['core.close', 'app.exit'])
 }
 console.log('PASS Windows query-session-end holds shutdown for one bounded save')
+
+{
+  const f = boot({ windows: true })
+  const sender = f.window.webContents
+  const event = { sender, senderFrame: sender.mainFrame }
+  const request = { action: 'copy', format: 'md', name: 'Note', content: 'body' }
+  assert.equal((await f.invoke('app.noteFile', undefined, request)).ok, false)
+  assert.equal((await f.invoke('app.noteFile', { ...event, senderFrame: { ...sender.mainFrame } }, request)).ok, false)
+  assert.equal((await f.invoke('app.noteFile', event, { ...request, format: 'zip' })).error.code, 'INVALID_INPUT')
+  assert.equal((await f.invoke('app.showNoteFile', event, { path: 'arbitrary' })).error.code, 'INVALID_INPUT')
+  assert.equal((await f.invoke('app.noteFile', event, request)).result.fileName, 'Note.md')
+  assert.equal((await f.invoke('app.showNoteFile', event)).ok, true)
+  assert.deepEqual(f.noteFiles, [request, 'reveal'])
+  assert.equal(f.opens, 0, 'desktop file operations run without the engine')
+}
+console.log('PASS note-file IPC accepts only the main renderer and reveals a main-owned path')

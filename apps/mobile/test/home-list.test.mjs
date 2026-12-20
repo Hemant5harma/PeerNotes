@@ -1026,6 +1026,7 @@ assert.deepEqual(
       }
     },
     './src/nav': { useNav: () => nav },
+    './src/components/NoteExporter': {},
     './src/theme': { useTheme: () => theme },
     './src/screens/FabMenu': { default: 'FabMenu', __esModule: true },
     './src/canWrite': { canWrite },

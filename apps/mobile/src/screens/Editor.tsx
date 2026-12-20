@@ -121,14 +121,22 @@ import { escapeLinkLabel } from '@peernotes/editor/src/html-to-markdown'
 import type { EditorPosition } from '@peernotes/editor/position'
 import editorHtml from '../generated/editorHtml'
 import { deleteEmptyDraftAndClearPlace } from '../confirm'
-import { shareAttachment, type AttachmentInfo } from '../components/noteinfo/useNoteInfo'
+import { shareAttachment } from '../components/noteinfo/useNoteInfo'
 import { useBackendEvent } from '../hooks/useBackendEvent'
 import { clearKeptPlace, getKeptPlace, keepPlace, loadKeptPlace, subscribeKeptPlace } from '../keptPlace'
 import { registerFlush } from '../lifecycle'
 import { userMessage } from '../labels'
 import { useBackHandler, useBeforePop, useNav } from '../nav'
 import { createNewNote } from '../newNote'
-import { performImageAction, resolveNoteLink, type ImageAction, type ImageAttachment } from '../noteActions'
+import {
+  listNoteAttachments,
+  listNoteTitles,
+  loadNoteImage,
+  performImageAction,
+  resolveNoteLink,
+  type ImageAction,
+  type ImageAttachment
+} from '../noteActions'
 import { detailsPaneWidth, editorChromeLayer } from '../sheetState'
 import {
   getEditorMode,
@@ -1331,21 +1339,9 @@ export default function Editor() {
         typeof msg.payload?.hash === 'string'
       ) {
         const reqId = msg.payload.reqId
-        call<{ mime: string; data: string }>(
-          'attachment.get',
-          { spaceId, hash: msg.payload.hash },
-          { timeoutMs: 60000 }
-        ).then(
-          (a) => {
-            postToWebRef.current('attachmentData', {
-              reqId,
-              dataUrl: a.mime.startsWith('image/') ? `data:${a.mime};base64,${a.data}` : null
-            })
-          },
-          () => {
-            postToWebRef.current('attachmentData', { reqId, dataUrl: null })
-          }
-        )
+        void loadNoteImage(spaceId, msg.payload.hash).then((dataUrl) => {
+          postToWebRef.current('attachmentData', { reqId, dataUrl })
+        })
       } else if (msg.type === 'attachmentData' && typeof msg.payload?.reqId === 'number') {
         // Host→editor replies are handled by the WebView shell; this screen is not the requester.
       } else if (msg.type === 'openAttachment' && typeof msg.payload?.hash === 'string') {
@@ -1666,17 +1662,7 @@ export default function Editor() {
   const sendTitles = useCallback(async () => {
     if (spaceId === '') return
     try {
-      const all = await call<NoteSummary[]>('notes.list', { spaceId })
-      const seen = new Set<string>()
-      const titles: string[] = []
-      for (const n of all) {
-        const name = (n.name || '').trim()
-        if (n.deleted || name === '' || seen.has(name.toLowerCase())) continue
-        seen.add(name.toLowerCase())
-        titles.push(name)
-      }
-      titles.sort((a, b) => a.localeCompare(b))
-      postToWebRef.current('noteTitles', { titles })
+      postToWebRef.current('noteTitles', { titles: await listNoteTitles(spaceId) })
     } catch {
       // autocomplete just stays as it was
     }
@@ -1687,16 +1673,8 @@ export default function Editor() {
     if (!spaceId) return
     const request = ++attachmentRequests.sequence
     try {
-      const list = await call<(AttachmentInfo & { deleted?: boolean })[]>('attachments.list', { spaceId })
+      const attachments = await listNoteAttachments(spaceId)
       if (request !== attachmentRequests.sequence) return
-      const attachments = list
-        .filter((file) => !file.deleted)
-        .map(({ hash, name, mime, size }) => ({
-          hash,
-          name,
-          mime,
-          size
-        }))
       postToWebRef.current('attachmentsChanged', { attachments })
     } catch {
       // Keep the last known attachment names while the space is unavailable.

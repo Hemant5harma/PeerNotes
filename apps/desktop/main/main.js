@@ -7,6 +7,7 @@ const {
   BrowserWindow,
   Menu,
   dialog,
+  clipboard,
   globalShortcut,
   ipcMain,
   protocol,
@@ -22,6 +23,7 @@ const { startMcpServer } = require('./mcp')
 const { retryOnAddrInUse } = require('./mcp-retry')
 const { cleanWriteMode, cleanAlwaysAllow, isChoice, createApprovalBroker } = require('./mcp-approval')
 const { writeExport } = require('./export-utils')
+const { createNoteFile, validNoteFile } = require('./note-file')
 const { settingsAfterErase } = require('./erase')
 const spell = require('./spellcheck-utils')
 
@@ -60,6 +62,7 @@ if (!app.requestSingleInstanceLock()) {
 
 function main() {
   let win = null
+  const noteFile = createNoteFile({ app, clipboard, dialog, shell })
   let winLoaded = false
   let pendingQuickNote = false
   // peernotes:// links received before the renderer finished loading (cold start).
@@ -751,6 +754,15 @@ function main() {
     win.loadFile(path.join(__dirname, '../dist/index.html'))
   }
 
+  function cleanupNoteFiles(quit = false) {
+    try {
+      if (quit) noteFile.close()
+      else noteFile.cleanupShared()
+    } catch {
+      console.warn('Could not clean up temporary note files')
+    }
+  }
+
   async function quitApp(install = null, sessionEnding = false) {
     if (quitting) return
     // Later means install on the next real quit, through the same flush path.
@@ -792,6 +804,7 @@ function main() {
       return
     }
     if (updater !== null) updater.stop()
+    cleanupNoteFiles(true)
     removeIgnoredWords()
     if (tray !== null) tray.destroy()
     tray = null
@@ -1078,6 +1091,7 @@ function main() {
         // A failed clear may leave renderer data on disk.
       }
     } finally {
+      cleanupNoteFiles(true)
       app.relaunch()
       app.exit(0)
     }
@@ -1269,6 +1283,19 @@ function main() {
         if (key === 'appearance.theme' || key === 'appearance.mode') applyThemePref()
         return { ok: true, result: {} }
       }
+      if (method === 'app.noteFile' || method === 'app.showNoteFile') {
+        if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame || quitting) {
+          return { ok: false, error: { code: 'INTERNAL', message: 'Note export unavailable' } }
+        }
+        if (method === 'app.noteFile' ? !validNoteFile(params) : Object.keys(params).length > 0) {
+          return { ok: false, error: { code: 'INVALID_INPUT', message: 'Invalid note export request' } }
+        }
+        if (method === 'app.showNoteFile') {
+          noteFile.showSaved()
+          return { ok: true, result: {} }
+        }
+        return { ok: true, result: await noteFile.write(params, win) }
+      }
       if (method === 'app.exportMarkdown') {
         return await exportMarkdown(params)
       }
@@ -1422,6 +1449,7 @@ function main() {
   })
 
   app.whenReady().then(() => {
+    cleanupNoteFiles()
     app.setAppUserModelId('app.peernotes.desktop')
     Menu.setApplicationMenu(null)
     // "Show images from web links" is also enforced here: the CSP lets http(s)

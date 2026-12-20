@@ -35,6 +35,7 @@ import { useAccountStatus } from './screens/account/useAccount'
 import { ProfileDialog } from './screens/ProfileDialog'
 import { AttachmentsDialog } from './screens/AttachmentsDialog'
 import { HistoryDialog } from './screens/HistoryDialog'
+import { ExportDialog } from './screens/ExportDialog'
 import { ShareDialog } from './screens/ShareDialog'
 import { LinkApprovalPrompt } from './screens/LinkApprovalPrompt'
 import { AiWriteApprovalPrompt } from './screens/ai/AiWriteApprovalPrompt'
@@ -157,6 +158,9 @@ function AppInner() {
   const widthRef = useRef(window.innerWidth)
   const [devices, setDevices] = useState<StatusDevice[] | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [exportTarget, setExportTarget] = useState<{ spaceId: string; noteId: string; noteTitles: string[] } | null>(
+    null
+  )
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [paletteMode, setPaletteMode] = useState<PaletteMode>('command')
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -235,6 +239,7 @@ function AppInner() {
 
   const bodyFlushedRef = useRef(false)
   const titleDirtyRef = useRef(false)
+  const titleSaveRef = useRef<Promise<unknown> | null>(null)
   const bodyDirtyRef = useRef(false)
   const savingRef = useRef(0)
   const errorRef = useRef(errorMsg)
@@ -571,6 +576,7 @@ function AppInner() {
       clearTimeout(titleTimerRef.current)
       titleTimerRef.current = null
     }
+    while (titleSaveRef.current) await titleSaveRef.current.catch(() => {})
     if (!titleDirtyRef.current) return
     const spaceId = spaceIdRef.current
     const noteId = titleNoteIdRef.current
@@ -579,8 +585,12 @@ function AppInner() {
     titleDirtyRef.current = false
     savingRef.current += 1
     updateStatus()
+    const save = call('notes.rename', { spaceId, noteId, name: snapshot }).finally(() => {
+      titleSaveRef.current = null
+    })
+    titleSaveRef.current = save
     try {
-      await call('notes.rename', { spaceId, noteId, name: snapshot })
+      await save
       savingRef.current -= 1
       setError(null)
       updateStatus()
@@ -1338,17 +1348,11 @@ function AppInner() {
     registerCommand('note.history', () => {
       if (selectedNote) void flush().then(() => setHistoryOpen(true))
     })
-    registerCommand('note.export', async () => {
-      const spaceId = spaceIdRef.current
-      const noteId = noteIdRef.current
+    registerCommand('note.export', () => {
+      const spaceId = selectedSpaceId
+      const noteId = selectedNote?.noteId
       if (!spaceId || !noteId) return
-      try {
-        const res = await call<{ name: string; content: string }>('export.note', { spaceId, noteId })
-        await navigator.clipboard.writeText(res.content)
-        addToast({ message: 'Copied as Markdown — paste it anywhere.' })
-      } catch (e) {
-        setError(userMessage(e))
-      }
+      setExportTarget((target) => target ?? { spaceId, noteId, noteTitles: spaceNotes.map((note) => note.name) })
     })
     registerCommand('fmt.bold', format('bold'))
     registerCommand('fmt.italic', format('italic'))
@@ -2901,6 +2905,20 @@ function AppInner() {
         >
           <p>{errorMsg}</p>
         </Modal>
+      ) : null}
+
+      {exportTarget ? (
+        <ExportDialog
+          {...exportTarget}
+          flush={async () => {
+            if (spaceIdRef.current === exportTarget.spaceId && noteIdRef.current === exportTarget.noteId) await flush()
+            return (
+              !(titleNoteIdRef.current === exportTarget.noteId && titleDirtyRef.current) &&
+              !saveQueue.hasUnsent(exportTarget.noteId)
+            )
+          }}
+          onClose={() => setExportTarget(null)}
+        />
       ) : null}
 
       {historyOpen && selectedNote && selectedSpaceId ? (

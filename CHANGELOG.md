@@ -6,6 +6,15 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Desktop can copy a note as a PDF, Markdown or plain text file to paste into a chat, email or folder, or save it.
+- Android can share a note as a PDF, Markdown or plain text file, or save it to the device.
+
+### Changed
+
+- A single note exported as Markdown keeps the note exactly as written, without added metadata, and includes its images in the file. "Export as Markdown" on desktop is now "Share or export…".
+
 ## [0.2.0] - 2026-12-16
 
 ### Added
