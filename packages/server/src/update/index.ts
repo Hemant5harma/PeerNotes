@@ -17,6 +17,7 @@ export interface Artifact {
   sha256: string
 }
 export interface Manifest {
+  app?: string
   version: string
   channel: 'stable' | 'beta'
   artifacts: Artifact[]
@@ -265,10 +266,11 @@ export function createUpdater(
   }
   async function check(signal?: AbortSignal): Promise<Manifest | null> {
     try {
-      const url = `${config.feed}/${config.channel}.json`
+      const url = `${config.feed}/server-${config.channel}.json`
       const json = await (await get(url, signal)).text()
       const sig = await (await get(`${url}.sig`, signal)).text()
       const manifest = verifyManifest(json, sig.trim(), options.keys ?? RELEASE_PUBLIC_KEYS)
+      if (manifest.app !== 'server') throw new Error('wrong app')
       if (config.channel === 'stable' && manifest.channel !== 'stable') throw new Error('wrong update channel')
       const state = readState()
       const failed = state.failed ?? []

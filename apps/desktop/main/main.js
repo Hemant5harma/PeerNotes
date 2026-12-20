@@ -458,6 +458,7 @@ function main() {
       core = new coreModule.SpacesCore({
         storageDir: path.join(app.getPath('userData'), 'spaces'),
         platform: 'windows',
+        appVersion: app.getVersion(),
         // OS keystore (DPAPI / Keychain / libsecret) protects the identity seed on disk.
         // safeStorage only works after app 'ready'; availability is checked at each use.
         secretsCodec: {

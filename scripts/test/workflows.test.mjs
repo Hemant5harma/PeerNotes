@@ -62,13 +62,25 @@ test('CI runs every npm script suite that npm test runs', () => {
   assert.deepEqual(missing, [], `ci.yml does not run: ${missing.join(', ')}`)
 })
 
-test('release builds start only from v* tags and only the publish job can write', () => {
+test('release builds start only from release tags and only the publish job can write', () => {
   const release = workflows.find((w) => w.name === 'release.yml').text
-  assert.match(release, /^on:\n {2}push:\n {4}tags: \['v\*'\]\n/m)
+  const triggers = release.slice(release.indexOf('\non:\n'), release.indexOf('\npermissions:\n'))
+  assert.match(triggers, /^ {4}tags: \['v\*', 'desktop-v\*', 'mobile-v\*', 'server-v\*'\]$/m)
+  assert.equal(triggers.match(/^ {2}\w+:/gm).length, 1, 'push is the only trigger')
   const writers = jobs(release)
     .filter((j) => /contents: write/.test(j.body))
     .map((j) => j.id)
   assert.deepEqual(writers, ['publish'])
+})
+
+test('a tag builds only its own app, and a failed build stops publishing', () => {
+  const list = jobs(workflows.find((w) => w.name === 'release.yml').text)
+  const builds = { windows: 'desktop', linux: 'desktop', macos: 'desktop', android: 'mobile', server: 'server' }
+  for (const [id, app] of Object.entries(builds)) {
+    const body = list.find((j) => j.id === `build-${id}`).body
+    assert.ok(body.includes(`    if: contains(fromJSON('["all", "${app}"]'), needs.check.outputs.app)\n`), id)
+  }
+  assert.ok(list.find((j) => j.id === 'publish').body.includes('    if: ${{ !failure() && !cancelled() }}\n'))
 })
 
 test('the release write token reaches only the steps that call gh', () => {

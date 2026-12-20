@@ -58,7 +58,7 @@
   },
   "scripts": {
     "start": "expo start",
-    "bundle:backend": "bare-pack --base ../.. --host android-arm64 --host android-x64 --linked --imports backend/imports.cjs --out bundle/app.bundle.mjs backend/worklet.js",
+    "bundle:backend": "bare-pack --base ../.. --host android-arm64 --linked --imports backend/imports.cjs --out bundle/app.bundle.mjs backend/worklet.js",
     "link:android": "bare-link --preset android --out ../../node_modules/react-native-bare-kit/android/src/main/addons backend/worklet.js",
     "build:editor": "node scripts/build-editor.mjs",
     "prepare:android": "npm run bundle:backend && npm run link:android && npm run build:editor",

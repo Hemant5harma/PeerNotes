@@ -2,7 +2,8 @@ name: Release
 
 on:
   push:
-    tags: ['v*']
+    # vX releases every app; the others release one app.
+    tags: ['v*', 'desktop-v*', 'mobile-v*', 'server-v*']
 
 permissions:
   contents: read
@@ -17,6 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
+      app: ${{ steps.version.outputs.app }}
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -25,22 +27,26 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - name: Verify tag matches the repository version
+      - name: Verify tag matches the app version
         id: version
         run: |
           node <<'NODE'
           const fs = require('node:fs')
-          const version = process.env.GITHUB_REF_NAME.slice(1)
+          const [, app = 'all', version] = /^(?:(desktop|mobile|server)-)?v(.+)$/.exec(process.env.GITHUB_REF_NAME)
           require('./packages/core/lib/updates.js').parseVersion(version)
-          if (version !== require('./package.json').version) {
-            throw new Error('Release tag must match root package.json version')
+          const dirs = { desktop: 'apps/desktop', mobile: 'apps/mobile', server: 'packages/server' }
+          for (const dir of app === 'all' ? ['.', ...Object.values(dirs)] : [dirs[app]]) {
+            if (version !== require(`./${dir}/package.json`).version) {
+              throw new Error(`Release tag must match the version in ${dir}/package.json`)
+            }
           }
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`)
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `app=${app}\nversion=${version}\n`)
           NODE
       - run: npm test
 
   build-windows:
     needs: check
+    if: contains(fromJSON('["all", "desktop"]'), needs.check.outputs.app)
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -63,6 +69,7 @@ jobs:
 
   build-linux:
     needs: check
+    if: contains(fromJSON('["all", "desktop"]'), needs.check.outputs.app)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -91,6 +98,7 @@ jobs:
   # flag and ad-hoc signs the app on install.
   build-macos:
     needs: check
+    if: contains(fromJSON('["all", "desktop"]'), needs.check.outputs.app)
     runs-on: macos-latest
     timeout-minutes: 60
     env:
@@ -113,6 +121,7 @@ jobs:
 
   build-android:
     needs: check
+    if: contains(fromJSON('["all", "mobile"]'), needs.check.outputs.app)
     runs-on: ubuntu-latest
     # A full Gradle release build (829 tasks) took
     # 75 min on a busy 4-core machine; 60 risked cancelling the whole release.
@@ -182,6 +191,7 @@ jobs:
 
   build-server:
     needs: check
+    if: contains(fromJSON('["all", "server"]'), needs.check.outputs.app)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -203,6 +213,8 @@ jobs:
 
   publish:
     needs: [check, build-windows, build-linux, build-macos, build-android, build-server]
+    # Builds of the other apps are skipped, but a failed build still stops the release.
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -211,6 +223,7 @@ jobs:
     # (dependency install scripts) and never .git/config.
     env:
       GH_REPO: ${{ github.repository }}
+      APP: ${{ needs.check.outputs.app }}
       VERSION: ${{ needs.check.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -228,14 +241,16 @@ jobs:
         run: |
           mkdir -p artifacts current-feeds signed
           find downloaded -type f -exec cp -t artifacts -- {} +
-          cp scripts/install.ps1 scripts/install.sh artifacts/
+          if [[ "$APP" == all || "$APP" == desktop ]]; then
+            cp scripts/install.ps1 scripts/install.sh artifacts/
+            test -f artifacts/latest.yml
+            test -f artifacts/latest-linux.yml
+            # scripts/install.sh downloads these by name on macOS.
+            test -f "artifacts/PeerNotes-${VERSION}-mac-arm64.zip"
+            test -f "artifacts/PeerNotes-${VERSION}-mac-x64.zip"
+          fi
           node scripts/release-checksums.mjs artifacts
-          test -f artifacts/latest.yml
-          test -f artifacts/latest-linux.yml
           test -f artifacts/SHA256SUMS
-          # scripts/install.sh downloads these by name on macOS.
-          test -f "artifacts/PeerNotes-${VERSION}-mac-arm64.zip"
-          test -f "artifacts/PeerNotes-${VERSION}-mac-x64.zip"
       - name: Fetch current channel feeds
         env:
           GH_TOKEN: ${{ github.token }}
@@ -248,20 +263,35 @@ jobs:
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
-          node scripts/release-manifest.mjs --dir artifacts --version "$VERSION" \
-            --base-url "https://github.com/Hemant5harma/PeerNotes/releases/download/v${VERSION}" \
-            --out signed --stable-feed current-feeds/stable.json --beta-feed current-feeds/beta.json
+          apps=("$APP")
+          # "all" goes last: the release's own manifest.json must list every file.
+          if [[ "$APP" == all ]]; then apps=(desktop mobile server all); fi
+          for app in "${apps[@]}"; do
+            node scripts/release-manifest.mjs --app "$app" --dir artifacts --version "$VERSION" \
+              --base-url "https://github.com/Hemant5harma/PeerNotes/releases/download/${GITHUB_REF_NAME}" \
+              --out signed --feeds current-feeds
+          done
       - name: Publish the complete versioned release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           prerelease=()
           if [[ "$VERSION" == *-beta.* ]]; then prerelease+=(--prerelease); fi
+          title=PeerNotes
+          latest=()
+          if [[ "$APP" != all ]]; then title+=" ${APP^}"; fi
+          # releases/latest must always carry the desktop installers: the install scripts use it.
+          if [[ "$APP" == mobile || "$APP" == server ]]; then latest+=(--latest=false); fi
+          # Compare with the last release that contained this app, not with another app's.
+          previous="$(gh release list --limit 100 --exclude-drafts --json tagName \
+            --jq "[.[].tagName | select(test(\"^(${APP}-)?v\"))][0] // \"\"")"
+          notes=(--generate-notes)
+          if [[ -n "$previous" ]]; then notes+=(--notes-start-tag "$previous"); fi
           # Upload into a draft first: failed uploads never expose an incomplete release.
-          gh release create "v${VERSION}" --verify-tag --draft "${prerelease[@]}" \
-            --title "PeerNotes ${VERSION}" --generate-notes \
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft "${prerelease[@]}" \
+            --title "${title} ${VERSION}" "${notes[@]}" \
             artifacts/* signed/manifest.json signed/manifest.json.sig
-          gh release edit "v${VERSION}" --draft=false
+          gh release edit "$GITHUB_REF_NAME" --draft=false "${latest[@]}"
       - name: Advertise channel feeds last
         env:
           GH_TOKEN: ${{ github.token }}
@@ -272,7 +302,7 @@ jobs:
           fi
           gh release edit feed --prerelease --latest=false
           feeds=()
-          for file in signed/stable.json signed/beta.json; do
-            if [[ -f "$file" ]]; then feeds+=("$file" "$file.sig"); fi
+          for file in signed/*.json; do
+            if [[ "$file" != signed/manifest.json ]]; then feeds+=("$file" "$file.sig"); fi
           done
           gh release upload feed "${feeds[@]}" --clobber

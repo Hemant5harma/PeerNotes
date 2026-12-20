@@ -32,6 +32,7 @@ const profileUpdater = createUpdateStore({
     url.endsWith('.sig')
       ? 'a'.repeat(128)
       : JSON.stringify({
+          app: 'mobile',
           version: '0.1.1',
           channel: 'stable',
           artifacts: [

@@ -158,7 +158,7 @@ install_caddy
 // A RETURN trap must not delete the shared work area: ensure_bundle still needs it.
 assert.doesNotMatch(source, /trap [^\n]*cleanup_work_tmp[^\n]*RETURN/, 'RETURN trap removes WORK_TMP')
 
-function runInstallUntilBundle(args, releaseUrl = '') {
+function runInstallUntilBundle(args, releaseUrl = '', serverTag = false) {
   return spawnSync(bashCmd, ['-s', '--', '--version', '9.9.9', '--use-system-node', ...args], {
     encoding: 'utf8',
     env: { ...process.env, PEERNOTES_VERSION: '8.8.8', PEERNOTES_RELEASE_URL: releaseUrl },
@@ -169,6 +169,7 @@ function need_root() { :; }
 function ensure_base_tools() { :; }
 function validate_system_node() { :; }
 function download() { printf 'request=%s\\n' "$1" >&2; }
+function url_exists() { ${serverTag}; }
 function verify_bundle() { :; }
 function install_app() { printf '%s\\n' "\${1#"$WORK_TMP"/}"; exit 0; }
 main "$@"
@@ -178,11 +179,12 @@ main "$@"
 
 test('server bundle requests use --version unless the release URL is overridden', { skip: !bashCmd }, () => {
   const base = 'https://github.com/Hemant5harma/PeerNotes/releases/download'
-  for (const [override, expected] of [
-    ['', `${base}/v9.9.9`],
-    ['https://mirror.example/', 'https://mirror.example']
+  for (const [override, expected, serverTag] of [
+    ['', `${base}/v9.9.9`, false],
+    ['', `${base}/server-v9.9.9`, true],
+    ['https://mirror.example/', 'https://mirror.example', true]
   ]) {
-    const result = runInstallUntilBundle([], override)
+    const result = runInstallUntilBundle([], override, serverTag)
     assert.equal(result.status, 0, result.error?.message ?? result.stderr)
     const url = `${expected}/peernotes-server-9.9.9.tar.gz`
     assert.deepEqual(

@@ -30,8 +30,6 @@ function bundleModules() {
         '../..',
         '--host',
         'android-arm64',
-        '--host',
-        'android-x64',
         '--linked',
         '--imports',
         'backend/imports.cjs',

@@ -265,7 +265,8 @@ or `npm run dist:linux` (on a Linux host).
 ### Android
 
 You need Android Studio with the SDK and platform tools, **JDK 17**,
-`ANDROID_HOME`, `adb`, and an arm64 device (an emulator is fine for UI only).
+`ANDROID_HOME`, `adb`, and an arm64 device or arm64 emulator on Apple Silicon.
+The release APK cannot run on x86_64 emulators.
 
 ```bash
 cd apps/mobile

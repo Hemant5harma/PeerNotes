@@ -34,6 +34,7 @@ function fixture(t, options = {}) {
   const platform = options.platform === undefined ? 'win-x64-nsis' : options.platform
   const manifest = {
     v: 1,
+    app: options.app || 'desktop',
     version: options.version || '0.9.0',
     channel: options.channel || 'stable',
     notes: 'https://github.com/Hemant5harma/PeerNotes/releases/tag/v0.9.0',
@@ -162,7 +163,7 @@ test('download stays un-installable until the signed artifact verifies; install 
   assert.equal(f.prefs['updates.lastCheck'], 123456)
   assert.equal(f.requests.length, 2)
   for (const { url, init } of f.requests) {
-    assert.ok(url.startsWith('https://github.com/Hemant5harma/PeerNotes/releases/download/feed/stable.json'))
+    assert.ok(url.startsWith('https://github.com/Hemant5harma/PeerNotes/releases/download/feed/desktop-stable.json'))
     assert.deepEqual(init.headers, { 'User-Agent': 'PeerNotes/0.1.0' })
     assert.equal(init.credentials, 'omit')
     assert.ok(init.signal instanceof AbortSignal)
@@ -187,6 +188,13 @@ test('bad signature offers nothing and never contacts electron-updater', async (
   assert.equal(f.downloads, 0)
   assert.equal(f.feeds, 0)
   assert.equal(f.fake.autoInstallOnAppQuit, false)
+})
+
+test("another app's signed feed is refused and not remembered", async (t) => {
+  const f = fixture(t, { app: 'server' })
+  assert.equal((await f.updater.check()).reason, 'unverified')
+  assert.equal(f.downloads, 0)
+  assert.equal(f.prefs['updates.seenStable'], undefined)
 })
 
 for (const [installed, version] of [

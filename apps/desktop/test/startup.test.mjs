@@ -77,6 +77,7 @@ function boot({ fail = false, failLoad = false, update = null, windows = false }
   Object.assign(app, {
     requestSingleInstanceLock: () => true,
     getPath: () => '/unused-test-profile',
+    getVersion: () => '0.1.0',
     whenReady: () => new Promise(() => {}),
     exit: () => lifecycle.push('app.exit')
   })

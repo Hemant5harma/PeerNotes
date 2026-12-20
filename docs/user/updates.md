@@ -4,6 +4,10 @@ PeerNotes keeps itself up to date. The apps check for new versions in the
 background, download quietly, and ask you before installing. Nothing is
 installed without being verified against a signature first.
 
+The desktop app, the Android app and the server are released separately, so their
+version numbers can differ. Different versions sync with each other; an app tells
+you when it must be updated to keep syncing.
+
 ## On the desktop
 
 The app checks at start and then every six hours. A new version downloads in
