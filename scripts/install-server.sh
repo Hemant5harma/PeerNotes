@@ -246,6 +246,14 @@ function download() {
   fi
 }
 
+function url_exists() {
+  if command -v curl >/dev/null 2>&1; then
+    curl --connect-timeout 10 --max-time 20 -fsSLI -o /dev/null "$1" 2>/dev/null
+  else
+    wget -q --timeout=20 --spider "$1" 2>/dev/null
+  fi
+}
+
 function has_systemd() {
   if command -v systemctl >/dev/null 2>&1; then
     echo 1
@@ -835,6 +843,11 @@ function do_install() {
   trap cleanup_work_tmp EXIT
 
   ensure_base_tools
+  # Server-only releases have their own tag.
+  local server_url="https://github.com/Hemant5harma/PeerNotes/releases/download/server-v${VERSION}"
+  if [[ -z "$ARG_FROM" && -z "${PEERNOTES_RELEASE_URL:-}" ]] && url_exists "${server_url}/$(bundle_filename)"; then
+    RELEASE_URL="$server_url"
+  fi
 
   if [[ "$ARG_USE_SYSTEM_NODE" -eq 1 ]]; then
     validate_system_node
