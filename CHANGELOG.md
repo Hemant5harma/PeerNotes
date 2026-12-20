@@ -6,6 +6,10 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Android release APKs are smaller and support arm64 only.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added

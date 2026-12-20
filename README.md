@@ -147,7 +147,7 @@ PeerNotes needs no server, but you can run your own: a small always-on peer (VPS
 
 - Node.js 24 (CI, `.nvmrc` and the server require it) and npm 10 or newer
 - Git
-- For Android only: Android Studio, JDK 17 and an arm64 device
+- Android development requires Android Studio, JDK 17 and an arm64 device or arm64 emulator on Apple Silicon
 
 ### Setup and run
 

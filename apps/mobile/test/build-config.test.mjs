@@ -80,6 +80,16 @@ test('no hosted build-service configuration', () => {
   assert.equal(existsSync(easJsonPath), false, 'apps/mobile/eas.json must not exist')
 })
 
+test('the Android APK and Bare backend target arm64 only', () => {
+  const plugin = appJson.expo.plugins.find((entry) => Array.isArray(entry) && entry[0] === 'expo-build-properties')
+  assert.deepEqual(plugin?.[1].android.buildArchs, ['arm64-v8a'])
+
+  const bundle = require('../package.json').scripts['bundle:backend']
+  assert.doesNotMatch(bundle, /(?:^|\s)--preset(?:[\s=]|$)/)
+  const hosts = [...bundle.matchAll(/(?:^|\s)--host(?:\s+|=)(\S+)/g)].map(([, host]) => host)
+  assert.deepEqual(hosts, ['android-arm64'])
+})
+
 test('release-signing plugin is registered in app.json', () => {
   assert.ok(Array.isArray(appJson.expo.plugins), 'expo.plugins must be an array')
   assert.ok(
