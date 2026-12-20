@@ -23,7 +23,7 @@ Run `@peernotes/core` inside a Bare worklet and talk to it from React Native:
   client is `apps/mobile/src/backend.ts`. It is the same dispatcher
   (`createDispatcher`) the desktop uses.
 - The worklet is bundled from the workspace at build time with `bare-pack`
-  (`npm run bundle:backend`) for `android-arm64` and `android-x64`. Native
+  (`npm run bundle:backend`) for `android-arm64` only. Native
   addons are linked with `bare-link` (`npm run link:android`). Both run as part
   of `npm run prepare:android`.
 - Where core needs Node built-ins, `package.json` `imports` maps `#fs` and
@@ -40,8 +40,8 @@ Run `@peernotes/core` inside a Bare worklet and talk to it from React Native:
 - The worklet cannot use Node-only modules. Features that need them are
   unavailable on Android: the Git backup module is replaced by a shim there
   (`#backup`), and Android shows backup status only.
-- Builds need the Bare toolchain steps above and platform prebuilds; the target
-  devices are arm64 (x64 for emulators).
+- Builds need the Bare toolchain steps above and platform prebuilds. The release
+  APK requires `arm64-v8a`.
 - Secrets handling is the engine's: no Android Keystore codec is passed to it, so
   the account seed is a file in app-private storage (threat model, gap G2).
 - The editor runs in a WebView built from `packages/editor`, separate from the

@@ -4022,7 +4022,7 @@ class SpacesCore extends EventEmitter {
                 : Reflect.get(target, key)
           })
         : this
-      this._backup = new BackupManager(core, this.backupOptions)
+      this._backup = new BackupManager(core, { appVersion: core.versions.appVersion, ...this.backupOptions })
     }
     return this._backup
   }

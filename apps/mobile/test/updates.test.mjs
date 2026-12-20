@@ -74,6 +74,7 @@ function fixture(options = {}) {
   let wifi = options.wifi ?? true
   const feed = {
     v: 1,
+    app: 'mobile',
     channel: 'stable',
     version: '0.9.0',
     artifacts: [{ platform: 'android-apk', url: releases + 'download/v0.9.0/PeerNotes-0.9.0.apk' }],
@@ -200,7 +201,7 @@ function fixture(options = {}) {
 {
   const { store, calls } = fixture({ prefs: { 'updates.channel': 'beta' }, feed: { channel: 'beta' } })
   await store.check()
-  assert.ok(calls.find(([method, url]) => method === 'fetch' && url.endsWith('/feed/beta.json')))
+  assert.ok(calls.find(([method, url]) => method === 'fetch' && url.endsWith('/feed/mobile-beta.json')))
 }
 {
   // Verified feed history is recorded even when the network policy prevents an APK download.
@@ -257,7 +258,19 @@ function fixture(options = {}) {
 for (const channel of [17, {}, 'nightly', null]) {
   const { store, calls } = fixture({ prefs: { 'updates.channel': channel } })
   await store.check()
-  assert.ok(calls.find(([method, url]) => method === 'fetch' && url.endsWith('/feed/stable.json')))
+  assert.ok(calls.find(([method, url]) => method === 'fetch' && url.endsWith('/feed/mobile-stable.json')))
+}
+{
+  // A mobile-only release has its own tag; another app's signed feed is refused and not remembered.
+  const url = releases + 'download/mobile-v0.9.0/PeerNotes-0.9.0.apk'
+  const own = fixture({ feed: { artifacts: [{ platform: 'android-apk', url }] } })
+  await own.store.check()
+  assert.equal(own.store.getSnapshot().status.state, 'ready')
+  assert.equal(own.store.getSnapshot().available.notesUrl, releases + 'tag/mobile-v0.9.0')
+  const other = fixture({ feed: { app: 'desktop' } })
+  await other.store.check()
+  assert.equal(other.store.getSnapshot().status.state, 'failed')
+  assert.equal(other.prefs['updates.seenStable'], undefined)
 }
 for (const url of ['https://evil.example/update.apk', releases + 'download/v0.9.0/../../evil.apk?redirect=1']) {
   const { store, calls } = fixture({ feed: { artifacts: [{ platform: 'android-apk', url }] } })
