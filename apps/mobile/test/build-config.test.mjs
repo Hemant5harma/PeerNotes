@@ -83,6 +83,8 @@ test('no hosted build-service configuration', () => {
 test('the Android APK and Bare backend target arm64 only', () => {
   const plugin = appJson.expo.plugins.find((entry) => Array.isArray(entry) && entry[0] === 'expo-build-properties')
   assert.deepEqual(plugin?.[1].android.buildArchs, ['arm64-v8a'])
+  // Compresses native libraries in the APK; Android unpacks them once, at install.
+  assert.equal(plugin[1].android.useLegacyPackaging, true)
 
   const bundle = require('../package.json').scripts['bundle:backend']
   assert.doesNotMatch(bundle, /(?:^|\s)--preset(?:[\s=]|$)/)

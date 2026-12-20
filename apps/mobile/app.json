@@ -74,6 +74,7 @@
           "android": {
             "minSdkVersion": 29,
             "buildArchs": ["arm64-v8a"],
+            "useLegacyPackaging": true,
             "enableMinifyInReleaseBuilds": false,
             "enableShrinkResourcesInReleaseBuilds": false,
             "extraProguardRules": "# WorkManager creates its Room database by reflection (WorkDatabase_Impl); R8 must keep it.\n-keep class * extends androidx.room.RoomDatabase { <init>(); }\n-keep class androidx.work.impl.WorkDatabase_Impl { *; }\n-keep class androidx.work.impl.** { *; }"

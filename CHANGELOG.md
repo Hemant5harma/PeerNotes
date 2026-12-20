@@ -8,7 +8,7 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Changed
 
-- Android release APKs are smaller and support arm64 only.
+- Android release APKs are much smaller to download and support arm64 only. Native libraries are compressed in the APK and unpacked when the app is installed.
 
 ## [0.2.0] - 2026-12-16
 
