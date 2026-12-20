@@ -8,6 +8,7 @@ import type { BarcodeScanningResult } from 'expo-camera'
 import { ApiError, call } from '../api'
 import { LINK_TIMEOUT_MS, defaultDeviceName, markOnboarded } from '../account'
 import { Body, Button, Header, Screen } from '../account/ui'
+import { requestSyncNotificationPermission } from '../foreground'
 import { useBackendEvent } from '../hooks/useBackendEvent'
 import { userMessage } from '../labels'
 import { useBackHandler, useNav } from '../nav'
@@ -81,7 +82,8 @@ export default function ScanQr() {
             await call('account.link.join', { code, deviceName: defaultDeviceName('') }, { timeoutMs: LINK_TIMEOUT_MS })
             await markOnboarded()
           }
-          nav.reset('home')
+          await nav.reset('home')
+          if (!fromSpace) void requestSyncNotificationPermission()
         } catch (e) {
           busyRef.current = false
           setBusy(false)

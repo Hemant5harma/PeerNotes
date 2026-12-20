@@ -23,10 +23,10 @@ Your account is your 24-word recovery phrase. Every device you add uses the same
 The new device must be fresh (no notes yet). The code works once and expires after
 10 minutes.
 
-**Restoring from the recovery phrase.** On a fresh install, enter your 24 words. The app
-waits until one of your other devices (or your always-on server) is online, then shows
-"Downloading your notes…". If the app was closed in the middle, it asks for the phrase
-again.
+**Restoring your account.** On a fresh install, enter your 24 words or open your recovery
+file with its password. Your notes download when another device or your own always-on server
+that still holds a copy comes online. If the app was closed in the middle of a phrase
+restore, it asks for the phrase again.
 
 **Removing another device.** In the device list, choose **Remove device**. The removed
 device stops receiving new changes and can't send you edits. The option **Also erase this
@@ -43,8 +43,9 @@ Your other devices keep everything.
 
 - If none of your other devices is online, the app says so and offers **Erase anyway**;
   your other devices then keep listing this one until you remove it there.
-- If this is your only device, logging out erases the account for good unless you saved
-  your recovery phrase. You must type `erase` to confirm.
+- If this is your only device, you must type `erase` to confirm deleting its notes and account
+  keys. You can restore your account with a saved recovery phrase or file. To get your notes
+  back, you need a copy elsewhere.
 - On Android, your screen lock is asked first.
 
 You can have up to 10 devices.

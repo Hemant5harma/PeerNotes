@@ -1,18 +1,18 @@
 // Desktop status bar: save/sync state on the left, recovery-phrase
 // reminder and device count in the middle, and a quiet command hint on the right.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { WritingStatistics } from '@peernotes/editor'
 import {
   noteSaveReceipt,
   SAVE_RECEIPT_DELAY_MS,
   spaceSyncReceipt,
   SYNC_RECEIPT_REFRESH_MS,
-  type NoteSyncStatus,
   type SpaceSyncStatus
 } from '@peernotes/shared/note-save-receipt'
 import { call } from '../api'
 import { formatTime } from '../format'
+import { syncLabels } from '../labels'
 import type { SaveStatus, EditorMode } from './types'
 import type { Note } from '../types'
 
@@ -50,7 +50,8 @@ function NoteSaveIndicator({
   saveStatus: SaveStatus
   onRetry: () => void
 }) {
-  const [sync, setSync] = useState<NoteSyncStatus | null>(null)
+  const save = useMemo(() => ({ spaceId, status: saveStatus }), [spaceId, saveStatus])
+  const [sync, setSync] = useState<{ save: typeof save; space: SpaceSyncStatus | undefined } | null>(null)
   const [showSaving, setShowSaving] = useState(false)
   const pending = saveStatus === 'dirty' || saveStatus === 'saving'
 
@@ -71,7 +72,7 @@ function NoteSaveIndicator({
       busy = true
       try {
         const spaces = await call<SpaceSyncStatus[]>('sync.status')
-        if (active) setSync(spaceSyncReceipt(spaces.find((space) => space.spaceId === spaceId)))
+        if (active) setSync({ save, space: spaces.find((space) => space.spaceId === save.spaceId) })
       } catch {
         if (active) setSync(null)
       } finally {
@@ -84,10 +85,13 @@ function NoteSaveIndicator({
       active = false
       clearInterval(timer)
     }
-  }, [spaceId])
+  }, [save])
 
-  const receipt = noteSaveReceipt(saveStatus, showSaving, sync)
-  const label = receipt.syncLabel ? `${receipt.saveLabel} · ${receipt.syncLabel}` : receipt.saveLabel
+  const space = sync?.save === save ? sync.space : undefined
+  const status = space?.state === 'up-to-date' ? 'synced' : spaceSyncReceipt(space)
+  const receipt = noteSaveReceipt(saveStatus, showSaving, space ? status : null)
+  const syncLabel = space?.state === 'no-peers' && receipt.syncLabel ? syncLabels['no-peers'].short : receipt.syncLabel
+  const label = syncLabel ? `${receipt.saveLabel} · ${syncLabel}` : receipt.saveLabel
 
   return (
     <div className="status-note-receipt" aria-live="polite" aria-atomic="true" title={label}>

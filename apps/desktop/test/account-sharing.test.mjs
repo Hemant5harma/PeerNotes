@@ -619,6 +619,7 @@ assert.equal(
     {
       ...common,
       '../commands': {},
+      '@peernotes/shared/note-save-receipt': { SYNC_RECEIPT_REFRESH_MS: 5000 },
       './account/useAccount': {},
       '../api': {
         call: async (method) => {

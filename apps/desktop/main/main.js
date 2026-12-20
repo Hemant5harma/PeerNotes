@@ -74,7 +74,8 @@ function main() {
   let mcp = null
   let tray = null
   let pauseTimer = null
-  let syncStatusLabel = 'Syncing…'
+  let syncStatusLabel = 'Searching…'
+  let traySyncTimer = null
   let settings = loadSettings()
   let updater = null
 
@@ -470,10 +471,6 @@ function main() {
         }
       })
       core.on('event', (name, data) => {
-        if (name === 'sync.changed' && data && data.state && typeof data.state.state === 'string') {
-          syncStatusLabel = syncLabelFor(data.state.state)
-          rebuildTrayMenu()
-        }
         // A device is waiting for approval: the prompt lives in the window, so
         // bring it up even when it was minimized or closed to the tray.
         if (name === 'link.request' && win !== null && !win.isDestroyed()) {
@@ -495,6 +492,7 @@ function main() {
       // Git backup: hand the stored token (safeStorage) to the engine, in memory only.
       applyStoredBackupToken()
       await core.ensurePersonalSpace({ seed: true })
+      void refreshTraySync()
 
       dispatcher = coreModule.createDispatcher(() => (core !== null && core.opened === true ? core : null))
       applyMcpSetting()
@@ -794,6 +792,7 @@ function main() {
     }
     if (updater !== null) updater.stop()
     removeIgnoredWords()
+    clearInterval(traySyncTimer)
     if (tray !== null) tray.destroy()
     tray = null
     // quitAndInstall schedules app.quit itself, only after a successful install.
@@ -932,11 +931,40 @@ function main() {
     )
   }
 
+  async function refreshTraySync() {
+    const engine = core
+    if (!engine?.opened || pauseTimer !== null || quitting) return
+    try {
+      const spaces = await engine.syncStatus()
+      if (core !== engine || pauseTimer !== null || quitting) return
+      const states = [
+        'update-required',
+        'error',
+        'paused',
+        'offline',
+        'syncing',
+        'searching',
+        'no-peers',
+        'up-to-date',
+        'solo'
+      ]
+      const state = states.find((state) => spaces.some((space) => space.state === state))
+      const label = state ? syncLabelFor(state) : 'Searching…'
+      if (label === syncStatusLabel) return
+      syncStatusLabel = label
+      rebuildTrayMenu()
+    } catch {
+      // The core may be restarting.
+    }
+  }
+
   function createTray() {
     if (tray !== null) return
     tray = new Tray(createTrayIcon())
     rebuildTrayMenu()
     tray.on('click', () => showWindow())
+    traySyncTimer = setInterval(() => void refreshTraySync(), 5000)
+    traySyncTimer.unref()
   }
 
   // Settings -> Your data -> Export as Markdown. The notes never leave the

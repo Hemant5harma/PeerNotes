@@ -198,6 +198,11 @@ export function InviteCode(props: { spaceId?: string; spaceName?: string; onMemb
         <Text style={[s.secondary, { color: theme.colors.textMuted }]}>
           Choose what the person can do in this space.
         </Text>
+        {spaceName !== '' && (
+          <Text style={[s.secondary, { color: theme.colors.textMuted }]}>
+            Everyone you invite can see every note in {spaceName}.
+          </Text>
+        )}
       </View>
       <Text accessibilityRole="header" style={[s.sectionTitle, { color: theme.colors.text }]}>
         Role for new invites

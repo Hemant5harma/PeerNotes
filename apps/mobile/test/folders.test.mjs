@@ -1,6 +1,7 @@
 // Run the actual folder screens with controlled RPCs, native UI and timers.
 import assert from 'node:assert/strict'
 import { component, nodes, find, text, flush, compile, read } from './component-harness.mjs'
+import * as screenMemory from '../src/screenMemory.ts'
 import { canWrite } from '../src/canWrite.ts'
 import { flattenFolders, folderTrail, indexFolderTree } from '../src/folderTree.ts'
 
@@ -16,6 +17,7 @@ const theme = { colors: new Proxy({}, { get: () => 'theme-color' }), elevation: 
 const alerts = []
 const native = Object.fromEntries(
   [
+    'ActivityIndicator',
     'View',
     'Text',
     'TextInput',
@@ -32,7 +34,12 @@ Object.assign(native, {
   Platform: { OS: 'android' },
   Alert: { alert: (...args) => alerts.push(args) }
 })
+const scroll = {}
+new Function('require', 'exports', compile(read('../src/listScroll.ts')))(() => screenMemory, scroll)
 const common = {
+  '../listScroll': scroll,
+  '../screenMemory': screenMemory,
+  '../components/ListLoadError': { ListLoadError: 'ListLoadError' },
   'react-native': native,
   'lucide-react-native': {},
   'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
@@ -255,9 +262,8 @@ for (const renaming of [false, true]) {
 const folderControl = (tree, label) => find(tree, (n) => n.props.accessibilityLabel === label)
 const renderRows = (props) => props.data.map((item) => props.renderItem({ item }))
 
-// Subfolder navigation changes the keyed route, and the bulk writer lookup is shared by sibling folders.
+// Each folder has a distinct route key and list cache.
 {
-  const calls = []
   const nav = {
     current: {
       name: 'folderNotes',
@@ -266,46 +272,21 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
   }
   const screen = component('../src/screens/FolderNotes.tsx', {
     ...common,
-    'lucide-react-native': {},
     '../nav': { useNav: () => nav },
     '../confirm': {},
     '../canWrite': { canWrite },
-    '../components/NoteActionsSheet': { NoteActionsSheet: 'NoteActionsSheet' },
+    '../components/NoteActionsSheet': {},
     '../noteActions': {},
     '../components/NoteRow': {},
     '../components/SelectionBar': {},
     '../hooks/useLiveRefresh': {},
-    '../api': {
-      call: async (method, params) => {
-        calls.push([method, params])
-        return {
-          persons: [{ personId: 'mira', displayName: 'Mira' }],
-          devices: [
-            { writer: 'phone', thisDevice: true },
-            { writer: 'laptop', person: 'mira', label: 'Laptop' }
-          ]
-        }
-      }
-    }
+    '../api': {}
   })
   const root = screen.render()
-  screen.effects()
-  await flush()
-  const writers = screen.render().props.writerNames
-  assert.deepEqual(
-    [...writers],
-    [
-      ['phone', 'You'],
-      ['laptop', 'Mira']
-    ]
-  )
   nav.current.params = { ...nav.current.params, folderId: 'child', folderName: 'Bookings' }
   const nested = screen.render()
-  screen.effects()
   assert.notEqual(root.props.key, nested.props.key)
   assert.equal(nested.props.folderId, 'child')
-  assert.equal(nested.props.writerNames, writers)
-  assert.deepEqual(calls, [['members.list', { spaceId: 'team' }]])
 }
 
 // FolderNotes sends alive note summaries, paths and density to the shared NoteRow.
@@ -317,6 +298,8 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
   let back
   let liveRefresh
   let expireUndo
+  let undoEntry
+  let notesUnavailable = false
   let spaces = [{ spaceId: 'team', name: 'Family', writable: true, role: 'editor' }]
   const note = (noteId, name, updatedAt, createdAt, fields) => ({
     noteId,
@@ -358,6 +341,7 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
     calls.push([method, params])
     if (method === 'notes.list') {
       if (spaces?.length === 0) throw new Error('Space removed')
+      if (notesUnavailable) throw new Error('Notes unavailable')
       return summaries.filter((note) => !params.folderId || note.folderId === params.folderId)
     }
     if (method === 'spaces.list') {
@@ -365,6 +349,9 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
       return spaces
     }
     if (method === 'folders.list') return treeFolders
+    if (method === 'members.list') {
+      return { persons: [{ personId: 'mira', displayName: 'Mira' }], devices: [{ writer: 'laptop', person: 'mira' }] }
+    }
     if (method === 'notes.pin') {
       summaries = summaries.map((n) => (n.noteId === params.noteId ? { ...n, pinned: params.pinned } : n))
       return
@@ -397,10 +384,27 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
     './labels': { userMessage: String },
     './settings': { getSetting: () => confirmBeforeDelete }
   }
-  new Function('require', 'exports', compile(read('../src/confirm.ts')))((id) => {
-    assert.ok(id in confirmMocks, 'Missing mock for ' + id)
-    return confirmMocks[id]
-  }, confirm)
+  new Function('require', 'exports', 'setTimeout', 'clearTimeout', compile(read('../src/confirm.ts')))(
+    (id) => {
+      assert.ok(id in confirmMocks, 'Missing mock for ' + id)
+      return confirmMocks[id]
+    },
+    confirm,
+    (callback, delay) => {
+      assert.equal(delay, 10000)
+      expireUndo = callback
+      return 1
+    },
+    () => {}
+  )
+  confirm.subscribeNoteUndo((entry) => {
+    undoEntry = entry
+    if (entry) screenMemory.forgetDeletedNotes(entry.spaceId, new Set(entry.notes.map((note) => note.noteId)))
+  })
+  const undo = async () => {
+    await confirm.undoNoteDelete(undoEntry)
+    await liveRefresh()
+  }
   const sheetMocks = {
     ...common,
     'react-native-safe-area-context': {},
@@ -451,30 +455,22 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
           liveRefresh = cb
         }
       },
-      setTimeout: (cb, ms) => {
-        assert.equal(ms, 5000)
-        expireUndo = cb
-        return 1
-      },
       '../api': { call }
     },
     'FolderNotesList',
     true
   )
 
-  // Keep the same map identity across renders, as the route wrapper does.
-  const writerNames = new Map([['laptop', 'Mira']])
   const render = () =>
     screen.render({
       spaceId: 'team',
       spaceName: 'Family',
       folderId: 'child',
       folderName: 'Portugal',
-      writerNames,
       bottomBar: { type: 'BrowsingBar', props: {} }
     })
   const route = render()
-  assert.equal(list(route).refreshing, true)
+  assert.equal(list(route).ListEmptyComponent.type, 'ActivityIndicator')
   screen.effects()
   await flush()
   let tree = render()
@@ -484,7 +480,7 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
   assert.equal(text(breadcrumb), 'Family › Projects')
   assert.equal(breadcrumb.props.numberOfLines, 1)
   assert.ok(text(props.ListHeaderComponent).includes('Portugal4 notes · 1 folderBookings'))
-  assert.equal(text(props.ListEmptyComponent), 'No notes in this folder yet.')
+  assert.equal(props.ListEmptyComponent.props.children[0], 'No notes in this folder yet.')
   assert.ok(!text([tree, props.ListHeaderComponent, props.ListEmptyComponent]).includes('New note'))
   assert.deepEqual(
     nodes(props.ListHeaderComponent)
@@ -521,7 +517,8 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
   assert.deepEqual(calls, [
     ['notes.list', { spaceId: 'team', folderId: 'child' }],
     ['folders.list', { spaceId: 'team' }],
-    ['spaces.list', {}]
+    ['spaces.list', {}],
+    ['members.list', { spaceId: 'team' }]
   ])
   rows[1].props.onOpen()
   assert.deepEqual(opened.pop(), ['editor', { spaceId: 'team', noteId: 'current' }])
@@ -554,7 +551,7 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
   assert.equal(folderControl(props.ListHeaderComponent, 'List density: Compact').props.accessibilityState.checked, true)
   rows = renderRows(props)
   assert.ok(rows.every((row) => row.props.compact))
-  assert.equal(calls.length, 3)
+  assert.equal(calls.length, 4)
 
   rows[0].props.onTogglePin()
   await flush()
@@ -575,14 +572,14 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
     .find(({ text }) => text === 'Delete')
     .onPress()
   await flush()
-  assert.ok(text(render()).includes('“Alpha” deleted'))
+  assert.equal(undoEntry.notes[0].name, 'Alpha')
   assert.equal(keptNoteId, null)
   assert.deepEqual(clearedPlaces.splice(0), [{ spaceId: 'team', noteId: 'newer' }])
   assert.equal(
     list(render()).data.some((n) => n.noteId === 'newer'),
     false
   )
-  await folderControl(render(), 'Undo').props.onPress()
+  await undo()
   assert.ok(calls.some(([method, params]) => method === 'notes.restore' && params.noteId === 'newer'))
   assert.equal(
     list(render()).data.some((n) => n.noteId === 'newer'),
@@ -634,21 +631,18 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
   find(deleteMenu.render(deleting), (node) => node.props.label === 'Delete').props.onPress()
   await flush()
   assert.equal(alerts.length, alertCount, 'Folder list shares the delete setting with swipe')
-  assert.ok(folderControl(render(), 'Undo'))
+  assert.ok(undoEntry)
   assert.equal(
     list(render()).data.some((note) => note.noteId === deleting.note.noteId),
     false
   )
-  assert.equal(back(), true)
-  assert.ok(nodes(render()).every((node) => node.props.accessibilityLabel !== 'Undo'))
+  assert.equal(back(), false)
+  assert.ok(undoEntry, 'Back leaves Undo available on the next screen')
   renderRows(list(render()))[0].props.onDelete()
   await flush()
-  assert.ok(folderControl(render(), 'Undo'))
+  assert.ok(undoEntry)
   expireUndo()
-  assert.equal(
-    nodes(render()).some((n) => n.props.accessibilityLabel === 'Undo'),
-    false
-  )
+  assert.equal(undoEntry, null)
 
   const isSelecting = () => nodes(render()).some((node) => node.type === 'SelectionBar')
   const select = () => folderControl(render(), 'Select').props.onPress()
@@ -751,8 +745,8 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
     selectedIds.map((noteId) => ({ spaceId: 'team', noteId }))
   )
   assert.equal(keptNoteId, null)
-  assert.equal(nodes(render()).filter((node) => node.props.accessibilityLabel === 'Undo').length, 1)
-  await folderControl(render(), 'Undo').props.onPress()
+  assert.equal(undoEntry.notes.length, selectedIds.length)
+  await undo()
   assert.deepEqual(
     list(render()).data.map((note) => note.noteId),
     selectedIds
@@ -771,7 +765,7 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
     list(render()).data.map((note) => note.noteId),
     [deleteFailure]
   )
-  await folderControl(render(), 'Undo').props.onPress()
+  await undo()
   assert.deepEqual(
     list(render()).data.map((note) => note.noteId),
     selectedIds
@@ -795,8 +789,23 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
   assert.ok(renderRows(list(render())).every((row) => !row.props.interactive))
   assert.deepEqual(resets, [])
   spaces = [{ spaceId: 'team', name: 'Family', writable: true, role: 'editor' }]
+  notesUnavailable = true
+  await liveRefresh()
+  find(render(), (node) => node.type === 'ListLoadError')
+  assert.equal(list(render()).ListEmptyComponent, undefined)
+  assert.ok(list(render()).data.length > 0, 'a failed refresh retains the folder notes')
+  notesUnavailable = false
+  list(render()).onScroll({ nativeEvent: { contentOffset: { y: 127 } } })
+  assert.equal(screenMemory.getListScroll('team', 'child'), 127)
+
   const liveFolders = treeFolders
   treeFolders = treeFolders.filter(({ folderId }) => folderId !== 'child')
+  const liveSpaces = spaces
+  spaces = null
+  await liveRefresh()
+  assert.deepEqual(resets, [], 'a failed space check leaves the cached folder open')
+  find(render(), (node) => node.type === 'ListLoadError')
+  spaces = liveSpaces
   await liveRefresh()
   assert.deepEqual(resets.splice(0), [['home']], 'a successful refresh leaves a deleted folder route')
   treeFolders = liveFolders
@@ -809,35 +818,48 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
 {
   const calls = []
   let summaries = []
-  const screen = component(
-    '../src/screens/FolderNotes.tsx',
-    {
-      ...common,
-      'lucide-react-native': {},
-      '../nav': { useNav: () => ({}), useBackHandler() {} },
-      '../confirm': {},
-      '../canWrite': { canWrite },
-      '../components/NoteActionsSheet': { NoteActionsSheet: 'NoteActionsSheet' },
-      '../noteActions': {},
-      '../components/NoteRow': { NoteRow: 'NoteRow' },
-      '../components/SelectionBar': { useNoteSelection: () => ({ ids: null }) },
-      '../hooks/useLiveRefresh': { useLiveRefresh() {} },
-      '../api': {
-        call: async (method, params) => {
-          calls.push([method, params])
-          if (method === 'notes.list') return summaries
-          if (method === 'folders.list') return [parent, child, other]
-          if (method === 'spaces.list') return [{ spaceId: 'team', name: 'Family', writable: true }]
-          assert.fail(`Unexpected RPC ${method}`)
+  let notesUnavailable = true
+  const makeScreen = () =>
+    component(
+      '../src/screens/FolderNotes.tsx',
+      {
+        ...common,
+        'lucide-react-native': {},
+        '../nav': { useNav: () => ({}), useBackHandler() {} },
+        '../confirm': { noteUndoForSpace: () => () => {} },
+        '../canWrite': { canWrite },
+        '../components/NoteActionsSheet': { NoteActionsSheet: 'NoteActionsSheet' },
+        '../noteActions': {},
+        '../components/NoteRow': { NoteRow: 'NoteRow' },
+        '../components/SelectionBar': { useNoteSelection: () => ({ ids: null }) },
+        '../hooks/useLiveRefresh': { useLiveRefresh() {} },
+        '../api': {
+          call: async (method, params) => {
+            calls.push([method, params])
+            if (method === 'notes.list') {
+              if (notesUnavailable) throw new Error('Notes unavailable')
+              return summaries
+            }
+            if (method === 'members.list') return { persons: [], devices: [] }
+            if (method === 'folders.list') return [parent, child, other]
+            if (method === 'spaces.list') return [{ spaceId: 'team', name: 'Family', writable: true }]
+            assert.fail(`Unexpected RPC ${method}`)
+          }
         }
-      }
-    },
-    'FolderNotesList',
-    true
-  )
-  const render = () => screen.render({ spaceId: 'team', spaceName: '', folderId: null, folderName: null })
+      },
+      'FolderNotesList',
+      true
+    )
+  const screen = makeScreen()
+  const render = (instance = screen) =>
+    instance.render({ spaceId: 'team', spaceName: '', folderId: null, folderName: null })
   render()
   screen.effects()
+  await flush()
+  const retry = find(render(), (node) => node.type === 'ListLoadError')
+  assert.equal(list(render()).ListEmptyComponent, undefined)
+  notesUnavailable = false
+  retry.props.onRetry()
   await flush()
   const tree = render()
   const props = list(tree)
@@ -845,15 +867,33 @@ const renderRows = (props) => props.data.map((item) => props.renderItem({ item }
   assert.ok(text(props.ListHeaderComponent).includes('All notes0 notes · 2 folders'))
   assert.equal(text(props.ListEmptyComponent), 'No notes in this space yet.')
   assert.ok(!text([tree, props.ListHeaderComponent, props.ListEmptyComponent]).includes('New note'))
-  assert.deepEqual(calls, [
-    ['notes.list', { spaceId: 'team' }],
-    ['folders.list', { spaceId: 'team' }],
-    ['spaces.list', {}]
-  ])
+  assert.deepEqual(
+    calls.filter(([method]) => method !== 'members.list'),
+    [
+      ['notes.list', { spaceId: 'team' }],
+      ['folders.list', { spaceId: 'team' }],
+      ['spaces.list', {}],
+      ['notes.list', { spaceId: 'team' }],
+      ['folders.list', { spaceId: 'team' }],
+      ['spaces.list', {}]
+    ]
+  )
   summaries = [{ noteId: 'all-note', folderId: 'child', name: 'Nested', updatedAt: 1 }]
   props.onRefresh()
   await flush()
   assert.equal(renderRows(list(render()))[0].props.folderName, 'Projects › child')
+
+  list(render()).onScroll({ nativeEvent: { contentOffset: { y: 150 } } })
+  summaries = [{ ...summaries[0], name: 'Updated', excerpt: 'New preview' }]
+  const reopened = makeScreen()
+  assert.equal(list(render(reopened)).data[0].name, 'Nested')
+  assert.equal(list(render(reopened)).contentOffset.y, 150)
+  reopened.effects()
+  assert.equal(list(render(reopened)).refreshing, false)
+  assert.equal(list(render(reopened)).data[0].name, 'Nested')
+  await flush()
+  assert.equal(list(render(reopened)).data[0].name, 'Updated')
+  assert.equal(list(render(reopened)).data[0].excerpt, 'New preview')
 }
 
 // TalkBack can open the same note sheet without performing a hold gesture.

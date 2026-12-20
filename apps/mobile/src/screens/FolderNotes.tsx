@@ -1,5 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, FlatList, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View
+} from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import {
   ArrowDownWideNarrow,
@@ -15,16 +25,27 @@ import {
 
 import { call } from '../api'
 import { canWrite } from '../canWrite'
-import { NOTE_DELETE_UNDO_MS, requestNoteDelete } from '../confirm'
+import { noteUndoForSpace, requestNoteDelete } from '../confirm'
 import { userMessage } from '../labels'
 import { useNav, useBackHandler } from '../nav'
 import { MoveNotePicker, NoteActionsSheet, type NoteActionChanges } from '../components/NoteActionsSheet'
 import { NoteRow } from '../components/NoteRow'
-import { applyToNotes, SelectionBar, SelectionHeader, useNoteSelection } from '../components/SelectionBar'
+import { SelectionBar, SelectionHeader, useNoteSelection } from '../components/SelectionBar'
 import { folderTrail, indexFolderTree } from '../folderTree'
 import { setNotePinned } from '../noteActions'
 import { useLiveRefresh } from '../hooks/useLiveRefresh'
 import { useTheme, type Theme } from '../theme'
+import { ListLoadError } from '../components/ListLoadError'
+import { listScroll } from '../listScroll'
+import {
+  forgetNoteList,
+  getListSpaces,
+  getNoteList,
+  getWriterNames,
+  refreshListSpaces,
+  rememberNoteList,
+  rememberWriterRoster
+} from '../screenMemory'
 import type { Folder, NoteSummary, Space } from '../types'
 
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
@@ -44,37 +65,19 @@ const listPreferences: { sort: (typeof SORT_OPTIONS)[number]; compact: boolean }
   compact: false
 }
 const PATH_SEPARATOR = ' › '
-type FolderRoster = {
-  persons: { personId: string; displayName: string }[]
-  devices: { writer: string; person: string; label: string; thisDevice: boolean }[]
-}
+const NO_NOTES: FolderNote[] = []
+const NO_FOLDERS: Folder[] = []
 
-export default function FolderNotes({ bottomBar }: { bottomBar?: React.ReactNode }) {
+export default function FolderNotes({
+  bottomBar,
+  undoBar
+}: {
+  bottomBar?: React.ReactNode
+  undoBar?: React.ReactNode
+}) {
   const { current } = useNav()
   const { spaceId = '', spaceName = '', folderId, folderName = null } = (current.params ?? {}) as FolderNotesParams
   const id = typeof folderId === 'string' && folderId !== '' ? folderId : null
-  const [writers, setWriters] = useState<{ spaceId: string; names: Map<string, string> } | null>(null)
-  useEffect(() => {
-    if (!spaceId) return
-    let active = true
-    void call<FolderRoster>('members.list', { spaceId })
-      .then(({ persons, devices }) => {
-        if (!active) return
-        const people = new Map(persons.map(({ personId, displayName }) => [personId, displayName]))
-        const names = new Map<string, string>()
-        for (const device of devices) {
-          const name = device.thisDevice ? 'You' : people.get(device.person)?.trim() || device.label?.trim()
-          if (name) names.set(device.writer, name)
-        }
-        setWriters({ spaceId, names })
-      })
-      .catch(() => {
-        // The list stays usable when attribution is unavailable.
-      })
-    return () => {
-      active = false
-    }
-  }, [spaceId])
   // The navigator can replace one FolderNotes element with another of the same type.
   return (
     <FolderNotesList
@@ -83,7 +86,7 @@ export default function FolderNotes({ bottomBar }: { bottomBar?: React.ReactNode
       spaceName={spaceName}
       folderId={id}
       folderName={folderName}
-      writerNames={writers?.spaceId === spaceId ? writers.names : undefined}
+      undoBar={undoBar}
       bottomBar={bottomBar}
     />
   )
@@ -94,28 +97,33 @@ function FolderNotesList({
   spaceName,
   folderId,
   folderName,
-  writerNames,
+  undoBar,
   bottomBar
 }: Required<FolderNotesParams> & {
-  writerNames?: ReadonlyMap<string, string>
+  undoBar?: React.ReactNode
   bottomBar?: React.ReactNode
 }) {
   const { push, pop, reset } = useNav()
   const theme = useTheme()
   const styles = useStyles(theme)
-  const [notes, setNotes] = useState<FolderNote[]>([])
-  const [folders, setFolders] = useState<Folder[]>([])
-  const [space, setSpace] = useState<Space | null>(null)
-  const [loading, setLoading] = useState(spaceId !== '')
-  const [permissionKnown, setPermissionKnown] = useState(false)
+  const rows = getNoteList(spaceId, folderId)
+  const notes: FolderNote[] = rows?.notes ?? NO_NOTES
+  const folders = rows?.folders ?? NO_FOLDERS
+  const writerNames = getWriterNames(spaceId)
+  const [, setListRevision] = useState(0)
+  const [space, setSpace] = useState(() => getListSpaces()?.find((item) => item.spaceId === spaceId) ?? null)
+  const [loadError, setLoadError] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
+  const listRef = useRef<FlatList<FolderNote>>(null)
+  const scroll = useMemo(
+    () => listScroll(spaceId, folderId, (options) => listRef.current?.scrollToOffset(options)),
+    [spaceId, folderId]
+  )
   const writable = canWrite(space)
   const [sort, setSort] = useState(() => listPreferences.sort)
   const [compact, setCompact] = useState(() => listPreferences.compact)
   const [sortOpen, setSortOpen] = useState(false)
   const refresh = useRef({ id: 0, active: false })
-
-  const [undoable, setUndoable] = useState<NoteSummary[] | null>(null)
-  const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const [actionNoteId, setActionNoteId] = useState<string | null>(null)
   const actionNote = writable ? notes.find((note) => note.noteId === actionNoteId) : undefined
@@ -127,99 +135,119 @@ function FolderNotesList({
     const [noteList, folderList, spaceList] = await Promise.allSettled([
       call<FolderNote[]>('notes.list', folderId === null ? { spaceId } : { spaceId, folderId }),
       call<Folder[]>('folders.list', { spaceId }),
-      call<Space[]>('spaces.list', {})
+      refreshListSpaces(() => call<Space[]>('spaces.list', {})).then((spaces) => {
+        if (request.active && id === request.id && !spaces.some((space) => space.spaceId === spaceId)) {
+          setSpace(null)
+          setListRevision((revision) => revision + 1)
+          void reset('home')
+        }
+        return spaces
+      })
     ])
-    if (id !== request.id) return
+    if (!request.active || id !== request.id) return
+    setRefreshing(false)
     const currentSpace = spaceList.status === 'fulfilled' ? spaceList.value.find((s) => s.spaceId === spaceId) : null
     const folderMissing =
       folderId !== null &&
       folderList.status === 'fulfilled' &&
       !folderList.value.some((folder) => folder.folderId === folderId && !folder.deleted)
-    if (currentSpace === undefined || folderMissing) {
+    if (currentSpace === undefined) return
+    if (currentSpace && folderMissing) {
+      forgetNoteList(spaceId, folderId)
       setSpace(null)
-      setLoading(false)
       void reset('home')
       return
     }
-    // Keep the last good lists on refresh failure, while gating writable actions.
-    if (noteList.status === 'fulfilled') setNotes(noteList.value.filter((n) => !n.deleted))
-    if (folderList.status === 'fulfilled') setFolders(folderList.value.filter((f) => !f.deleted))
+    if (currentSpace && noteList.status === 'fulfilled' && folderList.status === 'fulfilled') {
+      rememberNoteList(spaceId, folderId, {
+        notes: noteList.value.filter((note) => !note.deleted),
+        folders: folderList.value.filter((folder) => !folder.deleted)
+      })
+      setListRevision((revision) => revision + 1)
+      setLoadError(false)
+    } else {
+      setLoadError(true)
+    }
     setSpace(currentSpace)
-    setPermissionKnown(true)
-    setLoading(false)
   }, [spaceId, folderId, reset])
 
   useEffect(() => {
     const request = refresh.current
     request.active = true
-    void fetchList()
+    void fetchList().then(async () => {
+      if (!request.active || !spaceId) return
+      try {
+        const roster = await call<Parameters<typeof rememberWriterRoster>[1]>('members.list', { spaceId })
+        if (!request.active) return
+        rememberWriterRoster(spaceId, roster)
+        setListRevision((revision) => revision + 1)
+      } catch {
+        // Attribution is optional when the roster is unavailable.
+      }
+    })
     return () => {
       request.active = false
       request.id++
-      if (undoTimer.current !== null) clearTimeout(undoTimer.current)
     }
-  }, [fetchList])
+  }, [fetchList, spaceId])
   useLiveRefresh(fetchList, { spaceId, enabled: spaceId !== '' })
+
+  const onRefresh = useCallback(() => {
+    if (!spaceId) return
+    setRefreshing(true)
+    void fetchList()
+  }, [spaceId, fetchList])
+
+  const updateNotes = useCallback(
+    (update: (notes: FolderNote[]) => FolderNote[]) => {
+      const rows = getNoteList(spaceId, folderId)
+      if (!rows) return
+      rememberNoteList(spaceId, folderId, { ...rows, notes: update(rows.notes) })
+      setListRevision((revision) => revision + 1)
+    },
+    [spaceId, folderId]
+  )
 
   const togglePin = useCallback(
     async (note: NoteSummary) => {
       try {
         await setNotePinned(spaceId, note)
-        setNotes((prev) => prev.map((n) => (n.noteId === note.noteId ? { ...n, pinned: !note.pinned } : n)))
+        updateNotes((notes) => notes.map((n) => (n.noteId === note.noteId ? { ...n, pinned: !note.pinned } : n)))
       } catch (e) {
         Alert.alert('Couldn\u2019t update the note', userMessage(e))
       }
     },
-    [spaceId]
+    [spaceId, updateNotes]
   )
 
-  const showUndoBar = useCallback((notes: NoteSummary[]) => {
-    setUndoable(notes)
-    if (undoTimer.current !== null) clearTimeout(undoTimer.current)
-    undoTimer.current = setTimeout(() => {
-      setUndoable(null)
-      undoTimer.current = null
-    }, NOTE_DELETE_UNDO_MS)
-  }, [])
-
+  const offerUndo = noteUndoForSpace(spaceId)
   const selection = useNoteSelection({
     spaceId,
     writable,
     notes,
     refresh: fetchList,
     onDeleted: (deleted) => {
+      offerUndo(deleted)
       if (!refresh.current.active) return
       const ids = new Set(deleted.map((note) => note.noteId))
-      setNotes((items) => items.filter((note) => !ids.has(note.noteId)))
-      showUndoBar(deleted)
+      updateNotes((items) => items.filter((note) => !ids.has(note.noteId)))
     }
   })
   const { ids: selectedIds, toggle: toggleSelection, cancel: cancelSelection } = selection
   const selecting = selectedIds !== null
 
-  useBackHandler(
-    useCallback(() => {
-      if (selecting) {
-        cancelSelection()
-        return true
-      }
-      if (undoable === null) return false
-      setUndoable(null)
-      if (undoTimer.current !== null) {
-        clearTimeout(undoTimer.current)
-        undoTimer.current = null
-      }
-      return true
-    }, [selecting, cancelSelection, undoable])
-  )
+  useBackHandler(() => {
+    if (!selecting) return false
+    cancelSelection()
+    return true
+  })
 
   const afterDelete = useCallback(
     (note: NoteSummary) => {
-      setNotes((prev) => prev.filter((n) => n.noteId !== note.noteId))
-      showUndoBar([note])
+      updateNotes((notes) => notes.filter((n) => n.noteId !== note.noteId))
       void fetchList()
     },
-    [fetchList, showUndoBar]
+    [fetchList, updateNotes]
   )
 
   const deleteNote = useCallback(
@@ -227,29 +255,14 @@ function FolderNotesList({
     [spaceId, afterDelete]
   )
 
-  const undoDelete = useCallback(async () => {
-    if (undoTimer.current !== null) {
-      clearTimeout(undoTimer.current)
-      undoTimer.current = null
-    }
-    setUndoable(null)
-    if (undoable === null) return
-    await applyToNotes(
-      undoable,
-      ({ noteId }) => call('notes.restore', { spaceId, noteId }),
-      undoable.length === 1 ? 'Couldn’t restore the note' : 'Couldn’t restore the selected notes'
-    )
-    await fetchList()
-  }, [undoable, spaceId, fetchList])
-
   const afterChange = useCallback(
     (note: NoteSummary, changes: NoteActionChanges) => {
       if (changes.pinned !== undefined) {
-        setNotes((prev) => prev.map((item) => (item.noteId === note.noteId ? { ...item, ...changes } : item)))
+        updateNotes((notes) => notes.map((item) => (item.noteId === note.noteId ? { ...item, ...changes } : item)))
       }
       void fetchList()
     },
-    [fetchList]
+    [fetchList, updateNotes]
   )
 
   const visible = useMemo(
@@ -339,10 +352,10 @@ function FolderNotesList({
         <Text accessibilityRole="header" style={styles.title}>
           {title}
         </Text>
-        <Text style={styles.secondary}>{subfolders.length > 0 ? `${noteCount} · ${folderCount}` : noteCount}</Text>
-        {permissionKnown && !writable ? (
-          <Text style={styles.secondary}>This space is read-only on this device.</Text>
+        {rows ? (
+          <Text style={styles.secondary}>{subfolders.length > 0 ? `${noteCount} · ${folderCount}` : noteCount}</Text>
         ) : null}
+        {space && !writable ? <Text style={styles.secondary}>This space is read-only on this device.</Text> : null}
       </View>
       {subfolders.map((folder) => (
         <TouchableOpacity
@@ -427,38 +440,33 @@ function FolderNotesList({
         </View>
       )}
 
+      {loadError ? <ListLoadError onRetry={onRefresh} /> : null}
       <FlatList
+        ref={listRef}
+        contentOffset={scroll.contentOffset}
+        onLayout={scroll.onLayout}
+        onContentSizeChange={scroll.onContentSizeChange}
+        onScroll={scroll.onScroll}
+        onScrollBeginDrag={scroll.onScrollBeginDrag}
+        scrollEventThrottle={scroll.scrollEventThrottle}
         data={visible}
         renderItem={renderItem}
         keyExtractor={keyExtractor}
-        refreshing={loading}
-        onRefresh={() => {
-          setLoading(spaceId !== '')
-          void fetchList()
-        }}
+        refreshing={refreshing}
+        onRefresh={onRefresh}
         keyboardShouldPersistTaps="handled"
         importantForAccessibility={actionNote ? 'no-hide-descendants' : 'auto'}
         accessibilityElementsHidden={!!actionNote}
         contentContainerStyle={styles.listContent}
         ListHeaderComponent={listHeader}
-        ListEmptyComponent={<Text style={styles.empty}>{emptyText}</Text>}
+        ListEmptyComponent={
+          loadError ? undefined : rows ? (
+            <Text style={styles.empty}>{emptyText}</Text>
+          ) : spaceId ? (
+            <ActivityIndicator style={styles.spinner} color={theme.colors.primary} />
+          ) : undefined
+        }
       />
-
-      {undoable !== null ? (
-        <View style={[styles.snackbar, theme.elevation.raised]}>
-          <Text style={styles.snackbarText} numberOfLines={1} accessibilityLiveRegion="polite">
-            {undoable.length === 1 ? `“${undoable[0].name || 'Untitled'}” deleted` : `${undoable.length} notes deleted`}
-          </Text>
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityLabel="Undo"
-            style={styles.sortControl}
-            onPress={undoDelete}
-          >
-            <Text style={styles.snackbarAction}>Undo</Text>
-          </TouchableOpacity>
-        </View>
-      ) : null}
 
       {sortOpen ? (
         <Modal transparent onRequestClose={closeSort}>
@@ -518,6 +526,7 @@ function FolderNotesList({
   return (
     <>
       {content}
+      {undoBar}
       {selecting ? <SelectionBar selection={selection} /> : bottomBar}
       <NoteActionsSheet
         spaceId={spaceId}
@@ -634,31 +643,7 @@ function useStyles({ colors }: Theme) {
           textAlign: 'center',
           color: colors.textMuted
         },
-        snackbar: {
-          position: 'absolute',
-          left: spacing.lg,
-          right: spacing.lg,
-          bottom: spacing.lg,
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: spacing.sm,
-          paddingHorizontal: spacing.lg,
-          borderRadius: corner.card,
-          borderWidth: 1,
-          borderColor: colors.borderStrong,
-          backgroundColor: colors.paper2
-        },
-        snackbarText: {
-          flex: 1,
-          minWidth: 0,
-          fontSize: textSize.ui,
-          color: colors.text
-        },
-        snackbarAction: {
-          fontSize: textSize.ui,
-          fontWeight: textWeight.semibold,
-          color: colors.accent
-        },
+        spinner: { padding: spacing.xl },
         sortBackdrop: {
           flex: 1,
           justifyContent: 'flex-end',

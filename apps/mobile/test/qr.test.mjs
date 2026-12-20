@@ -56,6 +56,7 @@ function setup(file, { params = {}, permission = { granted: true } } = {}) {
     '../account/ui': { Body: 'Body', Button: 'Button', Header: 'Header', Notice: 'Notice', Screen: 'Screen' },
     '../hooks/useBackendEvent': { useBackendEvent() {} },
     '../labels': { userMessage: (error) => error.message },
+    '../foreground': { requestSyncNotificationPermission: async () => calls.push(['notifications']) },
     '../nav': {
       useBackHandler() {},
       useNav: () => ({
@@ -109,7 +110,10 @@ for (const space of [true, false]) {
   assert.deepEqual(calls, [request])
   resolve(joined)
   await flush()
-  assert.deepEqual(calls, [request, ...(space ? joinedNavigation : [['markOnboarded'], ['reset', 'home']])])
+  assert.deepEqual(calls, [
+    request,
+    ...(space ? joinedNavigation : [['markOnboarded'], ['reset', 'home'], ['notifications']])
+  ])
 }
 
 {

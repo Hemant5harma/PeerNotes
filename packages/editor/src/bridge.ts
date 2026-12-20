@@ -17,6 +17,9 @@ import { bindMobileEditorKeys } from './mobile-keyboard.ts'
 import { slashInsertion } from './slash.ts'
 import { defaultTypography, type Typography } from './mobile-typography.ts'
 
+/** How long a flush waits for an animation frame that Android may never run. */
+const FLUSH_FRAME_WAIT_MS = 100
+
 export type BridgeMessageType =
   | 'open'
   | 'applyRemote'
@@ -31,6 +34,7 @@ export type BridgeMessageType =
   | 'findShortcut'
   | 'findResult'
   | 'scrollDir'
+  | 'scrollPosition'
   | 'codeWrap'
   | 'keptPosition'
   | 'draftState'
@@ -46,6 +50,7 @@ export type BridgeMessageType =
   | 'blur'
   | 'ready'
   | 'openWikilink'
+  | 'openTag'
   | 'openLink'
   | 'copyText'
   | 'copyTextResult'
@@ -57,6 +62,7 @@ export type BridgeMessageType =
   | 'openAttachment'
   | 'insertImage'
   | 'insertImageResult'
+  | 'photoInserted'
   | 'imageMenu'
   | 'originalImages'
   | 'flushed'
@@ -94,6 +100,7 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'findShortcut',
   'findResult',
   'scrollDir',
+  'scrollPosition',
   'codeWrap',
   'keptPosition',
   'draftState',
@@ -109,6 +116,7 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'blur',
   'ready',
   'openWikilink',
+  'openTag',
   'openLink',
   'copyText',
   'copyTextResult',
@@ -120,6 +128,7 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'openAttachment',
   'insertImage',
   'insertImageResult',
+  'photoInserted',
   'imageMenu',
   'originalImages',
   'flushed',
@@ -210,6 +219,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
   localUpdate { updateB64: string, text?: string } Incremental Yjs update (local edits batched
                                                    50 ms / 50 ops, merged into one).
                                                    The Android WebView only sends the update.
+  openTag      { tag: string }                     User tapped a tag in mobile Reading mode.
   openWikilink { target: string }                  User opened a [[wikilink]] (Ctrl/Cmd+click in
                                                    live mode, plain click in reading mode); the
                                                    host should open (or create) that note. The
@@ -220,6 +230,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
                                              Current match is 1-based; index is 0 when there are no matches.
   findShortcut { action: 'open'|'close'|'next'|'prev' } Hardware keyboard action from the WebView.
   scrollDir   { dir: 'up'|'down' }                  Reading scroll changed direction, at most once every 150 ms.
+  scrollPosition { position: EditorPosition }       Visible line and selection for restoring a mobile renderer.
   codeWrap    { line: number, wrapped: boolean }  A Reading code block's wrap setting changed.
   keptPosition { line: number, excerpt: string }    Top visible Markdown line and its first sentence.
   draftState  { hasText: boolean, firstLine: string } Body metadata for an open draft.
@@ -243,6 +254,7 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
   insertImage  { reqId, name, mime, base64,          Ask the host to persist a pasted/dropped image
                  width, height }                     and return its attachment hash. The host
                                                      replies with \`insertImageResult\`.
+  photoInserted { reqId, ok }                       Acknowledges handing a picked photo to the editor.
    flushed      { reqId?, position? }                Acknowledges a \`flush\` command, sent after any
                                                       \`localUpdate\` that the flush produced. Echoes the
                                                       command's reqId when supplied.
@@ -551,9 +563,16 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
           target.addEventListener('compositionend', afterComposition, { once: true, signal: flushListeners.signal })
           opts.blurActive()
         } else {
-          // A backgrounded WebView might not run its next animation frame.
+          // A backgrounded or covered WebView might not run its next animation frame.
           flushPending()
-          afterComposition()
+          let replied = false
+          const once = () => {
+            if (replied) return
+            replied = true
+            reply()
+          }
+          view.requestMeasure({ read: () => null, write: once })
+          setTimeout(once, FLUSH_FRAME_WAIT_MS)
         }
       } else {
         reply()
@@ -574,7 +593,10 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       return
     }
     if (name === 'insertImage') {
-      if (editor.view.state.readOnly) return
+      if (editor.view.state.readOnly) {
+        if (reqId !== undefined) opts.postToHost({ type: 'photoInserted', payload: { reqId, ok: false } })
+        return
+      }
       const payload = arg ? (JSON.parse(arg) as unknown) : null
       if (payload && typeof payload === 'object') {
         const p = payload as Record<string, unknown>
@@ -598,6 +620,7 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
         }
         editor.insertImageFile(file)
       }
+      if (reqId !== undefined) opts.postToHost({ type: 'photoInserted', payload: { reqId, ok: Boolean(payload) } })
       editor.focus()
       return
     }
@@ -674,7 +697,6 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       }
       case 'setSpellCheck': {
         editor.setSpellCheck(arg === 'true')
-        editor.focus()
         break
       }
       case 'applyPresence': {
@@ -906,6 +928,10 @@ export function mountEditorBridge(opts: {
     const detail = (event as CustomEvent<{ target?: string }>).detail
     if (detail && typeof detail.target === 'string') opts.onOpenWikilink?.(detail.target)
   }
+  const onTagEvent = (event: Event) => {
+    const detail = (event as CustomEvent<{ tag?: string }>).detail
+    if (detail && typeof detail.tag === 'string') bridgePost({ type: 'openTag', payload: { tag: detail.tag } })
+  }
   const onLinkEvent = (event: Event) => {
     const detail = (event as CustomEvent<{ href?: string }>).detail
     if (detail && typeof detail.href === 'string') opts.onOpenLink?.(detail.href)
@@ -947,6 +973,7 @@ export function mountEditorBridge(opts: {
     }
   }
   opts.root.addEventListener('peernotes:open-wikilink', onWikilinkEvent)
+  opts.root.addEventListener('peernotes:open-tag', onTagEvent)
   opts.root.addEventListener('peernotes:open-link', onLinkEvent)
   opts.root.addEventListener('peernotes:open-image', onOpenImageEvent)
   opts.root.addEventListener('peernotes:open-attachment', onOpenAttachmentEvent)
@@ -997,6 +1024,16 @@ export function mountEditorBridge(opts: {
     }
   })
   bridgePost = bridge.post
+  let scrollTimer: ReturnType<typeof setTimeout> | undefined
+  const onScroll = (event: Event) => {
+    const target = event.target
+    if (target !== editor.view.scrollDOM && !(target instanceof Element && target.matches('.peernotes-reading'))) return
+    scrollTimer ??= setTimeout(() => {
+      scrollTimer = undefined
+      bridgePost({ type: 'scrollPosition', payload: { position: editor.getPosition() } })
+    }, 100)
+  }
+  if (nativeWebView()) opts.root.addEventListener('scroll', onScroll, true)
   const unbindKeys = nativeWebView()
     ? bindMobileEditorKeys(opts.root, editor, () => bridgePost({ type: 'openFind', payload: {} }))
     : undefined
@@ -1008,11 +1045,14 @@ export function mountEditorBridge(opts: {
     core.destroy()
     unbindKeys?.()
     opts.root.removeEventListener('peernotes:open-wikilink', onWikilinkEvent)
+    opts.root.removeEventListener('peernotes:open-tag', onTagEvent)
     opts.root.removeEventListener('peernotes:open-link', onLinkEvent)
     opts.root.removeEventListener('peernotes:open-image', onOpenImageEvent)
     opts.root.removeEventListener('peernotes:open-attachment', onOpenAttachmentEvent)
     opts.root.removeEventListener('peernotes:image-menu', onImageMenuEvent)
     editor.destroy()
+    clearTimeout(scrollTimer)
+    opts.root.removeEventListener('scroll', onScroll, true)
     ydoc.destroy()
   }
 

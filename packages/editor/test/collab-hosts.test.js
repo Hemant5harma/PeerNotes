@@ -9,6 +9,7 @@ const desktop = source('apps/desktop/src/App.tsx')
 const mobile = source('apps/mobile/src/screens/Editor.tsx')
 const noteEditor = source('apps/desktop/src/components/NoteEditor.tsx')
 const bridgeModules = Promise.all([import('../src/bridge.ts'), import('yjs')])
+const saveQueueModule = import('../../../apps/mobile/src/saveQueue.ts')
 
 function source(file) {
   return fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n')
@@ -464,6 +465,7 @@ test('Android mount and unmount call open and close', async (t) => {
       noteId: 'note',
       mountedRef: { current: true },
       reloadingRef: { current: false },
+      photoWaitersRef: { current: new Map() },
       reloadReadyRef: { current: null },
       noteRef: { current: { name: 'N' } },
       persistRecovery: () => calls.push('journal'),
@@ -497,6 +499,7 @@ test('Android mount and unmount call open and close', async (t) => {
 })
 
 test('Android ignores an initial read that races a reload or unmount', async (t) => {
+  const { createSaveQueue } = await saveQueueModule
   for (const state of ['reloading', 'unmounted', 'already-loaded']) {
     let finish
     const context = {
@@ -507,7 +510,9 @@ test('Android ignores an initial read that races a reload or unmount', async (t)
       mountedRef: { current: true },
       reloadingRef: { current: false },
       noteRef: { current: null },
-      pendingUpdatesRef: { current: ['unsaved'] },
+      saveQueue: createSaveQueue(),
+      notePreviewWriter: () => () => {},
+      setLoadIssue: () => {},
       recoveryJournal: { read: () => ({ title: null, updates: [] }) },
       call: () =>
         new Promise((resolve) => {
@@ -523,13 +528,14 @@ test('Android ignores an initial read that races a reload or unmount', async (t)
       context,
       'loadNote'
     )
+    context.saveQueue.add(['unsaved'])
     const loading = load()
     if (state === 'reloading') context.reloadingRef.current = true
     if (state === 'unmounted') context.mountedRef.current = false
     if (state === 'already-loaded') context.noteRef.current = { ydoc: 'fresh' }
     finish({ ydoc: 'stale' })
     await loading
-    t.alike(context.pendingUpdatesRef.current, ['unsaved'])
+    t.alike(context.saveQueue.snapshot(), ['unsaved'])
   }
 })
 
@@ -539,6 +545,15 @@ for (const code of [null, 'NOT_READY']) {
       ? 'Android reload reports an unavailable snapshot'
       : 'Android reload replays peer deltas after opening the snapshot',
     async (t) => {
+      const { createSaveQueue } = await saveQueueModule
+      const saveQueue = createSaveQueue()
+      let acknowledge
+      saveQueue.add(['inflight'])
+      const sending = saveQueue.sendRound(
+        () => new Promise((resolve) => (acknowledge = resolve)),
+        () => {}
+      )
+      saveQueue.add(['waiting'])
       const messages = []
       const calls = []
       const errors = []
@@ -557,8 +572,10 @@ for (const code of [null, 'NOT_READY']) {
         reloadAgainRef: { current: false },
         reloadErrorRef: { current: null },
         reloadNoteRef: { current: null },
-        pendingUpdatesRef: { current: ['waiting'] },
-        inflightUpdateRef: { current: 'inflight' },
+        saveQueue,
+        webVersionRef: { current: 0 },
+        rendererLostRef: { current: false },
+        photoWaitersRef: { current: new Map() },
         reloadReadyRef: { current: null },
         reloadPendingRef: { current: [] },
         openedRef: { current: true },
@@ -578,8 +595,11 @@ for (const code of [null, 'NOT_READY']) {
         setWebReady: (ready) => {
           context.ready = ready
         },
-        setWebVersion: (fn) => {
-          context.version = fn(0)
+        setWebOpened: (opened) => {
+          context.opened = opened
+        },
+        setWebVersion: (version) => {
+          context.version = version
         },
         setNote: (note) => {
           context.note = note
@@ -591,7 +611,7 @@ for (const code of [null, 'NOT_READY']) {
       const reload = runFragment(
         mobile,
         '  const reloadNote = useCallback',
-        '  useEffect(() => {\n    if (webReady && openedRef.current',
+        '  const onRendererGone = useCallback',
         context,
         'reloadNote'
       )
@@ -607,22 +627,24 @@ for (const code of [null, 'NOT_READY']) {
       t.is(messages[0].payload.name, 'prepareReload')
       peerEdit('during-prepare')
       peerEdit('unrelated', 'other')
-      context.pendingUpdatesRef.current.push('webview-batch')
-      context.inflightUpdateRef.current = null
+      saveQueue.add(['webview-batch'])
+      acknowledge()
+      await sending
       context.reloadReadyRef.current.finish(true)
       await Promise.resolve()
       peerEdit('during-snapshot')
       await loading
       t.alike(plain(calls), [{ method: 'notes.diff', spaceId: 'space', noteId: 'note', stateVector: 'AA==' }])
       if (code === 'NOT_READY') {
-        t.alike(errors, [code])
+        t.is(context.reloadErrorRef.current, code)
         t.is(context.reloadingRef.current, false)
         t.is(context.noteRef.current.ydoc, 'stale')
         return
       }
       t.alike(errors, [null])
-      t.alike(plain(context.reloadPendingRef.current), ['waiting', 'inflight', 'webview-batch'])
+      t.alike(plain(context.reloadPendingRef.current), ['inflight', 'waiting', 'webview-batch'])
       t.is(context.ready, false)
+      t.is(context.opened, false)
       t.is(context.version, 1)
       peerEdit('during-remount')
       t.is(messages.length, 1, 'peer updates wait for the new WebView')
@@ -641,7 +663,7 @@ for (const code of [null, 'NOT_READY']) {
           type: 'open',
           payload: {
             stateB64: 'fresh',
-            pendingUpdates: ['waiting', 'inflight', 'webview-batch'],
+            pendingUpdates: ['inflight', 'waiting', 'webview-batch'],
             wrappedCodeLines: [4]
           }
         },

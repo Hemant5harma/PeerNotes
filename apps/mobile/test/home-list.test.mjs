@@ -7,8 +7,12 @@ import { buildFolderPaths, buildHomeList } from '../src/homeList.ts'
 import { canWrite } from '../src/canWrite.ts'
 import { resolveCurrentSpace } from '../src/currentSpace.ts'
 import { folderTrail, indexFolderTree } from '../src/folderTree.ts'
+import * as screenMemory from '../src/screenMemory.ts'
 import * as styleTokens from '../src/theme/tokens.ts'
 import { component, compile, find, flush, nodes, read, text } from './component-harness.mjs'
+
+const scroll = {}
+new Function('require', 'exports', compile(read('../src/listScroll.ts')))(() => screenMemory, scroll)
 
 const note = (noteId, pinned, updatedAt, deleted = false) => ({
   noteId,
@@ -107,6 +111,9 @@ assert.deepEqual(
   const noteWrites = []
   let expireUndo
   let undoDelay
+  let undoEntry
+  let listFailure = false
+  let catalogueFailure = false
   let keptPlace = null
   let keptListener
   let keptEvent
@@ -124,10 +131,14 @@ assert.deepEqual(
   }))
   const call = async (method, params) => {
     calls.push([method, params.spaceId])
-    if (method === 'spaces.list') return spaces
+    if (method === 'spaces.list') {
+      if (catalogueFailure) throw new Error('Could not load spaces')
+      return spaces
+    }
     if (method === 'sync.status') return syncStates
     if (method === 'notes.list') {
       if (pendingNotes) return pendingNotes
+      if (listFailure) throw new Error('Could not load notes')
       return params.spaceId === 'personal' ? [...summaries, note('deleted', false, 100, true)] : teamNotes
     }
     if (method === 'folders.list') {
@@ -206,7 +217,11 @@ assert.deepEqual(
     },
     'NoteRow'
   )
-  const nav = { current: { name: 'home' }, push: (...params) => routes.push(params) }
+  const nav = {
+    current: { name: 'home' },
+    push: (...params) => routes.push(params),
+    pop: () => routes.push(['pop'])
+  }
   const props = {
     onCurrentSpaceChange: (space) => {
       reportedSpace = space
@@ -225,10 +240,23 @@ assert.deepEqual(
     './labels': { userMessage: String },
     './settings': { getSetting: () => true }
   }
-  new Function('require', 'exports', compile(read('../src/confirm.ts')))((id) => {
-    assert.ok(id in confirmMocks, 'Missing mock for ' + id)
-    return confirmMocks[id]
-  }, confirm)
+  new Function('require', 'exports', 'setTimeout', 'clearTimeout', compile(read('../src/confirm.ts')))(
+    (id) => {
+      assert.ok(id in confirmMocks, 'Missing mock for ' + id)
+      return confirmMocks[id]
+    },
+    confirm,
+    (callback, delay) => {
+      expireUndo = callback
+      undoDelay = delay
+      return 1
+    },
+    () => {}
+  )
+  confirm.subscribeNoteUndo((entry) => {
+    undoEntry = entry
+    if (entry) screenMemory.forgetDeletedNotes(entry.spaceId, new Set(entry.notes.map((note) => note.noteId)))
+  })
   const kept = {
     loadKeptPlace: async () => {
       keptLoadCount++
@@ -299,14 +327,23 @@ assert.deepEqual(
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
     '../account': { useAccountStatus: () => ({ status: account }) },
     '../account/Reminder': { PhraseReminder: 'PhraseReminder' },
+    '../screenMemory': screenMemory,
+    '../listScroll': scroll,
+    '../components/ListLoadError': { ListLoadError: 'ListLoadError' },
     '../confirm': confirm,
     '../updates/UpdateCard': {},
     '../updates/UpdateRequired': { default: 'UpdateRequired', __esModule: true },
     '../labels': {
-      syncLabels: {
-        'up-to-date': { short: 'Up to date', color: 'green' },
-        'update-required': { short: 'Update required', color: 'red' }
-      }
+      syncText: () => 'Up to date with connected devices.',
+      syncLabel: (state, kind) =>
+        ({
+          'up-to-date': { short: 'Up to date', color: 'green' },
+          'update-required': { short: 'Update required', color: 'red' },
+          'no-peers': {
+            short: kind === 'personal' ? 'Waiting for your other devices' : 'Waiting for other devices',
+            color: 'amber'
+          }
+        })[state]
     },
     '../nav': {
       useNav: () => nav,
@@ -349,11 +386,6 @@ assert.deepEqual(
     },
     setInterval: (callback) => {
       syncPoll = callback
-    },
-    setTimeout: (callback, delay) => {
-      expireUndo = callback
-      undoDelay = delay
-      return 1
     }
   }
   const screen = component('../src/screens/Home.tsx', homeMocks)
@@ -457,7 +489,15 @@ assert.deepEqual(
     ['members.list', 'personal']
   ])
   const home = renderHome()
-  assert.match(text(home), /Synced/)
+  assert.match(text(home), /Up to date/)
+  const syncStatus = control(home, 'Devices and sync. Up to date with connected devices.')
+  assert.equal(syncStatus.props.style.minHeight, 48)
+  syncStatus.props.onPress()
+  assert.deepEqual(routes.pop(), ['devices'])
+  syncStates = [{ spaceId: 'personal', state: 'no-peers' }]
+  syncPoll()
+  await flush()
+  assert.match(text(renderHome()), /Waiting for your other devices/)
   const hamburger = control(home, 'Open Library')
   assert.equal(hamburger.props.style.minWidth, 48)
   assert.equal(hamburger.props.style.minHeight, 48)
@@ -484,6 +524,33 @@ assert.deepEqual(
   drawer().onClose()
   navigate(libraryRoute)
   assert.equal(drawer().open, false)
+
+  const openFromNote = (instance = screen) => {
+    nav.current = { name: 'home', params: { openLibrary: true, returnToNote: true } }
+    const tree = instance.render({ ...props, scrollRequest })
+    if (instance === screen) instance.effects()
+    return find(tree, (node) => node.type === 'Drawer').props
+  }
+  let fromNote = openFromNote(component('../src/screens/Home.tsx', homeMocks))
+  assert.equal(fromNote.open, true, 'the Library opens on the first render from a note')
+  fromNote.onClose()
+  assert.deepEqual(routes.pop(), ['pop'])
+  openFromNote()
+  assert.equal(drawer().open, true)
+  assert.equal(back(), true)
+  assert.deepEqual(routes.pop(), ['pop'])
+  openFromNote()
+  fromNote = drawer()
+  fromNote.onOpenFolder('f1', 'Portugal')
+  fromNote.onClose()
+  assert.deepEqual(routes.splice(0), [
+    ['folderNotes', { spaceId: 'personal', spaceName: 'Personal', folderId: 'f1', folderName: 'Portugal' }]
+  ])
+  openFromNote()
+  drawer().onSelectSpace('personal')
+  drawer().onClose()
+  assert.deepEqual(routes, [])
+  navigate(libraryRoute)
 
   renderList().ref.current = { scrollToOffset: (request) => scrolls.push(request) }
   assert.deepEqual(scrolls, [])
@@ -533,6 +600,7 @@ assert.deepEqual(
   screen.effects()
   assert.equal(selected, 'team')
   assert.equal(reportedSpace, team)
+  await flush()
   assert.equal(switcher(), null)
   assert.deepEqual(routes, [])
   assert.equal(drawer().open, false)
@@ -676,8 +744,10 @@ assert.deepEqual(
   assert.deepEqual(noteWrites.shift(), ['notes.delete', { spaceId: 'personal', noteId: 'n99' }])
   assert.equal(activeNote(), undefined)
   assert.equal(keptPlace, null)
-  assert.equal(undoDelay, 5000)
-  control(renderHome(), 'Undo').props.onPress()
+  assert.equal(undoDelay, 10000)
+  assert.equal(undoEntry.notes[0].noteId, 'n99')
+  await confirm.undoNoteDelete(undoEntry)
+  await liveRefresh[0]()
   await flush()
   assert.deepEqual(noteWrites.shift(), ['notes.restore', { spaceId: 'personal', noteId: 'n99' }])
   assert.equal(activeNote().noteId, 'n99')
@@ -688,12 +758,9 @@ assert.deepEqual(
     .find((button) => button.text === 'Delete')
     .onPress()
   await flush()
-  assert.ok(control(renderHome(), 'Undo'))
+  assert.equal(undoEntry.notes[0].noteId, 'n99')
   expireUndo()
-  assert.equal(
-    nodes(renderHome()).some((n) => n.props.accessibilityLabel === 'Undo'),
-    false
-  )
+  assert.equal(undoEntry, null)
   assert.equal(calls.filter(([method]) => method === 'notes.get').length, 0)
 
   const place = {
@@ -772,7 +839,6 @@ assert.deepEqual(
   renderHome()
   assert.equal(back(), true)
   assert.ok(nodes(renderHome()).some((node) => node.type === 'BrowsingBar'))
-  for (const cleanup of resumeCleanup) cleanup()
 
   syncStates = [{ spaceId: 'personal', state: 'update-required' }]
   syncPoll()
@@ -804,9 +870,17 @@ assert.deepEqual(
   })
   await emit('space.changed', { spaceId: 'personal' })
   pendingNotes = undefined
+  setKeptPlace({ ...place, spaceId: 'personal', noteId: 'n98' })
+  await flush()
+  assert.ok(resumeCard())
   spaces = [team]
   await emit('spaces.changed')
-  assert.deepEqual(renderList().data, [])
+  assert.equal(screenMemory.getNoteList('personal'), undefined)
+  assert.equal(screenMemory.getWriterNames('personal'), undefined)
+  assert.equal(resumeCard(), undefined)
+  setKeptPlace(null)
+  for (const cleanup of resumeCleanup) cleanup()
+  assert.deepEqual(labels(renderList().data), ['Recent', 'team-note'])
   const fallbackCleanup = screen.effects()
   await flush()
   finishNotes([note('stale', false, 999)])
@@ -909,6 +983,32 @@ assert.deepEqual(
   renderList().onRefresh()
   await flush()
 
+  listFailure = true
+  renderList().onRefresh()
+  await flush()
+  assert.deepEqual(labels(renderList().data), ['Recent', 'team-note'])
+  find(renderHome(), (node) => node.type === 'ListLoadError')
+  assert.equal(renderList().ListEmptyComponent, undefined)
+  listFailure = false
+
+  renderList().onScroll({ nativeEvent: { contentOffset: { y: 210 } } })
+  teamNotes = [{ ...teamNotes[0], name: 'Changed', excerpt: 'New preview', updatedAt: 10 }, note('recent', false, 22)]
+  nav.current = { name: 'home' }
+  const remount = component('../src/screens/Home.tsx', homeMocks)
+  const remounted = () => find(remount.render({ ...props, scrollRequest }), (node) => node.type === 'FlatList').props
+  assert.deepEqual(labels(remounted().data), ['Recent', 'team-note'])
+  assert.equal(remounted().contentOffset.y, 210)
+  const remountCleanup = remount.effects()
+  assert.deepEqual(labels(remounted().data), ['Recent', 'team-note'], 'refresh keeps the cached rows visible')
+  await flush()
+  assert.deepEqual(labels(remounted().data), ['Recent', 'recent', 'team-note'])
+  assert.equal(remounted().data[2].note.name, 'Changed')
+  assert.equal(remounted().data[2].note.excerpt, 'New preview')
+  for (const cleanup of remountCleanup) cleanup()
+  teamNotes = previousTeamNotes
+  renderList().onRefresh()
+  await flush()
+
   // A response after unmount cannot update a Home list or its selection.
   pendingNotes = new Promise((resolve) => {
     finishNotes = resolve
@@ -919,6 +1019,27 @@ assert.deepEqual(
   finishNotes([note('after-unmount', false, 1)])
   await flush()
   assert.deepEqual(labels(renderList().data), ['Recent', 'team-note'])
+
+  pendingNotes = null
+  screenMemory.clearScreenMemory()
+  catalogueFailure = true
+  const fresh = component('../src/screens/Home.tsx', homeMocks)
+  const freshTree = () => fresh.render({ ...props, scrollRequest })
+  freshTree()
+  fresh.effects()
+  await flush()
+  const retry = find(freshTree(), (node) => node.type === 'ListLoadError')
+  assert.equal(find(freshTree(), (node) => node.type === 'FlatList').props.ListEmptyComponent, undefined)
+  catalogueFailure = false
+  listFailure = true
+  retry.props.onRetry()
+  await flush()
+  freshTree()
+  fresh.effects()
+  await flush()
+  find(freshTree(), (node) => node.type === 'ListLoadError')
+  assert.equal(find(freshTree(), (node) => node.type === 'FlatList').props.ListEmptyComponent, undefined)
+  listFailure = false
 }
 
 {
@@ -950,6 +1071,7 @@ assert.deepEqual(
   }
   const noteHelpers = {}
   new Function('require', 'exports', compile(read('../src/newNote.ts')))((id) => {
+    if (id === 'expo-file-system/legacy') return {}
     assert.equal(id, './api')
     return { call }
   }, noteHelpers)
@@ -964,6 +1086,8 @@ assert.deepEqual(
   }
   nav.reset = async (...args) => routes.push(args)
   let spaceEvents
+  let undoSubscription
+  let undoRestored
   const native = {
     Alert: { alert: (...args) => alerts.push(args) },
     Modal: 'Modal',
@@ -1029,6 +1153,18 @@ assert.deepEqual(
     './src/theme': { useTheme: () => theme },
     './src/screens/FabMenu': { default: 'FabMenu', __esModule: true },
     './src/canWrite': { canWrite },
+    './src/confirm': {
+      subscribeNoteUndo: (listener) => {
+        undoSubscription = listener
+        return () => {}
+      },
+      undoNoteDelete: (entry) => {
+        undoRestored = entry
+        undoSubscription(null)
+      }
+    },
+    './src/hooks/useLiveRefresh': { useLiveRefresh() {} },
+    './src/screenMemory': screenMemory,
     './src/currentSpace': { resolveCurrentSpace },
     './src/labels': { userMessage: (error) => error.message },
     './src/newNote': { createNewNote },
@@ -1042,7 +1178,7 @@ assert.deepEqual(
     '../App.tsx',
     {
       ...imports,
-      'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 24 }) },
+      'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView', useSafeAreaInsets: () => ({ bottom: 24 }) },
       './src/deeplinks': { useDeepLinks() {} },
       './src/screens/Home': { default: 'Home', __esModule: true },
       './src/screens/FolderNotes': { default: 'FolderNotes', __esModule: true },
@@ -1062,6 +1198,23 @@ assert.deepEqual(
     assert.equal(footer.props.bottomInset, 24)
     assert.ok(!nodes(layout).includes(footer), 'The list screen controls which footer renders')
   }
+  root.effects()
+  const deletion = { spaceId: 'personal', notes: [{ noteId: 'lisbon', name: 'Trip to Lisbon' }] }
+  undoSubscription(deletion)
+  nav.current = { name: 'home' }
+  const browsing = find(root.render(), (node) => node.type === 'Home')
+  assert.match(text(browsing.props.undoBar), /“Trip to Lisbon” deleted/)
+  assert.ok(browsing.props.bottomBar)
+  nav.current = { name: 'editor' }
+  const editorLayout = root.render()
+  assert.equal(
+    text(find(editorLayout, (node) => node.props.accessibilityLiveRegion === 'polite')),
+    '“Trip to Lisbon” deleted'
+  )
+  control(editorLayout, 'Undo').props.onPress()
+  assert.equal(undoRestored, deletion)
+  assert.ok(!nodes(root.render()).some((node) => node.props.accessibilityLabel === 'Undo'))
+
   const provider = component(
     '../src/nav.tsx',
     {
@@ -1123,9 +1276,9 @@ assert.deepEqual(
   assert.deepEqual(calls, [])
   assert.equal(find(render(), (node) => node.type === 'FabMenu').props.visible, false)
 
-  const switchRoute = async (name, params) => {
+  const switchRoute = async (name, params, remembered = false) => {
     nav.current = { name, params }
-    assert.equal(newButton().disabled, true)
+    assert.equal(newButton().disabled, !remembered, 'New note works at once in a folder of a remembered space')
     bar.effects()
     await flush()
     calls.splice(0)
@@ -1165,7 +1318,7 @@ assert.deepEqual(
   await flush()
   assert.deepEqual(routes, [], 'a delayed New note leaves the new tab active')
   pendingCreate = undefined
-  await switchRoute('folderNotes', { spaceId: folderSpace.spaceId, folderId: 'portugal' })
+  await switchRoute('folderNotes', { spaceId: folderSpace.spaceId, folderId: 'portugal' }, true)
 
   folderSpace.writable = false
   spaceEvents('space.changed')
