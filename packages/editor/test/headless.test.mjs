@@ -456,7 +456,7 @@ test('Reading shows the source of invalid equations with KaTeX error styling', (
 
 test('Android WebView bundles the KaTeX MathML hiding rule and only WOFF2 fonts', () => {
   const html = buildEditorHtml('')
-  const css = Array.from(html.matchAll(/<style>([\s\S]*?)<\/style>/g), (match) => match[1]).join('\n')
+  const css = Array.from(html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g), (match) => match[1]).join('\n')
   assert.ok(/\.katex \.katex-mathml\s*\{[^}]*clip-path:\s*inset\(50%\)[^}]*position:\s*absolute/.test(css))
   const fonts = css.match(/@font-face\s*\{[^}]*font-family:\s*KaTeX_[^}]*\}/g) ?? []
   assert.ok(fonts.length > 1)

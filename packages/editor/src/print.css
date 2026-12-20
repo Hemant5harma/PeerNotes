@@ -1,0 +1,318 @@
+.pn-print-doc {
+  color-scheme: light;
+  color: #20242b;
+  background: #fff;
+  font:
+    11pt/1.5 'Source Serif 4 Variable',
+    'Source Serif 4',
+    Georgia,
+    'Noto Serif CJK SC',
+    'Noto Serif CJK JP',
+    'Yu Mincho',
+    'Microsoft YaHei',
+    'Apple Color Emoji',
+    'Segoe UI Emoji',
+    'Noto Color Emoji',
+    serif;
+  overflow-wrap: anywhere;
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+
+.pn-print-doc :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.2em 0 0.45em;
+  line-height: 1.2;
+  color: #151c26;
+  break-after: avoid-page;
+}
+
+.pn-print-doc > :first-child {
+  margin-top: 0;
+}
+
+.pn-print-doc h1 {
+  font-size: 27pt;
+}
+
+.pn-print-doc h2 {
+  font-size: 20pt;
+}
+
+.pn-print-doc h3 {
+  font-size: 15pt;
+}
+
+.pn-print-doc h4 {
+  font-size: 13pt;
+}
+
+.pn-print-doc h5 {
+  font-size: 11pt;
+}
+
+.pn-print-doc h6 {
+  font-size: 10pt;
+  color: #4b5563;
+}
+
+.pn-print-doc :is(p, ul, ol, blockquote, pre, figure, table, .callout, .math-block, .pn-print-diagram) {
+  margin: 0 0 0.85em;
+}
+
+.pn-print-doc :is(p, li, blockquote, pre) {
+  orphans: 2;
+  widows: 2;
+}
+
+.pn-print-doc :is(ul, ol) {
+  padding-inline-start: 1.45em;
+}
+
+.pn-print-doc li > :is(ul, ol) {
+  margin-bottom: 0;
+}
+
+.pn-print-doc a {
+  color: #164e82;
+  text-decoration: underline;
+  text-underline-offset: 0.12em;
+}
+
+.pn-print-doc :is(.wikilink, .tag) {
+  color: #355577;
+}
+
+/* The desktop app styles these classes with theme colours. */
+.pn-print-doc :is(.tag, .pn-embed-card) {
+  border-color: #c9d1db;
+  background: #f2f4f7;
+}
+
+.pn-print-doc :is(.pn-embed-card, .pn-embed-card small) {
+  color: #1f2937;
+}
+
+.pn-print-doc blockquote {
+  border-inline-start: 2pt solid #a0aab7;
+  color: #394653;
+  padding-inline-start: 0.85em;
+}
+
+.pn-print-doc :is(blockquote, .callout, li) > :last-child {
+  margin-bottom: 0;
+}
+
+.pn-print-doc .callout {
+  --print-callout-border: #3271ac;
+  --print-callout-bg: #eef5fc;
+  border: 0.5pt solid var(--print-callout-border);
+  border-inline-start-width: 2.5pt;
+  border-radius: 3pt;
+  background: var(--print-callout-bg);
+  padding: 0.55em 0.85em;
+}
+
+.pn-print-doc :is(.callout-info, .callout-todo) {
+  --print-callout-border: #087e94;
+  --print-callout-bg: #eaf7fa;
+}
+
+.pn-print-doc :is(.callout-tip, .callout-hint, .callout-important) {
+  --print-callout-border: #157a78;
+  --print-callout-bg: #eaf7f5;
+}
+
+.pn-print-doc :is(.callout-success, .callout-check, .callout-done) {
+  --print-callout-border: #377849;
+  --print-callout-bg: #eef8ee;
+}
+
+.pn-print-doc :is(.callout-warning, .callout-caution, .callout-attention) {
+  --print-callout-border: #a85c13;
+  --print-callout-bg: #fff5e5;
+}
+
+.pn-print-doc :is(.callout-danger, .callout-error, .callout-bug, .callout-failure, .callout-fail, .callout-missing) {
+  --print-callout-border: #a73540;
+  --print-callout-bg: #fff0f1;
+}
+
+.pn-print-doc :is(.callout-question, .callout-faq, .callout-help, .callout-example) {
+  --print-callout-border: #7352a1;
+  --print-callout-bg: #f5f0fb;
+}
+
+.pn-print-doc :is(.callout-quote, .callout-cite) {
+  --print-callout-border: #667384;
+  --print-callout-bg: #f2f4f7;
+}
+
+.pn-print-doc .callout-title {
+  display: block;
+  color: var(--print-callout-border);
+  font-weight: 700;
+  margin-bottom: 0.25em;
+  break-after: avoid-page;
+}
+
+.pn-print-doc .callout-title::-webkit-details-marker {
+  display: none;
+}
+
+.pn-print-doc :is(pre, code) {
+  font-family:
+    'JetBrains Mono Variable', 'JetBrains Mono', Consolas, 'Noto Sans Mono CJK SC', 'Microsoft YaHei',
+    'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', monospace;
+  font-size: 0.89em;
+  font-variant-ligatures: none;
+  background: #f2f4f7;
+}
+
+.pn-print-doc pre {
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  border: 0.5pt solid #d6dde5;
+  border-radius: 3pt;
+  padding: 0.6em 0.8em;
+}
+
+.pn-print-doc pre code {
+  background: transparent;
+  font-size: inherit;
+  white-space: inherit;
+  overflow-wrap: inherit;
+}
+
+.pn-print-doc .hljs :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal) {
+  color: #783e8d;
+}
+
+.pn-print-doc .hljs :is(.hljs-string, .hljs-regexp, .hljs-addition) {
+  color: #24683f;
+}
+
+.pn-print-doc .hljs :is(.hljs-number, .hljs-symbol, .hljs-deletion) {
+  color: #9b4221;
+}
+
+.pn-print-doc .hljs :is(.hljs-title, .hljs-type, .hljs-built_in, .hljs-name, .hljs-variable, .hljs-attr) {
+  color: #184d83;
+}
+
+.pn-print-doc .hljs :is(.hljs-comment, .hljs-quote) {
+  color: #586474;
+  font-style: italic;
+}
+
+.pn-print-doc .hljs .hljs-emphasis {
+  font-style: italic;
+}
+
+.pn-print-doc .hljs .hljs-strong {
+  font-weight: 700;
+}
+
+.pn-print-doc table {
+  width: 100% !important;
+  border-collapse: collapse;
+  font-size: 0.95em;
+}
+
+.pn-print-doc thead {
+  display: table-header-group;
+}
+
+.pn-print-doc tr {
+  break-inside: avoid-page;
+}
+
+.pn-print-doc :is(th, td) {
+  text-align: start;
+  vertical-align: top;
+  border: 0.5pt solid #c9d2de;
+  padding: 0.32em 0.55em;
+  overflow-wrap: anywhere;
+}
+
+.pn-print-doc th {
+  background: #eaf0f7;
+  font-weight: 700;
+}
+
+.pn-print-doc .task-list-item {
+  list-style: none;
+}
+
+.pn-print-doc .task-list-item-checkbox {
+  appearance: none;
+  accent-color: #265e91;
+  box-sizing: border-box;
+  display: inline-grid;
+  place-content: center;
+  width: 0.85em;
+  height: 0.85em;
+  margin: 0;
+  vertical-align: -0.045em;
+  border: 1pt solid #526274;
+  border-radius: 2pt;
+}
+
+.pn-print-doc .task-list-item-checkbox:checked {
+  border-color: #265e91;
+  background: #265e91;
+}
+
+.pn-print-doc .task-list-item-checkbox:checked::before {
+  content: '';
+  width: 0.43em;
+  height: 0.24em;
+  border-style: solid;
+  border-width: 0 0 1pt 1pt;
+  border-color: white;
+  transform: translateY(-0.07em) rotate(-45deg);
+}
+
+.pn-print-doc hr {
+  margin: 1.05em 0;
+  border: 0;
+  border-top: 0.75pt solid #aeb9c7;
+}
+
+.pn-print-doc mark {
+  color: inherit;
+  background: #ffec9d;
+}
+
+.pn-print-doc .pn-footnotes {
+  margin-top: 1.4em;
+  padding-top: 0.55em;
+  border-top: 0.75pt solid #aeb9c7;
+  font-size: 0.85em;
+}
+
+.pn-print-doc :is(.pn-print-keep, figure, img, svg, .pn-print-diagram) {
+  break-inside: avoid-page;
+}
+
+.pn-print-doc :is(img, svg:not(.katex svg)) {
+  max-width: 100% !important;
+  max-height: 210mm;
+  height: auto;
+  object-fit: contain;
+}
+
+.pn-print-doc .pn-print-diagram > svg {
+  display: block;
+}
+
+.pn-print-doc :is(.math-inline, .math-block, .katex-display, .katex-display > .katex, .katex .base) {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.pn-print-doc .katex-display {
+  margin: 0.6em 0;
+}

@@ -54,6 +54,13 @@ On Android, a new note shows its space and folder before you start writing. Tap 
 
 When you share text from another Android app to PeerNotes, the confirmation shows where the text will be saved. If it will go into a shared space, the confirmation names who can read it.
 
+## Share or export a note
+
+- **Desktop** — click the share button above the note, or open the note menu and choose **Share or export…**. Next to PDF, Markdown or Plain text, choose **Copy file** to paste the file into a chat, email or folder, or **Save…** to keep it.
+- **Android** — open the note menu and tap **Share** or **Save to device**, then pick a format. To send the note title and body directly in a message, choose **Share** → **Message text**.
+
+**PDF** keeps the rendered layout, including images, diagrams and math. **Markdown** keeps the editable Markdown source and embeds available note images in the file. **Plain text** keeps the words in a simple text file without images or rich formatting.
+
 ## Desktop shortcuts
 
 - Press Ctrl+Shift+D (Cmd+Shift+D on macOS) to open today's daily note from anywhere in the workspace.

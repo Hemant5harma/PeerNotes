@@ -4,7 +4,7 @@
 // `dist/editor.html`. It mounts a bare CodeMirror editor, wires it to the RN
 // host over postMessage, and runs inside a plain HTML page.
 
-import { createBridge, mountEditorBridge, shellCallbacks } from './bridge.ts'
+import { createBridge, createNoteExportHandler, mountEditorBridge, shellCallbacks } from './bridge.ts'
 
 const ATTACHMENT_RESOLVE_TIMEOUT_MS = 30000
 const INSERT_IMAGE_TIMEOUT_MS = 120000
@@ -110,8 +110,10 @@ function start() {
       bridge.post({ type: 'noteHeadings', payload: { reqId, title } })
     })
 
+  const handleExport = createNoteExportHandler((msg) => bridge.post(msg))
   const bridge = createBridge({
     onMessage: (msg) => {
+      if (handleExport(msg)) return
       if (msg.type === 'noteHeadingsResult') {
         const { reqId, headings } = (msg.payload ?? {}) as { reqId?: unknown; headings?: unknown }
         if (typeof reqId === 'number' && Array.isArray(headings)) {
@@ -172,8 +174,6 @@ function start() {
     }
   }
 
-  bridge.post({ type: 'ready', payload: {} })
-
   // Deterministic entry point for hosts that inject JS (react-native-webview's
   // injectJavaScript): avoids the platform differences of message events.
   ;(window as unknown as { __pnReceive: (data: string) => void }).__pnReceive = (data) => {
@@ -188,6 +188,7 @@ function start() {
   // standard MessageChannel/Web hosts use `window`.
   window.addEventListener('message', handleMessage as EventListener)
   document.addEventListener('message', handleMessage as EventListener)
+  bridge.post({ type: 'ready', payload: {} })
 }
 
 if (document.readyState === 'loading') {

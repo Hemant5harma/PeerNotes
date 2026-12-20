@@ -601,6 +601,10 @@ test('Image viewer reuses loaded bytes for share, save and copy and keeps Androi
     'react-native': native,
     'expo-clipboard': { setImageAsync: async (bytes) => operations.push(['copy', bytes]) },
     'expo-file-system': {},
+    'expo-print': {},
+    './components/NoteExporter': {},
+    './components/noteinfo/attachmentFileName': {},
+    './settings': {},
     'expo-file-system/legacy': {
       cacheDirectory: 'file://cache/',
       EncodingType: { Base64: 'base64' },

@@ -18,7 +18,7 @@ import type { Note } from '../types'
 const PinIcon = commandIcon('pin')
 const MoveIcon = commandIcon('folder-input')
 const HistoryIcon = commandIcon('archive-restore')
-const ExportIcon = commandIcon('file-text')
+const ExportIcon = commandIcon('share-2')
 const DeleteIcon = commandIcon('trash-2')
 const CodeIcon = commandIcon('code')
 
@@ -140,6 +140,14 @@ export function EditorPane({
             >
               <PanelRight size={16} />
             </button>
+            <button
+              className="button-ghost toolbar-button"
+              aria-label="Share or export"
+              title="Share or export"
+              onClick={() => run('note.export')}
+            >
+              <ExportIcon size={16} />
+            </button>
             <DropdownMenu.Root>
               <DropdownMenu.Trigger asChild>
                 <button className="button-ghost toolbar-button" aria-label="Note actions">
@@ -179,8 +187,11 @@ export function EditorPane({
                   <DropdownMenu.Item className="menu-item" onSelect={() => run('note.history')}>
                     <HistoryIcon size={14} /> History
                   </DropdownMenu.Item>
-                  <DropdownMenu.Item className="menu-item" onSelect={() => run('note.export')}>
-                    <ExportIcon size={14} /> Export as Markdown
+                  <DropdownMenu.Item
+                    className="menu-item"
+                    onSelect={() => requestAnimationFrame(() => run('note.export'))}
+                  >
+                    <ExportIcon size={14} /> Share or export…
                   </DropdownMenu.Item>
                   <DropdownMenu.Separator className="menu-separator" />
                   <DropdownMenu.Item
