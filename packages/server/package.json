@@ -1,6 +1,6 @@
 {
   "name": "@peernotes/server",
-  "version": "0.2.0",
+  "version": "0.2.5",
   "private": true,
   "description": "Headless PeerNotes server",
   "license": "Apache-2.0",

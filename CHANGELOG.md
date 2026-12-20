@@ -6,6 +6,8 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-20
+
 ### Added
 
 - Desktop split view shows two notes side by side. Use Open to the side, Ctrl/Cmd+Shift+O, or drag a note or tab to the right half of the editor.
