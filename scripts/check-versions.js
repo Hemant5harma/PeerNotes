@@ -4,6 +4,7 @@ const fs = require('fs')
 const path = require('path')
 
 const WORKSPACE_SPECIFIER = '*'
+const RELEASED_APPS = new Set(['desktop', 'mobile', 'server'])
 const hasRangePrefix = (v) => typeof v === 'string' && (v.startsWith('^') || v.startsWith('~'))
 
 // Every version of `name` the lockfile resolves, including nested copies.
@@ -34,9 +35,10 @@ function findCopyImports(files) {
 // Pure check over already-parsed manifests, so tests can pass fixtures.
 //   packages: { core, server, ...others } -> parsed package.json
 //   lock: parsed root package-lock.json
-//   root: parsed root package.json; every workspace version must equal root.version
+//   root: parsed root package.json; the shared packages must equal root.version
+//   mobileConfig: parsed apps/mobile/app.json (optional); its version must match the mobile package
 // Returns a list of human-readable mismatch lines (empty when everything agrees).
-function checkVersions({ packages, lock, root }) {
+function checkVersions({ packages, lock, root, mobileConfig }) {
   const mismatches = []
   const { core, server } = packages
   const internalNames = new Set(
@@ -45,13 +47,18 @@ function checkVersions({ packages, lock, root }) {
       .filter(Boolean)
   )
 
-  // 0. One release line: every owned workspace has the root package's version.
+  // 0. Shared packages have the root package's version. Apps are released on their own.
   const rootVersion = root && root.version
   if (!rootVersion) mismatches.push('root package.json has no version')
   for (const [label, pkg] of Object.entries(packages)) {
-    if (rootVersion && (!pkg || pkg.version !== rootVersion)) {
+    if (RELEASED_APPS.has(label)) {
+      if (!pkg || !pkg.version) mismatches.push(label + ' package.json has no version')
+    } else if (rootVersion && (!pkg || pkg.version !== rootVersion)) {
       mismatches.push(label + ' version: want ' + rootVersion + ' got ' + (pkg && pkg.version))
     }
+  }
+  if (mobileConfig && mobileConfig.expo.version !== packages.mobile.version) {
+    mismatches.push('mobile app.json version: want ' + packages.mobile.version + ' got ' + mobileConfig.expo.version)
   }
 
   // 1. Internal dependencies are workspace links, never file: paths or pinned versions.
@@ -136,7 +143,12 @@ function main() {
     process.exit(1)
   }
 
-  const mismatches = checkVersions({ packages, lock: read('package-lock.json'), root: read('package.json') })
+  const mismatches = checkVersions({
+    packages,
+    lock: read('package-lock.json'),
+    root: read('package.json'),
+    mobileConfig: read('apps', 'mobile', 'app.json')
+  })
   for (const line of findCopyImports(collectAppSources(root))) {
     mismatches.push('app imports a package or copy by relative path: ' + line)
   }
@@ -146,7 +158,7 @@ function main() {
     process.exit(1)
   }
   console.log(
-    'Single release version, workspace links, server sodium-native pin, single-version lockfile resolution of core dependencies and no relative package imports in the apps verified'
+    'Shared package versions, workspace links, server sodium-native pin, single-version lockfile resolution of core dependencies and no relative package imports in the apps verified'
   )
 }
 

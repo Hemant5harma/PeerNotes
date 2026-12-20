@@ -112,7 +112,7 @@ function fixture(settings = {}) {
         )
     }
   }
-  function release(version = '0.9.0', unit) {
+  function release(version = '0.9.0', unit, app = 'server') {
     const bundle = path.join(base, `bundle-${version}`)
     writeApp(bundle, version)
     if (unit) writeUnitTemplate(bundle, unit)
@@ -122,6 +122,7 @@ function fixture(settings = {}) {
     bytes = fs.readFileSync(tarball)
     manifest = {
       v: 1,
+      app,
       version,
       channel: 'stable',
       date: '2026-11-24',
@@ -228,8 +229,8 @@ try {
     assert.deepEqual(t.requests[0].options.headers, { 'User-Agent': 'PeerNotes-server/0.1.0' })
     assert.equal(t.requests[0].options.credentials, 'omit')
     assert.ok(t.requests[0].options.signal instanceof AbortSignal)
-    assert.equal(t.requests[0].url, 'https://test.invalid/feed/stable.json')
-    assert.equal(t.requests[1].url, 'https://test.invalid/feed/stable.json.sig')
+    assert.equal(t.requests[0].url, 'https://test.invalid/feed/server-stable.json')
+    assert.equal(t.requests[1].url, 'https://test.invalid/feed/server-stable.json.sig')
     assert.ok(t.calls.some((c) => c.command === 'npm' && c.args.includes('--omit=dev')))
     const stops = t.calls.filter((c) => c.command === 'systemctl').map((c) => c.args[0])
     assert.deepEqual(stops, ['stop', 'start', 'stop', 'start', 'stop', 'start'])
@@ -241,6 +242,13 @@ try {
       const backup = fs.readdirSync(t.config.backups)[0]
       assert.equal(fs.statSync(path.join(t.config.backups, backup, 'secret.key')).mode & 0o777, 0o600)
     }
+  }
+
+  // Another app's signed feed is refused.
+  {
+    const t = fixture()
+    t.release('0.9.0', undefined, 'desktop')
+    await assert.rejects(t.updater().check(), /update check failed/)
   }
 
   // New app mutates data then fails health: recovery is byte-for-byte and

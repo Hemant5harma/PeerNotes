@@ -24,7 +24,7 @@ macOS:
 curl -fsSL https://github.com/Hemant5harma/PeerNotes/releases/latest/download/install.sh | bash
 ```
 
-Android: download `PeerNotes-<version>.apk` from the [latest release](https://github.com/Hemant5harma/PeerNotes/releases/latest)
+Android: download `PeerNotes-<version>.apk` from the newest release that has one on the [releases page](https://github.com/Hemant5harma/PeerNotes/releases)
 and open it on your device. Allow installation from that source if Android asks.
 
 ## What the scripts do
@@ -96,7 +96,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 Remove `PEERNOTES_DRY_RUN` to install. `PEERNOTES_FROM` also accepts an asset
 directory or a release base URL. Both scripts accept `PEERNOTES_VERSION` and
 `PEERNOTES_RELEASE_URL`. The default base URL is
-`https://github.com/Hemant5harma/PeerNotes/releases/download/v<version>`.
+`https://github.com/Hemant5harma/PeerNotes/releases/download/desktop-v<version>`, or
+`v<version>` for a release of every app.
 
 Put `SHA256SUMS` beside local assets. Without it, the script warns and stops.
 Only use `--yes` on Linux/macOS or `PEERNOTES_YES=1` on Windows if you trust that

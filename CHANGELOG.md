@@ -9,6 +9,11 @@ All notable changes to PeerNotes are recorded here. The format follows
 ### Changed
 
 - Android release APKs are much smaller to download and support arm64 only. Native libraries are compressed in the APK and unpacked when the app is installed.
+- The desktop app, the Android app and the server can now be released separately, so
+  their version numbers can differ. Each one checks its own update feed. A server that
+  sets `PEERNOTES_UPDATE_FEED` to a mirror must now mirror `server-stable.json` and
+  `server-beta.json` with their `.sig` files.
+- The Devices list shows the version of the app itself, not of the shared sync engine.
 
 ## [0.2.0] - 2026-12-16
 

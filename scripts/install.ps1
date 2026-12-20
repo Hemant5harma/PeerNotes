@@ -38,7 +38,7 @@ function Install-PeerNotesDesktop {
             } finally {
                 $response.Close()
             }
-            if ($finalUrl -match '/tag/v([0-9]+\.[0-9]+\.[0-9]+)/?$') {
+            if ($finalUrl -match '/tag/(?:desktop-)?v([0-9]+\.[0-9]+\.[0-9]+)/?$') {
                 return $Matches[1]
             }
         } catch {
@@ -90,6 +90,15 @@ function Install-PeerNotesDesktop {
     if (-not $releaseUrl) {
         # Derived default, like scripts/install.sh.
         $releaseUrl = "https://github.com/Hemant5harma/PeerNotes/releases/download/v$version"
+        if (-not $env:PEERNOTES_FROM) {
+            # Desktop-only releases have their own tag.
+            $desktopUrl = "https://github.com/Hemant5harma/PeerNotes/releases/download/desktop-v$version"
+            try {
+                Invoke-WebRequest -Uri "$desktopUrl/SHA256SUMS" -Method Head -TimeoutSec 20 -UseBasicParsing | Out-Null
+                $releaseUrl = $desktopUrl
+            } catch {
+            }
+        }
     }
 
     Info "Installing PeerNotes $version (per-user install, no admin rights needed)..."
