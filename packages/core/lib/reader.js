@@ -91,13 +91,42 @@ async function getFolder(view, folderId) {
   return getValue(view, K.folder(folderId))
 }
 
+const noteRecords = new WeakMap() // view -> promise of the last readNoteRecords result
+
+// All note records in key order. `last` is an earlier result for the same view: only what
+// changed since then is read. A new fork means blocks were rewritten, so everything is read.
+async function readNoteRecords(view, last) {
+  const { version } = view
+  const fork = view.core?.fork
+  const range = K.prefixRange('note/')
+  if (last && last.fork === fork && last.version <= version) {
+    if (last.version === version) return last
+    let records = new Map(last.records)
+    let added = false
+    for await (const { left, right } of view.createDiffStream(last.version, range)) {
+      if (left) {
+        if (!records.has(left.key)) added = true
+        records.set(left.key, left.value)
+      } else records.delete(right.key)
+    }
+    if (added) records = new Map([...records].sort(([a], [b]) => (a < b ? -1 : 1)))
+    return { version, fork, records }
+  }
+  const records = new Map()
+  for await (const { key, value } of view.createReadStream(range)) records.set(key, value)
+  return { version, fork, records }
+}
+
 async function listNotes(view) {
   const live = new Set((await effectiveFolders(view)).map((f) => f.folderId))
-  const out = []
-  for await (const { value } of view.createReadStream(K.prefixRange('note/'))) {
-    out.push(value.deleted || live.has(value.folderId) ? value : { ...value, deleted: true })
-  }
-  return out
+  // Chained, so calls at the same version share one read.
+  const read = (noteRecords.get(view) || Promise.resolve(null))
+    .catch(() => null)
+    .then((last) => readNoteRecords(view, last))
+  noteRecords.set(view, read)
+  const { records } = await read
+  // Copies: the records are shared between calls.
+  return Array.from(records.values(), (note) => ({ ...note, deleted: note.deleted || !live.has(note.folderId) }))
 }
 
 async function getNote(view, noteId) {

@@ -9,6 +9,7 @@ All notable changes to PeerNotes are recorded here. The format follows
 ### Changed
 
 - Linked notes update without re-reading every note in the space after each change, so an open note info panel uses far less processor time and battery in large spaces.
+- Note lists read only the notes that changed instead of the whole space after every save.
 
 ## [Mobile 0.2.6] - 2026-12-20
 
