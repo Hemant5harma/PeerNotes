@@ -87,6 +87,7 @@ import {
 
 import { ApiError, call } from '../api'
 import { canWrite } from '../canWrite'
+import { useDrawingEditor } from '../drawing/useDrawingEditor'
 import { insertImageFromClipboard } from '../editor/pasteImage'
 import { createEditorRecovery, createRecoveryCheckpoint, editorRecoveryKey } from '../editor/recovery'
 import {
@@ -194,6 +195,7 @@ type SyncSample = { state: SyncStatus['state']; saveRevision: number; text: stri
 // Attachment reads/writes backing the image menu and pasted images (large
 // images can take a while on a slow device).
 const ATTACHMENT_TIMEOUT_MS = 120000
+const DrawingModal = React.lazy(() => import('../drawing/DrawingModal'))
 
 // Keep the title in the WebView's scroll surface and outside the Yjs document.
 // The reading renderer replaces its children, so a direct-child observer
@@ -378,6 +380,8 @@ export default function Editor() {
   const [webVersion, setWebVersion] = useState(0)
   const [rendererRecovery, setRendererRecovery] = useState<{ reason: string | null } | null>(null)
   const [keyboardUp, setKeyboardUp] = useState(false)
+  const [penDrawing] = useSetting<boolean>('beta.penDrawing', false)
+  const drawingEnabled = Platform.OS === 'android' && penDrawing === true
   const [webImages] = useSetting<boolean>('privacy.webImages', false)
   const [originalImages] = useSetting<boolean>('editor.originalImages', false)
   const [spellCheck] = useSetting<boolean>('editor.spellCheck', true)
@@ -985,6 +989,22 @@ export default function Editor() {
     if (type === 'focus') keyboardInput.current?.focus()
   }, [])
   postToWebRef.current = postToWeb
+  const editable = webOpened && writable && !destinationOpen && (!draft || folders !== null)
+  const canDraw = drawingEnabled && editable && mode !== 'reading'
+  const {
+    session: drawing,
+    open: openDrawing,
+    offerEdit,
+    reply: drawingReply,
+    rememberImages,
+    save: saveDrawing,
+    close: closeDrawing
+  } = useDrawingEditor(
+    canDraw,
+    postToWeb,
+    async () => (await flush()) && !saveQueue.hasUnsaved() && errRef.current === null,
+    webVersion
+  )
 
   const openFind = useCallback(() => {
     if (findOpen) {
@@ -1359,6 +1379,7 @@ export default function Editor() {
           uploadsPending?: boolean
           tag?: string
           ok?: boolean
+          value?: unknown
         }
       }
       try {
@@ -1528,9 +1549,12 @@ export default function Editor() {
         // Host→editor replies are handled by the WebView shell; this screen is not the requester.
       } else if (msg.type === 'openAttachment' && typeof msg.payload?.hash === 'string') {
         if (/^[a-f0-9]{64}$/i.test(msg.payload.hash)) void shareAttachment(spaceId, msg.payload.hash)
+      } else if (msg.type === 'drawingReply') {
+        drawingReply(msg.payload?.reqId, msg.payload?.value)
       } else if (msg.type === 'openImage' && typeof msg.payload?.hash === 'string') {
-        const hash = msg.payload.hash
-        void proposeLeave(() => nav.push('imageViewer', { spaceId, hash }))
+        const { hash, pos } = msg.payload
+        const view = () => void proposeLeave(() => nav.push('imageViewer', { spaceId, hash }))
+        if (!offerEdit(hash, pos, view)) view()
       } else if (msg.type === 'imageMenu' && typeof msg.payload?.hash === 'string') {
         setImageMenu({
           hash: msg.payload.hash,
@@ -1590,6 +1614,8 @@ export default function Editor() {
       openFind,
       closeFind,
       findMatch,
+      drawingReply,
+      offerEdit,
       webVersion
     ]
   )
@@ -1813,7 +1839,6 @@ export default function Editor() {
     postToWeb('theme', editorTheme)
   }, [webReady, editorTheme, postToWeb])
 
-  const editable = webOpened && writable && !destinationOpen && (!draft || folders !== null)
   useEffect(() => {
     if (!webReady) return
     postToWeb('command', { name: `readonly:${editable ? 'false' : 'true'}` })
@@ -1916,11 +1941,12 @@ export default function Editor() {
     try {
       const attachments = await listNoteAttachments(spaceId)
       if (request !== attachmentRequests.sequence) return
+      if (drawingEnabled) rememberImages(attachments)
       postToWebRef.current('attachmentsChanged', { attachments })
     } catch {
       // Keep the last known attachment names while the space is unavailable.
     }
-  }, [spaceId, attachmentRequests])
+  }, [spaceId, attachmentRequests, drawingEnabled, rememberImages])
 
   useEffect(() => {
     if (!webReady) return
@@ -2746,6 +2772,19 @@ export default function Editor() {
             </ScrollView>
           )}
           <View style={styles.insertGrid}>
+            {canDraw && (
+              <ChromeButton
+                label="Drawing"
+                icon={SquarePen}
+                showLabel
+                style={styles.insertCell}
+                onPress={() => {
+                  restoreAccessoryFocus.current = false
+                  closeToolSheet()
+                  openDrawing()
+                }}
+              />
+            )}
             {INSERT_ITEM_IDS.map((id) => (
               <ChromeButton
                 key={id}
@@ -2899,6 +2938,18 @@ export default function Editor() {
           onClose={closeSheet}
           onJumpToLine={jumpToLine}
         />
+      )}
+      {drawing && (
+        <React.Suspense fallback={null}>
+          <DrawingModal
+            spaceId={spaceId}
+            noteId={noteId}
+            target={drawing.target}
+            writable={canDraw}
+            save={saveDrawing}
+            close={closeDrawing}
+          />
+        </React.Suspense>
       )}
       <TypographySheet open={typographyOpen} onClose={closeTypography} view={mode} onViewChange={selectMode} />
     </SafeAreaView>

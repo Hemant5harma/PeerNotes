@@ -30,6 +30,8 @@ function component(file, mocks, name = 'default', exposeLocal = false) {
   const react = {
     createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat() } }),
     Fragment: 'Fragment',
+    Suspense: 'Suspense',
+    lazy: () => 'LazyComponent',
     createContext: () => ({ Provider: 'ContextProvider' }),
     useState: (initial) => {
       const index = cursor++
@@ -66,6 +68,18 @@ function component(file, mocks, name = 'default', exposeLocal = false) {
     if (!(id in mocks) && id === '@peernotes/shared/qr-style') return qrStyle
     if (!(id in mocks) && id === '@peernotes/shared/recovery-file') return recoveryFileRules
     if (!(id in mocks) && id === '@peernotes/shared/device-keys') return deviceKeyText
+    if (!(id in mocks) && id === '../drawing/useDrawingEditor') {
+      return {
+        useDrawingEditor: () => ({
+          session: null,
+          open() {},
+          close() {},
+          offerEdit: () => false,
+          reply() {},
+          rememberImages() {}
+        })
+      }
+    }
     assert.ok(id in mocks, `Missing mock for ${id} in ${file}`)
     return mocks[id]
   }

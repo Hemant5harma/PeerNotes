@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline';"
+    />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        height: 100vh;
+        height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        font:
+          1rem system-ui,
+          sans-serif;
+        color: var(--text);
+        background: var(--background);
+      }
+      header,
+      #tools {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding: 4px 8px;
+        border-bottom: 1px solid var(--border);
+      }
+      header {
+        justify-content: space-between;
+      }
+      #tools {
+        overflow-x: auto;
+      }
+      button,
+      summary,
+      select {
+        min-height: 48px;
+        min-width: 48px;
+        background: var(--background);
+        color: inherit;
+        font: inherit;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 0 10px;
+        white-space: nowrap;
+      }
+      button:disabled {
+        opacity: 0.55;
+      }
+      button[aria-pressed='true'] {
+        border: 2px solid currentColor;
+        font-weight: 650;
+      }
+      button:focus-visible,
+      summary:focus-visible,
+      select:focus-visible {
+        outline: 2px solid currentColor;
+        outline-offset: -4px;
+      }
+      summary {
+        display: grid;
+        align-items: center;
+        cursor: pointer;
+      }
+      details > div {
+        position: absolute;
+        z-index: 3;
+        right: 8px;
+        display: grid;
+        background: var(--background);
+        border: 1px solid var(--border);
+        padding: 4px;
+      }
+      #status,
+      #speed {
+        margin: 0;
+        padding: 4px 8px;
+      }
+      #status {
+        position: absolute;
+        z-index: 3;
+        bottom: 0;
+        left: 0;
+        background: var(--background);
+        pointer-events: none;
+      }
+      #viewport {
+        flex: 1;
+        min-height: 0;
+        overflow: hidden;
+        touch-action: none;
+        overscroll-behavior: contain;
+        background: var(--background);
+      }
+      #paper {
+        position: relative;
+        overflow: hidden;
+        margin: 0 auto;
+      }
+      canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+      }
+      dialog {
+        background: var(--background);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <button id="cancel" type="button">Cancel</button>
+      <strong>Drawing</strong>
+      <details id="menu">
+        <summary aria-label="Drawing actions">More</summary>
+        <div>
+          <button id="finger" type="button" aria-pressed="false">Draw with finger</button>
+          <button id="measure" type="button" aria-pressed="false">Show pen speed</button>
+          <button id="clear" type="button">Clear drawing</button>
+        </div>
+      </details>
+      <button id="done" type="button" disabled>Done</button>
+    </header>
+    <section id="tools" aria-label="Drawing tools">
+      <button id="pen" type="button" aria-pressed="true">Pen</button>
+      <button id="highlighter" type="button" aria-pressed="false">Highlighter</button>
+      <button id="eraser" type="button" aria-pressed="false">Eraser</button>
+      <select id="color" aria-label="Ink colour">
+        <option>Graphite</option>
+        <option>Blue</option>
+        <option>Red</option>
+        <option>Green</option>
+        <option>Purple</option>
+        <option>Orange</option>
+      </select>
+      <select id="width" aria-label="Stroke width">
+        <option>Thin</option>
+        <option>Medium</option>
+        <option>Thick</option>
+      </select>
+      <button id="undo" type="button" disabled>Undo</button>
+      <button id="redo" type="button" disabled>Redo</button>
+    </section>
+    <p id="status" role="status" hidden></p>
+    <p id="speed" hidden></p>
+    <div id="viewport" role="region" aria-label="Drawing paper" tabindex="0">
+      <div id="paper">
+        <canvas id="highlights" aria-hidden="true"></canvas>
+        <canvas id="ink" aria-hidden="true"></canvas>
+        <canvas id="active" aria-hidden="true"></canvas>
+      </div>
+    </div>
+    <dialog id="clearPrompt" aria-labelledby="clearTitle">
+      <p id="clearTitle">Clear this drawing?</p>
+      <form method="dialog">
+        <button value="cancel" autofocus>Cancel</button>
+        <button value="clear">Clear</button>
+      </form>
+    </dialog>
+    <script>
+      /* drawing bundle */
+    </script>
+  </body>
+</html>
