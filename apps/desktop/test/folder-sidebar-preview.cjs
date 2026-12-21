@@ -1,11 +1,13 @@
 // Local browser preview of the production renderer with disposable IPC fixtures.
-// Run after build:renderer, then open the printed URL. No backend or user data.
+// Run after build:renderer. Open /?ai to turn on fake AI replies. No backend or user data.
 const http = require('node:http')
 const fs = require('node:fs')
 const path = require('node:path')
 const Y = require('yjs')
 const dist = path.resolve(__dirname, '../dist')
-const names = ['Project outline', 'Meeting notes', 'Next steps', 'Research ideas']
+const names = ['Project outline', 'Meeting notes', 'Next steps', 'Research ideas', 'Garden club notes']
+const gardenBody =
+  '---\nproject: Garden\n---\nThe garden club met on Monday. We needs to buy seeds.\n\n- [ ] Ask Lee about tools'
 const note = (noteId, name, index) => ({
   noteId,
   folderId: 'a',
@@ -26,9 +28,11 @@ function sampleDoc(note, spaceId) {
   let doc = docs.get(id)
   if (!doc) {
     doc = new Y.Doc()
-    doc
-      .getText('md')
-      .insert(0, '# ' + note.name + '\n\nA sample note for the desktop preview.\n\n- Review the plan\n- Add next steps')
+    const body =
+      note.name === 'Garden club notes'
+        ? gardenBody
+        : '# ' + note.name + '\n\nA sample note for the desktop preview.\n\n- Review the plan\n- Add next steps'
+    doc.getText('md').insert(0, body)
     docs.set(id, doc)
   }
   return doc
@@ -49,12 +53,57 @@ const many = location.search.includes('many')
 const moreSpaces = many ? Array.from({ length: 22 }, (_, i) => ({ ...team, spaceId: 'extra' + i, name: 'Client workspace ' + (i + 1) + (i % 4 === 0 ? ' with a long name' : ''), role: ['editor', 'viewer', 'admin'][i % 3] })) : []
 if (many) for (let i = 0; i < 36; i++) folders.push({ folderId: 'm' + i, parentId: i % 5 === 0 ? null : 'm' + (i - (i % 5)), name: 'Folder ' + (i + 1), order: 'c' + String(i).padStart(2, '0') })
 const notes = ${JSON.stringify(sampleNotes)}.concat(many ? ${JSON.stringify(manyNotes)} : [])
+const models = ['preview-model', 'preview-small']
+let ai = { enabled: new URLSearchParams(location.search).has('ai'), provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: models[0], hasKey: true, secureStorage: true, keyTemporary: false }
+const writingRequests = new Map()
 const listeners = new Set()
 let saved = []
 window.peernotes = {
   prefs: {},
   onEvent: (cb) => { listeners.add(cb); return () => listeners.delete(cb) },
   invoke: async (method, params = {}) => {
+    if (method === 'ai.info') return { ok: true, result: { ...ai } }
+    if (method === 'ai.save') {
+      const { key, ...config } = params
+      ai = { ...ai, ...config, ...(key === undefined ? {} : { hasKey: !!key }) }
+      return { ok: true, result: { ...ai } }
+    }
+    if (method === 'ai.models') return { ok: true, result: models }
+    if (method === 'ai.test') return { ok: true, result: { models } }
+    if (method === 'ai.cancel') {
+      writingRequests.get(params.requestId)?.()
+      return { ok: true, result: {} }
+    }
+    if (method === 'ai.run') {
+      const replies = {
+        tidy: '## Garden club meeting\\n\\nThe garden club met on Monday. We need to buy seeds.\\n\\n- [ ] Ask Lee about tools',
+        summary: 'The garden club met on Monday and plans to buy seeds and check with Lee about tools.',
+        tasks: '- [ ] Buy seeds\\n- [ ] Ask Lee about tools',
+        title: 'Garden club meeting',
+        folder: params.folders?.[0]?.id || 'none',
+        grammar: params.text.replace('We needs', 'We need'),
+        shorten: 'Buy seeds and ask Lee about tools.',
+        expand: 'The club needs to buy seeds and find out which tools Lee can bring.',
+        translate: 'El club de jardinería se reunió el lunes.'
+      }
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          writingRequests.delete(params.requestId)
+          resolve({ ok: true, result: replies[params.action] })
+        }, 500)
+        writingRequests.set(params.requestId, () => {
+          clearTimeout(timer)
+          writingRequests.delete(params.requestId)
+          resolve({ ok: false, error: { code: 'CANCELLED', message: 'Request cancelled.' } })
+        })
+      })
+    }
+    if (method === 'notes.rename' || method === 'notes.move') {
+      const note = notes.find((n) => n.noteId === params.noteId)
+      if (method === 'notes.rename') note.name = params.name
+      else note.folderId = params.folderId
+    }
+    if (method === 'notes.saveVersion') return { ok: true, result: { versionId: 'before-writing' } }
     if (method === 'folders.create') {
       if (folders.some((f) => f.parentId === params.parentId && f.name.toLowerCase() === params.name.toLowerCase())) return { ok: false, error: { code: 'NAME_TAKEN', message: 'Duplicate' } }
       const folderId = String(Date.now())
@@ -71,7 +120,7 @@ window.peernotes = {
       folders = folders.filter((f) => !under(f.folderId))
     }
     if (method === 'folders.restore') folders = saved
-    if (['notes.get', 'notes.update', 'notes.diff'].includes(method)) {
+    if (['notes.get', 'notes.update', 'notes.diff', 'notes.rename', 'notes.move'].includes(method)) {
       const reply = await fetch('/note', { method: 'POST', body: JSON.stringify({ method, params }) })
       return reply.json()
     }
@@ -104,6 +153,8 @@ http
           return
         }
         const doc = sampleDoc(note, params.spaceId)
+        if (method === 'notes.rename') note.name = params.name
+        if (method === 'notes.move') note.folderId = params.folderId
         if (method === 'notes.update') Y.applyUpdate(doc, Buffer.from(params.update, 'base64'))
         const result =
           method === 'notes.diff'

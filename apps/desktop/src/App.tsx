@@ -39,6 +39,10 @@ import { ExportDialog } from './screens/ExportDialog'
 import { ShareDialog } from './screens/ShareDialog'
 import { LinkApprovalPrompt } from './screens/LinkApprovalPrompt'
 import { AiWriteApprovalPrompt } from './screens/ai/AiWriteApprovalPrompt'
+import { AiWritingDialog } from './screens/ai/AiWritingDialog'
+import { AiWritingMenu } from './screens/ai/AiWritingMenu'
+import { useAiWriting, type WritingPane } from './screens/ai/useAiWriting'
+import { AI_WRITING_SECTION } from './screens/ai/ai-writing'
 import { useToasts } from './hooks/useToasts'
 import { errorMessages, userMessage } from './labels'
 import { spaceAccessMessage } from '@peernotes/shared/space-access'
@@ -1261,6 +1265,49 @@ function AppInner() {
     setNavTick((t) => t + 1)
   }
 
+  const writingPane = sideActive ? 'side' : 'main'
+  const aiWriting = useAiWriting({
+    activePane: writingPane,
+    sources: {
+      main:
+        mainNote && mainNote.noteId === selectedNoteId && titleSpaceIdRef.current === selectedSpaceId
+          ? { note: mainNote, editor: editorRef, title: titleInputRef }
+          : null,
+      side:
+        side.note && side.note.noteId === visibleRight
+          ? { note: side.note, editor: side.editorRef, title: side.titleInputRef }
+          : null
+    },
+    space: selectedSpace,
+    writable,
+    folders: folderLoadedSpace === selectedSpaceId ? folders : [],
+    openSettings: () => {
+      setSettingsSection(AI_WRITING_SECTION)
+      setSettingsOpen(true)
+    },
+    flush,
+    hasUnsent: (noteId) => saveQueue.hasUnsent(noteId),
+    rename: renameElsewhere,
+    refresh: ({ spaceId, noteId }) => {
+      if (spaceId !== spaceIdRef.current) return
+      void loadSpaceNotes(spaceId)
+      void loadNotes(spaceId, selectedFolderIdRef.current)
+      if (noteId === noteIdRef.current) void loadNote(spaceId, noteId)
+      if (noteId === shownSplitRef.current?.noteId) void refreshSide()
+    }
+  })
+
+  function writingMenu(pane: WritingPane) {
+    return (
+      <AiWritingMenu
+        actions={aiWriting.menu?.pane === pane ? aiWriting.menu.actions : null}
+        language={aiWriting.language}
+        onOpenChange={(open) => (open ? void aiWriting.openMenu(pane) : aiWriting.closeMenu())}
+        onAction={(action, language) => aiWriting.choose(pane, action, language)}
+      />
+    )
+  }
+
   // What the `when` conditions of the shared commands are evaluated against.
   const commandContext = useMemo<CommandContext>(
     () => ({
@@ -1269,6 +1316,7 @@ function AppInner() {
       writable,
       reading: activeMode === 'reading',
       editable: !!activeNote && writable && activeMode !== 'reading',
+      aiSelection: activeMode !== 'reading' && (sideActive ? side.context : editorContext)?.hasSelection === true,
       navBack: navRef.current.index > 0,
       navForward: navRef.current.index < navRef.current.entries.length - 1,
       spaceAdmin: selectedSpace?.role === 'admin',
@@ -1277,7 +1325,17 @@ function AppInner() {
     }),
     // navTick changes whenever the history does.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [selectedSpace, activeNote, writable, activeMode, navTick, account?.personId]
+    [
+      selectedSpace,
+      activeNote,
+      writable,
+      activeMode,
+      navTick,
+      account?.personId,
+      sideActive,
+      side.context,
+      editorContext
+    ]
   )
 
   // Titles for the editor's [[ autocomplete: every note in the open space.
@@ -1409,8 +1467,7 @@ function AppInner() {
   }
 
   // Register every command handler (re-run each render so closures stay fresh).
-  // The command LIST is packages/shared/src/commands.ts; a desktop command
-  // without a registerCommand line here fails the coverage test.
+  // The coverage test checks that every shared and desktop command has a handler.
   useEffect(() => {
     const target = () => commandTargetRef.current
     const format = (kind: Parameters<NonNullable<typeof editorRef.current>['format']>[0]) => () =>
@@ -1459,6 +1516,16 @@ function AppInner() {
       setPaletteMode('search')
       setPaletteOpen(true)
     })
+    registerCommand('aiWriting.open', () => void aiWriting.openMenu(writingPane))
+    registerCommand('aiWriting.tidy', () => void aiWriting.start(writingPane, 'tidy'))
+    registerCommand('aiWriting.summary', () => void aiWriting.start(writingPane, 'summary'))
+    registerCommand('aiWriting.tasks', () => void aiWriting.start(writingPane, 'tasks'))
+    registerCommand('aiWriting.title', () => void aiWriting.start(writingPane, 'title'))
+    registerCommand('aiWriting.folder', () => void aiWriting.start(writingPane, 'folder'))
+    registerCommand('aiWriting.grammar', () => void aiWriting.start(writingPane, 'grammar'))
+    registerCommand('aiWriting.shorten', () => void aiWriting.start(writingPane, 'shorten'))
+    registerCommand('aiWriting.expand', () => void aiWriting.start(writingPane, 'expand'))
+    registerCommand('aiWriting.translate', () => void aiWriting.start(writingPane, 'translate'))
     registerCommand('settings.open', () => setSettingsOpen(true))
     registerCommand('profile.open', () => setProfileOpen(true))
     if (import.meta.env.DEV) registerCommand('ui.gallery', () => setGalleryOpen(true))
@@ -2848,6 +2915,7 @@ function AppInner() {
                         >
                           <EditorPane
                             shortcuts={!sideActive}
+                            aiWriting={writingMenu('main')}
                             note={mainNote}
                             title={title}
                             titleInputRef={titleInputRef}
@@ -2923,6 +2991,7 @@ function AppInner() {
                             {side.note ? (
                               <EditorPane
                                 shortcuts={sideActive}
+                                aiWriting={writingMenu('side')}
                                 onClose={() => visibleRight && handleCloseTab(visibleRight)}
                                 note={side.note}
                                 title={side.title}
@@ -3148,12 +3217,14 @@ function AppInner() {
         </Suspense>
       ) : null}
 
+      {aiWriting.dialog ? <AiWritingDialog writing={aiWriting} canWrite={writable} /> : null}
       <BackupNotifier />
       <SettingsDialog
         open={settingsOpen}
         onOpenChange={(o) => {
           setSettingsOpen(o)
           if (!o) {
+            if (settingsSection === AI_WRITING_SECTION) requestAnimationFrame(() => activeEditorRef.current?.focus())
             setSettingsSection(undefined)
             void refreshAccount()
           }

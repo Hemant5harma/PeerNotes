@@ -10,7 +10,7 @@
 
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
@@ -90,6 +90,34 @@ test('the Android APK and Bare backend target arm64 only', () => {
   assert.doesNotMatch(bundle, /(?:^|\s)--preset(?:[\s=]|$)/)
   const hosts = [...bundle.matchAll(/(?:^|\s)--host(?:\s+|=)(\S+)/g)].map(([, host]) => host)
   assert.deepEqual(hosts, ['android-arm64'])
+})
+
+test('AI writing leaves Android cleartext blocked and excludes credentials from backups', () => {
+  const buildProperties = appJson.expo.plugins.find(
+    (entry) => Array.isArray(entry) && entry[0] === 'expo-build-properties'
+  )
+  assert.notEqual(buildProperties[1].android.usesCleartextTraffic, true)
+  assert.equal(appJson.expo.android.allowBackup, false)
+
+  const config = require('../modules/ai-key/expo-module.config.json')
+  assert.deepEqual(config.android.modules, ['app.peernotes.aikey.AiKeyModule'])
+  const source = (path) => readFileSync(new URL('../modules/ai-key/android/src/main/' + path, import.meta.url), 'utf8')
+  const manifest = source('AndroidManifest.xml')
+  assert.match(manifest, /android:fullBackupContent="@xml\/peernotes_ai_backup"/)
+  assert.match(manifest, /android:dataExtractionRules="@xml\/peernotes_ai_extraction"/)
+  assert.match(
+    source('res/xml/peernotes_ai_backup.xml'),
+    /<exclude domain="sharedpref" path="peernotes_ai_key.xml" \/>/
+  )
+  const extraction = source('res/xml/peernotes_ai_extraction.xml')
+  for (const mode of ['cloud-backup', 'device-transfer']) {
+    assert.ok(
+      extraction
+        .split('<' + mode + '>')[1]
+        .split('</' + mode + '>')[0]
+        .includes('peernotes_ai_key.xml')
+    )
+  }
 })
 
 test('release-signing plugin is registered in app.json', () => {

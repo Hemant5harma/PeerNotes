@@ -80,6 +80,7 @@ import { radii as corner, space, type as size, weight } from '../theme/tokens'
 import { installedVersion, updates, updateResult, useUpdates } from '../updates'
 import AccountSection, { accountRows, SettingsHeading, SettingsRow, SettingsHeader } from './AccountSection'
 import { ProfileSyncRows, useProfileSync } from './Profile'
+import { AiSettings } from '../ai/AiSettings'
 
 const groups = [
   {
@@ -94,6 +95,7 @@ const groups = [
     pages: [
       { id: 'appearance', title: 'Appearance', icon: Palette, keywords: '' },
       { id: 'editor', title: 'Editor', icon: TextCursorInput, keywords: '' },
+      { id: 'ai', title: 'AI writing', icon: TextCursorInput, keywords: 'Provider, API key, model, Ollama' },
       {
         id: 'sync',
         title: 'Devices & sync',
@@ -126,7 +128,10 @@ const settingsRoutes = new WeakMap<Route, SettingsState>()
 function stateForRoute(route: Route): SettingsState {
   const page = route.params?.page
   return (
-    settingsRoutes.get(route) ?? { destination: page === 'account' || page === 'updates' ? { page } : null, query: '' }
+    settingsRoutes.get(route) ?? {
+      destination: page === 'account' || page === 'updates' || page === 'ai' ? { page } : null,
+      query: ''
+    }
   )
 }
 
@@ -922,6 +927,7 @@ export default function Settings() {
     account: status ? status.devices.length + (status.devices.length === 1 ? ' device' : ' devices') : 'Linked devices',
     appearance: themeFamilyList.find((item) => item.id === family)?.label ?? 'PeerNotes',
     editor: defaultViewEntry.optionLabels[defaultView],
+    ai: 'Writing help and connection settings',
     sync: background ? 'Background on' : 'Background off',
     privacy: webImages ? 'Web images on' : 'Web images off',
     updates: channel === 'beta' ? 'Beta' : 'Stable',
@@ -1027,6 +1033,7 @@ export default function Settings() {
           ) : null}
           {page.id === 'about' ? <SettingsRow label="Installed version" value={installedVersion} /> : null}
           {page.id === 'editor' ? <SettingsHeading>While writing</SettingsHeading> : null}
+          {page.id === 'ai' ? <AiSettings /> : null}
           {entries.map((entry) => (
             <React.Fragment key={entry.key}>
               {entry.key === 'appearance.mobileTextSize' ? (

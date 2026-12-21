@@ -60,6 +60,7 @@ function component(file, mocks, name = 'default', exposeLocal = false) {
       }
     }
   }
+  react.useLayoutEffect = react.useEffect
   const exports = {}
   const require = (id) => {
     if (id === 'react') return { __esModule: true, default: react, ...react }

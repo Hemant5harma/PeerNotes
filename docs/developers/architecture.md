@@ -169,6 +169,9 @@ flowchart TB
   (`contextIsolation` on, sandbox on, `peernotes:invoke` / `peernotes:event`).
   The MCP host is bundled from `packages/mcp` into `main/mcp-lib.cjs` by
   `npm run build:mcp` and started in the same process when AI access is on.
+  The same build bundles the shared AI writing provider client into `main/ai-lib.cjs`.
+  Only main makes provider requests. AI writing uses device-local settings and
+  OS-encrypted provider keys, with session memory as the fallback.
   The renderer is built by Vite from `apps/desktop/src` and imports
   `@peernotes/shared` and `@peernotes/editor`.
 - **Mobile.** The React Native side never touches the engine directly. A Bare

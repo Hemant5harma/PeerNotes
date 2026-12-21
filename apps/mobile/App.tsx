@@ -16,6 +16,7 @@ import { initBackgroundSync, isBackgroundSyncEnabled, onBackgroundSyncEnabledCha
 import { NavProvider, useNav, type Route } from './src/nav'
 import { useDeepLinks } from './src/deeplinks'
 import { SettingsProvider } from './src/settings'
+import { eraseWritingSettings } from './src/ai/settings'
 import { ThemeProvider, useTheme } from './src/theme'
 import Starting from './src/screens/Starting'
 import Home from './src/screens/Home'
@@ -233,6 +234,9 @@ function useEraseRestart() {
         setErasing(true)
         void (async () => {
           try {
+            const removed = await eraseWritingSettings()
+            if (!removed)
+              Alert.alert('Could not remove the saved AI key', 'Clear the app data in Android settings to remove it.')
             await backend.restart()
           } catch {
             /* Starting shows the backend error and a retry */

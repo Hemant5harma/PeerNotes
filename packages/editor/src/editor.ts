@@ -47,6 +47,7 @@ import type { SyntaxNode } from '@lezer/common'
 import { yCollab, ySyncAnnotation, yUndoManagerKeymap } from 'y-codemirror.next'
 import * as Y from 'yjs'
 import type { EditorPosition } from '../position.ts'
+import { applyAiEdit, type AiEdit, type EditorSelection } from './ai-edit.ts'
 import { autoformat } from './autoformat.ts'
 import { computeContext, type EditorContext, type ReportedContext } from './context.ts'
 import { highlightSyntax } from './live-preview-scan.ts'
@@ -272,6 +273,10 @@ export interface EditorHandle {
   setText(text: string): void
   /** The current note text. */
   getText(): string
+  /** Primary selection in UTF-16 note offsets. */
+  getSelection(): EditorSelection
+  /** Apply the checked range as one undo step. Returns false if the note cannot be edited or has changed there. */
+  applyAiEdit(edit: AiEdit): boolean
   setWrappedCodeLines(lines: number[]): void
   /** Switch between 'live', 'source' and 'reading'. */
   setMode(mode: EditorMode): void
@@ -1152,6 +1157,17 @@ export class Editor implements EditorHandle {
 
   getText(): string {
     return this.ytext.toString()
+  }
+
+  getSelection(): EditorSelection {
+    const { state } = this.view
+    const { from, to } = state.selection.main
+    return { from, to, text: state.sliceDoc(from, to) }
+  }
+
+  applyAiEdit(edit: AiEdit): boolean {
+    if (this.destroyed || this.view.state.readOnly || this.view.compositionStarted) return false
+    return applyAiEdit(this.ydoc, this.ytext, this.undoManager, edit)
   }
 
   setText(text: string): void {

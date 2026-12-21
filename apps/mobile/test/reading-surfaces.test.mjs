@@ -75,6 +75,8 @@ function setupEditor(respond, params = {}, { listSpaces, setTimeout } = {}) {
   const screen = component('../src/screens/Editor.tsx', {
     ...common,
     setTimeout,
+    '../ai/NoteAiSheet': { NoteAiSheet: 'NoteAiSheet' },
+    '../ai/editorBridge': { useAiEditorBridge: () => ({ accept() {} }) },
     '../theme': { useTheme: () => ({ ...style, fonts: {} }) },
     'react-native': {
       ...native,
