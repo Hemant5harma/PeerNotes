@@ -5,6 +5,7 @@ const Y = require('yjs')
 const SpacesCore = require('../lib/core')
 const SearchIndex = require('../lib/search-index')
 const createDispatcher = require('../lib/dispatcher')
+const Flex = require('flexsearch')
 
 function yjs(text) {
   const doc = new Y.Doc()
@@ -93,4 +94,74 @@ test('search index: build from space, full-text search', async function (t) {
   t.is((await details('Travel')).folderId, folderId)
   await core.notePin({ spaceId, noteId: ids[2], pinned: true })
   t.is((await details('Travel')).pinned, true)
+})
+
+test('search index: finds and ranks like FlexSearch with the forward tokenizer', function (t) {
+  let seed = 7
+  const random = (n) => {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return Math.floor((seed / 2147483648) * n)
+  }
+  const words =
+    "holiday holland plan planning planet Café cafe naïve Über 日本語 日本 नमस्ते नम a I b2b 2024 12345678 3.14 hello-world foo_bar #trip/holiday mail@x.com happy hapy book books ß ﬁne x xx don't"
+  const pool = words.split(' ')
+  const pick = () => pool[random(pool.length)]
+  let matches = 0
+  for (let round = 0; round < 12; round++) {
+    // Without its cache FlexSearch folds words the same way every time.
+    const flex = new Flex.Index({ tokenize: 'forward', encoder: new Flex.Encoder({ cache: false }) })
+    const index = new SearchIndex.WordIndex()
+    const docs = new Map()
+    const total = round % 4 ? 30 : 250 // 250: more matches than the result limit
+    for (let doc = 0; doc < total; doc++) {
+      const text = Array.from({ length: random(round % 3 ? 14 : 120) }, pick).join(round % 2 ? ' ' : '\n')
+      flex.add(doc, text)
+      index.add(doc, text)
+      docs.set(doc, true)
+    }
+    for (let doc = 0; doc < total; doc += 7) {
+      flex.remove(doc)
+      docs.delete(doc)
+    }
+    if (round % 2) index.prune(docs)
+    for (let i = 0; i < 40; i++) {
+      const query = Array.from({ length: 1 + random(3) }, () => pick().slice(0, 1 + random(9))).join(' ')
+      const expected = flex.search(query)
+      if (expected.length) matches++
+      const found = index.search(query, docs)
+      if (JSON.stringify(found) !== JSON.stringify(expected)) t.alike(found, expected, JSON.stringify(query))
+    }
+  }
+  t.ok(matches > 300, 'the queries found notes')
+})
+
+test('search index: edits, renames and deletes replace old words, and old entries are cleaned out', async function (t) {
+  t.timeout(60000)
+  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await core.open()
+  t.teardown(() => core.close())
+  const { id: spaceId, view } = await core.ensurePersonalSpace({ seed: false })
+  const { folderId } = await core.folderCreate({ spaceId, name: 'F' })
+  const { noteId } = await core.noteCreateText({ spaceId, folderId, name: 'Draft', text: 'original wording' })
+  const { noteId: other } = await core.noteCreateText({ spaceId, folderId, name: 'Other', text: 'original too' })
+  const idx = new SearchIndex()
+  await idx.build(view)
+  t.alike(idx.search('orig').sort(), [noteId, other].sort())
+
+  for (let i = 0; i < 6; i++) {
+    await core.noteUpdateText({ spaceId, noteId, text: 'revision' + String.fromCharCode(97 + i) })
+    await idx.refresh(view)
+  }
+  t.alike(idx.search('original'), [other])
+  t.alike(idx.search('revisiona'), [])
+  t.alike(idx.search('revisionf'), [noteId])
+  t.absent(idx.bodies.words.has('wording'), 'replaced text does not pile up')
+
+  await core.noteRename({ spaceId, noteId, name: 'Final' })
+  await core.noteDelete({ spaceId, noteId: other })
+  await idx.refresh(view)
+  t.alike(idx.search('draft'), [])
+  t.alike(idx.search('final'), [noteId])
+  t.alike(idx.search('original'), [])
+  t.is(idx.count, 1)
 })
