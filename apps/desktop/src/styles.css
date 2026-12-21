@@ -927,11 +927,13 @@ button:disabled {
   line-height: calc(var(--editor-line-spacing, 1.6) + 0.1);
 }
 
-.note-editor-cm .peernotes-reading .task-list-item {
+.note-editor-cm .peernotes-reading .task-list-item,
+.ai-writing-preview .task-list-item {
   list-style: none;
 }
 
-.note-editor-cm .peernotes-reading .task-list-item-checkbox {
+.note-editor-cm .peernotes-reading .task-list-item-checkbox,
+.ai-writing-preview .task-list-item-checkbox {
   margin-inline: -1.35em 0.35em;
   vertical-align: -0.12em;
 }
@@ -5018,4 +5020,45 @@ button:disabled {
   display: flex;
   justify-content: center;
   gap: 8px;
+}
+
+/* AI writing settings and result preview. */
+.ai-writing-fields {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.ai-writing-fields .form-row {
+  margin: 0;
+}
+
+.ai-writing-toggle,
+.ai-writing-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-writing-buttons {
+  flex-wrap: wrap;
+}
+
+.ai-writing-buttons [aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ai-writing-preview {
+  margin-block: 10px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.ai-writing-warnings {
+  color: var(--text-secondary);
+  padding-inline-start: 20px;
 }

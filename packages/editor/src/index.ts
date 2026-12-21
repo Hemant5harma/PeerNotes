@@ -9,6 +9,7 @@
 export { createEditor } from './editor'
 export type { CreateEditorParams, EditorHandle, EditorMode, EditorOptions } from './editor'
 export type { EditorPosition } from '../position'
+export type { AiEdit, EditorSelection } from './ai-edit'
 export type { FindDirection, FindOptions, FindResult } from './note-find'
 export { livePreview, nextRetryDelay } from './live-preview'
 export { calloutTypeClass, livePreviewClasses, scanDecorations } from './live-preview'
@@ -23,7 +24,7 @@ export type { NoteExportFormat, NoteExportInput, NoteExportResult } from './note
 
 // Android WebView bridge + single-file bundle.
 export { bridgeProtocol, createBridge, mountEditorBridge } from './bridge'
-export type { Bridge, BridgeController, BridgeMessage, BridgeMessageType } from './bridge'
+export type { AiBridgeMessage, Bridge, BridgeController, BridgeMessage, BridgeMessageType } from './bridge'
 
 // Desktop formatting commands (Ctrl+B, Ctrl+L, headings, ...).
 export { applyFormat, planFormat, FORMAT_KINDS } from './format'

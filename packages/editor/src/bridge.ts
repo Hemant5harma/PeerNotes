@@ -11,6 +11,7 @@ import { draftTitle, type EmbedAttachment } from './markdown.ts'
 import { parseEditorPosition } from '../position.ts'
 import { createEditor } from './editor.ts'
 import type { EditorHandle, EditorMode } from './editor.ts'
+import type { AiEdit, EditorSelection } from './ai-edit.ts'
 import { isFormatCommand, runFormatCommand } from './commands.ts'
 import type { ReportedContext } from './context.ts'
 import { hasPendingUploads, setOriginalImagesEffect, type ImageFile, type InsertImageCallback } from './paste.ts'
@@ -31,6 +32,7 @@ export type BridgeMessageType =
   | 'find'
   | 'openFind'
   | 'findClose'
+  | AiBridgeMessage['type']
   | 'findReplace'
   | 'findShortcut'
   | 'findResult'
@@ -74,6 +76,13 @@ export type BridgeMessageType =
   | 'presence'
   | 'reloadReady'
 
+/** Request IDs let the host match these replies to the open editor. */
+export type AiBridgeMessage =
+  | { type: 'getAiEditorState'; payload: { reqId: number } }
+  | { type: 'aiEditorState'; payload: { reqId: number; text: string; selection: EditorSelection } }
+  | { type: 'applyAiEdit'; payload: AiEdit & { reqId: number } }
+  | { type: 'aiEditResult'; payload: { reqId: number; ok: boolean } }
+
 export interface BridgeMessage {
   type: BridgeMessageType
   payload: unknown
@@ -102,6 +111,10 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'openFind',
   'findClose',
   'findReplace',
+  'getAiEditorState',
+  'aiEditorState',
+  'applyAiEdit',
+  'aiEditResult',
   'findShortcut',
   'findResult',
   'scrollDir',
@@ -209,6 +222,8 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
               caseSensitive?: boolean, wholeWord?: boolean, regex?: boolean }
                                              Highlight matches and reveal the current one.
   findReplace { replacement: string, all: boolean } Replace the current or all body matches.
+  getAiEditorState { reqId }                       Get note text and the current selection in one reply.
+  applyAiEdit { reqId, from, to, expected, insert } Apply one checked edit using UTF-16 offsets.
   findClose { restoreFocus?: boolean }        Clear the query and optionally focus the current match.
   toolbar   { visible: boolean }             Toggle toolbar sibling class.
   webImages { on: boolean }                  Show remote http(s) images (default off:
@@ -247,6 +262,8 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
                                              Current match is 1-based; index is 0 when there are no matches.
   findShortcut { action: 'open'|'close'|'next'|'prev' } Hardware keyboard action from the WebView.
   scrollDir   { dir: 'up'|'down' }                  Reading scroll changed direction, at most once every 150 ms.
+  aiEditorState { reqId, text, selection: { from, to, text } } Current note and selection.
+  aiEditResult { reqId, ok }                        Whether the checked edit was applied.
   scrollPosition { position: EditorPosition }       Visible line and selection for restoring a mobile renderer.
   codeWrap    { line: number, wrapped: boolean }  A Reading code block's wrap setting changed.
   keptPosition { line: number, excerpt: string }    Top visible Markdown line and its first sentence.
@@ -896,6 +913,33 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
           },
           readString(msg.payload, 'title')
         )
+        break
+      }
+      case 'getAiEditorState': {
+        const reqId = readNumber(msg.payload, 'reqId')
+        if (reqId !== undefined) {
+          opts.postToHost({
+            type: 'aiEditorState',
+            payload: { reqId, text: editor.getText(), selection: editor.getSelection() }
+          })
+        }
+        break
+      }
+      case 'applyAiEdit': {
+        const reqId = readNumber(msg.payload, 'reqId')
+        if (reqId === undefined) break
+        const from = readNumber(msg.payload, 'from')
+        const to = readNumber(msg.payload, 'to')
+        const expected = readOptionalString(msg.payload, 'expected')
+        const insert = readOptionalString(msg.payload, 'insert')
+        const expectedLength = readNumber(msg.payload, 'expectedLength')
+        const ok =
+          from !== undefined &&
+          to !== undefined &&
+          expected !== undefined &&
+          insert !== undefined &&
+          editor.applyAiEdit({ from, to, expected, insert, expectedLength })
+        opts.postToHost({ type: 'aiEditResult', payload: { reqId, ok } })
         break
       }
       case 'findReplace':

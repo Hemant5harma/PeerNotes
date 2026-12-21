@@ -25,6 +25,7 @@ const { cleanWriteMode, cleanAlwaysAllow, isChoice, createApprovalBroker } = req
 const { writeExport } = require('./export-utils')
 const { createNoteFile, validNoteFile } = require('./note-file')
 const { settingsAfterErase } = require('./erase')
+const { createAiWriting } = require('./ai-writing')
 const spell = require('./spellcheck-utils')
 
 // Fallback scheme for the bundled Linux spelling dictionaries (see
@@ -82,6 +83,7 @@ function main() {
   let syncStatusLabel = 'Searching…'
   let traySyncTimer = null
   let settings = loadSettings()
+  const aiWriting = createAiWriting({ getSettings: () => settings, saveSettings, safeStorage })
   let updater = null
 
   function getUpdater() {
@@ -122,6 +124,7 @@ function main() {
           startAtLogin: !!parsed.startAtLogin,
           backgroundSync: parsed.backgroundSync !== false,
           aiAccess: !!parsed.aiAccess,
+          aiWriting: parsed.aiWriting,
           mcpSpaces: cleanMcpSpaces(parsed.mcpSpaces),
           mcpToken: typeof parsed.mcpToken === 'string' ? parsed.mcpToken.slice(0, 2048) : '',
           // "AI changes": ask before each write (default) or allow everything.
@@ -253,10 +256,11 @@ function main() {
     if (win !== null && !win.isDestroyed()) win.setBackgroundColor(themeBackground())
   }
 
-  function saveSettings() {
+  function saveSettings(required = false) {
     try {
       fs.writeFileSync(settingsPath(), JSON.stringify(settings, null, 2), 'utf8')
-    } catch {
+    } catch (error) {
+      if (required === true) throw error
       // settings are non-critical
     }
   }
@@ -740,6 +744,8 @@ function main() {
       e.preventDefault()
       win.hide()
     })
+    win.on('hide', aiWriting.abortRequests)
+    win.webContents.on('render-process-gone', aiWriting.abortRequests)
     // Windows shutdown, restart and log-off skip Electron's before-quit event.
     // query-session-end can hold the shutdown briefly while edits are saved (both
     // waits are capped at 500 ms); session-end is the last chance if it was skipped.
@@ -1149,6 +1155,7 @@ function main() {
     if (restartingAfterErase) return
     restartingAfterErase = true
     try {
+      aiWriting.clear()
       settings = settingsAfterErase(settings)
       saveSettings()
       backupMemToken = null
@@ -1315,6 +1322,18 @@ function main() {
     }
     const { method, params } = msg
     try {
+      if (method.startsWith('ai.')) {
+        if (
+          !win ||
+          event.sender !== win.webContents ||
+          event.senderFrame !== win.webContents.mainFrame ||
+          quitting ||
+          restartingAfterErase
+        ) {
+          return { ok: false, error: { code: 'INTERNAL', message: 'AI writing is unavailable.' } }
+        }
+        return await aiWriting.invoke(method, params)
+      }
       if (method === 'app.flushed') {
         const waiter = flushWaiter
         if (waiter !== null) {
@@ -1331,7 +1350,8 @@ function main() {
         return { ok: true, result: {} }
       }
       if (method === 'app.getSettings') {
-        const { prefs, mcpToken, mcpSpaces, ...rest } = settings
+        const { prefs, mcpToken, mcpSpaces, aiWriting: privateAiSettings, ...rest } = settings
+        void privateAiSettings
         void prefs
         void mcpToken
         void mcpSpaces
@@ -1395,7 +1415,8 @@ function main() {
         applyLoginItemSetting()
         applyMcpSetting()
         rebuildTrayMenu()
-        const { prefs, mcpToken, mcpSpaces, ...rest } = settings
+        const { prefs, mcpToken, mcpSpaces, aiWriting: privateAiSettings, ...rest } = settings
+        void privateAiSettings
         void prefs
         void mcpToken
         void mcpSpaces
@@ -1509,6 +1530,7 @@ function main() {
   })
 
   app.on('will-quit', () => {
+    aiWriting.clear()
     try {
       globalShortcut.unregisterAll()
     } catch {

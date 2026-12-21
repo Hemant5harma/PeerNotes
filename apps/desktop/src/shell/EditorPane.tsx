@@ -24,6 +24,7 @@ const CodeIcon = commandIcon('code')
 
 export interface EditorPaneProps {
   note: Note | null
+  aiWriting?: React.ReactNode
   title: string
   titleInputRef: React.RefObject<HTMLInputElement | null>
   focusTitle: boolean
@@ -101,6 +102,7 @@ function NotePath({
 
 export function EditorPane({
   note,
+  aiWriting,
   title,
   titleInputRef,
   focusTitle,
@@ -177,6 +179,7 @@ export function EditorPane({
             >
               {mode === 'reading' ? <Pencil size={16} /> : <BookOpen size={16} />}
             </button>
+            {writable ? aiWriting : null}
             <button
               className={`button-ghost toolbar-button ${infoActive ? 'active' : ''}`}
               aria-label="Note info"

@@ -308,7 +308,8 @@ const phraseMocks = {
       '@peernotes/shared/palette': {},
       '../account': {},
       '../updates': {},
-      './Profile': { useProfileSync: () => ({}) }
+      './Profile': { useProfileSync: () => ({}) },
+      '../ai/AiSettings': { AiSettings: 'AiSettings' }
     },
     'SyncDetails',
     true

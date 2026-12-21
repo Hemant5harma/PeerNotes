@@ -1140,6 +1140,7 @@ assert.deepEqual(
     ),
     'react-native': native,
     'lucide-react-native': {},
+    './src/ai/settings': {},
     './src/api': {
       call,
       onEvent: (listener) => {

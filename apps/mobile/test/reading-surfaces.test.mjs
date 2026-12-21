@@ -74,6 +74,8 @@ function setupEditor(respond, params = {}) {
   let beforePop
   const screen = component('../src/screens/Editor.tsx', {
     ...common,
+    '../ai/NoteAiSheet': { NoteAiSheet: 'NoteAiSheet' },
+    '../ai/editorBridge': { useAiEditorBridge: () => ({ accept() {} }) },
     '../theme': { useTheme: () => ({ ...style, fonts: {} }) },
     'react-native': {
       ...native,

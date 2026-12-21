@@ -48,12 +48,14 @@ const before = {
   aiAccess: true,
   mcpSpaces: { ['a'.repeat(64)]: 'write' },
   mcpToken: 'encrypted-token',
+  aiWriting: { enabled: true, keys: { openai: 'encrypted' } },
   prefs: { theme: 'dark' }
 }
 const after = settingsAfterErase(before)
 assert.equal(after.aiAccess, false)
 assert.deepEqual(after.mcpSpaces, {})
 assert.equal(after.mcpToken, '')
+assert.equal(after.aiWriting, undefined, 'AI writing settings and keys are removed')
 assert.equal(after.startAtLogin, true, 'start at login is an app preference and stays')
 assert.equal(after.backgroundSync, false, 'background sync stays')
 assert.deepEqual(after.prefs, { theme: 'dark' }, 'theme and other prefs stay')

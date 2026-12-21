@@ -14,6 +14,8 @@ import { AccountSection } from '../screens/account/AccountSection'
 import { UpdatesSection } from '../screens/settings/UpdatesSection'
 import { BackupNavDot, BackupSection } from '../screens/backup/BackupSection'
 import { AiAccessSection } from '../screens/ai/AiAccessSection'
+import { AiWritingSection } from '../screens/ai/AiWritingSection'
+import { AI_WRITING_SECTION } from '../screens/ai/ai-writing'
 import { isBackupModalOpen, peekBackupView } from '../screens/backup/backupApi'
 
 interface SettingsDialogProps {
@@ -61,7 +63,7 @@ export function SettingsDialog({ open, onOpenChange, spaceId, initialSection }: 
     for (const e of entries) if (!names.includes(e.category)) names.push(e.category)
     names.push(DATA_SECTION)
     names.push(BACKUP_SECTION)
-    names.push(AI_SECTION)
+    names.push(AI_WRITING_SECTION, AI_SECTION)
     names.push('Updates')
     return names
   }, [entries])
@@ -101,9 +103,13 @@ export function SettingsDialog({ open, onOpenChange, spaceId, initialSection }: 
                 ? backupMatches
                 : name === AI_SECTION
                   ? aiMatches
-                  : name === 'Updates'
-                    ? ['updates', 'version', 'channel', 'stable', 'beta', 'automatic'].some((w) => w.includes(q))
-                    : entries.some((e) => e.category === name && matches(e))
+                  : name === AI_WRITING_SECTION
+                    ? ['ai writing', 'provider', 'model', 'api key', 'openai', 'claude', 'ollama', 'translate'].some(
+                        (w) => w.includes(q)
+                      )
+                    : name === 'Updates'
+                      ? ['updates', 'version', 'channel', 'stable', 'beta', 'automatic'].some((w) => w.includes(q))
+                      : entries.some((e) => e.category === name && matches(e))
         )
 
   useEffect(() => {
@@ -146,6 +152,7 @@ export function SettingsDialog({ open, onOpenChange, spaceId, initialSection }: 
     if (name === ACCOUNT_SECTION) return <AccountSection key={name} onOverlayChange={setAccountOverlay} />
     if (name === BACKUP_SECTION) return <BackupSection key={name} />
     if (name === AI_SECTION) return <AiAccessSection key={name} />
+    if (name === AI_WRITING_SECTION) return <AiWritingSection key={name} />
     if (name === DATA_SECTION) {
       return (
         <section key={name} className="settings-category" aria-labelledby="settings-sec-data">

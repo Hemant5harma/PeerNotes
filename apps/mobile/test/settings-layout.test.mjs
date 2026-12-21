@@ -132,6 +132,7 @@ const common = {
       runRequiredUpdate: profileUpdater.runRequiredUpdate
     }
   },
+  '../ai/AiSettings': { AiSettings: 'AiSettings' },
   '../settings': {
     useSetting: (key, fallback) => [values.get(key) ?? fallback, (value) => storeSetting(key, value)],
     useSettingsEntries: () => ({ byCategory }),
@@ -177,7 +178,17 @@ assert.deepEqual(
   nodes(tree)
     .filter((node) => node.type === 'SettingsRow')
     .map((node) => node.props.label),
-  ['Profile', 'Account & devices', 'Appearance', 'Editor', 'Devices & sync', 'Privacy', 'Updates', 'About']
+  [
+    'Profile',
+    'Account & devices',
+    'Appearance',
+    'Editor',
+    'AI writing',
+    'Devices & sync',
+    'Privacy',
+    'Updates',
+    'About'
+  ]
 )
 assert.equal(row(tree, 'Profile').props.value, 'Alex')
 assert.equal(row(tree, 'Account & devices').props.value, '2 devices')
@@ -270,7 +281,7 @@ assert.deepEqual(navigation.pop(), ['profile'])
 assert.equal(search(settings.render()).props.value, 'profile')
 assert.doesNotMatch(text(settings.render()), /No settings match/)
 assert.equal(back(), true)
-for (const page of ['Editor', 'Devices & sync', 'Privacy', 'Updates', 'About']) {
+for (const page of ['Editor', 'AI writing', 'Devices & sync', 'Privacy', 'Updates', 'About']) {
   row(settings.render(), page).props.onPress()
   assert.equal(header(settings.render()).props.title, page)
   header(settings.render()).props.onBack()
@@ -440,6 +451,9 @@ assert.equal(
 current = rootRoute
 assert.equal(header(settings.render()).props.title, 'Account & devices', 'Back restores the earlier Settings page')
 header(settings.render()).props.onBack()
+current = { name: 'settings', params: { page: 'ai' } }
+assert.equal(header(settings.render()).props.title, 'AI writing')
+assert.ok(find(settings.render(), (node) => node.type === 'AiSettings'))
 current = { name: 'settings', params: { page: 'account' } }
 assert.equal(header(settings.render()).props.title, 'Account & devices')
 current = rootRoute

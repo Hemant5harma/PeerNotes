@@ -323,6 +323,8 @@ function editorFixture({
   const journalFiles = new Map()
   const noteDestinations = new Map()
   const screen = component('../src/screens/Editor.tsx', {
+    '../ai/NoteAiSheet': { NoteAiSheet: 'NoteAiSheet' },
+    '../ai/editorBridge': { useAiEditorBridge: () => ({ accept() {} }) },
     setTimeout: (callback, delay) => {
       if (delay === 1000) flushTimeouts.push(callback)
       if (delay === 800) titleTimers.push(callback)

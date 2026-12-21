@@ -98,6 +98,8 @@ import {
   type NoteDestination
 } from '../components/NoteActionsSheet'
 import { NoteSheet } from '../components/NoteSheet'
+import { NoteAiSheet } from '../ai/NoteAiSheet'
+import { useAiEditorBridge } from '../ai/editorBridge'
 import { TypographySheet, type NoteView } from '../components/TypographySheet'
 import {
   barFor,
@@ -401,6 +403,8 @@ export default function Editor() {
   const restoreAccessoryFocus = useRef(false)
   const sheetItems = useRef<BarItemId[]>([])
   const [sheetOpen, setSheetOpen] = useState(false)
+  const [aiOpen, setAiOpen] = useState<{ routeKey: number; webVersion: number } | null>(null)
+  useEffect(() => setAiOpen(null), [route.key, webVersion])
   const detailsWidth = sheetOpen ? detailsPaneWidth(windowSize.width) : 0
   const [menuOpen, setMenuOpen] = useState(false)
   const [destinationOpen, setDestinationOpen] = useState(false)
@@ -985,6 +989,8 @@ export default function Editor() {
     if (type === 'focus') keyboardInput.current?.focus()
   }, [])
   postToWebRef.current = postToWeb
+  const aiBridge = useAiEditorBridge(postToWeb)
+  const acceptAiReply = aiBridge.accept
 
   const openFind = useCallback(() => {
     if (findOpen) {
@@ -1382,6 +1388,8 @@ export default function Editor() {
         setWebOpened(true)
         void sendPending()
         void flushTitle()
+      } else if (msg.type === 'aiEditorState' || msg.type === 'aiEditResult') {
+        if (msg.payload) acceptAiReply(msg.type, msg.payload)
       } else if (msg.type === 'copyText') {
         const { reqId, text } = msg.payload ?? {}
         if (typeof reqId !== 'string' || typeof text !== 'string') return
@@ -1590,7 +1598,8 @@ export default function Editor() {
       openFind,
       closeFind,
       findMatch,
-      webVersion
+      webVersion,
+      acceptAiReply
     ]
   )
 
@@ -2219,7 +2228,9 @@ export default function Editor() {
     keyboardInput.current?.focus()
   }, [])
 
-  const menuVisible = menuOpen || imageMenu !== null || destinationOpen || toolSheet !== null || syncDetailsOpen
+  const aiVisible = aiOpen !== null && aiOpen.routeKey === route.key && aiOpen.webVersion === webVersion && webOpened
+  const menuVisible =
+    aiVisible || menuOpen || imageMenu !== null || destinationOpen || toolSheet !== null || syncDetailsOpen
   const layer = editorChromeLayer({ sheetOpen, menuOpen: menuVisible })
   const hideEditor = menuVisible || (sheetOpen && detailsWidth === 0)
   const onHardwareBack = useCallback(() => {
@@ -2809,6 +2820,7 @@ export default function Editor() {
         onDetails={openSheet}
         onRename={focusTitle}
         onInsert={editable && !reading ? () => openToolSheet('insert') : undefined}
+        onAiWriting={webOpened ? () => setAiOpen({ routeKey: route.key, webVersion }) : undefined}
         onKeyboardShortcuts={() => openToolSheet('shortcuts')}
         kept={isKept}
         onToggleKeep={webOpened ? toggleKeep : undefined}
@@ -2819,6 +2831,33 @@ export default function Editor() {
           leavingAfterSaveRef.current = false
         }}
       />
+      {aiVisible && (
+        <NoteAiSheet
+          key={route.key + ':' + webVersion}
+          spaceId={spaceId}
+          noteId={noteId}
+          writable={editable}
+          shared={space?.kind !== 'personal'}
+          reading={reading}
+          bridge={aiBridge}
+          currentTitle={() => titleRef.current}
+          flushNote={flushForNoteAction}
+          onMetadata={({ name, folderId }) => {
+            if (name !== undefined) {
+              autoTitleRef.current = false
+              titleRef.current = name
+              setTitle((previous) => ({ ...previous, title: name }))
+            }
+            const current = noteRef.current
+            if (current)
+              applyNoteChanges(current, {
+                ...(name !== undefined && { name }),
+                ...(folderId !== undefined && { folderId })
+              })
+          }}
+          onClose={() => setAiOpen(null)}
+        />
+      )}
       {destinationOpen && (
         <DraftDestinationPicker
           spaces={spaces?.filter(canWrite) ?? null}
