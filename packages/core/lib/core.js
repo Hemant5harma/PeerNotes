@@ -3368,22 +3368,29 @@ class SpacesCore extends EventEmitter {
   }
 
   async _createNote(space, noteId, { folderId, name, order, update }, requireApplied = false) {
-    await space.write('note.create', { noteId, folderId, name: name || '', order: order || 'a0' }, 0, {
-      requireApplied
-    })
+    // One append: a note is never saved without its text, and it costs one storage write.
+    const followUps = []
+    let text = ''
     if (update) {
-      await space.write('note.update', { noteId, update })
-      // history starts with the initial text; the list preview is stored with the note
+      followUps.push({ type: 'note.update', payload: { noteId, update } })
       try {
-        const text = this._textFromUpdate(update)
-        if (text !== '') {
-          await this._writeSnapshot(space, noteId, text, {})
-          await this._setExcerpt(space, noteId, text)
-        }
+        text = this._textFromUpdate(update)
       } catch (err) {
         this.log('warn', 'create-extras-failed', { message: err.message })
       }
     }
+    if (text !== '') {
+      // history starts with the initial text; the list preview is stored with the note
+      const version = { noteId, label: null, text: reader.encodeVersionText(text), author: 'user' }
+      followUps.push({ type: 'note.version', payload: version, optional: true })
+      const excerpt = excerptOf(text, name || '')
+      if (excerpt !== '') followUps.push({ type: 'note.excerpt', payload: { noteId, excerpt }, optional: true })
+    }
+    const ev = await space.write('note.create', { noteId, folderId, name: name || '', order: order || 'a0' }, 0, {
+      requireApplied,
+      followUps
+    })
+    if (text !== '') this._lastSnap.set(space.id + noteId, ev.ts)
     this._invalidateBacklinks(space)
     return { noteId }
   }

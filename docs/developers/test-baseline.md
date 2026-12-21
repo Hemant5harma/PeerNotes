@@ -12,7 +12,7 @@ A duration of "—" means a few seconds or less.
 | Suite                     | Root command                                             | Result | Counts                                                                     | Duration |
 | ------------------------- | -------------------------------------------------------- | ------ | -------------------------------------------------------------------------- | -------- |
 | release-manifest          | `npm run test:release-manifest`                          | PASS   | 9 tests                                                                    | —        |
-| core                      | `npm run test:core`                                      | PASS   | 63 test files, each in its own process                                     | ~840s    |
+| core                      | `npm run test:core`                                      | PASS   | 64 test files, each in its own process                                     | ~840s    |
 | shared                    | `npm run test:shared`                                    | PASS   | —                                                                          | —        |
 | editor                    | `npm run test:editor`                                    | PASS   | —                                                                          | —        |
 | mcp                       | `npm run test:mcp`                                       | PASS   | —                                                                          | 12s      |

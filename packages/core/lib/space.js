@@ -235,7 +235,9 @@ class Space extends EventEmitter {
     return person ? person.role : null
   }
 
-  async write(type, payload, minTs = 0, { requireApplied = false, beforeAppend } = {}) {
+  // `followUps` ([{ type, payload, optional }]) are saved in the same append, after the event.
+  // An invalid follow-up fails the write, or is left out when it is optional.
+  async write(type, payload, minTs = 0, { requireApplied = false, beforeAppend, followUps = [] } = {}) {
     const self = this
     const prev = this._queue
     let outerResolve
@@ -254,17 +256,23 @@ class Space extends EventEmitter {
           const me = await self._myDevice()
           if (me && me.status === 'removed') throw new PeerNotesError('REMOVED', 'Removed from space')
 
-          const ev = {
-            v: 2,
-            type,
-            id: newId(),
-            sp: self.id,
-            ts: self.clock.next(minTs),
-            writer: self.myWriter,
-            ...payload
+          const events = []
+          for (const event of [{ type, payload }, ...followUps]) {
+            const next = {
+              v: 2,
+              type: event.type,
+              id: newId(),
+              sp: self.id,
+              ts: self.clock.next(minTs),
+              writer: self.myWriter,
+              ...event.payload
+            }
+            const check = validateEvent(next, self.myWriter)
+            if (check.ok) events.push(next)
+            else if (event.optional) self.log('warn', 'follow-up-skipped', { type: event.type, reason: check.reason })
+            else throw new PeerNotesError('INVALID_INPUT', check.reason || 'invalid event')
           }
-          const check = validateEvent(ev, self.myWriter)
-          if (!check.ok) throw new PeerNotesError('INVALID_INPUT', check.reason || 'invalid event')
+          const [ev] = events
           const memberOp = MEMBER_TYPES.has(type)
           if (memberOp) {
             const reason = me && me.status === 'active' ? await checkMemberOp(self.view, me.person, ev) : 'not-a-member'
@@ -275,7 +283,7 @@ class Space extends EventEmitter {
             throw new PeerNotesError('NOT_FOUND', 'Folder not found')
           }
           if (beforeAppend && !(await beforeAppend())) return outerResolve(null)
-          await self.base.append(ev)
+          await self.base.append(events)
           const errorCodes = memberOp ? ERROR_CODES : requireApplied ? NOTE_WRITE_ERRORS : null
           if (errorCodes) {
             const invalid = await getValue(self.view, K.invalid(ev.id))
