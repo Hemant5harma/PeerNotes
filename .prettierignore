@@ -18,6 +18,7 @@ apps/mobile/expo-env.d.ts
 
 # Built or vendored files
 apps/desktop/main/mcp-lib.cjs
+apps/desktop/main/ai-lib.cjs
 apps/desktop/resources/dictionaries/
 
 # Generated or verbatim text

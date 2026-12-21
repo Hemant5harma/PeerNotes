@@ -36,6 +36,7 @@ export default defineConfig([
     'apps/mobile/src/generated/',
     // Built output of scripts/build-mcp.mjs
     'apps/desktop/main/mcp-lib.cjs',
+    'apps/desktop/main/ai-lib.cjs',
     'apps/desktop/resources/dictionaries/',
     'docs/',
     // Local git worktrees created by Claude Code sessions (other checkouts of this repo)
