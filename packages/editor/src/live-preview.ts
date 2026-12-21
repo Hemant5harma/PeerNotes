@@ -3,7 +3,7 @@
 // The live syntax tree drives visible inline decorations and block widgets.
 // Marker replacements are atomic, and reveal their source near the selection.
 
-import { syntaxTree } from '@codemirror/language'
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
 import {
   Facet,
   MapMode,
@@ -801,8 +801,12 @@ type ImageAnchor = 'start' | 'end'
 // Fall back to side -1 for callers that pass a position inside / at the end.
 // When `anchor` is given, prefer the side that matches it (start → node.from,
 // end → node.to), then fall back to the default order.
-function findImageNode(state: EditorState, pos: number, anchor?: ImageAnchor): SyntaxNode | null {
-  const tree = state.field(blockField, false)?.scan.syntax.tree ?? syntaxTree(state)
+function findImageNode(
+  state: EditorState,
+  pos: number,
+  anchor?: ImageAnchor,
+  tree = state.field(blockField, false)?.scan.syntax.tree ?? syntaxTree(state)
+): SyntaxNode | null {
   if (anchor) {
     const order = anchor === 'end' ? ([-1, 1] as const) : ([1, -1] as const)
     for (const side of order) {
@@ -823,9 +827,13 @@ function findImageNode(state: EditorState, pos: number, anchor?: ImageAnchor): S
   return null
 }
 
-export function attachmentImageRange(state: EditorState, pos: number, hash: string | undefined) {
+export function attachmentImageRange(state: EditorState, pos: number, hash: string | undefined, refresh = false) {
   if (!hash || !Number.isInteger(pos) || pos < 0 || pos >= state.doc.length) return null
-  const node = findImageNode(state, pos, 'start')
+  let node = findImageNode(state, pos, 'start')
+  if (refresh && node?.from !== pos) {
+    const tree = ensureSyntaxTree(state, state.doc.lineAt(pos).to, 50)
+    if (tree) node = findImageNode(state, pos, 'start', tree)
+  }
   if (!node || node.from !== pos) return null
   const references = state.field(blockField, false)?.scan.syntax.references
   const image = previewImage(
@@ -1166,7 +1174,14 @@ export class AttachmentImageWidget extends WidgetType {
     const openImage = (e: Event) => {
       e.preventDefault()
       view.dom.dispatchEvent(
-        new CustomEvent('peernotes:open-image', { detail: { hash: this.hash, trigger: wrap }, bubbles: true })
+        new CustomEvent('peernotes:open-image', {
+          detail: {
+            hash: this.hash,
+            trigger: wrap,
+            drawingPosition: () => findImageNode(view.state, view.posAtDOM(wrap), this.anchor)?.from
+          },
+          bubbles: true
+        })
       )
     }
     wrap.addEventListener('click', (e) => {

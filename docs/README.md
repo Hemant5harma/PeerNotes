@@ -5,6 +5,7 @@
 - [Getting started](user/getting-started.md): install, first run, the recovery phrase, linking a device and sharing a space.
 - [Privacy](user/privacy.md): what the app does and does not do with your data.
 - [Git backup](user/backup.md): opt-in backup of your notes to a private Git repository.
+- [Pen drawing (beta)](user/pen-drawing.md): draw and edit pictures in notes on Android.
 - [Themes](user/themes.md): how themes work, palette sources and contrast adjustments.
 - [Linux install](user/linux.md): install, run and verify on Linux and Omarchy.
 - [AI writing help](user/ai-writing.md): revise, summarise or translate notes with a provider you choose.

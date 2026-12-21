@@ -939,6 +939,10 @@ export default function Settings() {
   const results = needle
     ? getSearchResults(categories, summaries, needle, Boolean(status && status.hasAccountKey !== false))
     : []
+  const penDrawing = settingsSchema['beta.penDrawing']
+  const showBeta =
+    Platform.OS === 'android' &&
+    (!needle || `Beta ${penDrawing.label} ${penDrawing.description}`.toLowerCase().includes(needle))
   const target = destination?.target
 
   return (
@@ -982,7 +986,7 @@ export default function Settings() {
             </View>
           </View>
           {needle ? (
-            results.length > 0 ? (
+            results.length > 0 || showBeta ? (
               results.map(({ page, target, label, detail, icon: Icon }) => (
                 <SettingsRow
                   key={target ?? page}
@@ -1014,6 +1018,12 @@ export default function Settings() {
                 ))}
               </React.Fragment>
             ))
+          )}
+          {showBeta && (
+            <>
+              <SettingsHeading>Beta</SettingsHeading>
+              <SettingRow entry={penDrawing} />
+            </>
           )}
         </ScrollView>
       ) : destination?.subpage ? (

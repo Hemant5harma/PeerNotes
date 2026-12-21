@@ -15,6 +15,8 @@ import type { AiEdit, EditorSelection } from './ai-edit.ts'
 import { isFormatCommand, runFormatCommand } from './commands.ts'
 import type { ReportedContext } from './context.ts'
 import { hasPendingUploads, setOriginalImagesEffect, type ImageFile, type InsertImageCallback } from './paste.ts'
+import { drawingAnchor, drawingHash, drawingLinkChange, drawingRange } from './drawing-link.ts'
+import { attachmentImageRange } from './live-preview.ts'
 import { bindMobileEditorKeys } from './mobile-keyboard.ts'
 import { slashInsertion } from './slash.ts'
 import { defaultTypography, type Typography } from './mobile-typography.ts'
@@ -70,6 +72,7 @@ export type BridgeMessageType =
   | 'insertImage'
   | 'insertImageResult'
   | 'photoInserted'
+  | 'drawingReply'
   | 'imageMenu'
   | 'originalImages'
   | 'flushed'
@@ -151,6 +154,7 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'insertImage',
   'insertImageResult',
   'photoInserted',
+  'drawingReply',
   'imageMenu',
   'originalImages',
   'flushed',
@@ -788,6 +792,43 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       editor.focus()
       return
     }
+    if ((name === 'drawingAnchor' || name === 'drawingSave') && reqId !== undefined) {
+      const reply = (value?: object) => opts.postToHost({ type: 'drawingReply', payload: { reqId, value } })
+      const { view } = editor
+      if (view.state.readOnly || !arg || arg.length > 2400) return reply()
+      try {
+        const input = JSON.parse(arg) as { hash: string; pos: number; target?: { hash: string; anchor: string } }
+        if (typeof input.hash !== 'string' || !drawingHash.test(input.hash)) return reply()
+        const text = ydoc.getText('md')
+        if (name === 'drawingAnchor') {
+          const range = attachmentImageRange(view.state, input.pos, input.hash, true)
+          return reply(
+            range ? { hash: input.hash, anchor: drawingAnchor(text, range) } : { hash: input.hash, anchor: '' }
+          )
+        }
+        const oldHash = input.target?.hash ?? ''
+        const original = typeof input.target?.anchor === 'string' ? drawingRange(text, input.target.anchor) : null
+        const match = original && attachmentImageRange(view.state, original.from, oldHash, true)
+        const range = match?.to === original?.to ? (match ?? null) : null
+        const selection = view.state.selection.main.to
+        const at = view.state.doc.lineAt(selection).to
+        const source = range ? view.state.sliceDoc(range.from, range.to) : ''
+        const change = drawingLinkChange(range, source, oldHash, input.hash, at, view.state.doc.length === 0)
+        if (!change) return reply()
+        const start = range?.from ?? at + (view.state.doc.length === 0 ? 0 : 2)
+        const end = range ? range.to - (change.to - change.from) + change.insert.length : at + change.insert.length - 1
+        if (source && oldHash === input.hash) return reply({ hash: input.hash, anchor: drawingAnchor(text, range!) })
+        view.dispatch({ changes: change, userEvent: 'input', scrollIntoView: true })
+        flushPending()
+        return reply({
+          hash: input.hash,
+          anchor: drawingAnchor(text, { from: start, to: end }),
+          fallback: Boolean(input.target && !range)
+        })
+      } catch {
+        return reply()
+      }
+    }
     if (isFormatCommand(name)) {
       if (name !== 'removeImage' || (pos !== undefined && !editor.view.state.readOnly)) {
         runFormatCommand(editor.view, name, arg, pos)
@@ -1083,8 +1124,11 @@ export function mountEditorBridge(opts: {
     if (detail && typeof detail.href === 'string') opts.onOpenLink?.(detail.href)
   }
   const onOpenImageEvent = (event: Event) => {
-    const detail = (event as CustomEvent<{ hash?: string }>).detail
-    if (detail && typeof detail.hash === 'string') opts.onOpenImage?.(detail.hash)
+    const detail = (event as CustomEvent<{ hash?: string; drawingPosition?: () => number | undefined }>).detail
+    if (!detail || typeof detail.hash !== 'string') return
+    if (detail.drawingPosition) {
+      bridgePost({ type: 'openImage', payload: { hash: detail.hash, pos: detail.drawingPosition() } })
+    } else opts.onOpenImage?.(detail.hash)
   }
   const onOpenAttachmentEvent = (event: Event) => {
     const detail = (event as CustomEvent<{ hash?: string }>).detail

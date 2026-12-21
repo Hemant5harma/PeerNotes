@@ -87,6 +87,7 @@ export function createEditorRecovery(files: [RecoveryFile, RecoveryFile]) {
       revision += 1
       saved = recovery
     },
+    clear,
     clearIfCurrent(): void {
       if (saved.title === null && saved.updates.length === 0) return
       const latest = readSnapshot(files[current])

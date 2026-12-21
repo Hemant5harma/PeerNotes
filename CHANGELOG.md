@@ -6,6 +6,22 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- AI writing on desktop and Android. One button cleans up, summarises, finds tasks, suggests a title or folder, fixes grammar, shortens, expands or translates. It is off until you connect your own provider, shows the result before changing the note, and can be undone. Works with OpenAI, Claude, Gemini, DeepSeek, OpenRouter, Ollama or another compatible address.
+- Android has a pen drawing beta, off by default under Settings, Beta. Drawings are saved as images in the note, can be edited again on Android and open on every device.
+
+### Changed
+
+- Desktop split view now joins two notes in one tab. The note you open goes to the side you are using, notes and tabs can be dragged to either edge, and the tab menu can swap, separate or close a side.
+- Both apps say why a space cannot be edited instead of only showing it as read-only.
+
+### Fixed
+
+- Cancelling a log out, or logging out while no other device can receive it, no longer leaves the device able only to view its shared spaces.
+- Leaving or deleting a space keeps the local copy until the removal has been recorded.
+- Approving a device that has already disconnected no longer uses up its code.
+
 ## [Mobile 0.2.6] - 2026-12-20
 
 ### Fixed

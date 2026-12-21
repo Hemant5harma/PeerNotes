@@ -283,6 +283,7 @@ registerApplier('editor.keyboardTools', (value) => {
   const entry = settingsSchema['editor.keyboardTools']
   return isValidSettingValue(entry, value) ? value : entry.default
 })
+registerApplier('beta.penDrawing', (value) => value === true)
 // Read by the editor screen (sent to the WebView as the `webImages` message).
 registerApplier('privacy.webImages', (value) => value)
 // Read by the editor screen (sent to the WebView as the `originalImages`

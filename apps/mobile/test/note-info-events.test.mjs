@@ -1038,6 +1038,24 @@ test('Android Back waits for a blurred title save and shows a rename failure', a
   assert.deepEqual(editor.routes.at(-1), ['back'])
 }
 
+test('Android shows Drawing only when the beta is on and the note is editable', async () => {
+  const editor = editorFixture()
+  await editor.ready()
+  editor.press('More note actions')
+  editor.press('Insert')
+  assert.equal(editor.control('Drawing'), undefined)
+  editor.settings.set('beta.penDrawing', true)
+  editor.render()
+  assert.ok(editor.control('Drawing'))
+
+  const viewer = editorFixture({ writable: false })
+  viewer.settings.set('beta.penDrawing', true)
+  await viewer.ready()
+  viewer.press('More note actions')
+  assert.equal(viewer.control('Insert'), undefined)
+  assert.equal(viewer.control('Edit drawing'), undefined)
+})
+
 test('Android toolbar and note menu open the same Insert sheet', async () => {
   const editor = editorFixture()
   await editor.ready()

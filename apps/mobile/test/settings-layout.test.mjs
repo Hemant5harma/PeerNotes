@@ -200,7 +200,15 @@ assert.equal(row(settings.render(), 'Updates').props.value, 'Stable', 'a store b
 values.delete('updates.channel')
 update = { ...update, enabled: true }
 assert.equal(row(tree, 'About').props.value, '0.1.0')
-assert.deepEqual(entries(tree), [], 'the root renders links rather than live form controls')
+assert.deepEqual(entries(tree), ['beta.penDrawing'], 'only the Android beta is a live form control at the root')
+assert.ok(text(tree).includes('Beta'))
+native.Platform.OS = 'ios'
+assert.deepEqual(entries(settings.render()), [])
+search(settings.render()).props.onChangeText('pen drawing')
+assert.deepEqual(entries(settings.render()), [])
+native.Platform.OS = 'android'
+assert.deepEqual(entries(settings.render()), ['beta.penDrawing'])
+search(settings.render()).props.onChangeText('')
 assert.ok(!has(tree, (node) => node.type === 'AccountSection'))
 for (const name of ['spaces', 'invite', 'noteInfo']) assert.equal(routedNames(read('../App.tsx')).has(name), false)
 
