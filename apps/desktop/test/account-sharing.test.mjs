@@ -123,12 +123,14 @@ for (const viewer of ['owner', 'admin', 'editor', 'viewer']) {
 {
   const persons = [person('Owner', 'admin', { owner: true, isMe: true }), person('Editor', 'editor')]
   let fail = false
+  const memberUpdates = []
   const ui = component(
     '../src/screens/ShareDialog.tsx',
     {
       ...common,
       '../api': {
-        call: async (method) => {
+        call: async (method, params) => {
+          if (method === 'member.update') memberUpdates.push(params)
           if (method === 'members.list') return { persons, devices: [] }
           if (method === 'member.update' || method === 'member.remove') throw new ApiError('OWNER_ONLY', 'refused')
           if (method === 'link.create') {
@@ -149,6 +151,7 @@ for (const viewer of ['owner', 'admin', 'editor', 'viewer']) {
   await flush()
   let tree = ui.render(props)
   await find(rowTrees(tree)[1], (n) => n.type?.name === 'RoleSelect').props.onChange('viewer')
+  assert.deepEqual(memberUpdates, [{ spaceId: 'team', person: 'Editor', role: 'viewer' }])
   tree = ui.render(props)
   assert.ok(text(find(tree, (n) => n.props?.role === 'alert')).includes(errorMessages.OWNER_ONLY))
   assert.equal(find(rowTrees(tree)[1], (n) => n.type?.name === 'RoleSelect').props.value, 'editor')
@@ -293,6 +296,9 @@ const accountCommon = {
     method: 'link.respond',
     params: { linkId: 'same', requestId: 'first', allow: false }
   })
+  events['link.request-ended']({ linkId: 'same', requestId: 'second' })
+  assert.equal(ui.render(), null)
+  events['link.request']({ ...first, requestId: 'third' })
   events['link.ended']({ linkId: 'same' })
   assert.equal(ui.render(), null)
   events['link.request']({ ...first, requestId: 'device', account: true })

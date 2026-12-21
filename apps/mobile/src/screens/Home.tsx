@@ -15,6 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { call, onEvent } from '../api'
 import { canWrite } from '../canWrite'
+import { spaceAccessMessage } from '@peernotes/shared/space-access'
 import { useAccountStatus } from '../account'
 import { noteUndoForSpace, requestNoteDelete } from '../confirm'
 import { PhraseReminder } from '../account/Reminder'
@@ -546,6 +547,11 @@ export default function Home({ scrollRequest, onCurrentSpaceChange, bottomBar, u
           </TouchableOpacity>
         ) : null}
       </View>
+      {currentSpace && !interactive ? (
+        <Text style={[styles.accessMessage, { color: theme.colors.textMuted }]} accessibilityLiveRegion="polite">
+          {spaceAccessMessage(currentSpace.access)}
+        </Text>
+      ) : null}
       {keptPlace && !selecting && spaces?.some(({ spaceId }) => spaceId === keptPlace.spaceId) ? (
         <ResumeCard
           place={keptPlace}
@@ -910,6 +916,7 @@ function useStyles() {
           gap: spacing.sm
         },
         browseLabel: { flexShrink: 1, fontSize: textSize.ui, lineHeight: 20 },
+        accessMessage: { paddingHorizontal: spacing.lg, paddingBottom: spacing.md, fontSize: textSize.ui },
         reminder: {
           paddingHorizontal: 16,
           paddingVertical: 8

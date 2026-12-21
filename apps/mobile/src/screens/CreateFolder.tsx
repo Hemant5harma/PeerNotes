@@ -13,6 +13,8 @@ import { X } from 'lucide-react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { call } from '../api'
+import { canWrite } from '../canWrite'
+import { spaceAccessMessage } from '@peernotes/shared/space-access'
 import { userMessage } from '../labels'
 import { useLiveRefresh } from '../hooks/useLiveRefresh'
 import { useNav } from '../nav'
@@ -53,17 +55,17 @@ export default function CreateFolder(_props: CreateFolderProps) {
   const [name, setName] = useState(initialName)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [writable, setWritable] = useState(false)
+  const [currentSpace, setCurrentSpace] = useState<Space | null>(null)
+  const writable = canWrite(currentSpace)
   const trimmed = name.trim()
   const validationError = validateFolderName(trimmed)
 
   const fetchPermission = useCallback(async () => {
     try {
       const spaces = await call<Space[]>('spaces.list', {})
-      const space = spaces.find((s) => s.spaceId === spaceId)
-      setWritable(space?.writable === true && space.role !== 'viewer')
+      setCurrentSpace(spaces.find((s) => s.spaceId === spaceId) ?? null)
     } catch {
-      setWritable(false)
+      setCurrentSpace(null)
     }
   }, [spaceId])
   useEffect(() => {
@@ -145,9 +147,9 @@ export default function CreateFolder(_props: CreateFolderProps) {
             </Text>
           ) : null}
 
-          {!writable ? (
-            <Text style={[styles.error, { color: theme.colors.textMuted }]}>
-              You can view this space but not change it
+          {currentSpace && !writable ? (
+            <Text style={[styles.error, { color: theme.colors.textMuted }]} accessibilityLiveRegion="polite">
+              {spaceAccessMessage(currentSpace.access)}
             </Text>
           ) : null}
 

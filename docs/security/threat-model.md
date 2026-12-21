@@ -247,7 +247,9 @@ Source: `packages/core/lib/constants.js`, `core.js`, `link.js`, `pake.js`.
 - Nothing but the exchange is accepted before key confirmation, and an invite is
   sent only to a confirmed channel after the inviter approves (`_sendInvite`).
   A link never sends the account seed; a linked device gets its own device key
-  and a certificate from the account.
+  and a certificate from the account. If the channel closes before the invitation
+  is sent, the pending request is dropped and the code keeps its original expiry
+  and failed-exchange limits.
 - The protocol is hand-assembled from libsodium primitives and has unit tests
   (`packages/core/test/pake.test.js`), but it has **not had an independent
   cryptographic review**.

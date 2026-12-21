@@ -297,6 +297,39 @@ test("account: linked device gets the account's shared spaces", async function (
   t.is(persons.filter((p) => p.status === 'active').length, 1, 'still one person in the shared space')
 })
 
+test('account: shared space access explains waiting, approval and the viewer role', async function (t) {
+  t.timeout(360000)
+  const tn = await testnet(t)
+  const storageDir = await tmp(t)
+  const { a, b } = await linkPair(t, tn, { storageDir })
+  const viewer = await makeCore(t, tn)
+  const access = async (core, id) => (await core.listSpaces()).find((space) => space.spaceId === id)?.access
+  // Hold approval until the only device that can grant it has restarted.
+  a.account._fulfilRequests = async () => {}
+  const { id: spaceId } = await a.createSharedSpace('Team')
+  const invite = await a.createInvite({ spaceId, role: 'viewer' })
+  await viewer.joinSpace({ invite: invite.invite })
+  await waitFor(async () => {
+    const space = b.spaces.get(spaceId)
+    return space && (await reader.getMeta(space.view))
+  }, 120000)
+  t.is(await access(a, spaceId), 'edit', 'the owner can edit')
+  t.is(await access(viewer, spaceId), 'viewer', 'the viewer sees their role')
+  t.absent(await b.spaces.get(spaceId)._myDevice(), 'the linked device has no space writer record yet')
+  await a.close()
+  t.is(await access(b, spaceId), 'waiting', 'the linked device is waiting for approval')
+
+  const reopened = await makeCore(t, tn, { storageDir })
+  await waitFor(() => b.spaces.get(spaceId)?.writable, 120000)
+  t.is(await access(b, spaceId), 'edit', 'approval becomes visible when the owner device returns')
+
+  await reopened.memberUpdate({ spaceId, person: viewer.personId, role: 'editor' })
+  await waitFor(async () => (await viewer.spaces.get(spaceId).myRole()) === 'editor', 60000)
+  t.is(await access(viewer, spaceId), 'edit', 'a role change restores editing')
+  await viewer.memberUpdate({ spaceId, person: viewer.personId, displayName: 'New name' })
+  t.is(await access(viewer, spaceId), 'edit', 'a display name change preserves editing')
+})
+
 test('account: restore from phrase on a fresh device while another device is online', async function (t) {
   t.timeout(240000)
   const tn = await testnet(t)

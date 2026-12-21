@@ -6,6 +6,7 @@ export type LogoutResult = {
   lastDevice?: boolean
   phraseSaved?: boolean
   removalDelivered?: boolean
+  deviceRemoved?: boolean
   reason?: string
 }
 
@@ -14,22 +15,26 @@ export type LogoutStep =
   | { kind: 'working' }
   | { kind: 'lastDevice'; phraseSaved: boolean }
   | { kind: 'notDelivered' }
+  | { kind: 'removed' }
   | { kind: 'done' }
 
 /** The word the person types to erase the account's only device. */
 export const ERASE_WORD = 'erase'
 
+export const REMOVED_LOGOUT_MESSAGE =
+  'This device was removed from one or more spaces. Erase this device, then link it again. Text that hasn’t synced will be lost.'
+
 /** Next dialog step after an account.logout call returns. */
 export function stepAfter(result: LogoutResult): LogoutStep {
   if (result.erased) return { kind: 'done' }
   if (result.lastDevice) return { kind: 'lastDevice', phraseSaved: !!result.phraseSaved }
-  return { kind: 'notDelivered' }
+  return { kind: result.deviceRemoved ? 'removed' : 'notDelivered' }
 }
 
 /** Parameters for the call made from each step's main button. */
 export function logoutParams(step: LogoutStep, typed = ''): { force?: boolean; confirm?: string } {
   if (step.kind === 'lastDevice') return typed.trim().toLowerCase() === ERASE_WORD ? { confirm: ERASE_WORD } : {}
-  if (step.kind === 'notDelivered') return { force: true }
+  if (step.kind === 'notDelivered' || step.kind === 'removed') return { force: true }
   return {}
 }
 

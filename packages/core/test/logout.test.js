@@ -4,6 +4,7 @@ const fs = require('fs')
 const b4a = require('b4a')
 const crypto = require('hypercore-crypto')
 const SpacesCore = require('../lib/core')
+const AccountManager = require('../lib/account-manager')
 const reader = require('../lib/reader')
 const A = require('../lib/account')
 const { testnet, waitFor } = require('./helpers')
@@ -135,17 +136,89 @@ test('logout: nothing is erased when no other device receives the removal, unles
   const tn = await testnet(t)
   const storageDir = await tmp(t)
   const { a, b } = await linkPair(t, tn, { storageDir, logoutDeliveryMs: 1500 })
+  const spaceId = (await a.createSharedSpace('Team')).id
+  await waitFor(() => b.spaces.get(spaceId)?.writable, 120000)
   await b.close()
   await waitFor(() => a.conns.size === 0, 30000)
+  // Isolate logout from directory reconciliation and count events, excluding Autobase acknowledgements.
+  a.account.stop()
+  await waitFor(() => !a.account._reconciling)
+  const spaces = [...a.spaces.values()]
+  const eventCounts = () => Promise.all(spaces.map(async (space) => (await reader.getDigest(space.view)).count))
+  const before = await eventCounts()
 
   const res = await a.account.logout({})
   t.is(res.erased, false, 'not erased')
   t.is(res.removalDelivered, false, 'reports that the removal was not delivered')
   t.ok(entries(storageDir).length > 0, 'local data is still there')
+  t.alike(await eventCounts(), before, 'no writes in Personal or the shared space')
+  for (const space of spaces) {
+    t.is((await reader.getDevice(space.view, space.myWriter)).status, 'active')
+    t.ok(space.writable, 'the space is still editable')
+  }
 
   const forced = await a.account.logout({ force: true })
   t.is(forced.erased, true, 'force erases')
+  t.is(forced.removalDelivered, false, 'force still reports that the removal was not delivered')
   t.alike(entries(storageDir), [], 'local data is gone')
+})
+
+test('logout: a removal without delivery stays visible and the device can still erase', async function (t) {
+  t.timeout(360000)
+  const tn = await testnet(t)
+  const { a, b } = await linkPair(t, tn, { logoutDeliveryMs: 200 })
+  const spaceId = (await a.createSharedSpace('Team')).id
+  await waitFor(() => b.spaces.get(spaceId)?.writable, 120000)
+  const shared = a.spaces.get(spaceId)
+  const writer = shared.myWriter
+  await b.spaces.get(spaceId).write('device.remove', { target: writer })
+  await waitFor(async () => (await reader.getDevice(shared.view, writer))?.status === 'removed', 60000)
+  t.is((await a.listSpaces()).find((space) => space.spaceId === spaceId).access, 'removed')
+  const p = personalOf(a)
+  const write = p.write.bind(p)
+  p.write = async (...args) => {
+    const result = await write(...args)
+    if (args[0] === 'device.remove') await b.close()
+    return result
+  }
+  a._deliveredTo = () => false
+
+  const result = await a.account.logout({})
+  t.alike(result, { erased: false, removalDelivered: false, deviceRemoved: true })
+  t.is((await a.listSpaces()).find((space) => space.spaceId === p.id).access, 'removed')
+  t.alike(await a.account.logout({}), result, 'a subsequent attempt still offers recovery')
+  const forced = await a.account.logout({ force: true })
+  t.is(forced.erased, true)
+})
+
+test('logout does not suggest relinking after the person was removed from a space', async function (t) {
+  const account = Object.create(AccountManager.prototype)
+  const person = 'member'
+  const personal = {
+    myWriter: 'current',
+    view: {
+      get: async () => ({ value: { person, status: 'active' } }),
+      async *createReadStream() {
+        yield { value: { writer: 'other', person, status: 'active' } }
+      }
+    }
+  }
+  const shared = {
+    _myDevice: async () => ({ person, status: 'removed' }),
+    view: { get: async () => ({ value: { personId: person, status: 'removed' } }) }
+  }
+  account.resolvePersonal = async () => personal
+  account.channels = new Set()
+  account.core = {
+    personId: person,
+    logoutDeliveryMs: 0,
+    conns: new Set(),
+    spaces: new Map([
+      ['personal', personal],
+      ['shared', shared]
+    ])
+  }
+  t.alike(await account.logout(), { erased: false, removalDelivered: false })
 })
 
 test('remote erase: stop syncing with erase makes the removed device erase itself', async function (t) {

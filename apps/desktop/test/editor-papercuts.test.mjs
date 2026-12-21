@@ -555,6 +555,74 @@ assert.match(
   'full-text results request a jump'
 )
 
+test('space updates refresh access for the selected space and other spaces', async () => {
+  const handler = app.indexOf("if (name === 'space.changed')")
+  const effect = app.slice(
+    app.lastIndexOf('  useEffect(() => {', handler),
+    app.indexOf('\n\n  // Record every note', handler)
+  )
+  const pending = new Set()
+  const notices = []
+  const main = { spaceId: 'main', role: 'admin', writable: true, access: 'edit' }
+  const other = { spaceId: 'other', role: 'editor', writable: true, access: 'edit' }
+  const viewer = { spaceId: 'main', role: 'viewer', writable: true, access: 'viewer' }
+  const waiting = { spaceId: 'other', role: null, writable: false, access: 'waiting' }
+  let upstream = [main, other]
+  let spaces = upstream
+  let event
+  let cleanup
+  let calls = 0
+  const fetched = []
+  const context = {
+    useEffect: (run) => (cleanup = run()),
+    onEvent: (callback) => {
+      event = callback
+      return () => (event = undefined)
+    },
+    spaceIdRef: { current: 'main' },
+    selectedFolderIdRef: { current: null },
+    setSpaces: (update) => (spaces = update(spaces)),
+    loadSpaces: async () => {
+      calls++
+      spaces = upstream
+    },
+    loadFolders: async (id) => fetched.push(id),
+    loadNotes() {},
+    loadSpaceNotes() {},
+    loadDevices() {},
+    flushForQuit() {},
+    addToast: ({ message }) => notices.push(message),
+    reloadOpenNote() {},
+    spaceAccessMessage: (access) => access,
+    setTimeout: (callback) => (pending.add(callback), callback),
+    clearTimeout: (callback) => pending.delete(callback)
+  }
+  runInNewContext(stripTypeScriptTypes(effect), context)
+
+  upstream = [main, waiting]
+  event('space.changed', { spaceId: 'other' })
+  event('space.changed', { spaceId: 'other' })
+  assert.equal(pending.size, 1)
+  for (const run of pending) run()
+  pending.clear()
+  assert.deepEqual(spaces, [main, waiting])
+  assert.equal(calls, 1)
+  assert.deepEqual(fetched, [], 'an unselected space does not reload the current folders')
+
+  upstream = [viewer, waiting]
+  event('space.changed', { spaceId: 'main' })
+  for (const run of pending) run()
+  pending.clear()
+  assert.deepEqual(spaces, [viewer, waiting])
+  assert.deepEqual(fetched, ['main'])
+  event('spaces.changed', { spaceId: 'other', access: 'person-removed' })
+  assert.deepEqual(notices, ['person-removed'])
+  event('space.changed', { spaceId: 'other' })
+  cleanup()
+  assert.equal(event, undefined)
+  assert.equal(pending.size, 0)
+})
+
 test('a cross-note heading jump waits for the new note’s preferred mode', () => {
   const effectStart = app.indexOf('  useEffect(() => {\n    const pending = pendingJumpRef.current')
   const effectEnd = app.indexOf('  async function goInHistory', effectStart)

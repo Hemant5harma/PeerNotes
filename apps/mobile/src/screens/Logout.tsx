@@ -15,6 +15,7 @@ import {
   canErase,
   ERASE_WORD,
   logoutParams,
+  REMOVED_LOGOUT_MESSAGE,
   stepAfter,
   type LogoutResult,
   type LogoutStep
@@ -71,11 +72,13 @@ export default function Logout() {
   } else if (step.kind === 'notDelivered') {
     content = (
       <Body>
-        None of your other devices is online, so they will keep listing this phone until you remove it there. You can
-        still erase this phone now.
+        PeerNotes couldn’t tell your other devices. You can erase this device now. Text that hasn’t synced will be lost.
       </Body>
     )
     action = 'Erase anyway'
+  } else if (step.kind === 'removed') {
+    content = <Body>{REMOVED_LOGOUT_MESSAGE}</Body>
+    action = 'Erase this device'
   } else if (step.kind === 'lastDevice') {
     title = 'Log out of your only device'
     action = 'Erase'
@@ -118,7 +121,7 @@ export default function Logout() {
         {content}
         {error ? <Notice tone="danger" text={error} /> : null}
         <View style={s.actions}>
-          <Button kind="link" label="Cancel" onPress={nav.pop} disabled={busy} />
+          <Button kind="link" label={step.kind === 'removed' ? 'Close' : 'Cancel'} onPress={nav.pop} disabled={busy} />
           <TouchableOpacity
             accessibilityRole="button"
             accessibilityLabel={action}

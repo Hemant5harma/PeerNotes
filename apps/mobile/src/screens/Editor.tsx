@@ -87,6 +87,7 @@ import {
 
 import { ApiError, call } from '../api'
 import { canWrite } from '../canWrite'
+import { spaceAccessMessage } from '@peernotes/shared/space-access'
 import { insertImageFromClipboard } from '../editor/pasteImage'
 import { createEditorRecovery, createRecoveryCheckpoint, editorRecoveryKey } from '../editor/recovery'
 import {
@@ -1961,6 +1962,7 @@ export default function Editor() {
   useEffect(
     () => () => {
       if (spaceTimer.current !== null) clearTimeout(spaceTimer.current)
+      spaceTimer.current = null
       if (spaceContentTimer.current !== null) clearTimeout(spaceContentTimer.current)
     },
     [spaceId]
@@ -2482,8 +2484,8 @@ export default function Editor() {
           <>
             {!writable && spaces !== null && (
               <View style={[styles.banner, { backgroundColor: theme.colors.warningSoft }]}>
-                <Text style={[styles.bannerText, { color: theme.colors.text }]}>
-                  This space is read-only on this device.
+                <Text style={[styles.bannerText, { color: theme.colors.text }]} accessibilityLiveRegion="polite">
+                  {spaceAccessMessage(space?.access)}
                 </Text>
               </View>
             )}

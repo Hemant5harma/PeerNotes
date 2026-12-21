@@ -9,6 +9,7 @@ import {
   canErase,
   ERASE_WORD,
   logoutParams,
+  REMOVED_LOGOUT_MESSAGE,
   stepAfter,
   type LogoutResult,
   type LogoutStep
@@ -43,7 +44,7 @@ export function LogoutDialog({ onClose }: { onClose: () => void }) {
   if (step.kind === 'confirm') {
     body = (
       <p>
-        This device leaves your account and erases its notes, spaces and keys. Your other devices keep everything.
+        This device leaves your account and erases its local copy of your notes. Text that hasn’t synced will be lost.
         PeerNotes restarts afterwards.
       </p>
     )
@@ -54,11 +55,13 @@ export function LogoutDialog({ onClose }: { onClose: () => void }) {
   } else if (step.kind === 'notDelivered') {
     body = (
       <p>
-        None of your other devices is online, so they will keep listing this device until you remove it there. You can
-        still erase this device now.
+        PeerNotes couldn’t tell your other devices. You can erase this device now. Text that hasn’t synced will be lost.
       </p>
     )
     action = 'Erase anyway'
+  } else if (step.kind === 'removed') {
+    body = <p>{REMOVED_LOGOUT_MESSAGE}</p>
+    action = 'Erase this device'
   } else if (step.kind === 'lastDevice') {
     title = 'Log out of your only device'
     body = (
@@ -96,7 +99,7 @@ export function LogoutDialog({ onClose }: { onClose: () => void }) {
       ) : null}
       <div className="modal-actions">
         <button className="button-secondary" onClick={close} disabled={busy}>
-          Cancel
+          {step.kind === 'removed' ? 'Close' : 'Cancel'}
         </button>
         <button className="button-danger" onClick={() => void run()} disabled={busy || !canErase(step, typed)}>
           {action}

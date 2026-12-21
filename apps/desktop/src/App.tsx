@@ -41,6 +41,7 @@ import { LinkApprovalPrompt } from './screens/LinkApprovalPrompt'
 import { AiWriteApprovalPrompt } from './screens/ai/AiWriteApprovalPrompt'
 import { useToasts } from './hooks/useToasts'
 import { errorMessages, userMessage } from './labels'
+import { spaceAccessMessage } from '@peernotes/shared/space-access'
 import { appliedKeys, allSettingValues, useSetting } from './settings-runtime'
 import { getSetting, setSetting } from './settings-store'
 import { settingsFor, settingsSchema } from '@peernotes/shared/settings'
@@ -328,7 +329,8 @@ function AppInner() {
     return [selectedSpace, ...folderAncestry(selectedFolderId, folders)].map((item) => item.name).join(' › ')
   }, [selectedSpace, selectedFolderId, folders])
 
-  const writable = (selectedSpace?.writable ?? false) && selectedSpace?.role !== 'viewer'
+  const hasWriteAccess = !selectedSpace?.access || selectedSpace.access === 'edit'
+  const writable = hasWriteAccess && (selectedSpace?.writable ?? false) && selectedSpace?.role !== 'viewer'
 
   // The last pane layout used before Focus, so Ctrl+. can return to it.
   const lastPaneLayoutRef = useRef<Exclude<LayoutMode, 'focus'>>('three')
@@ -1138,7 +1140,8 @@ function AppInner() {
   }, [flush])
 
   useEffect(() => {
-    return onEvent((name, data) => {
+    let spaceRefresh: ReturnType<typeof setTimeout> | undefined
+    const off = onEvent((name, data) => {
       // Global quick-capture hotkey (or tray / --quick-note): new note, editor focused.
       if (name === 'quick-note') {
         quickNoteRef.current()
@@ -1184,6 +1187,9 @@ function AppInner() {
       }
       // Live lists (P0-3): reload on core change events, keeping the selection.
       if (name === 'spaces.changed') {
+        if ((data as { access?: string } | undefined)?.access === 'person-removed') {
+          addToast({ message: spaceAccessMessage('person-removed') })
+        }
         loadSpaces().catch(() => {})
         return
       }
@@ -1195,7 +1201,14 @@ function AppInner() {
       if (name === 'space.changed') {
         const d = data as { spaceId?: string } | undefined
         const spaceId = d?.spaceId
-        if (!spaceId || spaceId !== spaceIdRef.current) return
+        if (!spaceId) return
+        if (spaceRefresh === undefined) {
+          spaceRefresh = setTimeout(() => {
+            spaceRefresh = undefined
+            void loadSpaces().catch(() => {})
+          }, 500)
+        }
+        if (spaceId !== spaceIdRef.current) return
         setSpaces((prev) =>
           prev.map((space) => (space.spaceId === spaceId ? { ...space, memberCount: undefined } : space))
         )
@@ -1205,6 +1218,10 @@ function AppInner() {
         void loadSpaceNotes(spaceId)
       }
     })
+    return () => {
+      off()
+      clearTimeout(spaceRefresh)
+    }
   }, [loadSpaces, loadFolders, loadNotes, loadSpaceNotes, loadDevices, flushForQuit, addToast, reloadOpenNote])
 
   // Record every note the person opens so Back / Forward can return to it.
@@ -1697,7 +1714,7 @@ function AppInner() {
         { spaceId: target.spaceId }
       )
       if (pending) {
-        addToast({ message: "Removed from this device's list. It will finish when another device is online." })
+        addToast({ message: 'Space hidden. This device will keep a copy until the removal is confirmed.' })
       }
       const list = await loadSpaces()
       if (spaceIdRef.current === target.spaceId) {
@@ -2803,6 +2820,7 @@ function AppInner() {
                           onMode={(m) => run(MODE_COMMANDS[m])}
                           onToggleMode={toggleEditorMode}
                           writable={writable}
+                          access={selectedSpace?.access}
                           pinned={selectedNote?.pinned ?? false}
                           errorMsg={errorMsg}
                           showBack={narrow && selectedNoteId !== null}
@@ -2866,6 +2884,7 @@ function AppInner() {
                                 onMode={side.setMode}
                                 onToggleMode={side.onToggleMode}
                                 writable={writable}
+                                access={selectedSpace?.access}
                                 pinned={side.note.pinned}
                                 errorMsg={null}
                                 showBack={false}

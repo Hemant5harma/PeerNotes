@@ -8,6 +8,8 @@ import type { NetInfoState } from '@react-native-community/netinfo'
 import { CalendarDays, PanelsTopLeft, Search, SquarePen } from 'lucide-react-native'
 
 import { backend, call, onEvent } from './src/api'
+import { useBackendEvent } from './src/hooks/useBackendEvent'
+import { spaceAccessMessage } from '@peernotes/shared/space-access'
 import { NoteExporter } from './src/components/NoteExporter'
 import { flushAll } from './src/lifecycle'
 import { initBackgroundSync, isBackgroundSyncEnabled, onBackgroundSyncEnabledChanged } from './src/foreground'
@@ -248,6 +250,11 @@ function Root() {
   const { current } = useNav()
   useDeepLinks()
   const erasing = useEraseRestart()
+  useBackendEvent('spaces.changed', (data) => {
+    if ((data as { access?: string } | undefined)?.access === 'person-removed') {
+      Alert.alert(spaceAccessMessage('person-removed'))
+    }
+  })
   const theme = useTheme()
   const insets = useSafeAreaInsets()
   const showTabBar = showsTabBar(current.name)

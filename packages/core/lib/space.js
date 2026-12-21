@@ -254,6 +254,10 @@ class Space extends EventEmitter {
           const me = await self._myDevice()
           if (me && me.status === 'removed') throw new PeerNotesError('REMOVED', 'Removed from space')
 
+          if (type === 'member.update' && payload.role !== undefined && payload.displayName === undefined) {
+            const person = await getValue(self.view, K.person(payload.person))
+            payload = { ...payload, displayName: person?.displayName || '' }
+          }
           const ev = {
             v: 2,
             type,
