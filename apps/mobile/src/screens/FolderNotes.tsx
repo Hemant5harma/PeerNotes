@@ -25,6 +25,7 @@ import {
 
 import { call } from '../api'
 import { canWrite } from '../canWrite'
+import { spaceAccessMessage } from '@peernotes/shared/space-access'
 import { noteUndoForSpace, requestNoteDelete } from '../confirm'
 import { userMessage } from '../labels'
 import { useNav, useBackHandler } from '../nav'
@@ -355,7 +356,11 @@ function FolderNotesList({
         {rows ? (
           <Text style={styles.secondary}>{subfolders.length > 0 ? `${noteCount} · ${folderCount}` : noteCount}</Text>
         ) : null}
-        {space && !writable ? <Text style={styles.secondary}>This space is read-only on this device.</Text> : null}
+        {space && !writable ? (
+          <Text style={styles.secondary} accessibilityLiveRegion="polite">
+            {spaceAccessMessage(space.access)}
+          </Text>
+        ) : null}
       </View>
       {subfolders.map((folder) => (
         <TouchableOpacity

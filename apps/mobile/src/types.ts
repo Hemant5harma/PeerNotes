@@ -1,3 +1,5 @@
+import type { SpaceAccess } from '@peernotes/shared/space-access'
+
 export type SyncStateName =
   'paused' | 'offline' | 'solo' | 'searching' | 'no-peers' | 'syncing' | 'up-to-date' | 'update-required' | 'error'
 
@@ -19,6 +21,7 @@ export type Space = {
   person: string | null
   writable: boolean
   role: SpaceRole | null
+  access?: SpaceAccess
 }
 
 export type Folder = {

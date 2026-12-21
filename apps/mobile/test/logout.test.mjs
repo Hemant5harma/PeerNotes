@@ -110,6 +110,23 @@ const press = (tree, label) => buttonOf(tree, label).props.onPress()
   )
 }
 
+// A removal already applied. Close has no implication that removal can be undone.
+{
+  const s = screen({ results: [{ erased: false, removalDelivered: false, deviceRemoved: true }, { erased: true }] })
+  press(s.ui.render(), 'Log out and erase')
+  await flush()
+  const tree = s.ui.render()
+  assert.match(text(tree), /This device was removed.*then link it again.*hasn’t synced will be lost/)
+  assert.ok(buttonOf(tree, 'Close'))
+  assert.ok(!nodes(tree).some((node) => node.props.label === 'Cancel'))
+  press(tree, 'Erase this device')
+  await flush()
+  assert.deepEqual(
+    s.calls.map(({ params }) => params),
+    [{}, { force: true }]
+  )
+}
+
 // Unlock cancelled: nothing is called.
 {
   const s = screen({ results: [], auth: 'cancelled' })

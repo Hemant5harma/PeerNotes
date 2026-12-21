@@ -64,7 +64,13 @@ export default function LinkApprovalPrompt() {
     setQueue((q) => q.filter((r) => r.linkId !== linkId))
   }, [])
 
+  const onRequestEnded = useCallback((data: unknown) => {
+    const requestId = (data as Partial<LinkRequest> | null)?.requestId
+    if (requestId) setQueue((q) => q.filter((r) => r.requestId !== requestId))
+  }, [])
+
   useBackendEvent('link.request', onRequest)
+  useBackendEvent('link.request-ended', onRequestEnded)
   useBackendEvent('link.ended', onEnded)
 
   const head = started && queue.length > 0 ? queue[0] : null

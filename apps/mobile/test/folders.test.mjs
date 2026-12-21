@@ -84,7 +84,7 @@ assert.deepEqual(flattenFolders([{ ...parent, deleted: true }, child]), [])
 // Viewers cannot create, rename, move or delete, even if a stale writable flag
 // says true. No create buttons flash while spaces.list is still loading.
 for (const role of ['viewer', 'editor']) {
-  let space = { spaceId: 'team', writable: true, role }
+  let space = { spaceId: 'team', writable: true, role, access: role === 'viewer' ? 'viewer' : 'edit' }
   let deleted = false
   let refresh
   let expireUndo
@@ -130,6 +130,7 @@ for (const role of ['viewer', 'editor']) {
   assert.equal(hasButton(tree, 'New folder'), role !== 'viewer')
   assert.equal(hasButton(props.ListEmptyComponent, 'New folder'), role !== 'viewer')
   if (role === 'viewer') {
+    assert.match(text(props.ListHeaderComponent), /Ask an admin to let you edit/)
     row.props.onPress()
     assert.equal(pushes.at(-1)[0], 'folderNotes')
     assert.equal(
@@ -182,12 +183,27 @@ for (const role of ['viewer', 'editor']) {
   await flush()
   expireUndo()
   assert.equal(hasButton(screen.render(), 'Undo'), false)
-  space = { ...space, role: 'viewer' }
+  space = { ...space, role: 'viewer', access: 'viewer' }
   refresh()
   await flush()
   tree = screen.render()
   assert.equal(hasButton(tree, 'New folder'), false)
   assert.equal(renderTreeRow(list(tree)).props.onLongPress, undefined)
+  assert.match(text(list(tree).ListHeaderComponent), /Ask an admin to let you edit/)
+
+  space = { ...space, role: 'editor', access: 'removed' }
+  refresh()
+  await flush()
+  tree = screen.render()
+  assert.equal(hasButton(tree, 'New folder'), false)
+  assert.match(text(list(tree).ListHeaderComponent), /then link it again.*hasn’t synced will be lost/)
+
+  space = { ...space, access: 'edit' }
+  refresh()
+  await flush()
+  tree = screen.render()
+  assert.equal(hasButton(tree, 'New folder'), true)
+  assert.equal(list(tree).ListHeaderComponent, undefined)
 }
 
 // Both create and rename validate the desktop rules and retain the exact input
@@ -252,11 +268,17 @@ for (const renaming of [false, true]) {
   assert.equal(text(screen.render()).includes(labels.errorMessages.NOT_WRITABLE), false)
   await button(screen.render(), label).props.onPress()
   assert.equal(pops, 1)
-  space = { ...space, role: 'viewer' }
+  space = { ...space, access: 'removed' }
   refresh()
   await flush()
   assert.equal(hasButton(screen.render(), label), false)
   assert.equal(input().props.editable, false)
+  assert.match(text(screen.render()), /This device was removed/)
+  space = { ...space, role: 'viewer', access: 'viewer' }
+  refresh()
+  await flush()
+  assert.equal(input().props.editable, false)
+  assert.match(text(screen.render()), /Ask an admin to let you edit/)
 }
 
 const folderControl = (tree, label) => find(tree, (n) => n.props.accessibilityLabel === label)

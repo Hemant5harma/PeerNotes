@@ -16,6 +16,9 @@ import { ArrowLeft } from 'lucide-react-native'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { call } from '../api'
+import { canWrite } from '../canWrite'
+import { useLiveRefresh } from '../hooks/useLiveRefresh'
+import { spaceAccessMessage } from '@peernotes/shared/space-access'
 import { formatTime } from '../format'
 import { userMessage } from '../labels'
 import { useNav } from '../nav'
@@ -85,7 +88,9 @@ export default function History() {
   const { spaceId = '', noteId = '' } = params
   const [versions, setVersions] = useState<NoteVersion[]>([])
   const [loading, setLoading] = useState(true)
-  const [writable, setWritable] = useState(false)
+  const [currentSpace, setCurrentSpace] = useState<Space | null>(null)
+  const [accessRefresh, setAccessRefresh] = useState(0)
+  const writable = canWrite(currentSpace)
   const [naming, setNaming] = useState(false)
   const [label, setLabel] = useState('')
   const [busy, setBusy] = useState(false)
@@ -112,15 +117,18 @@ export default function History() {
       try {
         const list = await call<Space[]>('spaces.list', {})
         const item = list.find((entry) => entry.spaceId === spaceId)
-        if (!cancelled) setWritable(item?.writable === true && item.role !== 'viewer')
+        if (cancelled) return
+        setCurrentSpace(item ?? null)
+        if (!canWrite(item)) setNaming(false)
       } catch {
-        if (!cancelled) setWritable(false)
+        if (!cancelled) setCurrentSpace(null)
       }
     })()
     return () => {
       cancelled = true
     }
-  }, [spaceId])
+  }, [spaceId, accessRefresh])
+  useLiveRefresh(() => setAccessRefresh((n) => n + 1), { spaceId })
 
   async function saveVersion() {
     if (!writable || saving.current) return
@@ -176,6 +184,11 @@ export default function History() {
         ) : null}
       </View>
 
+      {currentSpace && !writable ? (
+        <Text style={[styles.state, styles.meta, { color: colors.textMuted }]} accessibilityLiveRegion="polite">
+          {spaceAccessMessage(currentSpace.access)}
+        </Text>
+      ) : null}
       {loading && versions.length === 0 ? (
         <ActivityIndicator accessibilityLabel="Loading history" style={styles.state} color={colors.accent} />
       ) : (

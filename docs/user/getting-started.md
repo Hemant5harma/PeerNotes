@@ -30,6 +30,16 @@ To add a second device, choose **Link a device** on a device you already use. Yo
 
 The 8-digit code works once and lives for up to 10 minutes, and the device you already use must tap **Allow** before anything is shared. The QR code is different: it holds a single-use invite, so anyone who can photograph the screen within those 10 minutes can join without approval. Do not share a screenshot of the QR code.
 
+If a shared space says **Waiting for approval**, open PeerNotes on another of your devices that can edit that space. Editing becomes available once the devices sync. If you were invited as a viewer, ask an admin of the space to let you edit.
+
+Use a device that can make changes in the space to leave or delete it. When you leave, an owner deletes the space, or an admin removes you, it disappears from your list right away. PeerNotes keeps the local copy until the removal is confirmed. If syncing reverses the removal, the space returns to the list.
+
+If a device disconnects before you approve its request to join, it can use the same code again before the code expires.
+
+If PeerNotes says this device was removed, log out under **Settings → Account & devices**, then link it again from a device you still use. Logging out erases this device’s copy. Any text that hasn’t synced will be lost.
+
+If you try to log out while your other devices are offline, PeerNotes briefly waits for one to connect. If none connects, you can cancel or erase this device. If the connection drops after removal starts, PeerNotes tells you that this device was removed and lets you finish erasing it.
+
 ## Sync status on Android
 
 **Saved here** means your note is saved on this device. If this is the only device in the space, the editor shows **Only on this device**. If you're offline, you can keep writing and sync when you're back online.

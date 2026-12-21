@@ -679,6 +679,85 @@ test('link requests retain separate identities and carry full approval context',
   t.ok(second.sent.some((m) => m.t === 'invite'))
 })
 
+test('an invite send failure drops only that request and keeps the code usable', async function (t) {
+  const core = Object.create(SpacesCore.prototype)
+  core.log = () => {}
+  const drops = collectEvents(core, 'link.request-ended')
+  const first = confirmedChannel('first')
+  const closing = confirmedChannel('closing')
+  closing._conn = { destroying: true }
+  const second = confirmedChannel('second')
+  const send = second.userData.send
+  second.userData.send = (message) => {
+    send(message)
+    return false
+  }
+  const live = {
+    linkId: 'link',
+    spaceId: 'space',
+    inviteId: 'invite',
+    pending: new Map([
+      ['first', { channel: first }],
+      ['closing', { channel: closing }],
+      ['second', { channel: second }]
+    ])
+  }
+  core.links = new Map([[live.linkId, live]])
+  core.spaces = new Map([[live.spaceId, { myRole: async () => 'admin' }]])
+  core.registry = { loadInvites: () => [{ inviteId: live.inviteId, expires: Infinity }] }
+  core._membership = async () => ({ active: true })
+  const respond = (requestId) => core.linkRespond({ linkId: live.linkId, requestId, allow: true })
+  first.userData.send = () => {
+    throw new Error('stream closed')
+  }
+
+  await t.exception(() => respond('first'), { code: 'REQUEST_DISCONNECTED' })
+  await t.exception(() => respond('closing'), { code: 'REQUEST_DISCONNECTED' })
+  t.alike(drops, [
+    { linkId: 'link', requestId: 'first' },
+    { linkId: 'link', requestId: 'closing' }
+  ])
+  t.alike(closing.sent, [], 'never sends to a stream that is closing')
+  t.absent(live.pending.has('first'))
+  t.absent(live.approved)
+  t.ok(live.pending.has('second'))
+  if (!live.approved) {
+    await respond('second')
+    t.ok(second.sent.some((m) => m.t === 'invite'))
+    t.ok(live.approved)
+  }
+  clearTimeout(live.usedTimer)
+})
+
+test('closing a join channel clears its request without ending the link', function (t) {
+  const core = Object.create(SpacesCore.prototype)
+  const drops = collectEvents(core, 'link.request-ended')
+  const live = {
+    linkId: 'link',
+    blockedPeers: new Set(),
+    channels: new Set(),
+    pendingPakes: new Set(),
+    pending: new Map()
+  }
+  const channel = { open() {}, addMessage() {} }
+  let close
+  core._openLinkChannel(
+    {
+      stream: { remotePublicKey: b4a.alloc(32) },
+      createChannel(options) {
+        close = options.onclose
+        return channel
+      }
+    },
+    live
+  )
+  live.pending.set('request', { channel })
+  close()
+  t.is(live.pending.size, 0)
+  t.alike(drops, [{ linkId: 'link', requestId: 'request' }])
+  t.absent(live.approved)
+})
+
 test('three failures block one peer; thirty failures end the link', async function (t) {
   const tn = await testnet(t)
   const a = await makeSpaces(t, tn)

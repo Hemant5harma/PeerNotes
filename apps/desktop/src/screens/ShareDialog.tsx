@@ -223,8 +223,7 @@ export function ShareDialog({ spaceId, spaceName, onClose, onLeave, onDelete }: 
       await call('member.update', {
         spaceId,
         person: person.personId,
-        role: newRole,
-        displayName: person.displayName
+        role: newRole
       })
       await loadMembers()
     } catch (e) {
