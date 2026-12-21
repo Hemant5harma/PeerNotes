@@ -2,7 +2,7 @@
 
 An opt-in backup of your notes to a **private Git repository** (GitHub by default, any Git host works). The repository is organised like the app: spaces, then folders, then one Markdown file per note, with attachments alongside. Git history is the backup history.
 
-Desktop (Windows, Linux) pushes backups. Android shows the status only.
+The desktop app pushes backups. Android shows the status only.
 
 ## Privacy modes
 
@@ -26,9 +26,9 @@ You need a **private** repository. PeerNotes refuses to push when GitHub reports
 
 ### Token mode (GitHub)
 
-1. GitHub, Settings, Developer settings, Personal access tokens, **Fine-grained tokens**, Generate new token. (screenshot placeholder)
-2. Repository access: **Only select repositories**, pick the backup repository. (screenshot placeholder)
-3. Permissions, Repository permissions: **Contents: Read and write**. Nothing else. (screenshot placeholder)
+1. GitHub, Settings, Developer settings, Personal access tokens, **Fine-grained tokens**, Generate new token.
+2. Repository access: **Only select repositories**, pick the backup repository.
+3. Permissions, Repository permissions: **Contents: Read and write**. Nothing else.
 4. Paste the token into PeerNotes. The desktop app stores it with the operating system's secure storage (Electron `safeStorage`). The core never writes it to disk, logs, the repository, or the status.
 5. Choose "Create a private repository for me" (default name `peernotes-backup`; the token then needs permission to create repositories) or paste an existing repository URL.
 
@@ -95,7 +95,7 @@ Any desktop device, including a fresh install:
 5. Folders, notes (ids kept), order, icons, colors, pin and favorite, properties, tags, attachments (bytes verified), and smart folders (restored into your Personal space) are imported. Settings, themes and snippets are imported only if you ask for them.
 6. A report lists restored, skipped and failed items. The temporary clone is deleted.
 
-A readable-mode repository can also be imported with "Import Markdown folder" (no manifest needed), but the manifest restore is exact.
+A readable-mode repository is also a folder of ordinary Markdown files that you can open in any editor.
 
 The repository is treated as untrusted input on restore: paths are validated, symlinks are refused, checksums are verified.
 

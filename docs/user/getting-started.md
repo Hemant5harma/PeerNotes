@@ -2,13 +2,14 @@
 
 ## What PeerNotes is
 
-PeerNotes is a notes app for Windows, Linux and Android. Your notes are Markdown, and they sync directly between your own devices with end-to-end encryption. PeerNotes keeps your account and notes on your devices. You can run your own always-on server to sync with devices that connect at different times. You can also run a local MCP server to let an AI assistant read and write your notes.
+PeerNotes is a notes app for Windows, macOS, Linux and Android. Your notes are Markdown, and they sync directly between your own devices with end-to-end encryption. PeerNotes keeps your account and notes on your devices. You can run your own always-on server to sync with devices that connect at different times. You can also run a local MCP server to let an AI assistant read and write your notes.
 
 ## Install
 
 You find the builds on the project's [releases page](https://github.com/Hemant5harma/PeerNotes/releases) on GitHub. Download the build for your platform, install it and open it.
 
 - **Windows** — the installer, which installs PeerNotes for your user account.
+- **macOS** — a preview for Apple Silicon and Intel, installed with one command; see the [install guide](install.md). It is not signed or notarised by Apple.
 - **Linux** — an AppImage, a `.deb` package or a `.pacman` package; see the [Linux guide](linux.md) for how to install and run each one.
 - **Android** — the Android app, with the same sync engine, for arm64 devices.
 
@@ -28,7 +29,7 @@ To get your notes back, you also need another device or your own always-on serve
 
 To add a second device, choose **Link a device** on a device you already use. You get an 8-digit code and a QR code; enter or scan it on the new device, and approve on the first.
 
-The 8-digit code works once and lives for up to 10 minutes, and the device you already use must tap **Allow** before anything is shared. The QR code is different: it holds a single-use invite, so anyone who can photograph the screen within those 10 minutes can join without approval. Do not share a screenshot of the QR code.
+The code works once and lives for up to 10 minutes, and you must tap **Allow** on the device you already use before anything is shared. The QR code holds the same 8-digit code and needs the same approval. Keep both private, and check the device name before you allow it: a linked device gets your whole account.
 
 ## Sync status on Android
 
@@ -46,7 +47,7 @@ PeerNotes may ask for notification permission after you link a device or turn on
 
 ## Share a space with someone
 
-A shared space is a folder you share; everyone invited to it can see everything in it. People join through single-use invites that expire after 24 hours, and invites are secrets, so share them privately. Each member has a role: Admin, Editor or Viewer.
+A shared space is a folder you share; everyone invited to it can see everything in it. People join with an 8-digit code or its QR code. A code works once and expires after 10 minutes, and an admin must allow every join. Share codes privately. Each member has a role: Admin, Editor or Viewer.
 
 If you remove someone, their changes stop reaching the space once the other devices learn about it — but notes they already have stay with them.
 
@@ -73,6 +74,9 @@ When you share text from another Android app to PeerNotes, the confirmation show
 - [Privacy](privacy.md): what the app does and does not do with your data.
 - [Git backup](backup.md): an opt-in backup of your notes to a private Git repository of your own.
 - [Themes](themes.md): how themes work and where the palettes come from.
+- [Your devices and sharing](accounts-and-sharing.md): add your own devices, share a space and choose roles.
+- [Install guide](install.md): what the installers do, manual downloads and uninstalling.
+- [Updates](updates.md): how the apps update themselves.
 - [Linux install](linux.md): install, run and verify on Linux.
 - [AI access (MCP)](mcp.md): connect an AI assistant to your notes.
 - [Self-hosted server](../self-hosting/server.md): run an always-on peer of your own, so sync does not need two devices online at once.

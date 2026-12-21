@@ -242,7 +242,7 @@ Source: `packages/core/lib/constants.js`, `core.js`, `link.js`, `pake.js`.
   on ed25519 with libsodium (`packages/core/lib/pake.js`), bound to the
   connection's handshake hash and to the full code. A peer that does not know
   the code can test one guess per connection and learns nothing it can attack
-  offline. A failed exchange counts against the link's budget of 10; the link
+  offline. A failed exchange counts against the link's budget of 30; the link
   then ends.
 - Nothing but the exchange is accepted before key confirmation, and an invite is
   sent only to a confirmed channel after the inviter approves (`_sendInvite`).

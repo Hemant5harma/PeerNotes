@@ -26,20 +26,20 @@ size is 16 px (tile). The master glyph already sits inside Android's 66 % safe
 zone (a circle of radius 338 on 1024), so the adaptive foreground and monochrome
 layers render it at 0.92 for a small margin.
 
-| Output                                           | Size                                                    | Source          |
-| ------------------------------------------------ | ------------------------------------------------------- | --------------- |
-| `apps/mobile/assets/icon.png`                    | 1024                                                    | tile            |
-| `apps/mobile/assets/android-icon-foreground.png` | 1024 (glyph scaled to the 66 % safe zone, transparent)  | mark-dark       |
-| `apps/mobile/assets/android-icon-background.png` | 1024                                                    | solid `#15191F` |
-| `apps/mobile/assets/android-icon-monochrome.png` | 1024 (safe zone, transparent)                           | mono            |
-| `apps/mobile/assets/splash-icon.png`             | 1024 (transparent, glyph only)                          | mark            |
-| `apps/mobile/assets/splash-icon-dark.png`        | 1024 (transparent, glyph only)                          | mark-dark       |
-| `apps/mobile/assets/favicon.png`                 | 48                                                      | tile            |
-| `apps/desktop/build/icon.png`                    | 512                                                     | tile            |
-| `apps/desktop/build/icon-1024.png`               | 1024 (`.icns`-ready source for the planned macOS build) | tile            |
-| `apps/desktop/build/icon.ico`                    | 16–256                                                  | tile            |
-| `apps/desktop/build/icon.icns`                   | 16–1024                                                 | tile            |
-| `brand/peernotes-logo.png`                       | 256 (README)                                            | tile            |
+| Output                                           | Size                                                   | Source          |
+| ------------------------------------------------ | ------------------------------------------------------ | --------------- |
+| `apps/mobile/assets/icon.png`                    | 1024                                                   | tile            |
+| `apps/mobile/assets/android-icon-foreground.png` | 1024 (glyph scaled to the 66 % safe zone, transparent) | mark-dark       |
+| `apps/mobile/assets/android-icon-background.png` | 1024                                                   | solid `#15191F` |
+| `apps/mobile/assets/android-icon-monochrome.png` | 1024 (safe zone, transparent)                          | mono            |
+| `apps/mobile/assets/splash-icon.png`             | 1024 (transparent, glyph only)                         | mark            |
+| `apps/mobile/assets/splash-icon-dark.png`        | 1024 (transparent, glyph only)                         | mark-dark       |
+| `apps/mobile/assets/favicon.png`                 | 48                                                     | tile            |
+| `apps/desktop/build/icon.png`                    | 512                                                    | tile            |
+| `apps/desktop/build/icon-1024.png`               | 1024 (`.icns`-ready source for the macOS build)        | tile            |
+| `apps/desktop/build/icon.ico`                    | 16–256                                                 | tile            |
+| `apps/desktop/build/icon.icns`                   | 16–1024                                                | tile            |
+| `brand/peernotes-logo.png`                       | 256 (README)                                           | tile            |
 
 Regenerate: `npm run brand:generate` (needs `npm ci`; uses the Electron from
 apps/desktop; outputs are committed).

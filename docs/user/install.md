@@ -30,7 +30,7 @@ and open it on your device. Allow installation from that source if Android asks.
 ## What the scripts do
 
 The scripts follow the latest release link to find the version. If that fails,
-they use 0.1.0. They download the app and `SHA256SUMS` from the same release.
+they use the default version written in the script. They download the app and `SHA256SUMS` from the same release.
 They check SHA-256 before installing. A wrong hash or a missing entry stops the
 install and deletes the download. A checksum checks file integrity; you still
 need to trust the release and the script you run.
@@ -79,16 +79,16 @@ if needed, verifies the asset, prints the plan and removes its temporary files.
 It does not install the app.
 
 ```sh
-bash install.sh --version 0.1.0 --dry-run
-bash install.sh --version 0.1.0 --from ./release
+bash install.sh --version 0.2.5 --dry-run
+bash install.sh --version 0.2.5 --from ./release
 bash install.sh --method appimage
 ```
 
 PowerShell reads settings from environment variables:
 
 ```powershell
-$env:PEERNOTES_VERSION = '0.1.0'
-$env:PEERNOTES_FROM = 'C:\Downloads\PeerNotes-0.1.0-x64.exe'
+$env:PEERNOTES_VERSION = '0.2.5'
+$env:PEERNOTES_FROM = 'C:\Downloads\PeerNotes-0.2.5-x64.exe'
 $env:PEERNOTES_DRY_RUN = '1'
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
@@ -119,8 +119,8 @@ patterns. Replace `${version}` with the release version, without `v`.
 | macOS           | `PeerNotes-${version}-mac-${arch}.zip` |
 
 For macOS, `${arch}` is `arm64` or `x64`. For example,
-`PeerNotes-0.1.0-mac-arm64.zip` is for Apple Silicon and
-`PeerNotes-0.1.0-mac-x64.zip` is for Intel.
+`PeerNotes-0.2.5-mac-arm64.zip` is for Apple Silicon and
+`PeerNotes-0.2.5-mac-x64.zip` is for Intel.
 
 Download and inspect the installer script as above. Run it with `--from` or
 `PEERNOTES_FROM` pointing at the downloaded asset to verify and install it.

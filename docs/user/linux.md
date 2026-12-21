@@ -5,23 +5,17 @@ see the [install guide](install.md). It selects deb, pacman or a per-user AppIma
 
 Linux x64 is a first-class PeerNotes target. **Omarchy — Arch + Hyprland + Wayland + Waybar — is the primary test
 target.** Related config: `apps/desktop/electron-builder.yml` (`linux:`
-section) and the AUR template `packaging/aur/PKGBUILD`.
+section).
 
 ## Install
 
-### Omarchy / Arch — AUR helper (recommended)
+### Omarchy / Arch — `.pacman` package
 
-The AUR package installs into `/opt/PeerNotes` and puts `peernotes` and
-`peernotes-mcp` on `PATH` via `/usr/bin` symlinks:
-
-```sh
-yay -S peernotes-bin
-```
-
-### Omarchy / Arch — `.pacman` artifact
+There is no official AUR package. Download the `.pacman` file from the
+[latest release](https://github.com/Hemant5harma/PeerNotes/releases/latest), then:
 
 ```sh
-sudo pacman -U ./peernotes-0.1.0-x86_64.pacman
+sudo pacman -U ./peernotes-0.2.5-x86_64.pacman
 ```
 
 This installs the app under `/opt/PeerNotes` and registers the desktop entry
@@ -35,8 +29,8 @@ sudo ln -s /opt/PeerNotes/peernotes /usr/local/bin/peernotes
 ### Any distro — AppImage
 
 ```sh
-chmod +x PeerNotes-0.1.0-x86_64.AppImage
-./PeerNotes-0.1.0-x86_64.AppImage
+chmod +x PeerNotes-0.2.5-x86_64.AppImage
+./PeerNotes-0.2.5-x86_64.AppImage
 ```
 
 The bundled desktop entry runs `AppRun --no-sandbox --ozone-platform-hint=auto
@@ -45,7 +39,7 @@ The bundled desktop entry runs `AppRun --no-sandbox --ozone-platform-hint=auto
 ### Debian/Ubuntu — deb
 
 ```sh
-sudo apt install ./peernotes_0.1.0_amd64.deb
+sudo apt install ./peernotes_0.2.5_amd64.deb
 ```
 
 ## Wayland
@@ -124,11 +118,11 @@ dependency (used by Electron's safeStorage if present).
   npx electron-builder --linux AppImage deb pacman --x64
   ```
 
-  Artifacts land in `release/`: `PeerNotes-0.1.0-x86_64.AppImage`,
-  `peernotes_0.1.0_amd64.deb`, `peernotes-0.1.0-x86_64.pacman` (`rpm` optional —
+  Artifacts land in `release/`: `PeerNotes-0.2.5-x86_64.AppImage`,
+  `peernotes_0.2.5_amd64.deb`, `peernotes-0.2.5-x86_64.pacman` (`rpm` optional —
   add it to the command and uncomment it in `electron-builder.yml`).
 
-- AUR: `packaging/aur/PKGBUILD` is a **template** for `peernotes-bin`. At
+- AUR: nothing is published there yet. `packaging/aur/PKGBUILD` is a **template** for `peernotes-bin`. At
   release time fill in owner/version/asset name/sha256, then generate the
   metadata: `makepkg --printsrcinfo > .SRCINFO`.
 - Run the GATE I0 checks before relying on packaged builds: Gate-0-style
@@ -138,7 +132,7 @@ dependency (used by Electron's safeStorage if present).
 
 ## Verify on a real Omarchy install
 
-- [ ] Install works: `yay -S peernotes-bin` (or `sudo pacman -U`), `peernotes` on `PATH`
+- [ ] Install works: `sudo pacman -U` with the `.pacman` file, then the `PATH` symlink above
 - [ ] App opens from the desktop entry; runs under Wayland (ozone), HiDPI scaling OK
 - [ ] Tray icon appears in Waybar's `tray` module; menu actions work
 - [ ] Close → hides to tray, sync continues; tray **Quit** exits the process

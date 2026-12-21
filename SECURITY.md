@@ -5,13 +5,13 @@ reports seriously. Thank you for taking the time to report responsibly.
 
 ## Supported versions
 
-PeerNotes is in **beta**. Only the **latest minor release** (currently 0.8.x)
+PeerNotes is in **beta**. Only the **latest minor release** (currently 0.2.x)
 receives security fixes. Please reproduce a problem on the latest release before
 reporting it.
 
 | Version | Supported |
 | ------- | --------- |
-| 0.8.x   | Yes       |
+| 0.2.x   | Yes       |
 | Older   | No        |
 
 ## Reporting a vulnerability
@@ -54,7 +54,7 @@ PeerNotes is run by volunteers, so these are aims, not guarantees:
 
 **In scope**
 
-- The desktop app (Windows, Linux) and the Android app.
+- The desktop app (Windows, macOS, Linux) and the Android app.
 - `packages/core` (the sync engine, key handling, pairing, authorization of
   events), `packages/shared`, `packages/editor`.
 - The server peer (`packages/server`) and its installer and Docker recipe.
