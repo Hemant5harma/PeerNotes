@@ -12,7 +12,7 @@ A duration of "—" means a few seconds or less.
 | Suite                     | Root command                                             | Result | Counts                                                                     | Duration |
 | ------------------------- | -------------------------------------------------------- | ------ | -------------------------------------------------------------------------- | -------- |
 | release-manifest          | `npm run test:release-manifest`                          | PASS   | 9 tests                                                                    | —        |
-| core                      | `npm run test:core`                                      | PASS   | 64 test files, each in its own process                                     | ~840s    |
+| core                      | `npm run test:core`                                      | PASS   | 66 test files, each in its own process                                     | ~840s    |
 | shared                    | `npm run test:shared`                                    | PASS   | —                                                                          | —        |
 | editor                    | `npm run test:editor`                                    | PASS   | —                                                                          | —        |
 | mcp                       | `npm run test:mcp`                                       | PASS   | —                                                                          | 12s      |
@@ -65,8 +65,8 @@ it fails again, investigate.
   (`waitFor timed out`) when the desktop does not see the server's `link.request`
   within 60 s.
 
-Note: `noteCreateText` costs about 35 ms per note (linear, measured at N=100–2000).
-Not a bug, but a candidate for a performance change.
+Note: `noteCreateText` costs one append and about 40 ms of CPU per note (300 words, N=15).
+Not a bug.
 
 ## Rule
 
