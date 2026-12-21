@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { safeUndo, tabsAfterList, tabsAfterUndoCreate } from '../src/tabsAfterList.ts'
+import { joinTabs, pairFor } from '../src/shell/tabs.ts'
 
 const snap = () => ({
   s1: { ids: ['a', 'b', 'c'], active: 'b', preview: null },
@@ -58,6 +59,22 @@ const snap = () => ({
     () => assert.fail('no error expected')
   )()
   assert.ok(ran)
+}
+
+// A failed refresh keeps a pair. A confirmed remote deletion leaves its partner active
+// at the same strip position and preserves every tab in the other space.
+{
+  const before = snap()
+  before.s1.preview = 'b'
+  const start = joinTabs(before, 's1', 'c', 'right')
+  assert.equal(tabsAfterList(start, 's1', null), start)
+  assert.ok(pairFor(start.s1, 'c'))
+  const next = tabsAfterList(start, 's1', [{ noteId: 'a' }, { noteId: 'b' }])
+  assert.deepEqual(next.s1.ids, ['a', 'b'])
+  assert.equal(next.s1.active, 'b')
+  assert.equal(next.s1.preview, null)
+  assert.equal(pairFor(next.s1, 'b'), undefined)
+  assert.equal(next.s2, start.s2)
 }
 
 console.log('tabs-after-list ok')

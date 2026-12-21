@@ -179,7 +179,10 @@ app.whenReady().then(async () => {
       backgroundThrottling: false
     }
   })
-  const js = (source) => win.webContents.executeJavaScript(source)
+  const js = async (source) => {
+    const failed = new Error('Page script failed: ' + source)
+    return win.webContents.executeJavaScript(source).catch(() => Promise.reject(failed))
+  }
   const until = async (predicate, label) => {
     for (let i = 0; i < 200; i++) {
       if (await predicate()) return
@@ -259,6 +262,12 @@ app.whenReady().then(async () => {
       await sleep(300)
     }
     await openNote('Research', 'Research note')
+    await js(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'O', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true
+    }))`)
+    await wait("!!document.querySelector('.split-picker')")
+    assert.equal(await js("document.querySelector('.split-picker h2').textContent"), 'Choose a note')
+    await js("[...document.querySelectorAll('.split-picker button')].find((e) => e.textContent === 'Cancel').click()")
     assert.equal(await notePath(), null, 'no path while the sidebar shows the location')
     await closeSidebar()
     assert.equal(await notePath(), 'Personal\u203aProjects\u203aPlanning\u203aResearch')
@@ -277,7 +286,7 @@ app.whenReady().then(async () => {
     await closeSidebar()
     assert.equal(await notePath(), 'Personal\u203aProjects\u203aPlanning')
     await shot('path-short.png')
-    // Split view: the tab's note stays on the left, a second one opens on the right.
+    // A drag can join the open note and another note into one strip item.
     await click('button[aria-label="Show sidebar"]')
     await openNote('Research', 'Research note')
     await click(row('Planning'))
@@ -287,6 +296,7 @@ app.whenReady().then(async () => {
     const planRow = () => itemByTitle('.note-item', currentPlan().name)
     await wait('!!' + planRow())
     const menu = async (target, label) => {
+      await wait('!!' + target)
       await js(
         target +
           ".dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 300 }))"
@@ -309,15 +319,17 @@ app.whenReady().then(async () => {
     }
     const left = '.panel-main '
     const right = '.panel-side '
-    const zone = '.split-drop-zone'
+    const zone = '.split-drop-zone.drop-right'
     const element = (selector) => `document.querySelector(${JSON.stringify(selector)})`
     const exists = (selector) => '!!' + element(selector)
     const noZone = () => wait('!' + element(zone))
-    const startDrag = (target) =>
-      js(`
+    const startDrag = async (target) => {
+      await wait('!!' + target)
+      await js(`
       window.splitDrag = new DataTransfer();
       ${target}.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: window.splitDrag }))
     `)
+    }
     const dragTo = (target, type = 'drop') =>
       js(`
       ${target}.dispatchEvent(new DragEvent(${JSON.stringify(type)}, { bubbles: true, cancelable: true, dataTransfer: window.splitDrag }))
@@ -345,12 +357,13 @@ app.whenReady().then(async () => {
     assert.equal(await titles(), 'Research note', 'picking a folder keeps the open note')
     await startDrag(planRow())
     await wait(exists(zone))
-    assert.equal(await js(`${element(zone)}.textContent`), 'Open to the side')
+    assert.equal(await js(`${element(zone)}.textContent`), 'Open on the right')
+    assert.equal(await js(`${element('.split-drop-zone.drop-left')}.textContent`), 'Open on the left')
     assert.ok(
       await js(`(() => {
       const zone = ${element(zone)}.getBoundingClientRect();
       const editor = ${element('.panel-editor')}.getBoundingClientRect();
-      return Math.abs(zone.left - (editor.left + editor.width / 2)) < 2 && zone.right <= editor.right
+      return zone.left > editor.left + editor.width / 2 && zone.right <= editor.right
     })()`)
     )
     await dragTo(element(zone), 'dragover')
@@ -360,6 +373,9 @@ app.whenReady().then(async () => {
     await until(focusedRight, 'an explicit drop focuses the right editor')
     assert.ok(await js(exists('[role=separator][aria-label="Resize note panes"]')))
     assert.equal(await titles(), 'Research note | Plan note')
+    assert.equal(await js("document.querySelectorAll('.tab-strip-item.joined .tab-select').length"), 2)
+    assert.equal(await js("document.querySelectorAll('.tab-strip-item.joined .tab-close').length"), 2)
+    assert.ok(await js(exists('.panel-side.pane-active')))
     win.webContents.focus()
     await js(`document.querySelector('${right}.cm-content').focus()`)
     await js("document.execCommand('insertText', false, 'right text')")
@@ -424,7 +440,7 @@ app.whenReady().then(async () => {
     await js(
       `(() => { const el = document.querySelector('${right}.editor-title-input'); el.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, 'Plan B'); el.dispatchEvent(new Event('input', { bubbles: true })) })()`
     )
-    await click('button[aria-label="Close split view"]')
+    await press('w')
     await wait(`!document.querySelector('.panel-side')`)
     assert.deepEqual(
       calls.filter((c) => c.method === 'notes.rename').map((c) => c.params.name),
@@ -435,15 +451,25 @@ app.whenReady().then(async () => {
     assert.equal((await texts())[0], 'left text', 'closing the split keeps the left editor mounted')
     // The note on the right is never opened twice: picking it goes to it.
     const tab = (name) =>
-      `[...document.querySelectorAll('.tab-strip-item')].find((e) => e.querySelector('.tab-title').textContent === ${JSON.stringify(name)})`
+      `[...document.querySelectorAll('.tab-select')].find((e) => e.title === ${JSON.stringify(name)})`
     const clickTab = async (name) => {
       await wait('!!' + tab(name))
       await js(tab(name) + '.click()')
     }
     const waitLeft = (name) => wait(`${element(left + '.editor-title-input')}?.value === ${JSON.stringify(name)}`)
+    // The folder list follows the note that is left.
+    await click(row('Planning'))
     await wait('!!' + planRow())
     await menu(planRow(), 'Open in new tab')
     await waitLeft('Plan B')
+    const extra = { ...currentPlan(), noteId: 'extra', name: 'Extra note' }
+    notes.push(extra)
+    setSavedText(extra.noteId, 'Extra text')
+    event()
+    const extraRow = itemByTitle('.note-item', extra.name)
+    await wait('!!' + extraRow)
+    await menu(extraRow, 'Open in new tab')
+    await waitLeft(extra.name)
     await clickTab('Research note')
     await waitLeft('Research note')
     await click(row('Planning'))
@@ -461,6 +487,12 @@ app.whenReady().then(async () => {
     await focus(right + '.cm-content')
     await js("document.execCommand('insertText', false, 'DURING RESIZE')")
     await until(() => rpcCount('notes.update', (p) => p.noteId === 'plan') > sentSave, 'right update in flight')
+    win.setSize(620, 880)
+    await wait('!' + element('.panel-main'))
+    assert.equal(await titles(), 'Plan B', 'narrow shows the focused right half')
+    win.setSize(1280, 880)
+    await waitLeft('Research note')
+    await focus(left + '.cm-content')
     win.setSize(620, 880)
     await wait('!' + element('.panel-side'))
     await startDrag(tab('Plan B'))
@@ -480,29 +512,46 @@ app.whenReady().then(async () => {
     assert.ok((await texts())[1].includes('DURING RESIZE'), 'the remount includes the edit absent from the held read')
     assert.equal(await focusedRight(), false, 'resizing back leaves focus outside the right editor')
 
-    // A click awaiting a save must see the latest split visibility.
+    // Switching to a normal tab waits for saves and leaves the joined tab intact.
     const leftSaves = rpcCount('notes.update', (p) => p.noteId === 'note')
     holdSave = new Promise((resolve) => (releaseSave = resolve))
     await focus(left + '.cm-content')
     await js("document.execCommand('insertText', false, 'ACTIVATION')")
     await until(() => rpcCount('notes.update', (p) => p.noteId === 'note') > leftSaves, 'left update in flight')
-    await clickTab('Plan B')
-    win.setSize(620, 880)
-    await wait('!' + element('.panel-side'))
+    await clickTab(extra.name)
+    await rendererTurn()
+    assert.equal(await titles(), 'Research note | Plan B')
     releaseSave()
     holdSave = null
-    await waitLeft('Plan B')
-    win.setSize(1280, 880)
-    await wait('window.innerWidth >= 640')
-    const leftLoad = defer('notes.get', (p) => p.noteId === 'note')
-    await clickTab('Research note')
-    await waitDeferred(leftLoad)
-    await rendererTurn()
-    assert.equal(await titles(), 'Plan B', 'the rendered left note keeps its right-hand instance hidden')
+    await waitLeft(extra.name)
     assert.equal(await js(exists('.panel-side')), false)
-    leftLoad.release()
+    await clickTab('Research note')
     await waitLeft('Research note')
     await waitRight('Plan B')
+    assert.ok((await texts())[0].includes('ACTIVATION'))
+
+    const divider = '[aria-label="Resize note panes"]'
+    const ratio = () => js(`Number(document.querySelector('${divider}').getAttribute('aria-valuenow'))`)
+    await focus(divider)
+    await press('ArrowRight', { ctrlKey: false })
+    await until(async () => (await ratio()) > 50, 'keyboard resizes the divider')
+    const resized = await ratio()
+    await clickTab(extra.name)
+    await waitLeft(extra.name)
+    await clickTab('Research note')
+    await waitRight('Plan B')
+    assert.equal(await ratio(), resized)
+    await js(`${element(divider)}.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`)
+    await until(async () => (await ratio()) === 50, 'double click resets the divider')
+    await focus('button[aria-label="Split options"]')
+    await press('Enter', { ctrlKey: false })
+    await clickButton('Swap sides', '[role=menuitem]')
+    await waitLeft('Plan B')
+    await waitRight('Research note')
+    await menu(tab('Plan B'), 'Swap sides')
+    await waitLeft('Research note')
+    await waitRight('Plan B')
+    await clickTab('Research note')
 
     // A transient read failure stays in the right pane and can be retried there.
     win.setSize(620, 880)
@@ -518,18 +567,15 @@ app.whenReady().then(async () => {
     assert.equal(await focusedRight(), false)
 
     await click(row('Planning'))
-    const extra = { ...currentPlan(), noteId: 'extra', name: 'Extra note' }
-    notes.push(extra)
-    setSavedText(extra.noteId, 'Extra text')
-    event()
-    const extraRow = itemByTitle('.note-item', extra.name)
     await wait('!!' + extraRow)
     const openExtra = async () => {
+      await click(row('Planning'))
       await wait('!!' + extraRow)
       await menu(extraRow, 'Open to the side')
       await waitRight(extra.name)
     }
     const openPlan = async (name = currentPlan().name) => {
+      await click(row('Planning'))
       await wait('!!' + planRow())
       await menu(planRow(), 'Open to the side')
       await waitRight(name)
@@ -548,18 +594,15 @@ app.whenReady().then(async () => {
     await rendererTurn()
     assert.equal(await js(exists(zone)), false, 'folder drags have no split target')
     await dragTo(element(row('Planning')), 'dragend')
-    await startDrag(tab('Research note'))
-    await rendererTurn()
-    assert.equal(await js(exists(zone)), false, 'the note open on the left has no split target')
-    await dragTo(tab('Research note'), 'dragend')
-    const tabOrder = () => js("[...document.querySelectorAll('.tab-strip-item .tab-title')].map((e) => e.textContent)")
+    const tabOrder = () =>
+      js("[...document.querySelectorAll('.tab-strip-item')].map((e) => e.querySelector('.tab-title').textContent)")
     const beforeOrder = await tabOrder()
-    await startDrag(tab('Plan B'))
+    await startDrag(tab('Research note'))
     await wait(exists('.panel-side ' + zone))
-    await dragTo(tab('Research note'), 'dragover')
-    await dragTo(tab('Research note'))
+    await dragTo(tab(extra.name), 'dragover')
+    await dragTo(tab(extra.name))
     await noZone()
-    assert.deepEqual(await tabOrder(), beforeOrder.toReversed(), 'tab reordering still works')
+    assert.deepEqual(await tabOrder(), beforeOrder.toReversed(), 'reordering moves the joined tab as one item')
     await openExtra()
     await startDrag(tab('Plan B'))
     await wait(exists('.panel-side ' + zone))
@@ -615,19 +658,15 @@ app.whenReady().then(async () => {
     rejectedNames.add('Stale split draft')
     await inputTitle(right, 'Stale split draft')
     await wait(exists('.status-retry'))
-    win.setSize(620, 880)
-    await wait('!' + element('.panel-side'))
-    await clickTab('Plan draft')
-    // The left pane shows the title the right pane could not save.
+    await menu(tab('Plan draft'), 'Swap sides')
     await waitLeft('Stale split draft')
     await inputTitle(left, 'Plan renamed left')
     await focus(left + '.cm-content')
     await until(() => currentPlan().name === 'Plan renamed left', 'left title saved')
     rejectedNames.delete('Stale split draft')
     const staleCount = rpcCount('notes.rename', (p) => p.name === 'Stale split draft')
-    await clickTab('Research note')
+    await menu(tab('Plan renamed left'), 'Swap sides')
     await waitLeft('Research note')
-    win.setSize(1280, 880)
     await waitRight('Plan renamed left')
     assert.equal(
       rpcCount('notes.rename', (p) => p.name === 'Stale split draft'),
@@ -664,7 +703,7 @@ app.whenReady().then(async () => {
     rejectedNames.add('Research note')
     await inputTitle(left, 'Research note')
     await wait(exists('.status-retry'))
-    await click(row('Planning'))
+    await press('w')
     await wait(exists('.status-retry'))
     rejectedNames.delete('Research note')
     assert.equal(await quitAnswer(), false)
@@ -675,6 +714,7 @@ app.whenReady().then(async () => {
       0
     )
 
+    await openNote('Research', 'Research note')
     await openPlan('Plan renamed left')
     rejectedNames.add('Stale dialog draft')
     await inputTitle(right, 'Stale dialog draft')
@@ -720,6 +760,7 @@ app.whenReady().then(async () => {
     await openPlan()
     historyText = 'Restored while hidden'
     await openHistory()
+    await clickTab('Research note')
     win.setSize(620, 880)
     await wait('!' + element('.panel-side'))
     assert.ok(
@@ -827,6 +868,7 @@ app.whenReady().then(async () => {
     const expectedText = docFor('plan').getText('md').toString()
     await menu(element(attachment), 'Remove from note')
     await waitDeferred(unmountedRead)
+    await focus(left + '.cm-content')
     win.setSize(620, 880)
     await wait('!' + element('.panel-side'))
     unmountedRead.release()
@@ -845,13 +887,14 @@ app.whenReady().then(async () => {
     assert.ok(guarded.text.includes('COMPETING EDIT'))
     win.setSize(1280, 880)
     await waitRight(currentPlan().name)
+    await focus(right + '.cm-content')
     await click(right + 'button[aria-label="Note info"]')
 
     // Reloading the renderer restores the split from storage without taking focus.
-    assert.deepEqual(await js("JSON.parse(localStorage.getItem('peernotes.split.v1'))"), {
-      spaceId: personal.spaceId,
-      noteId: 'plan'
-    })
+    assert.equal(await js("localStorage.getItem('peernotes.split.v1')"), null)
+    const savedPair = `JSON.parse(localStorage.getItem('peernotes.tabs.v1'))[${JSON.stringify(personal.spaceId)}].pairs[0]`
+    assert.equal(await js(savedPair + '.left'), 'note')
+    assert.equal(await js(savedPair + '.right'), 'plan')
     await win.loadFile(path.resolve(__dirname, '../dist/index.html'))
     await waitLeft('Research note')
     await waitRight(currentPlan().name)
@@ -864,9 +907,10 @@ app.whenReady().then(async () => {
     await js(space('Personal') + '.click()')
     await waitRight(currentPlan().name)
     assert.equal(await focusedRight(), false, 'returning to the split space does not take focus')
-    await click('button[aria-label="Close split view"]')
+    await menu(tab(currentPlan().name), 'Separate tabs')
     await wait('!' + element('.panel-side'))
-    assert.equal(await js("localStorage.getItem('peernotes.split.v1')"), null)
+    await clickTab('Research note')
+    await waitLeft('Research note')
     await wait(exists(row('Planning')))
     await click(row('Planning'))
     await openPlan()

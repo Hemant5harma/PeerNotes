@@ -15,9 +15,9 @@ const between = (from, to) => {
   return app.slice(start, end)
 }
 const callbacks = [
-  between('  /** Before the title input leaves its note', '  // Hidden, not closed, while the window'),
+  between('  /** Before the title input leaves its note', '  const narrow ='),
   between('  const flushTitle = useCallback(', '  useEffect('),
-  between('  const flush = useCallback(', '  /** Show a note in the right-hand pane'),
+  between('  const flush = useCallback(', '  flushEditorsRef.current = flush'),
   between('  /** Save everything for Quit', '  /**\n   * The single path for every tab change')
 ].join('\n')
 const handler = between("      if (name === 'app.flush') {", '      // peernotes:// links from the OS')
@@ -55,6 +55,7 @@ function renderer({ rename = async () => {}, update = async () => {} } = {}) {
     bodyDirtyRef: { current: false },
     bodyFlushedRef: { current: false },
     lastRemoteBodyRef: { current: '' },
+    pendingSavesRef: { current: new Set() },
     savingRef: { current: 0 },
     saveQueue: new SaveQueue({ send: (_space, _note, u) => update(u), merge: (list) => list.join('+') })
   }
