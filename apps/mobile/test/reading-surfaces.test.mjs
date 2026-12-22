@@ -63,7 +63,7 @@ class EditorApiError extends Error {
   }
 }
 
-function setupEditor(respond, params = {}) {
+function setupEditor(respond, params = {}, { listSpaces, setTimeout } = {}) {
   const route = { params: { spaceId: 'editor-space', noteId: 'editor-note', ...params } }
   const disk = new Map()
   const messages = []
@@ -74,6 +74,9 @@ function setupEditor(respond, params = {}) {
   let beforePop
   const screen = component('../src/screens/Editor.tsx', {
     ...common,
+    setTimeout,
+    '../ai/NoteAiSheet': { NoteAiSheet: 'NoteAiSheet' },
+    '../ai/editorBridge': { useAiEditorBridge: () => ({ accept() {} }) },
     '../theme': { useTheme: () => ({ ...style, fonts: {} }) },
     'react-native': {
       ...native,
@@ -120,7 +123,7 @@ function setupEditor(respond, params = {}) {
       ApiError: EditorApiError,
       call: async (method, params) => {
         calls.push([method, params])
-        if (method === 'spaces.list') return [{ spaceId: 'editor-space', writable: true }]
+        if (method === 'spaces.list') return listSpaces?.() ?? [{ spaceId: 'editor-space', writable: true }]
         if (method.endsWith('.list') || method === 'sync.status') return []
         return await respond(method, params)
       }
@@ -131,7 +134,6 @@ function setupEditor(respond, params = {}) {
       syncLabel: (state) => ({ short: state }),
       syncText: ({ state }) => state
     },
-    '../canWrite': { canWrite: (space) => space?.writable === true },
     '../screenMemory': { ...screenMemory, getEditorMode: () => undefined },
     '../noteCache': noteCache,
     '../saveQueue': saveQueue,
@@ -199,6 +201,38 @@ function setupEditor(respond, params = {}) {
 }
 
 const editorNote = { name: 'First ferry', body: 'Take the ferry.', ydoc: 'initial-state' }
+
+test('An open note refreshes access after matching space events, coalescing a burst', async () => {
+  let access = 'waiting'
+  const timers = []
+  const screen = setupEditor(
+    (method) => (method === 'notes.get' ? editorNote : undefined),
+    {},
+    {
+      listSpaces: () => [{ spaceId: 'editor-space', writable: access === 'edit', access }],
+      setTimeout: (callback, delay) => timers.push({ callback, delay })
+    }
+  )
+  await flush()
+  screen.ready()
+  assert.match(text(screen.render()), /Waiting for approval/)
+  assert.equal(screen.calls.filter(([method]) => method === 'spaces.list').length, 1)
+
+  timers.length = 0
+  const changed = screen.events.get('space.changed')
+  changed({ spaceId: 'other-space' })
+  assert.equal(timers.length, 0)
+
+  access = 'edit'
+  for (let i = 0; i < 5; i++) changed({ spaceId: 'editor-space' })
+  assert.equal(screen.calls.filter(([method]) => method === 'spaces.list').length, 1, 'no eager refresh per event')
+  for (const timer of timers.filter(({ delay }) => delay === 500)) timer.callback()
+  await flush()
+  assert.equal(screen.calls.filter(([method]) => method === 'spaces.list').length, 2)
+  assert.doesNotMatch(text(screen.render()), /Waiting for approval/)
+  screen.commit()
+  assert.ok(screen.messages.some(({ payload }) => payload?.name === 'readonly:false'))
+})
 
 test('The WebView starts while the note loads and the preview stays until the editor has opened it', async () => {
   const load = Promise.withResolvers()
@@ -425,6 +459,7 @@ function setup(name, options) {
   const alerts = []
   const routes = []
   const current = { params: options.params }
+  let refreshAccess
   const screen = component('../src/screens/' + name + '.tsx', {
     ...common,
     'react-native': { ...native, Alert: { alert: (...args) => alerts.push(args) } },
@@ -445,6 +480,7 @@ function setup(name, options) {
         return options.responses[method]
       }
     },
+    '../hooks/useLiveRefresh': { useLiveRefresh: (refresh) => (refreshAccess = refresh) },
     ...options.mocks
   })
   function commit() {
@@ -459,6 +495,10 @@ function setup(name, options) {
     calls,
     alerts,
     routes,
+    refreshAccess: () => {
+      refreshAccess()
+      commit()
+    },
     control: (label) => find(screen.render(), (node) => node.props?.accessibilityLabel === label)
   }
 }
@@ -510,10 +550,11 @@ const version = {
 }
 
 test('History opens the selected version and still saves a named snapshot', async () => {
+  const spaces = [{ spaceId: 's', writable: true, access: 'edit' }]
   const screen = setup('History', {
     params: { spaceId: 's', noteId: 'n' },
     responses: {
-      'spaces.list': [{ spaceId: 's', writable: true }],
+      'spaces.list': spaces,
       'notes.history': [
         { ...version, createdAt: 1 },
         { ...version, versionId: 'v2', kind: 'restore', createdAt: 2 }
@@ -533,17 +574,27 @@ test('History opens the selected version and still saves a named snapshot', asyn
   screen.control('Save').props.onPress()
   await flush()
   assert.ok(screen.calls.some(([method, params]) => method === 'notes.saveVersion' && params.label === 'Draft'))
+  spaces[0] = { ...spaces[0], access: 'removed' }
+  screen.refreshAccess()
+  await flush()
+  assert.match(text(screen.render()), /This device was removed/)
+  spaces[0] = { ...spaces[0], access: 'person-removed' }
+  screen.refreshAccess()
+  await flush()
+  assert.match(text(screen.render()), /You no longer have access to this space\./)
+  assert.ok(!nodes(screen.render()).some((node) => node.props?.accessibilityLabel === 'Save version'))
 })
 
 for (const role of ['editor', 'viewer']) {
   test('Revision compares snapshots and keeps write actions gated for ' + role, async () => {
+    const spaces = [{ spaceId: 's', writable: true, role, access: role === 'viewer' ? 'viewer' : 'edit' }]
     const screen = setup('Revision', {
       params: { spaceId: 's', noteId: 'n', versionId: 'v1' },
       stack: [{ name: 'editor' }, { name: 'history' }, { name: 'revision' }],
       responses: {
         'notes.version': version,
         'notes.get': { name: 'Trip to Lisbon', body: 'Take the first ferry.' },
-        'spaces.list': [{ spaceId: 's', writable: true, role }],
+        'spaces.list': spaces,
         'notes.restoreVersion': {},
         'notes.copyVersionAsNote': { noteId: 'copy' }
       },
@@ -565,6 +616,11 @@ for (const role of ['editor', 'viewer']) {
     if (role === 'viewer') {
       assert.ok(!nodes(screen.render()).some((node) => node.props?.accessibilityLabel === 'Restore this version'))
       assert.ok(!nodes(screen.render()).some((node) => node.props?.accessibilityLabel === 'Copy as new note'))
+      assert.match(text(screen.render()), /Ask an admin/)
+      spaces[0] = { ...spaces[0], role: 'editor', access: 'edit' }
+      screen.refreshAccess()
+      await flush()
+      assert.ok(screen.control('Restore this version'))
       return
     }
     screen.control('Copy as new note').props.onPress()

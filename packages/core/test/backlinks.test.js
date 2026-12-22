@@ -2,6 +2,7 @@ const test = require('brittle')
 const tmp = require('test-tmp')
 const SpacesCore = require('../lib/core')
 const createDispatcher = require('../lib/dispatcher')
+const reader = require('../lib/reader')
 
 async function setupSpace(core) {
   await core.ensurePersonalSpace({ seed: false })
@@ -145,4 +146,97 @@ test('backlinks: handles 500 notes in under 300ms on cached call', async functio
 
   t.is(list.length, 10, 'every 50th note links to target')
   t.ok(elapsed < 300, `cached scan took ${elapsed}ms`)
+})
+
+test('backlinks: an edit re-reads only the edited note and shows its new links', async function (t) {
+  t.timeout(60000)
+  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await core.open()
+  t.teardown(() => core.close())
+  const { spaceId, folderId } = await setupSpace(core)
+  const { noteId: targetId } = await core.noteCreateText({ spaceId, folderId, name: 'Target', text: 'Body.' })
+  const { noteId: linked } = await core.noteCreateText({ spaceId, folderId, name: 'Linked', text: 'See [[Target]].' })
+  const { noteId: edited } = await core.noteCreateText({ spaceId, folderId, name: 'Edited', text: 'Nothing yet.' })
+  for (let i = 0; i < 5; i++) await core.noteCreateText({ spaceId, folderId, name: 'Other ' + i, text: 'Plain.' })
+  const names = async () => (await core.notesBacklinks({ spaceId, noteId: targetId })).map((n) => n.name)
+  t.alike(await names(), ['Linked'])
+
+  const read = []
+  const { getNoteText } = reader
+  const { cache } = core
+  const text = cache.text
+  reader.getNoteText = (view, id) => (read.push(id), getNoteText(view, id))
+  cache.text = (space, id) => (read.push(id), text.call(cache, space, id))
+  t.teardown(() => {
+    reader.getNoteText = getNoteText
+    delete cache.text
+  })
+
+  await core.noteUpdateText({ spaceId, noteId: edited, text: 'Now see [[target]].' })
+  read.length = 0
+  t.alike(await names(), ['Edited', 'Linked'])
+  t.alike(read, [edited], 'the other notes are not read again')
+
+  cache.dropSpace(spaceId) // the edited note is closed
+  await core.noteRename({ spaceId, noteId: linked, name: 'Renamed' })
+  await names()
+  await core.noteRename({ spaceId, noteId: linked, name: 'Renamed again' })
+  read.length = 0
+  t.alike(await names(), ['Edited', 'Renamed again'])
+  t.alike(read, [linked])
+
+  await core.noteUpdateText({ spaceId, noteId: edited, text: 'Link removed.' })
+  t.alike(await names(), ['Renamed again'])
+})
+
+test('backlinks: moving a source keeps the link and reports the new folder', async function (t) {
+  t.timeout(60000)
+  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await core.open()
+  t.teardown(() => core.close())
+  const { spaceId, folderId } = await setupSpace(core)
+  const { folderId: other } = await core.folderCreate({ spaceId, name: 'Other', order: 'a1' })
+  const { noteId: targetId } = await core.noteCreateText({ spaceId, folderId, name: 'Target', text: 'Body.' })
+  const { noteId } = await core.noteCreateText({ spaceId, folderId, name: 'Source', text: '[[Target]]' })
+  t.is((await core.notesBacklinks({ spaceId, noteId: targetId }))[0].folderId, folderId)
+  await core.noteMove({ spaceId, noteId, folderId: other })
+  t.is((await core.notesBacklinks({ spaceId, noteId: targetId }))[0].folderId, other)
+})
+
+test('backlinks: an open note that lags behind its saved record is not remembered', async function (t) {
+  t.timeout(60000)
+  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await core.open()
+  t.teardown(() => core.close())
+  const { spaceId, folderId } = await setupSpace(core)
+  const { noteId: targetId } = await core.noteCreateText({ spaceId, folderId, name: 'Target', text: 'Body.' })
+  const { noteId } = await core.noteCreateText({ spaceId, folderId, name: 'Source', text: '' })
+  const names = async () => (await core.notesBacklinks({ spaceId, noteId: targetId })).map((n) => n.name)
+  const space = core.spaces.get(spaceId)
+
+  // Another device's edit is saved first and reaches the open document a moment later.
+  await core.cache.get(spaceId, noteId)
+  const update = core._textToUpdate('[[Target]]')
+  await space.write('note.update', { noteId, update })
+  t.alike(await names(), [])
+  await core._receiveEdit(space, noteId, Buffer.from(update, 'base64'))
+  t.alike(await names(), ['Source'])
+})
+
+test('backlinks: a failed read is retried, not remembered', async function (t) {
+  t.timeout(60000)
+  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await core.open()
+  t.teardown(() => core.close())
+  const { spaceId, folderId } = await setupSpace(core)
+  const { noteId: targetId } = await core.noteCreateText({ spaceId, folderId, name: 'Target', text: 'Body.' })
+  await core.noteCreateText({ spaceId, folderId, name: 'Source', text: '[[Target]]' })
+  const { view } = core.spaces.get(spaceId)
+  await t.exception(
+    reader.backlinksFor(view, spaceId, targetId, async () => {
+      throw new Error('disk error')
+    }),
+    /disk error/
+  )
+  t.is((await core.notesBacklinks({ spaceId, noteId: targetId })).length, 1)
 })

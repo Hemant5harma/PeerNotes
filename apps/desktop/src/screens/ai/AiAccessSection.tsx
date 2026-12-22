@@ -130,8 +130,8 @@ export function AiAccessSection() {
               Let AI assistants use my notes
             </div>
             <p className="settings-row-desc">
-              Starts a server on this computer only. An AI client that has the connection details below can reach the
-              spaces you allow. Anything it changes is saved as an AI version you can restore.
+              Connects outside tools to the spaces you allow. Their edits are saved as versions you can restore. For
+              writing help inside PeerNotes, use AI writing in Settings.
             </p>
           </div>
           <div className="settings-row-control">

@@ -129,7 +129,8 @@ test('versions: account devices exchange once, emit changes, and persist locally
   await waitFor(async () => {
     const av = await remote(a)
     const bv = await remote(b)
-    return av && av.app === '0.9.0-beta.2' && bv && bv.app === '0.9.0'
+    // The version channel and the replicated device label arrive independently.
+    return av?.app === '0.9.0-beta.2' && av.label === 'Phone' && bv?.app === '0.9.0'
   })
   const report = await remote(a)
   t.is(report.deviceId, b.account.personal().myWriter)

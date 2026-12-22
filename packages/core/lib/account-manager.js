@@ -469,43 +469,94 @@ class AccountManager {
   async logout({ force = false, confirm } = {}) {
     const core = this.core
     const p = await this.resolvePersonal()
-    const others = p
-      ? (await reader.listDevices(p.view)).filter(
-          (d) => d.person === core.personId && d.status === 'active' && d.writer !== p.myWriter
-        )
-      : []
+    const otherDevices = async () =>
+      p
+        ? (await reader.listDevices(p.view)).filter(
+            (d) => d.person === core.personId && d.status === 'active' && d.writer !== p.myWriter
+          )
+        : []
+    const others = await otherDevices()
     if (others.length === 0) {
       if (confirm !== 'erase') return { erased: false, lastDevice: true, phraseSaved: !!this.data.phraseSaved }
       await core.eraseLocal()
       return { erased: true, lastDevice: true }
     }
-    const me = p.writable ? await reader.getDevice(p.view, p.myWriter) : null
-    if (me && me.status === 'active') {
-      // Shared spaces first: once this device's Personal writer is removed it can
-      // no longer record anything for the account.
-      for (const space of [...core.spaces.values()]) {
-        if (space === p || !space.writable || space.closing) continue
-        try {
-          const sd = await reader.getDevice(space.view, space.myWriter)
-          if (sd && sd.status === 'active') await space.write('device.remove', { target: space.myWriter })
-        } catch (err) {
-          core.log('warn', 'logout-space-remove-error', { message: err.message })
+
+    const notDelivered = { erased: false, removalDelivered: false }
+    const me = await reader.getDevice(p.view, p.myWriter)
+    let deviceRemoved = me?.status === 'removed'
+    if (deviceRemoved && !force) return { ...notDelivered, deviceRemoved }
+
+    const shared = [...core.spaces.values()].filter((space) => space !== p)
+    const withoutDelivery = async () => {
+      if (deviceRemoved) return { ...notDelivered, deviceRemoved }
+      for (const space of shared) {
+        if (space.closing) continue
+        const device = await space._myDevice()
+        if (device?.status !== 'removed' || space.closing) continue
+        const person = await reader.getPerson(space.view, device.person)
+        if (person?.status !== 'removed') return { ...notDelivered, deviceRemoved: true }
+      }
+      return notDelivered
+    }
+
+    const nets = new Set(others.map((d) => d.net).filter(Boolean))
+    const connected = async () => {
+      const active = await otherDevices()
+      const activeNets = new Set(active.map((d) => d.net).filter(Boolean))
+      // Older device records can lack a network key.
+      for (const ch of this.channels) {
+        if (ch.verified && !ch.channel.closed && active.some((d) => d.writer === ch.writer && !d.net)) {
+          activeNets.add(hex(ch.conn.remotePublicKey))
         }
       }
-      await p.write('device.remove', { target: p.myWriter })
+      for (const net of activeNets) nets.add(net)
+      return [...core.conns].some(
+        (conn) => !conn.destroyed && conn.remotePublicKey && activeNets.has(hex(conn.remotePublicKey))
+      )
+    }
+    if (!force) {
+      const deadline = Date.now() + Math.min(core.logoutDeliveryMs, 3000)
+      while (!(await connected())) {
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) return withoutDelivery()
+        await new Promise((resolve) => setTimeout(resolve, Math.min(200, remaining)))
+      }
+    }
+
+    if (p.writable && me?.status === 'active') {
+      // Recheck at the first append. Once a removal is written, finish removing this device.
+      let removalWritten = false
+      const beforeAppend = () => force || removalWritten || connected()
+      for (const space of [...shared, p]) {
+        if (!space.writable || space.closing) continue
+        try {
+          const target = space.myWriter
+          const sd = await reader.getDevice(space.view, target)
+          if (sd?.status !== 'active') continue
+          if (!(await space.write('device.remove', { target }, 0, { beforeAppend }))) return withoutDelivery()
+          removalWritten = true
+          const after = await reader.getDevice(space.view, target)
+          if (after?.status === 'removed') deviceRemoved = true
+        } catch (err) {
+          if (space === p && !deviceRemoved) throw err
+          core.log('warn', 'logout-space-remove-error')
+        }
+      }
     }
     const after = await reader.getDevice(p.view, p.myWriter)
-    if ((!after || after.status !== 'removed') && !force) {
-      return { erased: false, removalDelivered: false, reason: 'not-removeable' }
+    if (after?.status !== 'removed' && !force) {
+      const result = await withoutDelivery()
+      return result.deviceRemoved ? result : { ...result, reason: 'not-removeable' }
     }
-    const nets = new Set(others.map((d) => d.net).filter(Boolean))
+    const deliveryNets = force && !nets.size ? null : nets
     const deadline = Date.now() + core.logoutDeliveryMs
-    let delivered = core._deliveredTo(p, nets.size ? nets : null)
+    let delivered = core._deliveredTo(p, deliveryNets)
     while (!delivered && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 200))
-      delivered = core._deliveredTo(p, nets.size ? nets : null)
+      delivered = core._deliveredTo(p, deliveryNets)
     }
-    if (!delivered && !force) return { erased: false, removalDelivered: false }
+    if (!delivered && !force) return { ...notDelivered, deviceRemoved: true }
     await core.eraseLocal()
     return { erased: true, removalDelivered: delivered }
   }

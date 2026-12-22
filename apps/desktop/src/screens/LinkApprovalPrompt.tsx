@@ -31,6 +31,11 @@ export function LinkApprovalPrompt() {
     setQueue((q) => (q.some((r) => r.requestId === req.requestId) ? q : [...q, req]))
   })
 
+  useBackendEvent('link.request-ended', (data) => {
+    const requestId = (data as Partial<LinkRequest> | null)?.requestId
+    if (requestId) setQueue((q) => q.filter((r) => r.requestId !== requestId))
+  })
+
   useBackendEvent('link.ended', (data) => {
     const linkId = (data as { linkId?: string } | null)?.linkId
     if (!linkId) return

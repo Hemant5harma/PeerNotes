@@ -1,23 +1,50 @@
 // Desktop command runtime.
 //
-// The command LIST lives only in packages/shared/src/commands.ts. This module
-// does not copy it: it imports the shared list and adds the desktop-only
-// parts, which are the handler registry, the `when` context and the keymap.
+// The desktop runtime imports the shared list and adds the AI writing commands,
+// handler registry, `when` context and keymap.
 // Toolbar buttons, context menus, the palette and the keyboard handler all go
 // through run(commandId), so a control cannot exist without a handler.
 
 import {
   COMMANDS,
   commandsFor,
-  getCommand,
-  type Command,
-  type CommandId,
+  getCommand as getSharedCommand,
+  type Command as SharedCommand,
+  type CommandId as SharedCommandId,
   type CommandWhen
 } from '@peernotes/shared/commands'
 import { normalizeKey } from './shortcuts'
+import { aiActions, type AiAction } from '@peernotes/shared/ai-actions'
+import { writingActions } from './screens/ai/ai-writing'
 
-export { COMMANDS, getCommand }
-export type { Command, CommandId, CommandWhen }
+type WritingCommandId = 'aiWriting.open' | `aiWriting.${AiAction}`
+export type CommandId = SharedCommandId | WritingCommandId
+export type Command = Omit<SharedCommand, 'id'> & { id: CommandId }
+export { COMMANDS }
+export type { CommandWhen }
+
+export const WRITING_COMMANDS: Command[] = [
+  {
+    id: 'aiWriting.open',
+    title: 'AI writing',
+    icon: 'sparkles',
+    category: 'Notes',
+    when: 'note',
+    shortcut: 'Ctrl+Shift+Y'
+  },
+  ...Object.values(aiActions).map(({ id, label }): Command => ({
+    id: `aiWriting.${id}`,
+    title: label,
+    icon: 'sparkles',
+    category: 'Notes',
+    when: 'note',
+    aliases: ['AI writing']
+  }))
+]
+
+export function getCommand(id: string): Command | undefined {
+  return getSharedCommand(id) ?? WRITING_COMMANDS.find((item) => item.id === id)
+}
 
 /**
  * True in a development build (Vite replaces `import.meta.env.DEV` at build
@@ -34,7 +61,7 @@ export function isDevBuild(): boolean {
  * are absent from the palette, the keymap and `run()` in production.
  */
 export function desktopCommands(includeDevOnly: boolean = isDevBuild()): Command[] {
-  return commandsFor('desktop', includeDevOnly)
+  return [...commandsFor('desktop', includeDevOnly), ...WRITING_COMMANDS]
 }
 
 // --- handlers ---------------------------------------------------------------
@@ -64,6 +91,7 @@ export type CommandContext = Record<CommandWhen, boolean> & {
   sharedSpace?: boolean
   writable?: boolean
   reading?: boolean
+  aiSelection?: boolean
 }
 
 let context: CommandContext = {
@@ -85,6 +113,13 @@ export function getCommandContext(): CommandContext {
 }
 
 export function whenSatisfied(command: Command, ctx: CommandContext = context): boolean {
+  if (command.id === 'aiWriting.open' && ctx.writable === false) return false
+  if (
+    command.id.startsWith('aiWriting.') &&
+    command.id !== 'aiWriting.open' &&
+    !writingActions(ctx.aiSelection === true).some((action) => command.id === 'aiWriting.' + action)
+  )
+    return false
   return !command.when || ctx[command.when]
 }
 

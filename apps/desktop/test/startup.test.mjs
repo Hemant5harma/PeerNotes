@@ -166,6 +166,7 @@ function boot({
         if (name === 'url') return { pathToFileURL }
         if (name === './spellcheck-utils') return nodeRequire(path.join(mainDir, 'spellcheck-utils.js'))
         if (name === './erase') return nodeRequire(path.join(mainDir, 'erase.js'))
+        if (name === './ai-writing') return nodeRequire(path.join(mainDir, 'ai-writing.js'))
         if (name === './note-file') {
           return {
             createNoteFile: () => ({

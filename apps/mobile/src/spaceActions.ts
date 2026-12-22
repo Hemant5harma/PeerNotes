@@ -1,7 +1,7 @@
 // Pure helpers for leaving / deleting a space. No React or native imports, so they are unit-tested directly.
 
 /** Shown when `spaces.leave` / `spaces.delete` returned `{ pending: true }`. */
-export const PENDING_REMOVAL_MESSAGE = "Removed from this device's list. It will finish when another device is online."
+export const PENDING_REMOVAL_MESSAGE = 'Space hidden. This device will keep a copy until the removal is confirmed.'
 
 /** The word to type when the space has no name. */
 export const DELETE_FALLBACK_WORD = 'delete'

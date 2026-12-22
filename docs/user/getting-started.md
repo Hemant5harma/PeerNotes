@@ -30,6 +30,16 @@ To add a second device, choose **Link a device** on a device you already use. Yo
 
 The 8-digit code works once and lives for up to 10 minutes, and the device you already use must tap **Allow** before anything is shared. The QR code is different: it holds a single-use invite, so anyone who can photograph the screen within those 10 minutes can join without approval. Do not share a screenshot of the QR code.
 
+If a shared space says **Waiting for approval**, open PeerNotes on another of your devices that can edit that space. Editing becomes available once the devices sync. If you were invited as a viewer, ask an admin of the space to let you edit.
+
+Use a device that can make changes in the space to leave or delete it. When you leave, an owner deletes the space, or an admin removes you, it disappears from your list right away. PeerNotes keeps the local copy until the removal is confirmed. If syncing reverses the removal, the space returns to the list.
+
+If a device disconnects before you approve its request to join, it can use the same code again before the code expires.
+
+If PeerNotes says this device was removed, log out under **Settings → Account & devices**, then link it again from a device you still use. Logging out erases this device’s copy. Any text that hasn’t synced will be lost.
+
+If you try to log out while your other devices are offline, PeerNotes briefly waits for one to connect. If none connects, you can cancel or erase this device. If the connection drops after removal starts, PeerNotes tells you that this device was removed and lets you finish erasing it.
+
 ## Sync status on Android
 
 **Saved here** means your note is saved on this device. If this is the only device in the space, the editor shows **Only on this device**. If you're offline, you can keep writing and sync when you're back online.
@@ -64,7 +74,10 @@ When you share text from another Android app to PeerNotes, the confirmation show
 ## Desktop shortcuts
 
 - Press Ctrl+Shift+D (Cmd+Shift+D on macOS) to open today's daily note from anywhere in the workspace.
-- To see two notes side by side on the desktop, right-click a note and choose **Open to the side**, press Ctrl+Shift+O (Cmd+Shift+O on macOS), or drag a note row or tab onto the right half of the editor. The split returns when you restart the app. It hides in narrow windows and while you work in another space.
+- To see two notes side by side, right-click a note and choose **Open to the side**, press Ctrl+Shift+O (Cmd+Shift+O on macOS), or drag a note or tab to either edge of the editor. The shortcut opens a note picker when there is no other open or recently viewed note. Press it again to separate the tabs.
+- A split tab shows both titles. Click a title or pane to focus it. Opening a note from the list, search, or a link replaces the focused note. The previous note moves into its own tab unless it was a temporary preview. Drag onto either pane to replace the note on that side.
+- Drag the divider to resize the panes, or double-click it to make them equal. The divider menu and the tab's right-click menu let you swap sides, separate tabs, or close one note. Ctrl+W (Cmd+W on macOS) closes the focused half.
+- Each space remembers its split tabs and divider positions when you restart. In a narrow window, click either title to switch between the two notes. Widen the window to see both again.
 - In Live or Source mode, press Ctrl+D (Cmd+D on macOS) to select the word at the caret.
   Press it again to add the next occurrence. If text is already selected, the first press adds the next match.
 

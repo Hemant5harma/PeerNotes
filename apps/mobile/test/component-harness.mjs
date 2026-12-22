@@ -3,9 +3,11 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import ts from 'typescript'
 import * as styleTokens from '../src/theme/tokens.ts'
+import { canWrite } from '../src/canWrite.ts'
 import * as qrStyle from '../../../packages/shared/src/qr-style.ts'
 import * as recoveryFileRules from '../../../packages/shared/src/recovery-file.ts'
 import * as deviceKeyText from '../../../packages/shared/src/device-keys.ts'
+import * as spaceAccess from '../../../packages/shared/src/space-access.ts'
 
 const read = (file) => fs.readFileSync(new URL(file, import.meta.url), 'utf8')
 const compile = (source) =>
@@ -30,6 +32,8 @@ function component(file, mocks, name = 'default', exposeLocal = false) {
   const react = {
     createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat() } }),
     Fragment: 'Fragment',
+    Suspense: 'Suspense',
+    lazy: () => 'LazyComponent',
     createContext: () => ({ Provider: 'ContextProvider' }),
     useState: (initial) => {
       const index = cursor++
@@ -58,14 +62,29 @@ function component(file, mocks, name = 'default', exposeLocal = false) {
       }
     }
   }
+  react.useLayoutEffect = react.useEffect
   const exports = {}
   const require = (id) => {
     if (id === 'react') return { __esModule: true, default: react, ...react }
     // Style tokens are plain values with no native code: serve the real module.
     if (!(id in mocks) && id.endsWith('theme/tokens')) return styleTokens
+    if (!(id in mocks) && id.endsWith('/canWrite')) return { canWrite }
     if (!(id in mocks) && id === '@peernotes/shared/qr-style') return qrStyle
     if (!(id in mocks) && id === '@peernotes/shared/recovery-file') return recoveryFileRules
     if (!(id in mocks) && id === '@peernotes/shared/device-keys') return deviceKeyText
+    if (!(id in mocks) && id === '@peernotes/shared/space-access') return spaceAccess
+    if (!(id in mocks) && id === '../drawing/useDrawingEditor') {
+      return {
+        useDrawingEditor: () => ({
+          session: null,
+          open() {},
+          close() {},
+          offerEdit: () => false,
+          reply() {},
+          rememberImages() {}
+        })
+      }
+    }
     assert.ok(id in mocks, `Missing mock for ${id} in ${file}`)
     return mocks[id]
   }

@@ -122,9 +122,7 @@ export function getListSpaces(): Space[] | null {
 export async function refreshListSpaces(load: () => Promise<Space[]>): Promise<Space[]> {
   const session = listSession
   const request = ++catalogueRequest
-  const spaces = (await load()).filter(
-    (space: Space & { access?: string }) => space.access !== 'none' && String(space.role) !== 'none'
-  )
+  const spaces = (await load()).filter((space) => String(space.access) !== 'none' && String(space.role) !== 'none')
   if (session !== listSession) return []
   if (request > catalogueApplied) {
     catalogueApplied = request

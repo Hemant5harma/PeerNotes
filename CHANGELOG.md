@@ -6,6 +6,31 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [Desktop and Android 0.2.7] - 2026-12-22
+
+### Added
+
+- AI writing on desktop and Android. One button cleans up, summarises, finds tasks, suggests a title or folder, fixes grammar, shortens, expands or translates. It is off until you connect your own provider, shows the result before changing the note, and can be undone. Works with OpenAI, Claude, Gemini, DeepSeek, OpenCode, OpenRouter, Ollama or another compatible address.
+- Android has a pen drawing beta, off by default under Settings, Beta. Drawings are saved as images in the note, can be edited again on Android and open on every device.
+
+### Changed
+
+- Desktop split view now joins two notes in one tab. The note you open goes to the side you are using, notes and tabs can be dragged to either edge, and the tab menu can swap, separate or close a side.
+- Both apps say why a space cannot be edited instead of only showing it as read-only.
+
+- Linked notes update without re-reading every note in the space after each change, so an open note info panel uses far less processor time and battery in large spaces.
+- Note lists read only the notes that changed instead of the whole space after every save.
+- Creating or importing a note saves it in one step, which is faster and never leaves an empty note behind if its text cannot be saved.
+- The search index builds with about a quarter of the processor time and uses less than half the memory in a space with 1,000 notes. Results and their order are unchanged.
+
+### Fixed
+
+- Desktop keeps custom AI keys separate for each provider address, including different paths on the same host.
+- OpenCode connection tests explain that a public model list cannot confirm access to a model.
+- Cancelling a log out, or logging out while no other device can receive it, no longer leaves the device able only to view its shared spaces.
+- Leaving or deleting a space keeps the local copy until the removal has been recorded.
+- Approving a device that has already disconnected no longer uses up its code.
+
 ## [Mobile 0.2.6] - 2026-12-20
 
 ### Fixed

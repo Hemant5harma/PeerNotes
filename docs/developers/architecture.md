@@ -169,26 +169,32 @@ flowchart TB
   (`contextIsolation` on, sandbox on, `peernotes:invoke` / `peernotes:event`).
   The MCP host is bundled from `packages/mcp` into `main/mcp-lib.cjs` by
   `npm run build:mcp` and started in the same process when AI access is on.
+  The same build bundles the shared AI writing provider client into `main/ai-lib.cjs`.
+  Only main makes provider requests. AI writing uses device-local settings and
+  OS-encrypted provider keys, with session memory as the fallback.
   The renderer is built by Vite from `apps/desktop/src` and imports
   `@peernotes/shared` and `@peernotes/editor`.
 - **Mobile.** The React Native side never touches the engine directly. A Bare
   worklet (`apps/mobile/backend/worklet.js`) runs `SpacesCore` and speaks
   newline-delimited JSON-RPC over `BareKit` IPC; `apps/mobile/src/backend.ts` is
-  the client. The editor runs in a WebView built from `packages/editor`.
+  the client. The editor runs in a WebView built from `packages/editor`. The
+  Android pen drawing beta opens a separate offline WebView. It stores drawings
+  as ordinary PNG attachments with a bounded stroke-data chunk for editing.
 - **Server.** `packages/server` opens `SpacesCore` headless (no Personal space of
   its own; it uses the one it received when linked), starts attachment seeding,
   the MCP host and a local control socket.
 
 ## Build outputs
 
-| Output                             | Command (from the repo root)                                                                                                 | Where it lands                                                       |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| Windows installer (NSIS, per-user) | `npm run dist -w peernotes-desktop`                                                                                          | `apps/desktop/release/`                                              |
-| Linux AppImage, deb, pacman        | `npm run dist:linux -w peernotes-desktop` (on Linux)                                                                         | `apps/desktop/release/`                                              |
-| Android release APK                | `npm run prepare:android -w peernotes-mobile`, `npx expo prebuild --platform android --clean`, then Gradle `assembleRelease` | `apps/mobile/android/app/build/outputs/apk/release/`                 |
-| Server bundle                      | `npm run pack:server`                                                                                                        | `release/server/`                                                    |
-| Bare backend bundle (mobile)       | `npm run bundle:backend -w peernotes-mobile`                                                                                 | `apps/mobile/bundle/app.bundle.mjs` (generated)                      |
-| Mobile editor HTML                 | `npm run build:editor -w peernotes-mobile`                                                                                   | `apps/mobile/src/generated/editorHtml.ts` (generated, not committed) |
+| Output                             | Command (from the repo root)                                                                                                 | Where it lands                                                        |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Windows installer (NSIS, per-user) | `npm run dist -w peernotes-desktop`                                                                                          | `apps/desktop/release/`                                               |
+| Linux AppImage, deb, pacman        | `npm run dist:linux -w peernotes-desktop` (on Linux)                                                                         | `apps/desktop/release/`                                               |
+| Android release APK                | `npm run prepare:android -w peernotes-mobile`, `npx expo prebuild --platform android --clean`, then Gradle `assembleRelease` | `apps/mobile/android/app/build/outputs/apk/release/`                  |
+| Server bundle                      | `npm run pack:server`                                                                                                        | `release/server/`                                                     |
+| Bare backend bundle (mobile)       | `npm run bundle:backend -w peernotes-mobile`                                                                                 | `apps/mobile/bundle/app.bundle.mjs` (generated)                       |
+| Mobile drawing HTML                | `npm run build:editor -w peernotes-mobile`                                                                                   | `apps/mobile/src/generated/drawingHtml.ts` (generated, not committed) |
+| Mobile editor HTML                 | `npm run build:editor -w peernotes-mobile`                                                                                   | `apps/mobile/src/generated/editorHtml.ts` (generated, not committed)  |
 
 Icons and the splash come from `brand/` (see [brand/README.md](../../brand/README.md)); after changing them, run `npx expo prebuild --platform android --clean` from `apps/mobile` so `android/` drops stale template images.
 

@@ -121,11 +121,13 @@ export function scanShortcutLiterals(srcs) {
   return found
 }
 
-const allIds = new Set(shared.COMMANDS.map((c) => c.id))
+const allIds = new Set([...shared.COMMANDS, ...desktopCommands.WRITING_COMMANDS].map((c) => c.id))
 // The source registers a handler for every command a development build offers,
 // including developer-only ones (the UI gallery), so compare against that set;
 // dev-only-gallery.test.mjs checks that production builds drop them.
-const desktopIds = new Set(shared.commandsFor('desktop', true).map((c) => c.id))
+const desktopIds = new Set(
+  [...shared.commandsFor('desktop', true), ...desktopCommands.WRITING_COMMANDS].map((c) => c.id)
+)
 assert.ok(
   desktopIds.has('ui.gallery') && !shared.commandsFor('desktop').some((c) => c.id === 'ui.gallery'),
   'ui.gallery is a dev-only command'
@@ -178,7 +180,7 @@ assert.equal(shared.getCommand('space.delete')?.when, 'spaceAdmin', 'space.delet
 function checkShortcuts(shortcutMap, handled) {
   const problems = []
   for (const [action, sc] of Object.entries(shortcutMap)) {
-    const cmd = shared.getCommand(action)
+    const cmd = desktopCommands.getCommand(action)
     if (!cmd) {
       problems.push('shortcut for unknown command: ' + action)
       continue
@@ -207,7 +209,7 @@ assert.equal(new Set(keymap.keys()).size, keymap.size)
 const chords = [...keymap.keys()]
 assert.equal(
   new Set(chords).size,
-  shared.commandsFor('desktop').filter((c) => c.shortcut).length,
+  desktopCommands.desktopCommands().filter((c) => c.shortcut).length,
   'no shortcut conflicts'
 )
 // negative controls
@@ -254,8 +256,8 @@ assert.equal(desktopCommands.shortcutLabel('note.new', false), 'Ctrl+N')
 }
 // shortcut hints typed by hand in the UI must equal a registry shortcut
 const registryChords = new Set(
-  shared
-    .commandsFor('desktop')
+  desktopCommands
+    .desktopCommands()
     .filter((c) => c.shortcut)
     .map((c) => sharedShortcuts.normalizeKey(c.shortcut))
 )

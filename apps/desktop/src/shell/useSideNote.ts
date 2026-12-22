@@ -1,5 +1,5 @@
-// The note in the right-hand pane of split view. The left pane follows the
-// tabs and is driven by App.tsx; this hook owns everything the second note
+// The note in the right-hand pane of a joined tab. App.tsx owns the main
+// editor; this hook owns everything the second note
 // needs (load, title, editor, mode, live updates). Both save through the same
 // per-note SaveQueue.
 
@@ -16,12 +16,13 @@ import type { EditorMode, SaveStatus } from './types'
 
 interface SideNoteOptions {
   spaceId: string | null
-  /** Null while split view is closed or hidden. */
+  /** Null when the right half of a joined tab is hidden. */
   noteId: string | null
   openIn: EditorMode
   save: (spaceId: string, noteId: string, update: string) => Promise<void>
   /** Body updates of a note the backend has not acknowledged yet. */
   unsavedUpdates: (spaceId: string, noteId: string) => string[]
+  onEdit: (spaceId: string, noteId: string) => void
   onRenamed: (spaceId: string) => void
   onError: (message: string) => void
   /** The note was deleted or cannot be read. */
@@ -226,6 +227,7 @@ export function useSideNote(options: SideNoteOptions) {
 
   const onTitleChange = (e: ChangeEvent<HTMLInputElement>) => {
     if (!spaceId || !note) return
+    optionsRef.current.onEdit(spaceId, note.noteId)
     const key = spaceId + ':' + note.noteId
     setTitle(e.target.value)
     titleDrafts.current.set(key, { spaceId, noteId: note.noteId, name: e.target.value, failed: false })
@@ -254,6 +256,7 @@ export function useSideNote(options: SideNoteOptions) {
 
   const onBodyUpdate = useCallback((update: string, noteId: string, boundSpaceId?: string) => {
     if (!boundSpaceId) return
+    optionsRef.current.onEdit(boundSpaceId, noteId)
     reloadRef.current?.push(update)
     return optionsRef.current.save(boundSpaceId, noteId, update)
   }, [])

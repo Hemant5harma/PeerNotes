@@ -1,7 +1,7 @@
 import { folderAncestry, isSelfOrDescendant, fallbackSelection, sortSiblings, validateFolderName } from './folderTree'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Group, Panel, Separator } from 'react-resizable-panels'
+import { Group, Panel, Separator, useGroupRef } from 'react-resizable-panels'
 import * as Y from 'yjs'
 import * as b4a from 'b4a'
 import type { EditorContext } from '@peernotes/editor'
@@ -39,15 +39,20 @@ import { ExportDialog } from './screens/ExportDialog'
 import { ShareDialog } from './screens/ShareDialog'
 import { LinkApprovalPrompt } from './screens/LinkApprovalPrompt'
 import { AiWriteApprovalPrompt } from './screens/ai/AiWriteApprovalPrompt'
+import { AiWritingDialog } from './screens/ai/AiWritingDialog'
+import { AiWritingMenu } from './screens/ai/AiWritingMenu'
+import { useAiWriting, type WritingPane } from './screens/ai/useAiWriting'
+import { AI_WRITING_SECTION } from './screens/ai/ai-writing'
 import { useToasts } from './hooks/useToasts'
 import { errorMessages, userMessage } from './labels'
+import { spaceAccessMessage } from '@peernotes/shared/space-access'
 import { appliedKeys, allSettingValues, useSetting } from './settings-runtime'
 import { getSetting, setSetting } from './settings-store'
 import { settingsFor, settingsSchema } from '@peernotes/shared/settings'
 import { headingLineFor, splitWikilinkTarget } from '@peernotes/shared/note-info'
 import { Modal } from './components/Modal'
 import { Folder, Note, NoteSummary, Space, Person } from './types'
-import { TitleBar, type TabAction } from './shell/TitleBar'
+import { SplitMenu, TitleBar, type TabAction } from './shell/TitleBar'
 import { Sidebar } from './shell/Sidebar'
 import { NoteList } from './shell/NoteList'
 import { EditorPane } from './shell/EditorPane'
@@ -66,18 +71,29 @@ import {
 } from './shell/layout'
 import type { DragPayload, DropTarget, EditorMode, SaveStatus } from './shell/types'
 import {
+  LEGACY_SPLIT_KEY,
   TABS_STORAGE_KEY,
+  activateTab,
+  changePair,
   closeOthers as closeTabsOthers,
   closeTab as closeOneTab,
   closeToTheRight as closeTabsRight,
   cycleNext as cycleTabNext,
   cyclePrevious as cycleTabPrevious,
+  joinTabs,
   jumpTab,
   loadTabs,
+  migrateSplit,
+  openNewTab,
   openNote as openNoteInTabState,
+  pairFor,
   pinTab,
   reorderTabs,
-  spaceState as getSpaceTabsState
+  resizePair,
+  spaceState as getSpaceTabsState,
+  tabItems,
+  visiblePanes,
+  type PaneSide
 } from './shell/tabs'
 import { SaveQueue } from './saveQueue'
 import { safeUndo, tabsAfterList, tabsAfterUndoCreate } from './tabsAfterList'
@@ -106,7 +122,6 @@ const MODE_COMMANDS: Record<EditorMode, CommandId> = {
 const WIDE_BREAK = 900
 const RIGHT_BREAK = 1100
 const NARROW_BREAK = 640
-const SPLIT_STORAGE_KEY = 'peernotes.split.v1'
 type NoteTarget = { spaceId: string; noteId: string }
 
 function editorFor(editor: NoteEditorHandle | null, { spaceId, noteId }: NoteTarget) {
@@ -145,23 +160,23 @@ function AppInner() {
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null)
   const [selectedNote, setSelectedNote] = useState<Note | null>(null)
   const [spaceNotes, setSpaceNotes] = useState<NoteSummary[]>([])
-  const [tabs, setTabs] = useState(() => loadTabs(localStorage.getItem(TABS_STORAGE_KEY)))
-  const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [split, setSplit] = useState<NoteTarget | null>(() => {
+  const [tabs, setTabs] = useState(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem(SPLIT_STORAGE_KEY) ?? 'null')
-      if (typeof saved?.spaceId === 'string' && saved.spaceId && typeof saved.noteId === 'string' && saved.noteId) {
-        return { spaceId: saved.spaceId, noteId: saved.noteId }
-      }
+      return migrateSplit(loadTabs(localStorage.getItem(TABS_STORAGE_KEY)), localStorage.getItem(LEGACY_SPLIT_KEY))
     } catch {
-      // Ignore storage errors or invalid JSON.
+      return {}
     }
-    return null
   })
-  const sideFocusRequest = useRef<NoteTarget | null>(null)
-  // The pane used last; commands, the info panel and the status bar act on its note.
-  const [sideFocused, setSideFocused] = useState(false)
-
+  const tabsRef = useRef(tabs)
+  tabsRef.current = tabs
+  const flushEditorsRef = useRef<() => Promise<void>>(async () => {})
+  const [splitPicker, setSplitPicker] = useState<{ spaceId: string; noteId: string | null } | null>(null)
+  const pickerRef = useRef<HTMLDivElement>(null)
+  const focusRequest = useRef<string | null>(null)
+  const splitGroup = useGroupRef()
+  const currentTabs = getSpaceTabsState(tabs, selectedSpaceId ?? '')
+  const currentPair = pairFor(currentTabs, currentTabs.active)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [title, setTitle] = useState('')
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('clean')
 
@@ -328,7 +343,8 @@ function AppInner() {
     return [selectedSpace, ...folderAncestry(selectedFolderId, folders)].map((item) => item.name).join(' › ')
   }, [selectedSpace, selectedFolderId, folders])
 
-  const writable = (selectedSpace?.writable ?? false) && selectedSpace?.role !== 'viewer'
+  const hasWriteAccess = !selectedSpace?.access || selectedSpace.access === 'edit'
+  const writable = hasWriteAccess && (selectedSpace?.writable ?? false) && selectedSpace?.role !== 'viewer'
 
   // The last pane layout used before Focus, so Ctrl+. can return to it.
   const lastPaneLayoutRef = useRef<Exclude<LayoutMode, 'focus'>>('three')
@@ -391,6 +407,7 @@ function AppInner() {
       const width = window.innerWidth
       const prev = widthRef.current
       widthRef.current = width
+      if (prev < NARROW_BREAK !== width < NARROW_BREAK) void flushEditorsRef.current()
       setViewportWidth(width)
       if (prev >= WIDE_BREAK && width < WIDE_BREAK) {
         setSidebarOpen((open) => {
@@ -554,16 +571,15 @@ function AppInner() {
       if (request !== spaceNoteRequest.current || spaceId !== spaceIdRef.current) return null
       const visible = list.filter((n) => !n.deleted)
       setSpaceNotes(visible)
-      setTabs((prev) => tabsAfterList(prev, spaceId, visible))
+      if (tabsAfterList(tabsRef.current, spaceId, visible) !== tabsRef.current) {
+        await flushEditorsRef.current()
+        if (request !== spaceNoteRequest.current || spaceId !== spaceIdRef.current) return null
+        setTabs((prev) => tabsAfterList(prev, spaceId, visible))
+      }
       return visible
     } catch {
       return null
     }
-  }, [])
-
-  /** Prune the current space's tabs to notes that really exist (null = list failed: keep all tabs). */
-  const pruneTabsForSpace = useCallback((spaceId: string, available: NoteSummary[] | null) => {
-    setTabs((prev) => tabsAfterList(prev, spaceId, available))
   }, [])
 
   /** Before the title input leaves its note: keep an unsaved title with that note. */
@@ -578,11 +594,21 @@ function AppInner() {
 
   const loadNote = useCallback(
     async (spaceId: string, noteId: string) => {
+      const pendingUpdates = () =>
+        [...pendingSavesRef.current]
+          .filter((save) => save.spaceId === spaceId && save.noteId === noteId)
+          .map((save) => b4a.from(save.update, 'base64'))
+      const pending = pendingUpdates()
       try {
         const note = await call<Note>('notes.get', { spaceId, noteId })
         // A late result for a note that is no longer selected must not replace
         // the open note.
         if (spaceIdRef.current !== spaceId || noteIdRef.current !== noteId) return null
+        pending.push(...pendingUpdates())
+        if (pending.length) {
+          if (note.ydoc) pending.unshift(b4a.from(note.ydoc, 'base64'))
+          note.ydoc = b4a.toString(Y.mergeUpdates(pending), 'base64')
+        }
         setSelectedNote(note)
         lastRemoteBodyRef.current = note.body
         bodyDirtyRef.current = saveQueue.hasUnsent(noteId)
@@ -618,19 +644,21 @@ function AppInner() {
     }
   }, [saveQueue, loadNote])
 
-  // Hidden, not closed, while the window is too narrow, another space is open,
-  // or the left pane shows the same note: one note never has two editors.
-  const splitShown =
-    split !== null &&
-    split.spaceId === selectedSpaceId &&
-    split.noteId !== selectedNoteId &&
-    split.noteId !== selectedNote?.noteId &&
-    viewportWidth >= NARROW_BREAK
+  const narrow = viewportWidth < NARROW_BREAK
+  const { left: visibleLeft, right: visibleRight } = visiblePanes(currentTabs, narrow)
+  const mainId = currentPair?.left ?? currentTabs.active
+  const pickerOpen =
+    !currentPair && !!splitPicker && splitPicker.spaceId === selectedSpaceId && splitPicker.noteId === mainId
+  useEffect(() => {
+    if (pickerOpen) pickerRef.current?.focus()
+  }, [pickerOpen])
+  const splitShown = !narrow && (!!currentPair || pickerOpen)
+  const sideTarget = selectedSpaceId && visibleRight ? { spaceId: selectedSpaceId, noteId: visibleRight } : null
   const shownSplitRef = useRef<NoteTarget | null>(null)
-  shownSplitRef.current = splitShown ? split : null
+  shownSplitRef.current = sideTarget
   const side = useSideNote({
-    spaceId: splitShown ? split.spaceId : null,
-    noteId: splitShown ? split.noteId : null,
+    spaceId: sideTarget?.spaceId ?? null,
+    noteId: sideTarget?.noteId ?? null,
     openIn,
     save: (spaceId, noteId, update) => {
       setError(null)
@@ -638,12 +666,19 @@ function AppInner() {
     },
     unsavedUpdates: (spaceId, noteId) =>
       [...pendingSavesRef.current].filter((p) => p.spaceId === spaceId && p.noteId === noteId).map((p) => p.update),
+    onEdit: (spaceId, noteId) => setTabs((prev) => pinTab(prev, spaceId, noteId)),
     onRenamed: (spaceId) => void loadNotes(spaceId, selectedFolderIdRef.current),
     onError: setError,
-    onGone: (spaceId, noteId) => setSplit((prev) => (prev?.spaceId === spaceId && prev.noteId === noteId ? null : prev))
+    onGone: async (spaceId, noteId) => {
+      await flushEditorsRef.current()
+      if (shownSplitRef.current?.spaceId === spaceId && shownSplitRef.current.noteId === noteId)
+        setTabs((prev) => closeOneTab(prev, spaceId, noteId).snapshot)
+    }
   })
-  const sideActive = sideFocused && side.note !== null
-  const activeNote = sideActive ? side.note : selectedNote
+  const sideActive = currentPair?.focused === 'right'
+  // A note moving between panes must never be rendered by both while a load is pending.
+  const mainNote = selectedNote?.noteId === visibleRight ? null : selectedNote
+  const activeNote = sideActive ? side.note : mainNote
   const activeEditorRef = sideActive ? side.editorRef : editorRef
   const activeMode = sideActive ? side.mode : editorMode
   const setActiveMode = sideActive ? side.setMode : setEditorMode
@@ -680,29 +715,6 @@ function AppInner() {
     }
   }, [updateStatus, setError, selectedFolderId, loadNotes, renameElsewhere])
 
-  useEffect(() => {
-    try {
-      if (split) localStorage.setItem(SPLIT_STORAGE_KEY, JSON.stringify(split))
-      else localStorage.removeItem(SPLIT_STORAGE_KEY)
-    } catch {
-      // Ignore storage errors.
-    }
-  }, [split])
-
-  useEffect(() => {
-    const request = sideFocusRequest.current
-    if (!request) return
-    if (!splitShown) {
-      sideFocusRequest.current = null
-      return
-    }
-    const editor = editorFor(sideEditorRef.current, request)
-    if (editor) {
-      sideFocusRequest.current = null
-      editor.focus()
-    }
-  }, [side.note, sideEditorRef, splitShown])
-
   // Deletes, renames and moves (here or on another device) reload the note list.
   useEffect(() => {
     void refreshSide()
@@ -713,39 +725,7 @@ function AppInner() {
     await Promise.all([flushSide(), flushTitle(), flushBody()])
   }, [flushSide, flushTitle, flushBody])
 
-  /** Show a note in the right-hand pane. */
-  const openToSide = useCallback(
-    async (noteId: string) => {
-      const spaceId = spaceIdRef.current
-      if (!spaceId || noteId === noteIdRef.current || editorFor(editorRef.current, { spaceId, noteId })) return
-      if (window.innerWidth < NARROW_BREAK) {
-        addToast({ message: 'Make the window wider to see two notes.' })
-        return
-      }
-      await flush()
-      if (
-        spaceId !== spaceIdRef.current ||
-        noteId === noteIdRef.current ||
-        editorFor(editorRef.current, { spaceId, noteId })
-      )
-        return
-      const target = { spaceId, noteId }
-      const editor = editorFor(sideEditorRef.current, target)
-      if (editor) editor.focus()
-      else if (window.innerWidth >= NARROW_BREAK) sideFocusRequest.current = target
-      setSplit(target)
-      setSideFocused(true)
-    },
-    [flush, addToast, sideEditorRef]
-  )
-
-  const closeSide = useCallback(async () => {
-    await flush()
-    sideFocusRequest.current = null
-    setSplit(null)
-    setSideFocused(false)
-    editorRef.current?.focus()
-  }, [flush])
+  flushEditorsRef.current = flush
 
   /** Save everything for Quit. Resolves true when an edit is still not saved. */
   const flushForQuit = useCallback(async () => {
@@ -763,12 +743,33 @@ function AppInner() {
    * menu): saves pending edits first so the editor unmounts with nothing lost.
    */
   const changeTabs = useCallback(
-    async (update: (prev: typeof tabs) => typeof tabs) => {
+    async (update: (prev: typeof tabs) => typeof tabs, focusSpace?: string) => {
       await flush()
+      if (focusSpace && focusSpace !== spaceIdRef.current) return
+      if (focusSpace) focusRequest.current = focusSpace
       setTabs(update)
     },
     [flush]
   )
+
+  const openToSide = useCallback(
+    async (noteId: string, side: PaneSide = 'right') => {
+      const spaceId = spaceIdRef.current
+      if (!spaceId) return
+      setSplitPicker(null)
+      await changeTabs((prev) => joinTabs(prev, spaceId, noteId, side), spaceId)
+    },
+    [changeTabs]
+  )
+
+  const focusPane = (side: PaneSide) => {
+    if (!currentPair || !selectedSpaceId || currentPair.focused === side) return
+    void flush()
+    const noteId = currentPair[side]
+    // Keep the folder the user was browsing when they click into an editor.
+    prevActiveTabRef.current = noteId
+    setTabs((prev) => activateTab(prev, selectedSpaceId, noteId))
+  }
 
   /** Editing a note that is in the preview tab pins it as a regular tab. */
   const pinPreviewIfActive = useCallback((noteId: string | null) => {
@@ -830,6 +831,8 @@ function AppInner() {
       if (spaceId === spaceIdRef.current) return
       await flush()
       navRef.current = { entries: [], index: -1, suppress: false }
+      setSplitPicker(null)
+      focusRequest.current = null
       spaceIdRef.current = spaceId
       setPendingWikilink(null)
       ++folderRequest.current
@@ -850,35 +853,18 @@ function AppInner() {
     [flush]
   )
 
-  /** Open a note in the active tab (or a new tab). */
+  /** Note navigation follows the focused pane; a tab click selects a strip item. */
   const openNoteInTabs = useCallback(
-    async (noteId: string, opts: { newTab?: boolean } = {}) => {
+    async (noteId: string, opts: { newTab?: boolean; separate?: boolean } = {}) => {
       const spaceId = spaceIdRef.current
-      await flush()
-      if (!spaceId || spaceId !== spaceIdRef.current) return
-      setSideFocused(false)
-      const shownSplit = shownSplitRef.current
-      if (shownSplit?.spaceId === spaceId && shownSplit.noteId === noteId && window.innerWidth >= NARROW_BREAK) {
-        // Already open on the right: go there instead of opening it twice.
-        const jump = pendingJumpRef.current
-        pendingJumpRef.current = null
-        const editor = editorFor(sideEditorRef.current, shownSplit)
-        setSideFocused(true)
-        if (editor) editor.focus()
-        else sideFocusRequest.current = shownSplit
-        if (editor && jump?.noteId === noteId) {
-          const line = 'heading' in jump ? headingLineFor(editor.getText(), jump.heading) : jump.line
-          if (line !== null) editor.scrollToLine(line)
-        }
-        return
-      }
-      const note = spaceNotes.find((n) => n.noteId === noteId)
-      if (note && note.folderId !== selectedFolderIdRef.current) {
-        setSelectedFolderId(note.folderId)
-      }
-      setTabs((prev) => openNoteInTabState(prev, spaceId, noteId, { newTab: opts.newTab }))
+      if (!spaceId) return
+      setSplitPicker(null)
+      await changeTabs(
+        (prev) => (opts.separate ? openNewTab(prev, spaceId, noteId) : openNoteInTabState(prev, spaceId, noteId, opts)),
+        spaceId
+      )
     },
-    [flush, spaceNotes, sideEditorRef]
+    [changeTabs]
   )
 
   useEffect(() => {
@@ -916,26 +902,15 @@ function AppInner() {
 
   // Load all notes for the current space so tab titles and pruning work.
   useEffect(() => {
-    if (!selectedSpaceId) {
-      setSpaceNotes([])
-      return
-    }
-    let cancelled = false
-    async function run() {
-      const all = await loadSpaceNotes(selectedSpaceId!)
-      if (cancelled) return
-      pruneTabsForSpace(selectedSpaceId!, all)
-    }
-    run()
-    return () => {
-      cancelled = true
-    }
-  }, [selectedSpaceId, loadSpaceNotes, pruneTabsForSpace])
+    if (selectedSpaceId) void loadSpaceNotes(selectedSpaceId)
+    else setSpaceNotes([])
+  }, [selectedSpaceId, loadSpaceNotes])
 
   // Persist tabs, wrapped in try/catch.
   useEffect(() => {
     try {
       localStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(tabs))
+      localStorage.removeItem(LEGACY_SPLIT_KEY)
     } catch {
       // Ignore storage errors.
     }
@@ -944,14 +919,13 @@ function AppInner() {
   // Keep the open note in sync with the active tab for the current space.
   useEffect(() => {
     if (!selectedSpaceId) return
-    const active = getSpaceTabsState(tabs, selectedSpaceId).active
-    if (active && active !== selectedNoteId) {
-      setSelectedNoteId(active)
-    } else if (!active && selectedNoteId) {
+    if (mainId && mainId !== selectedNoteId) {
+      setSelectedNoteId(mainId)
+    } else if (!mainId && selectedNoteId) {
       setSelectedNoteId(null)
       setSelectedNote(null)
     }
-  }, [tabs, selectedSpaceId, selectedNoteId])
+  }, [mainId, selectedSpaceId, selectedNoteId])
 
   // Keep the selected folder in sync with the active tab's folder — but only
   // when the active tab *changes* (tab switch, cycle, close, space switch).
@@ -974,9 +948,6 @@ function AppInner() {
     prevActiveTabRef.current = active
     if (target !== null) setSelectedFolderId(target)
   }, [tabs, selectedSpaceId, spaceNotes, selectedFolderId])
-
-  const tabsRef = useRef(tabs)
-  tabsRef.current = tabs
 
   useEffect(() => {
     if (!selectedSpaceId) return
@@ -1039,20 +1010,38 @@ function AppInner() {
     loadNote(selectedSpaceId, selectedNoteId)
   }, [selectedSpaceId, selectedNoteId, loadNote, setError, releaseTitle])
 
-  // Focus + select the title as soon as the new note's input is mounted.
+  // Explicit navigation focuses the destination after its editor mounts.
   const pendingTitle = titleSelectPendingRef.current
   const focusNewNoteTitle =
-    pendingTitle !== null &&
-    pendingTitle.spaceId === selectedSpaceId &&
-    pendingTitle.noteId === selectedNoteId &&
-    pendingTitle.noteId === selectedNote?.noteId
+    pendingTitle !== null && pendingTitle.spaceId === selectedSpaceId && pendingTitle.noteId === activeNote?.noteId
   useLayoutEffect(() => {
-    const input = titleInputRef.current
-    if (!focusNewNoteTitle || !input) return
+    if (!focusNewNoteTitle) return
+    const input = sideActive ? side.titleInputRef.current : titleInputRef.current
+    if (!input) return
     titleSelectPendingRef.current = null
+    focusRequest.current = null
     input.focus()
     input.select()
-  }, [focusNewNoteTitle])
+  }, [focusNewNoteTitle, sideActive, side.titleInputRef])
+
+  useEffect(() => {
+    if (!selectedSpaceId || focusRequest.current !== selectedSpaceId || focusNewNoteTitle || !currentTabs.active) return
+    const bound = editorFor(activeEditorRef.current, { spaceId: selectedSpaceId, noteId: currentTabs.active })
+    if (!bound) return
+    focusRequest.current = null
+    bound.focus()
+  })
+
+  const splitRatio = currentPair?.ratio ?? 50
+  const restoreSplitRatio = useCallback(() => {
+    if (!splitShown) return
+    const group = splitGroup.current
+    const layout = group?.getLayout()
+    // The group still has one panel until the new pane finishes registering.
+    if (layout?.main !== undefined && layout.side !== undefined && Math.abs(layout.main - splitRatio) > 0.01)
+      group?.setLayout({ main: splitRatio, side: 100 - splitRatio })
+  }, [splitShown, splitRatio, splitGroup])
+  useLayoutEffect(restoreSplitRatio, [restoreSplitRatio])
 
   // Catch missed push events without transferring the full document history.
   useEffect(() => {
@@ -1138,7 +1127,8 @@ function AppInner() {
   }, [flush])
 
   useEffect(() => {
-    return onEvent((name, data) => {
+    let spaceRefresh: ReturnType<typeof setTimeout> | undefined
+    const off = onEvent((name, data) => {
       // Global quick-capture hotkey (or tray / --quick-note): new note, editor focused.
       if (name === 'quick-note') {
         quickNoteRef.current()
@@ -1184,6 +1174,9 @@ function AppInner() {
       }
       // Live lists (P0-3): reload on core change events, keeping the selection.
       if (name === 'spaces.changed') {
+        if ((data as { access?: string } | undefined)?.access === 'person-removed') {
+          addToast({ message: spaceAccessMessage('person-removed') })
+        }
         loadSpaces().catch(() => {})
         return
       }
@@ -1195,7 +1188,14 @@ function AppInner() {
       if (name === 'space.changed') {
         const d = data as { spaceId?: string } | undefined
         const spaceId = d?.spaceId
-        if (!spaceId || spaceId !== spaceIdRef.current) return
+        if (!spaceId) return
+        if (spaceRefresh === undefined) {
+          spaceRefresh = setTimeout(() => {
+            spaceRefresh = undefined
+            void loadSpaces().catch(() => {})
+          }, 500)
+        }
+        if (spaceId !== spaceIdRef.current) return
         setSpaces((prev) =>
           prev.map((space) => (space.spaceId === spaceId ? { ...space, memberCount: undefined } : space))
         )
@@ -1205,23 +1205,31 @@ function AppInner() {
         void loadSpaceNotes(spaceId)
       }
     })
+    return () => {
+      off()
+      clearTimeout(spaceRefresh)
+    }
   }, [loadSpaces, loadFolders, loadNotes, loadSpaceNotes, loadDevices, flushForQuit, addToast, reloadOpenNote])
 
   // Record every note the person opens so Back / Forward can return to it.
   useEffect(() => {
-    if (!selectedNoteId) return
+    const active = currentTabs.active
+    if (!active) return
     const nav = navRef.current
     if (nav.suppress) {
       nav.suppress = false
       return
     }
-    if (nav.entries[nav.index]?.noteId === selectedNoteId) return
+    if (nav.entries[nav.index]?.noteId === active) return
     nav.entries = nav.entries.slice(0, nav.index + 1)
-    nav.entries.push({ noteId: selectedNoteId, folderId: selectedFolderIdRef.current })
+    const folderId = spaceNotes.find((note) => note.noteId === active)?.folderId ?? selectedFolderIdRef.current
+    nav.entries.push({ noteId: active, folderId })
     if (nav.entries.length > 100) nav.entries.shift()
     nav.index = nav.entries.length - 1
     setNavTick((t) => t + 1)
-  }, [selectedNoteId])
+    // Only changing notes adds a history entry.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentTabs.active])
 
   // "Open notes in" applies when a note is opened.
   useEffect(() => {
@@ -1229,27 +1237,75 @@ function AppInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedNoteId])
 
-  // Wait for the new note's preferred mode so entering Reading doesn't lose the jump.
+  // Wait for the destination's preferred mode so entering Reading keeps the jump.
   useEffect(() => {
     const pending = pendingJumpRef.current
-    if (!pending || selectedSpaceId !== pending.spaceId || selectedNote?.noteId !== pending.noteId) return
-    const editor = editorRef.current
-    if (editorMode !== openIn || editor?.spaceId !== pending.spaceId || editor.noteId !== pending.noteId) return
+    if (
+      !pending ||
+      selectedSpaceId !== pending.spaceId ||
+      currentTabs.active !== pending.noteId ||
+      activeMode !== openIn
+    )
+      return
+    const editor = editorFor(activeEditorRef.current, pending)
+    if (!editor) return
     pendingJumpRef.current = null
-    const line = 'heading' in pending ? headingLineFor(selectedNote.body, pending.heading) : pending.line
+    const line = 'heading' in pending ? headingLineFor(editor.getText(), pending.heading) : pending.line
     if (line !== null) editor.scrollToLine(line)
-  }, [editorMode, openIn, selectedNote, selectedSpaceId])
+  })
 
   async function goInHistory(delta: -1 | 1) {
     const nav = navRef.current
     const target = nav.entries[nav.index + delta]
-    if (!target) return
-    await flush()
+    if (!target || !selectedSpaceId) return
     nav.index += delta
-    if (target.noteId !== noteIdRef.current) nav.suppress = true
+    if (target.noteId !== currentTabs.active) nav.suppress = true
     setSelectedFolderId(target.folderId)
-    setTabs((prev) => openNoteInTabState(prev, spaceIdRef.current!, target.noteId))
+    await openNoteInTabs(target.noteId)
     setNavTick((t) => t + 1)
+  }
+
+  const writingPane = sideActive ? 'side' : 'main'
+  const aiWriting = useAiWriting({
+    activePane: writingPane,
+    sources: {
+      main:
+        mainNote && mainNote.noteId === selectedNoteId && titleSpaceIdRef.current === selectedSpaceId
+          ? { note: mainNote, editor: editorRef, title: titleInputRef }
+          : null,
+      side:
+        side.note && side.note.noteId === visibleRight
+          ? { note: side.note, editor: side.editorRef, title: side.titleInputRef }
+          : null
+    },
+    space: selectedSpace,
+    writable,
+    folders: folderLoadedSpace === selectedSpaceId ? folders : [],
+    openSettings: () => {
+      setSettingsSection(AI_WRITING_SECTION)
+      setSettingsOpen(true)
+    },
+    flush,
+    hasUnsent: (noteId) => saveQueue.hasUnsent(noteId),
+    rename: renameElsewhere,
+    refresh: ({ spaceId, noteId }) => {
+      if (spaceId !== spaceIdRef.current) return
+      void loadSpaceNotes(spaceId)
+      void loadNotes(spaceId, selectedFolderIdRef.current)
+      if (noteId === noteIdRef.current) void loadNote(spaceId, noteId)
+      if (noteId === shownSplitRef.current?.noteId) void refreshSide()
+    }
+  })
+
+  function writingMenu(pane: WritingPane) {
+    return (
+      <AiWritingMenu
+        actions={aiWriting.menu?.pane === pane ? aiWriting.menu.actions : null}
+        language={aiWriting.language}
+        onOpenChange={(open) => (open ? void aiWriting.openMenu(pane) : aiWriting.closeMenu())}
+        onAction={(action, language) => aiWriting.choose(pane, action, language)}
+      />
+    )
   }
 
   // What the `when` conditions of the shared commands are evaluated against.
@@ -1260,6 +1316,7 @@ function AppInner() {
       writable,
       reading: activeMode === 'reading',
       editable: !!activeNote && writable && activeMode !== 'reading',
+      aiSelection: activeMode !== 'reading' && (sideActive ? side.context : editorContext)?.hasSelection === true,
       navBack: navRef.current.index > 0,
       navForward: navRef.current.index < navRef.current.entries.length - 1,
       spaceAdmin: selectedSpace?.role === 'admin',
@@ -1268,7 +1325,17 @@ function AppInner() {
     }),
     // navTick changes whenever the history does.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [selectedSpace, activeNote, writable, activeMode, navTick, account?.personId]
+    [
+      selectedSpace,
+      activeNote,
+      writable,
+      activeMode,
+      navTick,
+      account?.personId,
+      sideActive,
+      side.context,
+      editorContext
+    ]
   )
 
   // Titles for the editor's [[ autocomplete: every note in the open space.
@@ -1400,8 +1467,7 @@ function AppInner() {
   }
 
   // Register every command handler (re-run each render so closures stay fresh).
-  // The command LIST is packages/shared/src/commands.ts; a desktop command
-  // without a registerCommand line here fails the coverage test.
+  // The coverage test checks that every shared and desktop command has a handler.
   useEffect(() => {
     const target = () => commandTargetRef.current
     const format = (kind: Parameters<NonNullable<typeof editorRef.current>['format']>[0]) => () =>
@@ -1450,6 +1516,16 @@ function AppInner() {
       setPaletteMode('search')
       setPaletteOpen(true)
     })
+    registerCommand('aiWriting.open', () => void aiWriting.openMenu(writingPane))
+    registerCommand('aiWriting.tidy', () => void aiWriting.start(writingPane, 'tidy'))
+    registerCommand('aiWriting.summary', () => void aiWriting.start(writingPane, 'summary'))
+    registerCommand('aiWriting.tasks', () => void aiWriting.start(writingPane, 'tasks'))
+    registerCommand('aiWriting.title', () => void aiWriting.start(writingPane, 'title'))
+    registerCommand('aiWriting.folder', () => void aiWriting.start(writingPane, 'folder'))
+    registerCommand('aiWriting.grammar', () => void aiWriting.start(writingPane, 'grammar'))
+    registerCommand('aiWriting.shorten', () => void aiWriting.start(writingPane, 'shorten'))
+    registerCommand('aiWriting.expand', () => void aiWriting.start(writingPane, 'expand'))
+    registerCommand('aiWriting.translate', () => void aiWriting.start(writingPane, 'translate'))
     registerCommand('settings.open', () => setSettingsOpen(true))
     registerCommand('profile.open', () => setProfileOpen(true))
     if (import.meta.env.DEV) registerCommand('ui.gallery', () => setGalleryOpen(true))
@@ -1479,19 +1555,23 @@ function AppInner() {
     registerCommand('layout.focus', () => toggleFocus())
     registerCommand('panel.right', () => toggleRightPanel())
     registerCommand('split.toggle', () => {
-      if (splitShown) {
-        void closeSide()
-        return
+      if (!selectedSpaceId) return
+      if (currentPair) {
+        void changeTabs((prev) => changePair(prev, selectedSpaceId, currentPair.left, 'separate'), selectedSpaceId)
+      } else if (pickerOpen) {
+        setSplitPicker(null)
+      } else {
+        const noteId = currentTabs.active
+        const recent = navRef.current.entries.map((entry) => entry.noteId).reverse()
+        const other = [...recent, ...currentTabs.ids].find(
+          (id) => id !== noteId && spaceNotes.some((note) => note.noteId === id)
+        )
+        if (other) void openToSide(other)
+        else
+          void flush().then(() => {
+            if (selectedSpaceId === spaceIdRef.current) setSplitPicker({ spaceId: selectedSpaceId, noteId })
+          })
       }
-      // The note looked at before this one, else another open tab.
-      const spaceId = spaceIdRef.current
-      const recent = navRef.current.entries.map((entry) => entry.noteId).reverse()
-      const open = spaceId ? getSpaceTabsState(tabs, spaceId).ids : []
-      const other = [...recent, ...open].find(
-        (id) => id !== noteIdRef.current && spaceNotes.some((n) => n.noteId === id)
-      )
-      if (other) void openToSide(other)
-      else addToast({ message: 'Right-click another note and choose “Open to the side”.' })
     })
     registerCommand('space.new', () => setNameDialog({ kind: 'create-space' }))
     registerCommand('space.share', () => {
@@ -1542,63 +1622,59 @@ function AppInner() {
       void createNote({ newTab: true })
     })
     registerCommand('tab.close', () => {
-      if (sideActive) {
-        void closeSide()
-        return
-      }
       const spaceId = spaceIdRef.current
       if (!spaceId) return
       void changeTabs((prev) => {
         const active = getSpaceTabsState(prev, spaceId).active
         if (!active) return prev
         return closeOneTab(prev, spaceId, active).snapshot
-      })
+      }, spaceId)
     })
     registerCommand('tab.next', () => {
       const spaceId = spaceIdRef.current
       if (!spaceId) return
-      void changeTabs((prev) => cycleTabNext(prev, spaceId))
+      void changeTabs((prev) => cycleTabNext(prev, spaceId), spaceId)
     })
     registerCommand('tab.previous', () => {
       const spaceId = spaceIdRef.current
       if (!spaceId) return
-      void changeTabs((prev) => cycleTabPrevious(prev, spaceId))
+      void changeTabs((prev) => cycleTabPrevious(prev, spaceId), spaceId)
     })
     registerCommand('tab.1', () => {
       const spaceId = spaceIdRef.current
-      if (spaceId) void changeTabs((prev) => jumpTab(prev, spaceId, 1))
+      if (spaceId) void changeTabs((prev) => jumpTab(prev, spaceId, 1), spaceId)
     })
     registerCommand('tab.2', () => {
       const spaceId = spaceIdRef.current
-      if (spaceId) void changeTabs((prev) => jumpTab(prev, spaceId, 2))
+      if (spaceId) void changeTabs((prev) => jumpTab(prev, spaceId, 2), spaceId)
     })
     registerCommand('tab.3', () => {
       const spaceId = spaceIdRef.current
-      if (spaceId) void changeTabs((prev) => jumpTab(prev, spaceId, 3))
+      if (spaceId) void changeTabs((prev) => jumpTab(prev, spaceId, 3), spaceId)
     })
     registerCommand('tab.4', () => {
       const spaceId = spaceIdRef.current
-      if (spaceId) void changeTabs((prev) => jumpTab(prev, spaceId, 4))
+      if (spaceId) void changeTabs((prev) => jumpTab(prev, spaceId, 4), spaceId)
     })
     registerCommand('tab.5', () => {
       const spaceId = spaceIdRef.current
-      if (spaceId) void changeTabs((prev) => jumpTab(prev, spaceId, 5))
+      if (spaceId) void changeTabs((prev) => jumpTab(prev, spaceId, 5), spaceId)
     })
     registerCommand('tab.6', () => {
       const spaceId = spaceIdRef.current
-      if (spaceId) void changeTabs((prev) => jumpTab(prev, spaceId, 6))
+      if (spaceId) void changeTabs((prev) => jumpTab(prev, spaceId, 6), spaceId)
     })
     registerCommand('tab.7', () => {
       const spaceId = spaceIdRef.current
-      if (spaceId) void changeTabs((prev) => jumpTab(prev, spaceId, 7))
+      if (spaceId) void changeTabs((prev) => jumpTab(prev, spaceId, 7), spaceId)
     })
     registerCommand('tab.8', () => {
       const spaceId = spaceIdRef.current
-      if (spaceId) void changeTabs((prev) => jumpTab(prev, spaceId, 8))
+      if (spaceId) void changeTabs((prev) => jumpTab(prev, spaceId, 8), spaceId)
     })
     registerCommand('tab.9', () => {
       const spaceId = spaceIdRef.current
-      if (spaceId) void changeTabs((prev) => jumpTab(prev, spaceId, 9))
+      if (spaceId) void changeTabs((prev) => jumpTab(prev, spaceId, 9), spaceId)
     })
     registerCommand('tab.closeOthers', () => {
       const spaceId = spaceIdRef.current
@@ -1697,7 +1773,7 @@ function AppInner() {
         { spaceId: target.spaceId }
       )
       if (pending) {
-        addToast({ message: "Removed from this device's list. It will finish when another device is online." })
+        addToast({ message: 'Space hidden. This device will keep a copy until the removal is confirmed.' })
       }
       const list = await loadSpaces()
       if (spaceIdRef.current === target.spaceId) {
@@ -1749,7 +1825,7 @@ function AppInner() {
       await loadNotes(spaceId, folderId)
       void loadSpaceNotes(spaceId)
       if (!opts.focusBody) titleSelectPendingRef.current = { spaceId, noteId }
-      await openNoteInTabs(noteId, { newTab: opts.newTab ?? true })
+      await openNoteInTabs(noteId, { newTab: opts.newTab ?? true, separate: opts.newTab === true })
       addToast({
         message: 'New note created.',
         durationMs: 6000,
@@ -1834,9 +1910,9 @@ function AppInner() {
   }
 
   /** Scroll the open note to the heading named `heading`, if it has one. */
-  function jumpToHeading(heading: string) {
-    const line = headingLineFor(editorRef.current?.getText() ?? '', heading)
-    if (line !== null) editorRef.current?.scrollToLine(line)
+  function jumpToHeading(heading: string, editor = activeEditorRef.current) {
+    const line = headingLineFor(editor?.getText() ?? '', heading)
+    if (line !== null) editor?.scrollToLine(line)
   }
 
   /**
@@ -1856,11 +1932,14 @@ function AppInner() {
       if (spaceIdRef.current !== selectedSpaceId) return
       const match = all.find((n) => !n.deleted && (n.name || '').toLowerCase() === name.toLowerCase())
       if (match) {
-        if (match.noteId === noteIdRef.current) {
+        if (match.noteId === currentTabs.active) {
           if (heading) jumpToHeading(heading)
           return
         }
-        pendingJumpRef.current = heading ? { spaceId: selectedSpaceId, noteId: match.noteId, heading } : null
+        const destination = { spaceId: selectedSpaceId, noteId: match.noteId }
+        const editor = editorFor(editorRef.current, destination) ?? editorFor(sideEditorRef.current, destination)
+        pendingJumpRef.current = heading && !editor ? { ...destination, heading } : null
+        if (heading && editor) jumpToHeading(heading, editor)
         await openNoteInTabs(match.noteId)
         return
       }
@@ -1889,17 +1968,6 @@ function AppInner() {
     } catch (e) {
       setError(userMessage(e))
     }
-  }
-
-  /** A link clicked in the right-hand note: `#Heading` stays there, other notes open on the left. */
-  function openSideWikilink(target: string) {
-    const { page, heading } = splitWikilinkTarget(target)
-    if (page.trim()) {
-      void openWikilink(target)
-      return
-    }
-    const line = heading ? headingLineFor(side.editorRef.current?.getText() ?? '', heading) : null
-    if (line !== null) side.editorRef.current?.scrollToLine(line)
   }
 
   /** Open an external http(s) link in the system browser (asks first). */
@@ -2139,14 +2207,14 @@ function AppInner() {
     }
   }, [handleDragEnd])
 
-  const splitDropZone =
+  const splitDropZone = (side: PaneSide) =>
     dragPayload &&
     dragPayload.kind !== 'folder' &&
-    dragPayload.noteId !== selectedNoteId &&
-    dragPayload.noteId !== selectedNote?.noteId &&
-    viewportWidth >= NARROW_BREAK ? (
+    mainId &&
+    (currentPair || dragPayload.noteId !== mainId) &&
+    !narrow ? (
       <div
-        className="split-drop-zone"
+        className={`split-drop-zone drop-${side}${splitShown ? '' : ' split-drop-edge'}`}
         aria-hidden="true"
         onDragOver={(e) => {
           e.preventDefault()
@@ -2156,10 +2224,10 @@ function AppInner() {
           e.preventDefault()
           e.stopPropagation()
           handleDragEnd()
-          void openToSide(dragPayload.noteId)
+          void openToSide(dragPayload.noteId, side)
         }}
       >
-        Open to the side
+        {side === 'left' ? 'Open on the left' : 'Open on the right'}
       </div>
     ) : null
 
@@ -2391,7 +2459,6 @@ function AppInner() {
   // Which panes are mounted.
   const hasLeft = layout !== 'focus'
   const leftKey: 'sidebar' | 'notes' | null = layout === 'three' ? 'sidebar' : layout === 'two' ? 'notes' : null
-  const narrow = viewportWidth < NARROW_BREAK
   const leftInline = hasLeft && !narrow && sidebarOpen && viewportWidth >= WIDE_BREAK
   const leftOverlayOpen = hasLeft && !leftInline && (sidebarOpen || (narrow && selectedNoteId === null))
   const showRightInline = rightOpen && layout !== 'focus' && viewportWidth >= RIGHT_BREAK
@@ -2400,7 +2467,7 @@ function AppInner() {
   const wantsList = hasLeft
   // One pane at a time below the narrow breakpoint: the left column (list) when
   // nothing is open, the editor when a note is open.
-  const showList = narrow ? selectedNoteId === null && wantsList : wantsList
+  const showList = narrow ? selectedNoteId === null && wantsList && !pickerOpen : wantsList
   const showEditor = narrow ? selectedNoteId !== null || !showList : true
 
   const contentFractionRef = useRef(0.8)
@@ -2513,14 +2580,15 @@ function AppInner() {
         if (spaceIdRef.current !== spaceId) return
         const line = hit?.matchLine
         if (line !== undefined) {
-          const editor = editorRef.current
-          if (editor?.spaceId === spaceId && editor.noteId === noteId) editor.scrollToLine(line)
+          const target = { spaceId, noteId }
+          const editor = editorFor(editorRef.current, target) ?? editorFor(sideEditorRef.current, target)
+          if (editor) editor.scrollToLine(line)
           else pendingJumpRef.current = { spaceId, noteId, line }
         }
       }
       await openNoteInTabs(noteId)
     },
-    [openNoteInTabs]
+    [openNoteInTabs, sideEditorRef]
   )
 
   // The note list in the order the header's sort control asks for.
@@ -2592,19 +2660,61 @@ function AppInner() {
     onRootDrop: handleRootDrop
   }
 
-  const currentTabs = useMemo(() => getSpaceTabsState(tabs, selectedSpaceId ?? ''), [tabs, selectedSpaceId])
-  const tabInfos = useMemo(() => {
-    return currentTabs.ids.map((noteId) => ({
+  const noteTitle = (noteId: string) =>
+    spaceNotes.find((note) => note.noteId === noteId)?.name ||
+    (mainNote?.noteId === noteId && mainNote.name) ||
+    (side.note?.noteId === noteId && side.note.name) ||
+    'Untitled'
+  const tabInfos = tabItems(currentTabs).map((noteId) => {
+    const pair = pairFor(currentTabs, noteId)
+    return {
       noteId,
-      title: spaceNotes.find((n) => n.noteId === noteId)?.name ?? selectedNote?.name ?? 'Untitled'
-    }))
-  }, [currentTabs, spaceNotes, selectedNote])
+      title: noteTitle(noteId),
+      right: pair ? { noteId: pair.right, title: noteTitle(pair.right) } : undefined
+    }
+  })
+  const pickerNotes = pickerOpen
+    ? [...new Set([...currentTabs.ids, ...sortNotes(spaceNotes, 'edited').map((note) => note.noteId)])]
+        .filter((noteId) => noteId !== mainId)
+        .slice(0, 8)
+    : []
+  const dismissPicker = () => {
+    setSplitPicker(null)
+    activeEditorRef.current?.focus()
+  }
+  const pickerContent = pickerOpen && (
+    <div
+      ref={pickerRef}
+      className="split-picker"
+      role="region"
+      aria-label="Choose a note"
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') dismissPicker()
+      }}
+    >
+      <h2>Choose a note</h2>
+      {pickerNotes.length ? (
+        pickerNotes.map((id) => (
+          <button key={id} className="button-ghost" onClick={() => void openToSide(id)}>
+            {noteTitle(id)}
+          </button>
+        ))
+      ) : (
+        <p>Open or create another note to add it here.</p>
+      )}
+      <button className="button-secondary" onClick={dismissPicker}>
+        Cancel
+      </button>
+    </div>
+  )
 
   const handleCloseTab = useCallback(
     (noteId: string) => {
       const spaceId = spaceIdRef.current
       if (!spaceId) return
-      void changeTabs((prev) => closeOneTab(prev, spaceId, noteId).snapshot)
+      const active = getSpaceTabsState(tabsRef.current, spaceId).active
+      void changeTabs((prev) => closeOneTab(prev, spaceId, noteId).snapshot, active === noteId ? spaceId : undefined)
     },
     [changeTabs]
   )
@@ -2616,14 +2726,19 @@ function AppInner() {
       if (action === 'openToSide') {
         void openToSide(noteId)
       } else if (action === 'close') {
-        void changeTabs((prev) => closeOneTab(prev, spaceId, noteId).snapshot)
+        handleCloseTab(noteId)
       } else if (action === 'closeOthers') {
         void changeTabs((prev) => closeTabsOthers(prev, spaceId, noteId))
-      } else {
+      } else if (action === 'closeTabsRight') {
         void changeTabs((prev) => closeTabsRight(prev, spaceId, noteId))
+      } else {
+        const state = getSpaceTabsState(tabsRef.current, spaceId)
+        const pair = pairFor(state, noteId)
+        const focusesPair = pair && pairFor(state, state.active) === pair
+        void changeTabs((prev) => changePair(prev, spaceId, noteId, action), focusesPair ? spaceId : undefined)
       }
     },
-    [changeTabs, openToSide]
+    [changeTabs, handleCloseTab, openToSide]
   )
 
   const handleTabReorder = useCallback((fromIndex: number, toIndex: number) => {
@@ -2634,8 +2749,8 @@ function AppInner() {
 
   const activeStats = sideActive ? side.writingStats : writingStats
   const activeFolderPath =
-    sideActive && selectedSpace && side.note
-      ? [selectedSpace, ...folderAncestry(side.note.folderId, folders)].map((item) => item.name).join(' › ')
+    selectedSpace && activeNote
+      ? [selectedSpace, ...folderAncestry(activeNote.folderId, folders)].map((item) => item.name).join(' › ')
       : folderPath
   const displayName =
     account?.displayName && account.deviceName
@@ -2651,8 +2766,8 @@ function AppInner() {
     folder: selectedFolder,
     notes: sortedNotes,
     sort: noteSort,
-    selectedNoteId,
-    openNote: selectedNote,
+    selectedNoteId: currentTabs.active,
+    openNote: activeNote,
     writable,
     onSelectSort: setNoteSort,
     // The overlay left column stays open while choosing a space and folder; picking a note closes it.
@@ -2751,7 +2866,7 @@ function AppInner() {
               <div className="app-content">
                 <TitleBar
                   layout={layout}
-                  splitOpen={splitShown}
+                  splitOpen={!!currentPair || pickerOpen}
                   showExpand={hasLeft && !sidebarOpen}
                   hasSpace={!!selectedSpace}
                   canShare={!!selectedSpace && selectedSpace.kind !== 'personal'}
@@ -2760,7 +2875,11 @@ function AppInner() {
                   tabs={tabInfos}
                   activeTabId={currentTabs.active}
                   previewId={currentTabs.preview}
-                  onTabClick={(noteId) => openNoteInTabs(noteId)}
+                  onTabClick={(noteId) => {
+                    if (!selectedSpaceId) return
+                    setSplitPicker(null)
+                    void changeTabs((prev) => activateTab(prev, selectedSpaceId, noteId), selectedSpaceId)
+                  }}
                   onTabPin={(noteId) => pinPreviewIfActive(noteId)}
                   onTabClose={handleCloseTab}
                   onTabContextMenu={handleTabContextMenu}
@@ -2776,82 +2895,108 @@ function AppInner() {
                   onLayoutChanged={handleInnerLayout}
                 >
                   <Panel id="editor" defaultSize={currentLayout.inner.editor} minSize="60%" className="panel-editor">
-                    <Group orientation="horizontal">
-                      <Panel
-                        id="main"
-                        minSize="30%"
-                        className={`panel-main ${splitShown ? 'panel-split' : ''} ${sideActive ? 'pane-idle' : ''}`}
-                        onFocusCapture={() => setSideFocused(false)}
-                        onPointerDownCapture={() => setSideFocused(false)}
-                      >
-                        <EditorPane
-                          shortcuts={!sideActive}
-                          note={selectedNote}
-                          title={title}
-                          titleInputRef={titleInputRef}
-                          focusTitle={focusNewNoteTitle}
-                          onTitleChange={onTitleChange}
-                          onTitleBlur={flushTitle}
-                          onTitleKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault()
-                              editorRef.current?.focus()
+                    <Group
+                      orientation="horizontal"
+                      groupRef={splitGroup}
+                      defaultLayout={splitShown ? { main: splitRatio, side: 100 - splitRatio } : undefined}
+                      onLayoutChanged={({ main }, { isUserInteraction }) => {
+                        if (!isUserInteraction) restoreSplitRatio()
+                        else if (currentPair && selectedSpaceId && main !== undefined)
+                          setTabs((prev) => resizePair(prev, selectedSpaceId, currentPair.left, main))
+                      }}
+                    >
+                      {visibleLeft || !visibleRight ? (
+                        <Panel
+                          id="main"
+                          minSize="30%"
+                          className={`panel-main ${splitShown ? 'panel-split' : ''} ${sideActive ? 'pane-idle' : currentPair ? 'pane-active' : ''}`}
+                          onFocusCapture={() => focusPane('left')}
+                          onPointerDownCapture={() => focusPane('left')}
+                        >
+                          <EditorPane
+                            shortcuts={!sideActive}
+                            aiWriting={writingMenu('main')}
+                            note={mainNote}
+                            title={title}
+                            titleInputRef={titleInputRef}
+                            focusTitle={focusNewNoteTitle && !sideActive}
+                            focusEditor={!sideActive && !focusNewNoteTitle}
+                            onTitleChange={onTitleChange}
+                            onTitleBlur={flushTitle}
+                            onTitleKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                editorRef.current?.focus()
+                              }
+                            }}
+                            editorRef={editorRef}
+                            mode={editorMode}
+                            onMode={(m) => run(MODE_COMMANDS[m])}
+                            onToggleMode={toggleEditorMode}
+                            writable={writable}
+                            access={selectedSpace?.access}
+                            pinned={selectedNote?.pinned ?? false}
+                            errorMsg={errorMsg}
+                            showBack={narrow && selectedNoteId !== null}
+                            onBack={backToNoteList}
+                            hasSpace={!!selectedSpace}
+                            hasFolder={!!selectedFolder}
+                            // The open sidebar already highlights the space and folder; focus layout stays bare.
+                            location={
+                              hasLeft && !leftInline && selectedSpace && selectedNote
+                                ? { space: selectedSpace.name, folders: folderAncestry(selectedNote.folderId, folders) }
+                                : null
                             }
-                          }}
-                          editorRef={editorRef}
-                          mode={editorMode}
-                          onMode={(m) => run(MODE_COMMANDS[m])}
-                          onToggleMode={toggleEditorMode}
-                          writable={writable}
-                          pinned={selectedNote?.pinned ?? false}
-                          errorMsg={errorMsg}
-                          showBack={narrow && selectedNoteId !== null}
-                          onBack={backToNoteList}
-                          hasSpace={!!selectedSpace}
-                          hasFolder={!!selectedFolder}
-                          // The open sidebar already highlights the space and folder; focus layout stays bare.
-                          location={
-                            hasLeft && !leftInline && selectedSpace && selectedNote
-                              ? { space: selectedSpace.name, folders: folderAncestry(selectedNote.folderId, folders) }
-                              : null
-                          }
-                          onOpenFolder={openFolderFromPath}
-                          onBodyUpdate={handleBodyUpdate}
-                          onOpenWikilink={openWikilink}
-                          onOpenLink={openLink}
-                          getNoteTitles={getNoteTitles}
-                          spaceId={selectedSpaceId}
-                          infoActive={rightOpen}
-                          onToggleInfo={toggleRightPanel}
-                          onContext={setEditorContext}
-                          onWritingStats={setWritingStats}
-                          onRunCommand={(c, a) => editorRef.current?.run(c, a)}
-                          onImageError={onImageError}
-                          showToolbar={showToolbar !== false}
-                          context={editorContext}
-                          displayName={displayName}
-                          personId={account?.personId}
-                        />
-                      </Panel>
-                      {splitShown ? (
+                            onOpenFolder={openFolderFromPath}
+                            onBodyUpdate={handleBodyUpdate}
+                            onOpenWikilink={openWikilink}
+                            onOpenLink={openLink}
+                            getNoteTitles={getNoteTitles}
+                            spaceId={selectedSpaceId}
+                            infoActive={rightOpen}
+                            onToggleInfo={toggleRightPanel}
+                            onContext={setEditorContext}
+                            onWritingStats={setWritingStats}
+                            onRunCommand={(c, a) => editorRef.current?.run(c, a)}
+                            onImageError={onImageError}
+                            showToolbar={showToolbar !== false}
+                            context={editorContext}
+                            displayName={displayName}
+                            personId={account?.personId}
+                          />
+                          {splitShown ? splitDropZone('left') : null}
+                        </Panel>
+                      ) : null}
+                      {splitShown || visibleRight ? (
                         <>
-                          <Separator className="panel-resize-handle" aria-label="Resize note panes" />
+                          {splitShown ? (
+                            <Separator
+                              className="panel-resize-handle split-divider"
+                              aria-label="Resize note panes"
+                              disableDoubleClick
+                              onDoubleClick={() => {
+                                if (selectedSpaceId && currentPair)
+                                  setTabs((prev) => resizePair(prev, selectedSpaceId, currentPair.left, 50))
+                                splitGroup.current?.setLayout({ main: 50, side: 50 })
+                              }}
+                            />
+                          ) : null}
                           <Panel
                             id="side"
-                            defaultSize="50%"
                             minSize="30%"
-                            className={sideActive ? 'panel-side' : 'panel-side pane-idle'}
-                            onFocusCapture={() => setSideFocused(true)}
-                            onPointerDownCapture={() => setSideFocused(true)}
+                            className={`panel-side ${splitShown ? 'panel-split' : ''} ${sideActive ? 'pane-active' : 'pane-idle'}`}
+                            onFocusCapture={() => focusPane('right')}
+                            onPointerDownCapture={() => focusPane('right')}
                           >
                             {side.note ? (
                               <EditorPane
                                 shortcuts={sideActive}
-                                onClose={() => void closeSide()}
+                                aiWriting={writingMenu('side')}
+                                onClose={() => visibleRight && handleCloseTab(visibleRight)}
                                 note={side.note}
                                 title={side.title}
                                 titleInputRef={side.titleInputRef}
-                                focusTitle={false}
+                                focusTitle={focusNewNoteTitle && sideActive}
                                 focusEditor={false}
                                 onTitleChange={side.onTitleChange}
                                 onTitleBlur={side.flushTitle}
@@ -2866,10 +3011,11 @@ function AppInner() {
                                 onMode={side.setMode}
                                 onToggleMode={side.onToggleMode}
                                 writable={writable}
+                                access={selectedSpace?.access}
                                 pinned={side.note.pinned}
                                 errorMsg={null}
-                                showBack={false}
-                                onBack={() => {}}
+                                showBack={narrow}
+                                onBack={backToNoteList}
                                 hasSpace
                                 hasFolder
                                 location={
@@ -2882,7 +3028,7 @@ function AppInner() {
                                 }
                                 onOpenFolder={openFolderFromPath}
                                 onBodyUpdate={side.onBodyUpdate}
-                                onOpenWikilink={openSideWikilink}
+                                onOpenWikilink={openWikilink}
                                 onOpenLink={openLink}
                                 getNoteTitles={getNoteTitles}
                                 spaceId={selectedSpaceId}
@@ -2905,18 +3051,34 @@ function AppInner() {
                                   <button className="button-secondary" onClick={() => void side.refresh()}>
                                     Retry
                                   </button>
-                                  <button className="button-secondary" onClick={() => void closeSide()}>
-                                    Close split view
+                                  <button
+                                    className="button-secondary"
+                                    onClick={() => visibleRight && handleCloseTab(visibleRight)}
+                                  >
+                                    Close note
                                   </button>
                                 </div>
                               </div>
                             ) : null}
-                            {splitDropZone}
+                            {pickerContent}
+                            {splitShown ? splitDropZone('right') : null}
                           </Panel>
                         </>
                       ) : null}
                     </Group>
-                    {!splitShown ? splitDropZone : null}
+                    {splitShown && currentPair ? (
+                      <SplitMenu
+                        ratio={splitRatio}
+                        onAction={(action) => handleTabContextMenu(action, currentPair.left)}
+                      />
+                    ) : null}
+                    {narrow && pickerOpen ? <div className="split-picker-overlay">{pickerContent}</div> : null}
+                    {!splitShown ? (
+                      <>
+                        {splitDropZone('left')}
+                        {splitDropZone('right')}
+                      </>
+                    ) : null}
                   </Panel>
 
                   {currentLayout.rightOpen ? (
@@ -2938,7 +3100,7 @@ function AppInner() {
                           editorRef={activeEditorRef}
                           writable={writable}
                           pinned={activeNote?.pinned ?? false}
-                          onOpenWikilink={sideActive ? openSideWikilink : openWikilink}
+                          onOpenWikilink={openWikilink}
                           onOpenHistory={openHistory}
                           onOpenSharing={() => run('space.share')}
                           onMoveNote={() => {
@@ -3006,7 +3168,7 @@ function AppInner() {
                         editorRef={activeEditorRef}
                         writable={writable}
                         pinned={activeNote?.pinned ?? false}
-                        onOpenWikilink={sideActive ? openSideWikilink : openWikilink}
+                        onOpenWikilink={openWikilink}
                         onOpenHistory={openHistory}
                         onOpenSharing={() => run('space.share')}
                         onMoveNote={() => {
@@ -3055,12 +3217,14 @@ function AppInner() {
         </Suspense>
       ) : null}
 
+      {aiWriting.dialog ? <AiWritingDialog writing={aiWriting} canWrite={writable} /> : null}
       <BackupNotifier />
       <SettingsDialog
         open={settingsOpen}
         onOpenChange={(o) => {
           setSettingsOpen(o)
           if (!o) {
+            if (settingsSection === AI_WRITING_SECTION) requestAnimationFrame(() => activeEditorRef.current?.focus())
             setSettingsSection(undefined)
             void refreshAccount()
           }

@@ -404,6 +404,18 @@ export const settingsSchema = {
     description: 'Keep syncing while the app is closed.',
     mcp: 'read'
   },
+  'beta.penDrawing': {
+    key: 'beta.penDrawing',
+    type: 'boolean',
+    default: false,
+    control: 'toggle',
+    platforms: ['mobile'],
+    scope: 'device',
+    category: 'Beta',
+    label: 'Pen drawing (beta)',
+    description: 'Draw in notes with a pen or your finger.',
+    mcp: 'hidden'
+  },
   'privacy.webImages': {
     key: 'privacy.webImages',
     type: 'boolean',

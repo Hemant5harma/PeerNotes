@@ -2,11 +2,15 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { fallbackSelection, sortSiblings, isSelfOrDescendant } from '../src/folderTree.ts'
+import { tabsAfterList } from '../src/tabsAfterList.ts'
 
 // Execute the actual App callbacks with controlled RPC promises. This exercises
 // response ordering without requiring an Electron window or a mocked copy.
 const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
-const callbacks = app.slice(app.indexOf('  const loadFolders = useCallback'), app.indexOf('  /** Prune'))
+const callbacks = app.slice(
+  app.indexOf('  const loadFolders = useCallback'),
+  app.indexOf('  const releaseTitle = useCallback')
+)
 const compiled = ts.transpileModule(callbacks, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
 function setup() {
   const state = { folders: [], notes: [], spaceNotes: [], error: false, selected: null, tabLists: [] }
@@ -16,7 +20,13 @@ function setup() {
     spaceNoteRequest: { current: 0 },
     spaceIdRef: { current: 's1' },
     selectedFolderIdRef: { current: null },
-    foldersRef: { current: [] }
+    foldersRef: { current: [] },
+    tabsRef: { current: { s1: { ids: ['live', 'deleted'], active: 'deleted', preview: null } } },
+    flushEditorsRef: {
+      current: async () => {
+        state.flushed = true
+      }
+    }
   }
   const pending = []
   const bindings = {
@@ -52,11 +62,12 @@ function setup() {
     setSpaceNotes: (notes) => {
       state.spaceNotes = notes
     },
-    setTabs: (update) => update({}),
-    tabsAfterList: (prev, spaceId, available) => {
-      state.tabLists.push({ spaceId, available })
-      return prev
-    }
+    setTabs: (update) => {
+      assert.equal(state.flushed, true, 'a successful list flushes before removing an open note')
+      refs.tabsRef.current = update(refs.tabsRef.current)
+      state.tabLists.push(refs.tabsRef.current)
+    },
+    tabsAfterList
   }
   const loaders = new Function(
     ...Object.keys(bindings),
@@ -150,6 +161,7 @@ const f = (folderId, parentId = null, order = 'a0') => ({ folderId, parentId, or
   assert.equal(await old, null)
   assert.deepEqual(h.state.spaceNotes, [{ noteId: 'live' }])
   assert.equal(h.state.tabLists.length, 1)
+  assert.deepEqual(h.state.tabLists[0].s1.ids, ['live'])
   const failed = h.loadSpaceNotes('s1')
   h.pending[2].reject(new Error('Offline'))
   assert.equal(await failed, null)

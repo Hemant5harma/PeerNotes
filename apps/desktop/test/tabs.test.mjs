@@ -17,7 +17,14 @@ import {
   cycleNext,
   cyclePrevious,
   jumpTab,
-  pruneMissing
+  pruneMissing,
+  pairFor,
+  tabItems,
+  joinTabs,
+  changePair,
+  resizePair,
+  visiblePanes,
+  migrateSplit
 } from '../src/shell/tabs.ts'
 
 const space = 'space-1'
@@ -303,5 +310,89 @@ test('desktop remembers each note position when switching tabs and restarting', 
   assert.equal(next[space].preview, null)
   assert.equal(next['space-2'], undefined)
 }
+
+const regular = (...ids) => ids.reduce((tabs, id) => openNewTab(tabs, space, id), {})
+const join = (tabs, id, side = 'right') => joinTabs(tabs, space, id, side)
+const state = (tabs) => tabs[space]
+
+test('a joined tab is one strip item and keeps its focus and divider when revisited', () => {
+  let tabs = join(regular('a', 'b', 'c', 'd'), 'c', 'left')
+  tabs = resizePair(tabs, space, 'd', 63)
+  tabs = activateTab(tabs, space, 'a')
+  tabs = join(tabs, 'b')
+  assert.deepEqual(tabItems(state(tabs)), ['a', 'c'])
+  assert.deepEqual(visiblePanes(state(tabs), false), { left: 'a', right: 'b' })
+  tabs = cycleNext(tabs, space)
+  assert.equal(state(tabs).active, 'c')
+  assert.equal(pairFor(state(tabs), 'd').ratio, 63)
+  assert.deepEqual(visiblePanes(state(tabs), true), { left: 'c', right: null })
+  tabs = activateTab(tabs, space, 'd')
+  assert.deepEqual(visiblePanes(state(tabs), true), { left: null, right: 'd' })
+  assert.deepEqual(visiblePanes(state(tabs), false), { left: 'c', right: 'd' })
+  assert.equal(state(cyclePrevious(tabs, space)).active, 'b')
+  assert.equal(state(jumpTab(tabs, space, 2)).active, 'd')
+})
+
+test('opening and dropping replace the intended half, reunite open notes, and preserve pinned replacements', () => {
+  let tabs = join(regular('a', 'b', 'c'), 'b')
+  assert.equal(state(openNote(tabs, space, 'c')).active, 'c')
+  tabs = openNote(tabs, space, 'a', { newTab: true })
+  assert.deepEqual(state(tabs).ids, ['c', 'a', 'b'])
+  tabs = openNote(tabs, space, 'c')
+  assert.equal(state(tabs).active, 'c')
+  assert.deepEqual(state(tabs).ids, ['c', 'a', 'b'])
+  tabs = join(tabs, 'b', 'left')
+  assert.deepEqual(state(tabs).ids, ['b', 'a', 'c'])
+  assert.equal(new Set(state(tabs).ids).size, 3)
+  const preview = join(openNote(regular('a'), space, 'preview'), 'a')
+  assert.deepEqual(state(join(preview, 'b', 'left')).ids, ['b', 'a'])
+})
+
+test('closing, separating, swapping, and reordering operate on joined strip items', () => {
+  const tabs = join(regular('a', 'c', 'b'), 'c')
+  const swapped = changePair(resizePair(tabs, space, 'b', 95), space, 'b', 'swap')
+  assert.deepEqual(state(swapped).ids, ['a', 'c', 'b'])
+  assert.equal(pairFor(state(swapped), 'b').ratio, 30)
+  assert.equal(state(swapped).active, 'c')
+  assert.deepEqual(tabItems(state(resizePair(swapped, space, 'c', 50))), ['a', 'c'])
+  assert.equal(pairFor(state(resizePair(swapped, space, 'c', 50)), 'b').ratio, 50)
+  assert.deepEqual(tabItems(state(reorderTabs(tabs, space, 1, 0))), ['b', 'a'])
+  assert.deepEqual(state(closeOthers(tabs, space, 'c')).ids, ['b', 'c'])
+  assert.deepEqual(state(closeToTheRight(reorderTabs(tabs, space, 1, 0), space, 'c')).ids, ['b', 'c'])
+  assert.deepEqual(tabItems(state(changePair(tabs, space, 'c', 'separate'))), ['a', 'b', 'c'])
+  const closed = closeTab(tabs, space, 'c').snapshot
+  assert.equal(state(closed).active, 'b')
+  assert.deepEqual(visiblePanes(state(closed), false), { left: 'b', right: null })
+  assert.deepEqual(state(changePair(tabs, space, 'c', 'closeLeft')).ids, ['a', 'c'])
+  assert.deepEqual(state(changePair(tabs, space, 'b', 'closeRight')).ids, ['a', 'b'])
+})
+
+test('moving a half out of another pair keeps its partner as a normal tab', () => {
+  let tabs = join(regular('a', 'b'), 'c')
+  tabs = activateTab(tabs, space, 'a')
+  tabs = join(tabs, 'd')
+  tabs = openNote(tabs, space, 'b')
+  assert.deepEqual(state(tabs).ids, ['a', 'b', 'd', 'c'])
+  assert.deepEqual(tabItems(state(tabs)), ['a', 'd', 'c'])
+})
+
+test('saved pairs round-trip, corrupt entries preserve tabs, and legacy split migration is idempotent', () => {
+  const initial = regular('a', 'b')
+  const legacy = JSON.stringify({ spaceId: space, noteId: 'a' })
+  const migrated = migrateSplit(initial, legacy)
+  assert.equal(state(migrated).active, 'b')
+  assert.deepEqual(visiblePanes(state(migrated), false), { left: 'b', right: 'a' })
+  assert.equal(migrateSplit(migrated, legacy), migrated)
+  assert.equal(migrateSplit(initial, '{"spaceId":null}'), initial)
+  const saved = resizePair(activateTab(migrated, space, 'a'), space, 'b', 34)
+  assert.deepEqual(loadTabs(JSON.stringify(saved)), saved)
+  const corrupted = JSON.stringify({
+    bad: null,
+    [space]: { ids: ['a', false, 'b', 'a'], pairs: [{ left: 'b', right: 'lost', focused: 'right' }] }
+  })
+  assert.deepEqual(state(loadTabs(corrupted)).ids, ['a', 'b'])
+  const pruned = pruneMissing(saved, new Set(['b']))
+  assert.deepEqual(visiblePanes(state(pruned), false), { left: 'b', right: null })
+})
 
 console.log('PASS tabs.test.mjs')

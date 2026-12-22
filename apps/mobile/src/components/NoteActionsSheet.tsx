@@ -16,6 +16,7 @@ import {
   PinOff,
   Plus,
   Share2,
+  Sparkles,
   SquarePen,
   Trash2,
   UsersRound,
@@ -35,7 +36,7 @@ import { radii, space, type, weight } from '../theme/tokens'
 import type { Folder, Note, NoteSummary, Space } from '../types'
 import { NoteSheet } from './NoteSheet'
 
-export type NoteActionChanges = Partial<Pick<NoteSummary, 'pinned' | 'folderId'>>
+export type NoteActionChanges = Partial<Pick<NoteSummary, 'pinned' | 'folderId' | 'name'>>
 
 export interface NoteActionsSheetProps {
   spaceId: string
@@ -47,6 +48,7 @@ export interface NoteActionsSheetProps {
   onDetails?: () => void
   onRename?: () => void
   onInsert?: () => void
+  onAiWriting?: () => void
   onKeyboardShortcuts?: () => void
   kept?: boolean
   onToggleKeep?: () => void
@@ -82,6 +84,7 @@ function OpenNoteActions({
   onDetails,
   onRename,
   onInsert,
+  onAiWriting,
   onKeyboardShortcuts,
   kept,
   onToggleKeep,
@@ -172,6 +175,7 @@ function OpenNoteActions({
         onPress={run(() => void push('history', { spaceId, noteId }))}
       />
       {onInsert && <ActionRow label="Insert" icon={Plus} onPress={run(onInsert)} />}
+      {onAiWriting && <ActionRow label="AI writing" icon={Sparkles} onPress={run(onAiWriting)} />}
       {onKeyboardShortcuts && (
         <ActionRow label="Keyboard shortcuts" icon={Keyboard} onPress={run(onKeyboardShortcuts)} />
       )}

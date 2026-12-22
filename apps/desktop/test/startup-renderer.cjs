@@ -85,8 +85,10 @@ app
       await waitFor(win, "document.body.innerText.includes('Existing note before restart')")
       assert.equal(reads, 1, 'initial data appears without creating a space or note')
       assert.equal(
-        await win.webContents.executeJavaScript("document.querySelector('.notes-count').textContent.trim()"),
-        '· 1'
+        await win.webContents.executeJavaScript(
+          "document.querySelector('.notes-column .notes-count').textContent.trim()"
+        ),
+        '1'
       )
       fs.writeFileSync(path.join(output, 'existing-data.png'), (await win.webContents.capturePage()).toPNG())
 

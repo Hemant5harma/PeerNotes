@@ -4,6 +4,9 @@ import { ArrowLeft } from 'lucide-react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { call } from '../api'
+import { canWrite } from '../canWrite'
+import { useLiveRefresh } from '../hooks/useLiveRefresh'
+import { spaceAccessMessage } from '@peernotes/shared/space-access'
 import { formatTime } from '../format'
 import { errorMessages, userMessage } from '../labels'
 import { useNav } from '../nav'
@@ -60,7 +63,9 @@ export default function Revision() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [writable, setWritable] = useState(false)
+  const [currentSpace, setCurrentSpace] = useState<Space | null>(null)
+  const [accessRefresh, setAccessRefresh] = useState(0)
+  const writable = canWrite(currentSpace)
   const [expanded, setExpanded] = useState(false)
   const inFlight = useRef(false)
 
@@ -86,18 +91,26 @@ export default function Revision() {
       .finally(() => {
         if (!cancelled) setComparisonLoading(false)
       })
-    void call<Space[]>('spaces.list', {})
-      .then((spaces) => {
-        const item = spaces.find((entry) => entry.spaceId === spaceId)
-        if (!cancelled) setWritable(item?.writable === true && item.role !== 'viewer')
-      })
-      .catch(() => {
-        // Actions stay disabled until write permission is known.
-      })
     return () => {
       cancelled = true
     }
   }, [spaceId, noteId, versionId])
+
+  useEffect(() => {
+    let cancelled = false
+    void call<Space[]>('spaces.list', {})
+      .then((spaces) => {
+        const item = spaces.find((entry) => entry.spaceId === spaceId)
+        if (!cancelled) setCurrentSpace(item ?? null)
+      })
+      .catch(() => {
+        if (!cancelled) setCurrentSpace(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [spaceId, accessRefresh])
+  useLiveRefresh(() => setAccessRefresh((n) => n + 1), { spaceId })
 
   const act = useCallback(
     async (action: 'copy' | 'restore') => {
@@ -239,6 +252,11 @@ export default function Revision() {
         </ScrollView>
       )}
 
+      {version && currentSpace && !writable ? (
+        <Text style={[styles.state, styles.secondary, { color: colors.textMuted }]} accessibilityLiveRegion="polite">
+          {spaceAccessMessage(currentSpace.access)}
+        </Text>
+      ) : null}
       {version && writable ? (
         <View style={[styles.footer, { borderColor: colors.border }]}>
           <TouchableOpacity

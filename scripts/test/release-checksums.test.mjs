@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { findBash } from './find-bash.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises'
@@ -29,7 +30,7 @@ test('writes sorted SHA-256 lines, skips directories and itself, and can run aga
   assert.equal(await readFile(path.join(dir, 'SHA256SUMS'), 'utf8'), expected)
 
   const check = spawnSync(
-    'bash',
+    findBash() ?? 'bash',
     ['-c', 'cd "$1" && sha256sum -c SHA256SUMS', 'checksums', dir.replaceAll('\\', '/')],
     { encoding: 'utf8', timeout: 10000, input: '' }
   )

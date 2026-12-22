@@ -51,14 +51,15 @@ assert.ok(
 )
 // [[Note#Heading]] jumps to the heading.
 assert.match(openWikilink, /pendingJumpRef\.current = heading/, 'the heading is kept for the opened note')
-assert.match(app, /headingLineFor\(selectedNote\.body, pending\.heading\)/, 'the opened note scrolls to the heading')
+assert.match(app, /editorFor\(activeEditorRef\.current, pending\)/, 'the jump targets the active pane')
+assert.match(app, /headingLineFor\(editor\.getText\(\), pending\.heading\)/, 'the opened note scrolls to the heading')
 
 test('Desktop asks before creating a missing wikilink and leaves viewers read-only', async () => {
   const source = openWikilink.slice(0, openWikilink.indexOf('\n  }') + 4)
   const run = new Function(
     'deps',
     stripTypeScriptTypes(`
-    const { selectedSpaceId, spaceIdRef, writable, call, jumpToHeading, noteIdRef, pendingJumpRef,
+    const { selectedSpaceId, spaceIdRef, writable, call, jumpToHeading, currentTabs, pendingJumpRef,
       splitWikilinkTarget, userMessage, openNoteInTabs, resolveWriteFolder, selectFolder, loadNotes, loadSpaceNotes,
       addToast, setError, setPendingWikilink } = deps
     ${source}
@@ -70,6 +71,7 @@ test('Desktop asks before creating a missing wikilink and leaves viewers read-on
   const deps = {
     selectedSpaceId: 'space',
     spaceIdRef: { current: 'space' },
+    currentTabs: { active: null },
     writable: true,
     splitWikilinkTarget,
     userMessage: (error) => error.message,
@@ -102,6 +104,15 @@ test('Desktop asks before creating a missing wikilink and leaves viewers read-on
   assert.equal(pending, null)
   assert.equal(toasts.at(-1), 'There’s no note called “Missing”.')
   assert.equal(calls.filter(([method]) => method === 'notes.createText').length, 1)
+  let jumped
+  await run({
+    ...deps,
+    currentTabs: { active: 'active' },
+    call: async () => [{ noteId: 'active', name: 'Existing' }],
+    jumpToHeading: (heading) => (jumped = heading),
+    openNoteInTabs: () => assert.fail('following a link in the active pane keeps its note open')
+  })('Existing#Heading')
+  assert.equal(jumped, 'Heading')
 })
 
 const editor = read('components/NoteEditor.tsx')
@@ -201,24 +212,34 @@ test('a new note focuses its title only when that note mounts', () => {
   const title = { focus: () => focused.push('focus'), select: () => focused.push('select') }
   const ctx = {
     titleSelectPendingRef: { current: { spaceId: 'space', noteId: 'new' } },
-    editorFocusPendingRef: { current: false },
+    focusRequest: { current: 'space' },
     selectedSpaceId: 'space',
-    selectedNote: { noteId: 'previous' },
-    selectedNoteId: 'new',
+    activeNote: { noteId: 'previous' },
+    sideActive: false,
+    side: { titleInputRef: { current: { focus: () => focused.push('right'), select: () => focused.push('select') } } },
     titleInputRef: { current: title },
-    useEffect: (effect) => effect(),
-    useLayoutEffect: (effect) => effect(),
-    requestAnimationFrame: (fn) => fn()
+    useLayoutEffect: (effect) => effect()
   }
-  const focus = () => runFragment(app, '  // Focus + select', '  // Catch missed push events', { ...ctx })
+  const focus = () =>
+    runFragment(
+      app,
+      '  const pendingTitle =',
+      '  useEffect(() => {\n    if (!selectedSpaceId || focusRequest.current',
+      { ...ctx }
+    )
   focus()
   assert.deepEqual(focused, [])
-  ctx.selectedNote = { noteId: 'new' }
+  ctx.activeNote = { noteId: 'new' }
   focus()
   assert.deepEqual(focused, ['focus', 'select'])
   focus()
   assert.deepEqual(focused, ['focus', 'select'])
-  assert.match(app, /focusTitle=\{focusNewNoteTitle\}/)
+  ctx.sideActive = true
+  ctx.titleSelectPendingRef.current = { spaceId: 'space', noteId: 'new' }
+  focus()
+  assert.deepEqual(focused, ['focus', 'select', 'right', 'select'])
+  assert.match(app, /focusTitle=\{focusNewNoteTitle && !sideActive\}/)
+  assert.match(app, /focusTitle=\{focusNewNoteTitle && sideActive\}/)
   assert.match(read('shell/EditorPane.tsx'), /focusEditor = !focusTitle/)
   assert.match(read('shell/EditorPane.tsx'), /focusOnMount=\{focusEditor\}/)
   assert.match(editor, /if \(focusOnMount\) editor\.focus\(\)/)
@@ -459,6 +480,7 @@ test('a failed load for an old tab leaves the current note mounted', async () =>
     },
     spaceIdRef: { current: 'space' },
     noteIdRef: { current: 'new' },
+    pendingSavesRef: { current: new Set() },
     setSelectedNote: () => assert.fail('the current note was unmounted'),
     releaseTitle() {},
     setError() {},
@@ -555,52 +577,127 @@ assert.match(
   'full-text results request a jump'
 )
 
+const editorLookup = app.slice(app.indexOf('function editorFor('), app.indexOf('export default function App()'))
+const effectStart = app.indexOf('  useEffect(() => {\n    const pending = pendingJumpRef.current')
+const pendingJumpEffect = stripTypeScriptTypes(
+  editorLookup + app.slice(effectStart, app.indexOf('  async function goInHistory', effectStart))
+)
+
+test('space updates refresh access for the selected space and other spaces', async () => {
+  const handler = app.indexOf("if (name === 'space.changed')")
+  const effect = app.slice(
+    app.lastIndexOf('  useEffect(() => {', handler),
+    app.indexOf('\n\n  // Record every note', handler)
+  )
+  const pending = new Set()
+  const notices = []
+  const main = { spaceId: 'main', role: 'admin', writable: true, access: 'edit' }
+  const other = { spaceId: 'other', role: 'editor', writable: true, access: 'edit' }
+  const viewer = { spaceId: 'main', role: 'viewer', writable: true, access: 'viewer' }
+  const waiting = { spaceId: 'other', role: null, writable: false, access: 'waiting' }
+  let upstream = [main, other]
+  let spaces = upstream
+  let event
+  let cleanup
+  let calls = 0
+  const fetched = []
+  const context = {
+    useEffect: (run) => (cleanup = run()),
+    onEvent: (callback) => {
+      event = callback
+      return () => (event = undefined)
+    },
+    spaceIdRef: { current: 'main' },
+    selectedFolderIdRef: { current: null },
+    setSpaces: (update) => (spaces = update(spaces)),
+    loadSpaces: async () => {
+      calls++
+      spaces = upstream
+    },
+    loadFolders: async (id) => fetched.push(id),
+    loadNotes() {},
+    loadSpaceNotes() {},
+    loadDevices() {},
+    flushForQuit() {},
+    addToast: ({ message }) => notices.push(message),
+    reloadOpenNote() {},
+    spaceAccessMessage: (access) => access,
+    setTimeout: (callback) => (pending.add(callback), callback),
+    clearTimeout: (callback) => pending.delete(callback)
+  }
+  runInNewContext(stripTypeScriptTypes(effect), context)
+
+  upstream = [main, waiting]
+  event('space.changed', { spaceId: 'other' })
+  event('space.changed', { spaceId: 'other' })
+  assert.equal(pending.size, 1)
+  for (const run of pending) run()
+  pending.clear()
+  assert.deepEqual(spaces, [main, waiting])
+  assert.equal(calls, 1)
+  assert.deepEqual(fetched, [], 'an unselected space does not reload the current folders')
+
+  upstream = [viewer, waiting]
+  event('space.changed', { spaceId: 'main' })
+  for (const run of pending) run()
+  pending.clear()
+  assert.deepEqual(spaces, [viewer, waiting])
+  assert.deepEqual(fetched, ['main'])
+  event('spaces.changed', { spaceId: 'other', access: 'person-removed' })
+  assert.deepEqual(notices, ['person-removed'])
+  event('space.changed', { spaceId: 'other' })
+  cleanup()
+  assert.equal(event, undefined)
+  assert.equal(pending.size, 0)
+})
+
 test('a cross-note heading jump waits for the new note’s preferred mode', () => {
-  const effectStart = app.indexOf('  useEffect(() => {\n    const pending = pendingJumpRef.current')
-  const effectEnd = app.indexOf('  async function goInHistory', effectStart)
-  const effect = app.slice(effectStart, effectEnd)
   const jumps = []
   const context = {
     useEffect: (run) => run(),
     pendingJumpRef: { current: { spaceId: 'space', noteId: 'next', heading: 'Details' } },
     selectedSpaceId: 'space',
-    selectedNote: { noteId: 'next', body: '# Details' },
-    editorMode: 'live',
+    currentTabs: { active: 'next' },
+    activeMode: 'live',
     openIn: 'reading',
     headingLineFor: () => 1,
-    editorRef: { current: { spaceId: 'space', noteId: 'next', scrollToLine: (line) => jumps.push(line) } }
+    activeEditorRef: {
+      current: {
+        spaceId: 'space',
+        noteId: 'next',
+        getText: () => '# Details',
+        scrollToLine: (line) => jumps.push(line)
+      }
+    }
   }
-  runInNewContext(effect, context)
+  runInNewContext(pendingJumpEffect, context)
   assert.deepEqual(jumps, [])
   assert.ok(context.pendingJumpRef.current)
-  context.editorMode = 'reading'
-  runInNewContext(effect, context)
+  context.activeMode = 'reading'
+  runInNewContext(pendingJumpEffect, context)
   assert.deepEqual(jumps, [1])
   assert.equal(context.pendingJumpRef.current, null)
 })
 
 test('a cross-note search jump waits for the preferred mode and the editor in the destination space', () => {
-  const effectStart = app.indexOf('  useEffect(() => {\n    const pending = pendingJumpRef.current')
-  const effectEnd = app.indexOf('  async function goInHistory', effectStart)
-  const effect = app.slice(effectStart, effectEnd)
   const jumps = []
   const context = {
     useEffect: (run) => run(),
     pendingJumpRef: { current: { spaceId: 'destination', noteId: 'next', line: 7 } },
     selectedSpaceId: 'destination',
-    selectedNote: { noteId: 'next' },
-    editorMode: 'live',
+    currentTabs: { active: 'next' },
+    activeMode: 'live',
     openIn: 'reading',
-    editorRef: { current: { spaceId: 'previous', noteId: 'next', scrollToLine: (line) => jumps.push(line) } }
+    activeEditorRef: { current: { spaceId: 'previous', noteId: 'next', scrollToLine: (line) => jumps.push(line) } }
   }
-  runInNewContext(effect, context)
+  runInNewContext(pendingJumpEffect, context)
   assert.deepEqual(jumps, [])
-  context.editorMode = 'reading'
-  runInNewContext(effect, context)
+  context.activeMode = 'reading'
+  runInNewContext(pendingJumpEffect, context)
   assert.deepEqual(jumps, [])
   assert.ok(context.pendingJumpRef.current)
-  context.editorRef.current.spaceId = 'destination'
-  runInNewContext(effect, context)
+  context.activeEditorRef.current.spaceId = 'destination'
+  runInNewContext(pendingJumpEffect, context)
   assert.deepEqual(jumps, [7])
   assert.equal(context.pendingJumpRef.current, null)
 })

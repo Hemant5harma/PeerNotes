@@ -308,7 +308,8 @@ const phraseMocks = {
       '@peernotes/shared/palette': {},
       '../account': {},
       '../updates': {},
-      './Profile': { useProfileSync: () => ({}) }
+      './Profile': { useProfileSync: () => ({}) },
+      '../ai/AiSettings': { AiSettings: 'AiSettings' }
     },
     'SyncDetails',
     true
@@ -476,6 +477,7 @@ for (const outcome of ['ok', 'cancelled', 'failed', 'unmounted', 'background']) 
 }
 
 // Role table, device counts and management permissions for every viewer role.
+const memberUpdates = []
 for (const viewer of ['owner', 'admin', 'editor', 'viewer']) {
   const persons = [
     person('Owner', 'admin', { owner: true, isMe: viewer === 'owner' }),
@@ -492,8 +494,9 @@ for (const viewer of ['owner', 'admin', 'editor', 'viewer']) {
     '../confirm': { confirmLeaveSpace() {} },
     '../spaceActions': { PENDING_REMOVAL_MESSAGE: 'Pending' },
     '../api': {
-      call: async (method) => {
+      call: async (method, params) => {
         calls.push(method)
+        if (method === 'member.update') memberUpdates.push(params)
         if (method === 'members.list')
           return {
             persons,
@@ -553,6 +556,7 @@ for (const viewer of ['owner', 'admin', 'editor', 'viewer']) {
     }
     find(openEditorActions(), (n) => n.props?.accessibilityLabel === 'Viewer for Editor').props.onPress()
     await flush()
+    assert.deepEqual(memberUpdates, [{ spaceId: 'team', person: 'Editor', role: 'viewer' }])
     assert.ok(noticeText(screen.render()).includes(errorMessages.OWNER_ONLY))
     find(openEditorActions(), (n) => n.props?.accessibilityLabel === 'Remove Editor').props.onPress()
     alerts
@@ -724,6 +728,9 @@ const codeProps = { spaceId: 'team', spaceName: 'Team', onMembersChanged() {} }
   tree = screen.render()
   assert.ok(text(tree).includes('Sam wants to join “Team” as Editor.'))
   assert.equal(calls.at(-1).params.requestId, 'first')
+  events['link.request-ended']({ linkId: 'same', requestId: 'second' })
+  assert.equal(screen.render(), null)
+  events['link.request']({ ...first, requestId: 'third' })
   events['link.request']({ ...first, linkId: 'own', requestId: 'own', account: true })
   events['link.ended']({ linkId: 'same' })
   tree = screen.render()

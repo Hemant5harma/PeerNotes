@@ -864,6 +864,16 @@ assert.deepEqual(
   await emit('spaces.changed')
   assert.deepEqual(calls.splice(0), [['spaces.list', undefined]])
 
+  const beforeApproval = spaces
+  spaces = spaces.map((space) =>
+    space.spaceId === 'personal' ? { ...space, writable: false, access: 'waiting' } : space
+  )
+  await emit('space.changed', { spaceId: 'personal' })
+  assert.match(text(renderList().ListHeaderComponent), /Waiting for approval/)
+  spaces = beforeApproval
+  await emit('space.changed', { spaceId: 'personal' })
+  assert.doesNotMatch(text(renderList().ListHeaderComponent), /Waiting for approval/)
+
   // A late response from the removed space cannot fill the fallback list.
   pendingNotes = new Promise((resolve) => {
     finishNotes = resolve
@@ -1086,6 +1096,7 @@ assert.deepEqual(
   }
   nav.reset = async (...args) => routes.push(args)
   let spaceEvents
+  let catalogueEvent
   let undoSubscription
   let undoRestored
   const native = {
@@ -1140,6 +1151,7 @@ assert.deepEqual(
     ),
     'react-native': native,
     'lucide-react-native': {},
+    './src/ai/settings': {},
     './src/api': {
       call,
       onEvent: (listener) => {
@@ -1165,6 +1177,11 @@ assert.deepEqual(
       }
     },
     './src/hooks/useLiveRefresh': { useLiveRefresh() {} },
+    './src/hooks/useBackendEvent': {
+      useBackendEvent: (name, listener) => {
+        if (name === 'spaces.changed') catalogueEvent = listener
+      }
+    },
     './src/screenMemory': screenMemory,
     './src/currentSpace': { resolveCurrentSpace },
     './src/labels': { userMessage: (error) => error.message },
@@ -1200,6 +1217,8 @@ assert.deepEqual(
     assert.ok(!nodes(layout).includes(footer), 'The list screen controls which footer renders')
   }
   root.effects()
+  catalogueEvent({ spaceId: 'team', access: 'person-removed' })
+  assert.deepEqual(alerts.pop(), ['You no longer have access to this space.'])
   const deletion = { spaceId: 'personal', notes: [{ noteId: 'lisbon', name: 'Trip to Lisbon' }] }
   undoSubscription(deletion)
   nav.current = { name: 'home' }

@@ -5,10 +5,11 @@ import * as ContextMenu from '@radix-ui/react-context-menu'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import React, { useEffect, useRef, useState } from 'react'
-import { Check, MoreHorizontal, PanelLeft, Plus, Search, X } from 'lucide-react'
+import { ArrowLeftRight, Check, MoreHorizontal, PanelLeft, Plus, Search, X } from 'lucide-react'
 import { run, shortcutLabel, type CommandId } from '../commands'
 import { commandIcon } from '../command-icons'
 import type { LayoutMode } from './layout'
+import type { PairAction } from './tabs'
 
 // Registry icons so the glyphs match the palette, menus and tooltips.
 const BackIcon = commandIcon('arrow-left')
@@ -24,11 +25,19 @@ const CloseIcon = commandIcon('x')
 const SplitIcon = commandIcon('columns-2')
 const NoteIcon = commandIcon('file-text')
 
-export type TabAction = 'close' | 'closeOthers' | 'closeRight' | 'openToSide'
+export type TabAction = 'close' | 'closeOthers' | 'closeTabsRight' | 'openToSide' | PairAction
+
+const pairActions = [
+  { action: 'swap', label: 'Swap sides', Icon: ArrowLeftRight },
+  { action: 'separate', label: 'Separate tabs', Icon: SplitIcon },
+  { action: 'closeLeft', label: 'Close left note', Icon: CloseIcon },
+  { action: 'closeRight', label: 'Close right note', Icon: CloseIcon }
+] as const
 
 export interface TabInfo {
   noteId: string
   title: string
+  right?: { noteId: string; title: string }
 }
 
 /** View-menu layout value -> the command that switches to it. */
@@ -93,19 +102,22 @@ export function TitleBar({
     return () => ro.disconnect()
   }, [])
 
-  // Keep the active tab scrolled into view.
+  // Keep the active tab, or the focused half of a joined tab, in view, also when the window shrinks.
   useEffect(() => {
-    if (!stripRef.current || !activeTabId) return
-    const activeEl = stripRef.current.querySelector('[data-tab-active="true"]') as HTMLElement | null
-    if (!activeEl) return
     const strip = stripRef.current
-    const left = activeEl.offsetLeft
-    const right = left + activeEl.offsetWidth
-    if (left < strip.scrollLeft) {
-      strip.scrollTo({ left, behavior: 'smooth' })
-    } else if (right > strip.scrollLeft + strip.clientWidth) {
-      strip.scrollTo({ left: right - strip.clientWidth, behavior: 'smooth' })
-    }
+    if (!strip) return
+    const show = (behavior: ScrollBehavior) =>
+      strip.querySelector('.tab-half.focused')?.scrollIntoView({ behavior, block: 'nearest', inline: 'nearest' })
+    show(window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth')
+    if (typeof ResizeObserver === 'undefined') return
+    let width = strip.clientWidth
+    const observer = new ResizeObserver(() => {
+      if (strip.clientWidth === width) return
+      width = strip.clientWidth
+      show('instant')
+    })
+    observer.observe(strip)
+    return () => observer.disconnect()
   }, [activeTabId])
 
   const handleWheel = (e: React.WheelEvent) => {
@@ -156,27 +168,25 @@ export function TitleBar({
         </div>
       </div>
 
-      <div ref={stripRef} className="tab-strip" onWheel={handleWheel} role="tablist" aria-label="Open notes">
+      <div ref={stripRef} className="tab-strip" onWheel={handleWheel} role="group" aria-label="Open notes">
         {tabs.map((tab, index) => {
-          const active = tab.noteId === activeTabId
+          const active = tab.noteId === activeTabId || tab.right?.noteId === activeTabId
           return (
             <TabItem
               key={tab.noteId}
               tab={tab}
               active={active}
-              isPreview={tab.noteId === previewId}
-              index={index}
-              dragOverIndex={dragOverIndex}
-              onActivate={() => onTabClick(tab.noteId)}
-              onPin={() => onTabPin(tab.noteId)}
-              onClose={(e) => {
-                e.stopPropagation()
-                onTabClose(tab.noteId)
-              }}
+              activeId={activeTabId}
+              previewId={previewId}
+              draggingOver={dragOverIndex === index}
+              onActivate={onTabClick}
+              onPin={onTabPin}
+              onClose={onTabClose}
               onContextMenu={(action) => onTabContextMenu(action, tab.noteId)}
               onDragStart={(e) => {
+                const half = (e.target as HTMLElement).closest<HTMLElement>('[data-tab-note-id]')
                 e.dataTransfer.setData('application/x-peernotes-tab', String(index))
-                onTabDragStart(tab.noteId)
+                onTabDragStart(half?.dataset.tabNoteId ?? tab.noteId)
                 e.dataTransfer.effectAllowed = 'move'
               }}
               onDragOver={(e) => {
@@ -315,9 +325,9 @@ export function TitleBar({
 function TabItem({
   tab,
   active,
-  isPreview,
-  index,
-  dragOverIndex,
+  activeId,
+  previewId,
+  draggingOver,
   onActivate,
   onPin,
   onClose,
@@ -329,74 +339,115 @@ function TabItem({
 }: {
   tab: TabInfo
   active: boolean
-  isPreview: boolean
-  index: number
-  dragOverIndex: number | null
-  onActivate: () => void
-  onPin: () => void
-  onClose: (e: React.MouseEvent) => void
+  activeId: string | null
+  previewId: string | null
+  draggingOver: boolean
+  onActivate: (noteId: string) => void
+  onPin: (noteId: string) => void
+  onClose: (noteId: string) => void
   onContextMenu: (action: TabAction) => void
   onDragStart: (e: React.DragEvent) => void
   onDragOver: (e: React.DragEvent) => void
   onDrop: (e: React.DragEvent) => void
   onDragEnd: () => void
 }) {
-  const [hover, setHover] = useState(false)
-  const showClose = active || hover
-  const NoteGlyph = NoteIcon
-
   return (
     <ContextMenu.Root>
       <ContextMenu.Trigger asChild>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={active}
+        <div
+          role={tab.right ? 'group' : undefined}
+          aria-label={tab.right ? 'Split tab' : undefined}
           data-tab-active={active}
-          className={`tab-strip-item ${active ? 'active' : ''} ${isPreview ? 'preview' : ''} ${dragOverIndex === index ? 'drag-over' : ''}`}
-          onClick={onActivate}
-          onDoubleClick={isPreview ? onPin : undefined}
-          onMouseEnter={() => setHover(true)}
-          onMouseLeave={() => setHover(false)}
-          draggable
+          className={`tab-strip-item ${active ? 'active' : ''} ${tab.right ? 'joined' : ''} ${draggingOver ? 'drag-over' : ''}`}
           onDragStart={onDragStart}
           onDragOver={onDragOver}
           onDrop={onDrop}
           onDragEnd={onDragEnd}
         >
-          <NoteGlyph size={13} className="tab-icon" />
-          <span className="tab-title">{tab.title || 'Untitled'}</span>
-          <span
-            className={`tab-close ${showClose ? 'visible' : ''}`}
-            role="button"
-            aria-label="Close tab"
-            onClick={onClose}
-          >
-            <CloseIcon size={12} />
-          </span>
-        </button>
+          {(tab.right ? [tab, tab.right] : [tab]).map(({ noteId, title }, index) => (
+            <div
+              key={noteId}
+              className={`tab-half ${noteId === activeId ? 'focused' : ''} ${noteId === previewId ? 'preview' : ''}`}
+              data-tab-note-id={noteId}
+              draggable
+            >
+              <button
+                type="button"
+                className="tab-select"
+                aria-pressed={noteId === activeId}
+                aria-label={tab.right ? `${index === 0 ? 'Left' : 'Right'}: ${title}` : undefined}
+                title={title}
+                onClick={() => onActivate(noteId)}
+                onDoubleClick={noteId === previewId ? () => onPin(noteId) : undefined}
+              >
+                {tab.right && index > 0 ? null : <NoteIcon size={13} className="tab-icon" />}
+                <span className="tab-title">{title}</span>
+              </button>
+              <button type="button" className="tab-close" aria-label={`Close ${title}`} onClick={() => onClose(noteId)}>
+                <CloseIcon size={12} />
+              </button>
+            </div>
+          ))}
+        </div>
       </ContextMenu.Trigger>
       <ContextMenu.Portal>
         <ContextMenu.Content className="context-menu-content" alignOffset={-4}>
-          <ContextMenu.Item
-            className="context-menu-item"
-            disabled={active}
-            onSelect={() => onContextMenu('openToSide')}
-          >
-            <SplitIcon size={14} /> Open to the side
-          </ContextMenu.Item>
+          {tab.right ? (
+            pairActions.map(({ action, label, Icon }) => (
+              <ContextMenu.Item key={action} className="context-menu-item" onSelect={() => onContextMenu(action)}>
+                <Icon size={14} /> {label}
+              </ContextMenu.Item>
+            ))
+          ) : (
+            <>
+              <ContextMenu.Item
+                className="context-menu-item"
+                disabled={active}
+                onSelect={() => onContextMenu('openToSide')}
+              >
+                <SplitIcon size={14} /> Open to the side
+              </ContextMenu.Item>
+              <ContextMenu.Item className="context-menu-item" onSelect={() => onContextMenu('close')}>
+                <CloseIcon size={14} /> Close
+              </ContextMenu.Item>
+            </>
+          )}
           <ContextMenu.Separator className="context-menu-separator" />
-          <ContextMenu.Item className="context-menu-item" onSelect={() => onContextMenu('close')}>
-            <CloseIcon size={14} /> Close
-          </ContextMenu.Item>
           <ContextMenu.Item className="context-menu-item" onSelect={() => onContextMenu('closeOthers')}>
             <X size={14} /> Close others
           </ContextMenu.Item>
-          <ContextMenu.Item className="context-menu-item" onSelect={() => onContextMenu('closeRight')}>
+          <ContextMenu.Item className="context-menu-item" onSelect={() => onContextMenu('closeTabsRight')}>
             <X size={14} /> Close tabs to the right
           </ContextMenu.Item>
         </ContextMenu.Content>
       </ContextMenu.Portal>
     </ContextMenu.Root>
+  )
+}
+
+export function SplitMenu({ ratio, onAction }: { ratio: number; onAction: (action: PairAction) => void }) {
+  return (
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>
+        <button
+          type="button"
+          className="split-menu button-ghost"
+          aria-label="Split options"
+          style={{ left: `${ratio}%` }}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <MoreHorizontal size={14} />
+        </button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content className="menu-content" sideOffset={4}>
+          {pairActions.map(({ action, label, Icon }) => (
+            <DropdownMenu.Item key={action} className="menu-item" onSelect={() => onAction(action)}>
+              <Icon size={14} /> {label}
+            </DropdownMenu.Item>
+          ))}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   )
 }

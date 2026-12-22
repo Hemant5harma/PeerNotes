@@ -100,7 +100,7 @@ export default function Members() {
     setBusy(true)
     setError('')
     try {
-      await call('member.update', { spaceId, person: p.personId, role, displayName: p.displayName })
+      await call('member.update', { spaceId, person: p.personId, role })
       await load()
     } catch (e) {
       setError(userMessage(e))

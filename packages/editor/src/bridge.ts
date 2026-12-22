@@ -11,9 +11,12 @@ import { draftTitle, type EmbedAttachment } from './markdown.ts'
 import { parseEditorPosition } from '../position.ts'
 import { createEditor } from './editor.ts'
 import type { EditorHandle, EditorMode } from './editor.ts'
+import type { AiEdit, EditorSelection } from './ai-edit.ts'
 import { isFormatCommand, runFormatCommand } from './commands.ts'
 import type { ReportedContext } from './context.ts'
 import { hasPendingUploads, setOriginalImagesEffect, type ImageFile, type InsertImageCallback } from './paste.ts'
+import { drawingAnchor, drawingHash, drawingLinkChange, drawingRange } from './drawing-link.ts'
+import { attachmentImageRange } from './live-preview.ts'
 import { bindMobileEditorKeys } from './mobile-keyboard.ts'
 import { slashInsertion } from './slash.ts'
 import { defaultTypography, type Typography } from './mobile-typography.ts'
@@ -31,6 +34,7 @@ export type BridgeMessageType =
   | 'find'
   | 'openFind'
   | 'findClose'
+  | AiBridgeMessage['type']
   | 'findReplace'
   | 'findShortcut'
   | 'findResult'
@@ -68,11 +72,19 @@ export type BridgeMessageType =
   | 'insertImage'
   | 'insertImageResult'
   | 'photoInserted'
+  | 'drawingReply'
   | 'imageMenu'
   | 'originalImages'
   | 'flushed'
   | 'presence'
   | 'reloadReady'
+
+/** Request IDs let the host match these replies to the open editor. */
+export type AiBridgeMessage =
+  | { type: 'getAiEditorState'; payload: { reqId: number } }
+  | { type: 'aiEditorState'; payload: { reqId: number; text: string; selection: EditorSelection } }
+  | { type: 'applyAiEdit'; payload: AiEdit & { reqId: number } }
+  | { type: 'aiEditResult'; payload: { reqId: number; ok: boolean } }
 
 export interface BridgeMessage {
   type: BridgeMessageType
@@ -102,6 +114,10 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'openFind',
   'findClose',
   'findReplace',
+  'getAiEditorState',
+  'aiEditorState',
+  'applyAiEdit',
+  'aiEditResult',
   'findShortcut',
   'findResult',
   'scrollDir',
@@ -138,6 +154,7 @@ const BRIDGE_TYPES: ReadonlySet<BridgeMessageType> = new Set([
   'insertImage',
   'insertImageResult',
   'photoInserted',
+  'drawingReply',
   'imageMenu',
   'originalImages',
   'flushed',
@@ -209,6 +226,8 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
               caseSensitive?: boolean, wholeWord?: boolean, regex?: boolean }
                                              Highlight matches and reveal the current one.
   findReplace { replacement: string, all: boolean } Replace the current or all body matches.
+  getAiEditorState { reqId }                       Get note text and the current selection in one reply.
+  applyAiEdit { reqId, from, to, expected, insert } Apply one checked edit using UTF-16 offsets.
   findClose { restoreFocus?: boolean }        Clear the query and optionally focus the current match.
   toolbar   { visible: boolean }             Toggle toolbar sibling class.
   webImages { on: boolean }                  Show remote http(s) images (default off:
@@ -247,6 +266,8 @@ PeerNotes WebView bridge protocol (JSON over postMessage)
                                              Current match is 1-based; index is 0 when there are no matches.
   findShortcut { action: 'open'|'close'|'next'|'prev' } Hardware keyboard action from the WebView.
   scrollDir   { dir: 'up'|'down' }                  Reading scroll changed direction, at most once every 150 ms.
+  aiEditorState { reqId, text, selection: { from, to, text } } Current note and selection.
+  aiEditResult { reqId, ok }                        Whether the checked edit was applied.
   scrollPosition { position: EditorPosition }       Visible line and selection for restoring a mobile renderer.
   codeWrap    { line: number, wrapped: boolean }  A Reading code block's wrap setting changed.
   keptPosition { line: number, excerpt: string }    Top visible Markdown line and its first sentence.
@@ -771,6 +792,43 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
       editor.focus()
       return
     }
+    if ((name === 'drawingAnchor' || name === 'drawingSave') && reqId !== undefined) {
+      const reply = (value?: object) => opts.postToHost({ type: 'drawingReply', payload: { reqId, value } })
+      const { view } = editor
+      if (view.state.readOnly || !arg || arg.length > 2400) return reply()
+      try {
+        const input = JSON.parse(arg) as { hash: string; pos: number; target?: { hash: string; anchor: string } }
+        if (typeof input.hash !== 'string' || !drawingHash.test(input.hash)) return reply()
+        const text = ydoc.getText('md')
+        if (name === 'drawingAnchor') {
+          const range = attachmentImageRange(view.state, input.pos, input.hash, true)
+          return reply(
+            range ? { hash: input.hash, anchor: drawingAnchor(text, range) } : { hash: input.hash, anchor: '' }
+          )
+        }
+        const oldHash = input.target?.hash ?? ''
+        const original = typeof input.target?.anchor === 'string' ? drawingRange(text, input.target.anchor) : null
+        const match = original && attachmentImageRange(view.state, original.from, oldHash, true)
+        const range = match?.to === original?.to ? (match ?? null) : null
+        const selection = view.state.selection.main.to
+        const at = view.state.doc.lineAt(selection).to
+        const source = range ? view.state.sliceDoc(range.from, range.to) : ''
+        const change = drawingLinkChange(range, source, oldHash, input.hash, at, view.state.doc.length === 0)
+        if (!change) return reply()
+        const start = range?.from ?? at + (view.state.doc.length === 0 ? 0 : 2)
+        const end = range ? range.to - (change.to - change.from) + change.insert.length : at + change.insert.length - 1
+        if (source && oldHash === input.hash) return reply({ hash: input.hash, anchor: drawingAnchor(text, range!) })
+        view.dispatch({ changes: change, userEvent: 'input', scrollIntoView: true })
+        flushPending()
+        return reply({
+          hash: input.hash,
+          anchor: drawingAnchor(text, { from: start, to: end }),
+          fallback: Boolean(input.target && !range)
+        })
+      } catch {
+        return reply()
+      }
+    }
     if (isFormatCommand(name)) {
       if (name !== 'removeImage' || (pos !== undefined && !editor.view.state.readOnly)) {
         runFormatCommand(editor.view, name, arg, pos)
@@ -896,6 +954,33 @@ export function createBridgeCore(opts: BridgeCoreOptions): {
           },
           readString(msg.payload, 'title')
         )
+        break
+      }
+      case 'getAiEditorState': {
+        const reqId = readNumber(msg.payload, 'reqId')
+        if (reqId !== undefined) {
+          opts.postToHost({
+            type: 'aiEditorState',
+            payload: { reqId, text: editor.getText(), selection: editor.getSelection() }
+          })
+        }
+        break
+      }
+      case 'applyAiEdit': {
+        const reqId = readNumber(msg.payload, 'reqId')
+        if (reqId === undefined) break
+        const from = readNumber(msg.payload, 'from')
+        const to = readNumber(msg.payload, 'to')
+        const expected = readOptionalString(msg.payload, 'expected')
+        const insert = readOptionalString(msg.payload, 'insert')
+        const expectedLength = readNumber(msg.payload, 'expectedLength')
+        const ok =
+          from !== undefined &&
+          to !== undefined &&
+          expected !== undefined &&
+          insert !== undefined &&
+          editor.applyAiEdit({ from, to, expected, insert, expectedLength })
+        opts.postToHost({ type: 'aiEditResult', payload: { reqId, ok } })
         break
       }
       case 'findReplace':
@@ -1039,8 +1124,11 @@ export function mountEditorBridge(opts: {
     if (detail && typeof detail.href === 'string') opts.onOpenLink?.(detail.href)
   }
   const onOpenImageEvent = (event: Event) => {
-    const detail = (event as CustomEvent<{ hash?: string }>).detail
-    if (detail && typeof detail.hash === 'string') opts.onOpenImage?.(detail.hash)
+    const detail = (event as CustomEvent<{ hash?: string; drawingPosition?: () => number | undefined }>).detail
+    if (!detail || typeof detail.hash !== 'string') return
+    if (detail.drawingPosition) {
+      bridgePost({ type: 'openImage', payload: { hash: detail.hash, pos: detail.drawingPosition() } })
+    } else opts.onOpenImage?.(detail.hash)
   }
   const onOpenAttachmentEvent = (event: Event) => {
     const detail = (event as CustomEvent<{ hash?: string }>).detail

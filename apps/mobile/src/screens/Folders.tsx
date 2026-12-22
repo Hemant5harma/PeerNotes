@@ -14,6 +14,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { call } from '../api'
+import { canWrite } from '../canWrite'
+import { spaceAccessMessage } from '@peernotes/shared/space-access'
 import { flattenFolders } from '../folderTree'
 import { useLiveRefresh } from '../hooks/useLiveRefresh'
 import { userMessage } from '../labels'
@@ -113,7 +115,8 @@ export default function Folders() {
 
   const [folders, setFolders] = useState<Folder[]>([])
   const [loading, setLoading] = useState(true)
-  const [writable, setWritable] = useState(false)
+  const [currentSpace, setCurrentSpace] = useState<Space | null>(null)
+  const writable = canWrite(currentSpace)
   const [moving, setMoving] = useState<Folder | null>(null)
   const [destination, setDestination] = useState<string | null>(null)
   const [undoable, setUndoable] = useState<Folder | null>(null)
@@ -134,11 +137,10 @@ export default function Folders() {
         call<Folder[]>('folders.list', { spaceId }),
         call<Space[]>('spaces.list', {})
       ])
-      const item = spaces.find((entry) => entry.spaceId === spaceId)
-      setWritable(item?.writable === true && item.role !== 'viewer')
+      setCurrentSpace(spaces.find((entry) => entry.spaceId === spaceId) ?? null)
       setFolders(list)
     } catch {
-      setWritable(false)
+      setCurrentSpace(null)
       // If another device removed the space, the directory is stale.
       try {
         const spaces = await call<Space[]>('spaces.list', {})
@@ -321,6 +323,13 @@ export default function Folders() {
         refreshing={loading}
         onRefresh={fetchFolders}
         contentContainerStyle={styles.listContent}
+        ListHeaderComponent={
+          currentSpace && !writable ? (
+            <Text style={[styles.accessMessage, { color: colors.textMuted }]} accessibilityLiveRegion="polite">
+              {spaceAccessMessage(currentSpace.access)}
+            </Text>
+          ) : undefined
+        }
         ListEmptyComponent={
           <View style={styles.empty}>
             <Text style={[styles.rowText, { color: colors.textMuted }]}>No folders yet.</Text>
@@ -447,6 +456,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center'
   },
   listContent: { flexGrow: 1 },
+  accessMessage: { paddingHorizontal: space.lg, paddingVertical: space.md, fontSize: type.ui },
   newFolderButton: { flexDirection: 'row', gap: space.xs, paddingHorizontal: space.sm },
   treeRow: { flexDirection: 'row' },
   folderButton: { flex: 1, minWidth: 48 },

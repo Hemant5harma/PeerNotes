@@ -234,6 +234,7 @@ class SpacesCore extends EventEmitter {
 
       this.opened = true
       await this.account.start()
+      for (const space of this.spaces.values()) this._checkRemovedSpace(space)
       if (this._pendingSuspend) this.suspend().catch(() => {})
       // Git backup: resume scheduling on desktop when this device is the backup device
       if (this.platform === 'windows' || this.platform === 'linux') {
@@ -714,7 +715,7 @@ class SpacesCore extends EventEmitter {
           .track(
             Promise.all(reapplies).then(() => {
               if (space.closing || this._closed || !space.live) return
-              this._invalidateBacklinks(space)
+              reader.dropBacklinksCache(space.id)
               this.emit('event', 'note.reload', { spaceId: space.id })
             })
           )
@@ -766,6 +767,7 @@ class SpacesCore extends EventEmitter {
   async _receiveEdit(space, noteId, buf) {
     try {
       const update = await this.cache.apply(space.id, noteId, buf, 'remote')
+      this._invalidateBacklinks(space)
       if (update && !space.closing && !this._closed)
         this.emit('event', 'note.remoteUpdate', { spaceId: space.id, noteId, update: b4a.toString(update, 'base64') })
     } catch {
@@ -1725,6 +1727,7 @@ class SpacesCore extends EventEmitter {
         // they got our confirm tag (enough to test a guess offline): leaving now still costs an attempt
         if (channel._cp && channel._cp.state === 'pake-recv' && !link.approved) this._recordLinkFailure(link, channel)
         else link.pendingPakes.delete(channel)
+        this._dropLinkRequest(link, channel)
       }
     })
     if (channel === null) return
@@ -1961,15 +1964,34 @@ class SpacesCore extends EventEmitter {
     return { person: this.personId, topicKey: topic ? hex(topic) : null, chain }
   }
 
+  _dropLinkRequest(link, channel) {
+    for (const [requestId, pending] of link.pending) {
+      if (pending.channel !== channel) continue
+      link.pending.delete(requestId)
+      this.emit('event', 'link.request-ended', { linkId: link.linkId, requestId })
+    }
+  }
+
   _sendInvite(channel, inviteText, spaceName, account) {
     // never send an invite (or an account certificate) to a peer that did not prove the code
-    if (!channel || channel.closed || !channel.userData || !this._isConfirmed(channel)) return
+    if (
+      !channel ||
+      channel.closed ||
+      channel._conn?.destroying ||
+      channel._conn?.destroyed ||
+      !channel.userData ||
+      !this._isConfirmed(channel)
+    )
+      return false
     try {
       // the certificate travels only here: inside the encrypted pairing
       // connection, after the user approved the request on this device
+      // Protomux can return false when the frame has been queued under backpressure.
       channel.userData.send({ v: 2, t: 'invite', invite: inviteText, spaceName, ...(account ? { account } : {}) })
-    } catch (err) {
-      this.log('warn', 'link-invite-send-error', { message: err.message })
+      return true
+    } catch {
+      this.log('warn', 'link-invite-send-error')
+      return false
     }
   }
 
@@ -2142,7 +2164,8 @@ class SpacesCore extends EventEmitter {
     const link = this.links.get(linkId)
     if (!link || link.done) throw new PeerNotesError('NOT_FOUND', 'Link not found')
     const pending = link.pending.get(requestId)
-    if (!pending) throw new PeerNotesError('NOT_FOUND', 'Request not found')
+    if (!pending)
+      throw new PeerNotesError('REQUEST_DISCONNECTED', 'That request is no longer connected. Ask them to try again.')
 
     let accountPayload = null
     if (allow) {
@@ -2155,8 +2178,10 @@ class SpacesCore extends EventEmitter {
       }
       if ((await space.myRole()) !== 'admin') throw new PeerNotesError('NOT_ADMIN', 'Not an admin')
       // Re-check after the role read, then reserve before account preparation yields.
-      if (link.done || link.approved) throw new PeerNotesError('NOT_FOUND', 'Link already ended or approved')
-      link.approved = true
+      if (link.done || link.approved || link.approving) {
+        throw new PeerNotesError('NOT_FOUND', 'Link already ended or approved')
+      }
+      link.approving = true
       try {
         if (link.account) {
           await this.account.ensureAnnounced()
@@ -2166,18 +2191,22 @@ class SpacesCore extends EventEmitter {
         if (!(await this._membership(space)).active || (await space.myRole()) !== 'admin')
           throw new PeerNotesError('NOT_ADMIN', 'Not an admin')
         const current = this.registry.loadInvites(space.localId).find((i) => i.inviteId === link.inviteId)
-        if (
-          link.done ||
-          !current ||
-          current.revoked ||
-          current.expires < Date.now() ||
-          link.pending.get(requestId) !== pending
-        )
+        if (link.done || !current || current.revoked || current.expires < Date.now()) {
           throw new PeerNotesError('NOT_FOUND', 'Link ended')
-        this._sendInvite(pending.channel, link.inviteText, link.spaceName, accountPayload)
-      } catch (err) {
-        if (!link.done) link.approved = false
-        throw err
+        }
+        if (
+          link.pending.get(requestId) !== pending ||
+          !this._sendInvite(pending.channel, link.inviteText, link.spaceName, accountPayload)
+        ) {
+          this._dropLinkRequest(link, pending.channel)
+          throw new PeerNotesError(
+            'REQUEST_DISCONNECTED',
+            'That request is no longer connected. Ask them to try again.'
+          )
+        }
+        link.approved = true
+      } finally {
+        link.approving = false
       }
       for (const [rid, p] of link.pending) {
         if (rid !== requestId) this._sendDenied(p.channel)
@@ -2705,7 +2734,7 @@ class SpacesCore extends EventEmitter {
     await space.write('member.update', {
       person,
       ...(role === undefined ? {} : { role }),
-      displayName: displayName || ''
+      ...(role !== undefined && displayName === undefined ? {} : { displayName: displayName || '' })
     })
     return {}
   }
@@ -2739,20 +2768,24 @@ class SpacesCore extends EventEmitter {
   //
   // Leave: write member.remove for this person. Delete (admin): write it for every
   // other active member. Either way the space disappears from the UI at once, but its
-  // data stays on disk and keeps replicating until another person's device has our
-  // events (or there is nobody to tell); only then are its cores purged.
+  // data stays on disk and keeps replicating until the removals are signed and
+  // another person's device has our events (or there is nobody to tell).
 
   async spaceLeave({ spaceId }) {
     const space = this._getSpace(spaceId)
     const meta = await reader.getMeta(space.view)
     if (meta && meta.kind === 'personal') throw new PeerNotesError('INVALID_INPUT', 'Cannot leave your personal space')
-    const me = await this._membership(space)
-    const others = me.active ? await this._otherActivePersons(space) : []
+    const me = await this._leavingPerson(space)
+    if (me?.status === 'removed') {
+      await this._checkRemovedSpace(space)
+      return { pending: this.spaces.has(spaceId) || this.isRemoving(spaceId) }
+    }
+    const others = me?.status === 'active' ? await this._otherActivePersons(space) : []
     // the apply rule records a last-admin rejection silently instead of throwing, so check here
-    if (me.role === 'admin' && others.length > 0 && !others.some((p) => p.role === 'admin')) {
+    if (me?.role === 'admin' && others.length > 0 && !others.some((p) => p.role === 'admin')) {
       throw new PeerNotesError('LAST_ADMIN', 'You are the last admin — promote someone or delete the space')
     }
-    // nobody left to notify (solo, or already removed): just drop the local copy
+    // A solo space has nobody left to notify.
     return this._retire(space, 'leave', others.length > 0 ? [this.personId] : [])
   }
 
@@ -2768,9 +2801,12 @@ class SpacesCore extends EventEmitter {
     }
     if (!meta || meta.person !== this.personId)
       throw new PeerNotesError('OWNER_ONLY', 'Only the space owner can delete this space. You can leave it instead.')
-    const me = await this._membership(space)
-    // someone already removed from the space can only drop their own copy
-    const others = me.active ? await this._otherActivePersons(space) : []
+    const me = await this._leavingPerson(space)
+    if (me?.status === 'removed') {
+      await this._checkRemovedSpace(space)
+      return { pending: this.spaces.has(spaceId) || this.isRemoving(spaceId) }
+    }
+    const others = me?.status === 'active' ? await this._otherActivePersons(space) : []
     return this._retire(
       space,
       'delete',
@@ -2778,32 +2814,95 @@ class SpacesCore extends EventEmitter {
     )
   }
 
+  async _leavingPerson(space) {
+    const person = await reader.getPerson(space.view, this.personId)
+    if (person?.status === 'active') {
+      const device = await space._myDevice()
+      if (!space.writable || space.interrupted || device?.status !== 'active' || device.person !== this.personId) {
+        throw new PeerNotesError(
+          'CANNOT_LEAVE',
+          "This device can't make changes in this space yet, so it can't leave it. Open PeerNotes on a device that can edit."
+        )
+      }
+    }
+    return person
+  }
+
   // Called by the account when another of its devices left this space.
   async removeSpaceLocally(space) {
     if (space._retiring || space.closing || this.isRemoving(space.id)) return
+    const person = await reader.getPerson(space.view, this.personId)
+    if (person?.status === 'removed') return this._checkRemovedSpace(space)
+    if (space._retiring || space.closing || this._closed) return
     space._retiring = true
     await this._hold(space, { kind: 'leave', since: Date.now(), tell: false })
   }
 
+  async _signedRemoval(space, person) {
+    const length = space.view.core.signedLength
+    if (length <= 1) return false
+    const signed = space.view.checkout(length)
+    try {
+      const record = await reader.getPerson(signed, person.personId)
+      return record?.status === 'removed' && record.removedAt === person.removedAt
+    } finally {
+      await signed.close()
+    }
+  }
+
   _checkRemovedSpace(space) {
-    if (space._removalCheck || space._retiring || space.closing || this._closed) return
-    space._removalCheck = true
-    // Track only the view read: closing the space must not wait on its own removal.
-    space
-      .track(reader.getPerson(space.view, this.personId))
-      .then(async (person) => {
-        const removed = person && person.status === 'removed'
-        if (!removed || space._retiring || space.closing || this._closed) return
-        const spaceId = space.id
-        await this.account.forgetSpace(spaceId)
-        await this.removeSpaceLocally(space)
+    if (space._retiring || space.closing || this._closed) return
+    if (space._removalCheck) {
+      space._removalCheckAgain = true
+      return space._removalCheck
+    }
+    const check = async () => {
+      const person = await reader.getPerson(space.view, this.personId)
+      if (space._retiring || space.closing || this._closed) return null
+      const removed = person?.status === 'removed'
+      if (removed !== !!space._personRemoved) {
+        space._personRemoved = removed
+        if (this.opened)
+          this.emit('event', 'spaces.changed', removed ? { spaceId: space.id, access: 'person-removed' } : {})
+      }
+      return this.opened && removed && (await this._signedRemoval(space, person)) ? person : null
+    }
+    // Track the view reads only. Closing the space must not wait on its own removal.
+    space._removalCheck = space
+      .track(check())
+      .then(async (signed) => {
+        if (!signed || space._retiring || space.closing || this._closed) return
+        const current = await space.track(reader.getPerson(space.view, this.personId))
+        if (
+          current?.status !== 'removed' ||
+          current.removedAt !== signed.removedAt ||
+          space._retiring ||
+          space.closing ||
+          this._closed
+        )
+          return
+        space._retiring = true
+        try {
+          await this.account.forgetSpace(space.id)
+          if (!this._closed && !space.closing) {
+            await this._hold(space, { kind: 'leave', since: Date.now(), tell: false })
+          }
+        } catch (err) {
+          space._retiring = false
+          throw err
+        }
       })
-      .catch((err) => {
-        this.log('warn', 'removed-space-error', { message: err.message })
+      .catch(() => {
+        this.log('warn', 'removed-space-error')
       })
       .finally(() => {
-        space._removalCheck = false
+        space._removalCheck = null
+        if (space._removalCheckAgain) {
+          space._removalCheckAgain = false
+          this._checkRemovedSpace(space)
+        }
       })
+    return space._removalCheck
   }
 
   isRemoving(spaceId) {
@@ -2843,6 +2942,9 @@ class SpacesCore extends EventEmitter {
         for (const noteId of space.pendingNotes.keys()) await this.commitNote(space, noteId)
       }
       for (const person of personIds) await space.write('member.remove', { person })
+      // A later Autobase acknowledgement can advance this writer after the
+      // recipient has already removed its copy and disconnected.
+      const removalLength = personIds.length ? space.base.local.length : undefined
       if (personIds.length > 0) {
         await space.base.update()
         for (const person of personIds) {
@@ -2852,8 +2954,8 @@ class SpacesCore extends EventEmitter {
           }
         }
       }
-      await this.account.forgetSpace(space.id)
-      return await this._hold(space, { kind, since: Date.now(), tell: personIds.length > 0 })
+      if (personIds.length === 0) await this.account.forgetSpace(space.id)
+      return await this._hold(space, { kind, since: Date.now(), tell: personIds.length > 0, removalLength })
     } catch (err) {
       space._retiring = false
       throw err
@@ -2862,14 +2964,23 @@ class SpacesCore extends EventEmitter {
 
   // Hides the space and finishes the removal now, or leaves it to the background loop.
   async _hold(space, pending) {
+    // Cancelling a restore also holds a Personal space, to deliver a device removal.
+    const membershipRemoval = pending.tell && (await reader.getMeta(space.view))?.kind !== 'personal'
+    space._pendingMembershipRemoval = membershipRemoval
     this.registry.setPendingRemoval(space.localId, pending)
     this.spaces.delete(space.id)
-    this._removing.set(space.id, space)
-    this._dropSpaceRefs(space)
-    await this._stopLive(space)
+    const spaceId = space.id
+    this._removing.set(spaceId, space)
+    if (!membershipRemoval) {
+      this._dropSpaceRefs(space)
+      await this._stopLive(space)
+    }
     if (this.opened) this.emit('event', 'spaces.changed', {})
     await this._tryFinishRemoval(space)
-    if (this._removing.has(space.id)) {
+    if (membershipRemoval && this.spaces.has(spaceId)) {
+      throw new PeerNotesError('INTERNAL', 'The removal was reversed. Try again.')
+    }
+    if (this._removing.has(spaceId)) {
       this._startRemovalTimer()
       return { pending: true }
     }
@@ -2887,7 +2998,7 @@ class SpacesCore extends EventEmitter {
     for (const map of [this._lastSnap, this._excerptJobs]) {
       for (const key of [...map.keys()]) if (key.startsWith(space.id)) map.delete(key)
     }
-    this._invalidateBacklinks(space)
+    reader.dropBacklinksCache(space.id)
   }
 
   _startRemovalTimer() {
@@ -2918,9 +3029,34 @@ class SpacesCore extends EventEmitter {
       try {
         // _purgeKeys is captured before close yields. Another removal tick must
         // not purge those cores until that close has actually completed.
-        if (space._purgeKeys || !space._registryEntry.pendingRemoval.tell || (await this._removalDelivered(space))) {
-          await this._finishRemoval(space)
+        const pending = space._registryEntry.pendingRemoval
+        if (!space._purgeKeys && pending.tell) {
+          if (space._pendingMembershipRemoval && !this.opened) return
+          let people = null
+          if (space._pendingMembershipRemoval) {
+            people =
+              pending.kind === 'leave'
+                ? [await reader.getPerson(space.view, this.personId)]
+                : (await reader.listPersons(space.view)).filter((person) => person.personId !== this.personId)
+          }
+          if (people && (people.length === 0 || people.some((person) => person?.status !== 'removed'))) {
+            this.registry.setPendingRemoval(space.localId, undefined)
+            this._removing.delete(space.id)
+            space._retiring = false
+            this.spaces.set(space.id, space)
+            if (this.opened) this.emit('event', 'spaces.changed', {})
+            return
+          }
+          if (!(await this._removalDelivered(space))) return
+          if (people) {
+            for (const person of people) {
+              if (!(await this._signedRemoval(space, person))) return
+            }
+            await this.account.forgetSpace(space.id)
+            this._dropSpaceRefs(space)
+          }
         }
+        await this._finishRemoval(space)
       } catch (err) {
         this.log('warn', 'space-removal-error', { localId: space.localId.slice(0, 8), message: err.message })
       }
@@ -2933,24 +3069,26 @@ class SpacesCore extends EventEmitter {
     }
   }
 
-  // True once a device of another person holds all of our local writer's events.
+  // Older pending removals have no recorded length and still require the full writer.
   async _removalDelivered(space) {
-    return this._deliveredTo(space, await this._otherPeopleNets(space))
+    const length = space._registryEntry.pendingRemoval.removalLength
+    return this._deliveredTo(space, await this._otherPeopleNets(space), length)
   }
 
   // True once a peer whose swarm key is in `nets` (null = any peer) holds all of
   // our local writer's events, including peers that already disconnected.
-  _deliveredTo(space, nets) {
+  _deliveredTo(space, nets, through) {
     if (!space.base || space.closing) return false
     const local = space.base.local
+    const required = Number.isSafeInteger(through) && through > 0 ? through : local.length
     if (
       local.peers.some(
-        (peer) => peer.remoteLength >= local.length && (nets === null || nets.has(hex(peer.stream.remotePublicKey)))
+        (peer) => peer.remoteLength >= required && (nets === null || nets.has(hex(peer.stream.remotePublicKey)))
       )
     )
       return true
     for (const [net, length] of space._deliveredLengths || []) {
-      if (length >= local.length && (nets === null || nets.has(net))) return true
+      if (length >= required && (nets === null || nets.has(net))) return true
     }
     return false
   }
@@ -3000,15 +3138,44 @@ class SpacesCore extends EventEmitter {
     return nets.size > 0 ? nets : null
   }
 
+  async _includeRetiredCores(spaceId, keys) {
+    // Autobase sets local referrer metadata on writers and views. Retired
+    // ones may have neither a name nor an open session. Read only metadata,
+    // without opening replication sessions for the other spaces.
+    for await (const key of this.store.list()) {
+      const id = hex(key)
+      if (keys.has(id)) continue
+      const storage = await this.store.storage.resumeCore(key)
+      if (!storage) continue
+      try {
+        const batch = storage.read()
+        const pending = batch.getUserData('referrer')
+        batch.tryFlush()
+        const owner = await pending
+        if (owner && hex(owner) === spaceId) keys.set(id, key)
+      } finally {
+        await storage.close()
+      }
+    }
+  }
+
   async _finishRemoval(space) {
     const entry = space._registryEntry
-    if (!space._purgeKeys) {
-      space._purgeKeys = space.coreDiscoveryKeys()
-      await this._closeSpace(space)
+    if (!space._purgeKeys) space._purgeKeys = space.coreDiscoveryKeys()
+    await this._closeSpace(space, { removing: true })
+    // Open sessions include remote writers without aliases. Also collect named
+    // cores after shutdown, including inactive ones and any opened by the flush.
+    const keys = new Map(space._purgeKeys.map((key) => [b4a.toString(key, 'hex'), key]))
+    for (const store of [space.store, space.blobsStore]) {
+      if (!store) continue
+      // An unscoped list would include every other space on this device.
+      if (!store.ns?.length) throw new PeerNotesError('INTERNAL', 'Missing space namespace')
+      for await (const key of this.store.list(store.ns)) keys.set(b4a.toString(key, 'hex'), key)
     }
+    await this._includeRetiredCores(entry.key, keys)
     // corestore keeps every core of every space in one database, so cores are purged by key
     await this.store.purge(
-      space._purgeKeys.map((discoveryKey) => ({ discoveryKey })),
+      Array.from(keys.values(), (discoveryKey) => ({ discoveryKey })),
       { force: true }
     )
     this.registry.removeNotebook(entry.localId)
@@ -3017,11 +3184,12 @@ class SpacesCore extends EventEmitter {
     this._removing.delete(entry.key) // space.id is empty once the space is closed
   }
 
-  async _closeSpace(space) {
+  async _closeSpace(space, { removing = false } = {}) {
     try {
       await space.close()
     } catch (err) {
       this.log('warn', 'space-close-error', { message: err.message })
+      if (removing) throw err
     }
     if (space.member) {
       try {
@@ -3044,6 +3212,7 @@ class SpacesCore extends EventEmitter {
           await store.close()
         } catch (err) {
           this.log('warn', 'space-store-close-error', { message: err.message })
+          if (removing) throw err
         }
       }
     }
@@ -3058,14 +3227,29 @@ class SpacesCore extends EventEmitter {
   async listSpaces() {
     const list = []
     for (const space of this.spaces.values()) {
+      if (space._personRemoved) continue
       const meta = await reader.getMeta(space.view)
+      const device = await space._myDevice()
+      const person = await reader.getPerson(space.view, device?.person ?? this.personId)
+      const writable = space.writable
+      const access =
+        person?.status === 'removed'
+          ? 'person-removed'
+          : device?.status === 'removed'
+            ? 'removed'
+            : person?.role === 'viewer'
+              ? 'viewer'
+              : writable && device?.status === 'active' && person?.status === 'active'
+                ? 'edit'
+                : 'waiting'
       list.push({
         spaceId: space.id,
         name: meta ? meta.name : space._registryEntry ? space._registryEntry.name : '',
         kind: meta ? meta.kind : null,
         person: meta ? meta.person : null,
-        writable: space.writable,
-        role: await space.myRole()
+        writable,
+        role: device ? (person?.role ?? null) : null,
+        access
       })
     }
     list.sort((a, b) => ((a.name || '').toLowerCase() < (b.name || '').toLowerCase() ? -1 : 1))
@@ -3352,12 +3536,11 @@ class SpacesCore extends EventEmitter {
     const space = this._getSpace(spaceId)
     const note = await reader.getNote(space.view, noteId)
     if (!note) throw new PeerNotesError('NOT_FOUND', 'Note not found')
-    const items = await reader.backlinksFor(
-      space.view,
-      space.id,
-      noteId,
-      this.liveSync ? (id) => this.cache.text(space.id, id) : null
-    )
+    // Cached documents can hold live edits that are not in the view yet. The rest are read
+    // from the view, so a scan never pushes open notes out of the cache.
+    const isLive = (id) => this.liveSync && this.cache.has(space.id, id)
+    const loadText = (id) => (isLive(id) ? this.cache.text(space.id, id) : reader.getNoteText(space.view, id))
+    const items = await reader.backlinksFor(space.view, space.id, noteId, loadText, isLive)
     return items.sort((a, b) => a.name.localeCompare(b.name) || a.noteId.localeCompare(b.noteId))
   }
 
@@ -3368,22 +3551,29 @@ class SpacesCore extends EventEmitter {
   }
 
   async _createNote(space, noteId, { folderId, name, order, update }, requireApplied = false) {
-    await space.write('note.create', { noteId, folderId, name: name || '', order: order || 'a0' }, 0, {
-      requireApplied
-    })
+    // One append: a note is never saved without its text, and it costs one storage write.
+    const followUps = []
+    let text = ''
     if (update) {
-      await space.write('note.update', { noteId, update })
-      // history starts with the initial text; the list preview is stored with the note
+      followUps.push({ type: 'note.update', payload: { noteId, update } })
       try {
-        const text = this._textFromUpdate(update)
-        if (text !== '') {
-          await this._writeSnapshot(space, noteId, text, {})
-          await this._setExcerpt(space, noteId, text)
-        }
+        text = this._textFromUpdate(update)
       } catch (err) {
         this.log('warn', 'create-extras-failed', { message: err.message })
       }
     }
+    if (text !== '') {
+      // history starts with the initial text; the list preview is stored with the note
+      const version = { noteId, label: null, text: reader.encodeVersionText(text), author: 'user' }
+      followUps.push({ type: 'note.version', payload: version, optional: true })
+      const excerpt = excerptOf(text, name || '')
+      if (excerpt !== '') followUps.push({ type: 'note.excerpt', payload: { noteId, excerpt }, optional: true })
+    }
+    const ev = await space.write('note.create', { noteId, folderId, name: name || '', order: order || 'a0' }, 0, {
+      requireApplied,
+      followUps
+    })
+    if (text !== '') this._lastSnap.set(space.id + noteId, ev.ts)
     this._invalidateBacklinks(space)
     return { noteId }
   }

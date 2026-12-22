@@ -21,7 +21,9 @@ import {
   MAX_ATTACHMENT_BYTES,
   runFormatCommand,
   splitWikilinkTarget,
+  type AiEdit,
   type EditorContext,
+  type EditorSelection,
   type EditorPosition,
   type EmbedAttachment,
   type FormatCommand,
@@ -60,6 +62,8 @@ export interface NoteEditorHandle {
   applyPresence(update: string): void
   /** Current editor text. */
   getText(): string
+  getSelection(): EditorSelection | undefined
+  applyAiEdit(edit: AiEdit): boolean
   getOutlineLine(): number
   subscribeInfo(listener: (event: NoteInfoEvent) => void): () => void
   /** Flush any pending debounced onChange so the host can save immediately. */
@@ -958,6 +962,14 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
 
       getText() {
         return editorRef.current?.getText() ?? initialTextRef.current
+      },
+
+      getSelection() {
+        return modeRef.current === 'reading' ? undefined : editorRef.current?.getSelection()
+      },
+
+      applyAiEdit(edit) {
+        return !disabledRef.current && (editorRef.current?.applyAiEdit(edit) ?? false)
       },
 
       getOutlineLine() {

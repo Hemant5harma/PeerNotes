@@ -89,6 +89,9 @@ export const errorMessages: Record<string, string> = {
   NOT_ADMIN: 'Only admins of this space can do that.',
   PERSONAL_SPACE: 'Your Personal space is private and cannot be shared. Create a shared space instead.',
   REMOVED: 'This device was removed from the notebook. You can still read notes saved here.',
+  CANNOT_LEAVE:
+    "This device can't make changes in this space yet, so it can't leave it. Open PeerNotes on a device that can edit.",
+  REQUEST_DISCONNECTED: 'That request is no longer connected. Ask them to try again.',
   LAST_ADMIN: "You're the last admin. Make someone else an admin first. Only the owner can delete the space.",
   INVALID_INVITE: "That invite isn't valid. Ask for a new one and paste the whole text.",
   INVALID_CODE: 'Enter the 8-digit code shown on your other device.',

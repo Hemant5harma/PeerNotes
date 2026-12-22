@@ -111,6 +111,7 @@ test('leave while offline: hidden and pending, purged once a peer connects, resu
   await a.close()
 
   const res = await b.spaceLeave({ spaceId })
+  t.absent(b.account.data.skipped?.[spaceId], 'no account leave record while the removal is unsigned')
   t.is(res.pending, true, 'no peer online: pending')
   t.alike(
     (await b.listSpaces()).filter((s) => s.spaceId === spaceId),
@@ -133,8 +134,29 @@ test('leave while offline: hidden and pending, purged once a peer connects, resu
   const a2 = await openCore(t, tn, aDir)
   await waitFor(() => !b2.isRemoving(spaceId), 90000)
   t.is(await coreCount(b2), 0, 'purged after a peer received the event')
+  t.ok(b2.account.data.skipped?.[spaceId], 'signed leave recorded for the account after restart')
   await waitFor(async () => (await personStatus(a2, spaceId, bPerson)) === 'removed', 60000)
   t.is(await personStatus(a2, spaceId, aPerson), 'active', 'A is untouched')
+})
+
+test('removal waits for its own delivery, not subsequent acknowledgements', async function (t) {
+  const core = Object.create(SpacesCore.prototype)
+  const nets = new Set(['recipient'])
+  core._otherPeopleNets = async () => nets
+  const space = {
+    base: { local: { length: 6, peers: [] } },
+    _registryEntry: { pendingRemoval: { removalLength: 5 } },
+    _deliveredLengths: new Map([
+      ['recipient', 4],
+      ['unrelated', 6]
+    ])
+  }
+  t.absent(await core._removalDelivered(space), 'an unrelated peer cannot count')
+  space._deliveredLengths.set('recipient', 5)
+  t.ok(await core._removalDelivered(space), 'the recipient got the removal before disconnecting')
+  t.absent(core._deliveredTo(space, nets), 'ordinary delivery still waits for the entire writer')
+  delete space._registryEntry.pendingRemoval.removalLength
+  t.absent(await core._removalDelivered(space), 'legacy entries retain the stricter check')
 })
 
 test('delete while offline stays pending until a member is reached', async function (t) {
@@ -143,9 +165,14 @@ test('delete while offline stays pending until a member is reached', async funct
   const bDir = await tmp(t)
   const { a, b, spaceId } = await sharedPair(t, tn, { bDir })
   await b.close()
+  // Wait for the admin to observe the disconnect before deleting offline.
+  // Otherwise the old connection can still be closing when B reconnects.
+  await waitFor(() => a.conns.size === 0)
 
   t.is((await a.spaceDelete({ spaceId })).pending, true, 'pending while B is offline')
+  t.absent(a.account.data.skipped?.[spaceId], 'no account leave record while the deletion is unsigned')
   t.ok(a.isRemoving(spaceId), 'still held')
+  t.ok(a.registry.entries().find((entry) => entry.key === spaceId).pendingRemoval.removalLength > 0)
   const b2 = await openCore(t, tn, bDir)
   await waitFor(() => !a.isRemoving(spaceId), 90000)
   t.is(await coreCount(a), 0, 'purged after B received the removal')
@@ -160,6 +187,152 @@ test('removed members automatically drop and purge their local space', async fun
   await a.memberRemove({ spaceId, person: b.personId })
   await waitFor(() => !b.spaces.has(spaceId) && !b.isRemoving(spaceId))
   t.is(await coreCount(b), 0, 'removed copy purged automatically')
+})
+
+test('person removal stays hidden until signed and can be reversed', async function (t) {
+  const core = Object.create(SpacesCore.prototype)
+  Object.defineProperty(core, 'personId', { value: 'person' })
+  const changes = []
+  const active = { personId: 'person', role: 'editor', status: 'active' }
+  const removed = { ...active, status: 'removed' }
+  let current = removed
+  let signed = active
+  const space = {
+    id: 'space',
+    writable: true,
+    _myDevice: async () => ({ person: 'person', status: 'active' }),
+    track: (promise) => promise,
+    view: {
+      core: { signedLength: 2 },
+      get: async (key) => (key === 'person/person' ? { value: current } : null),
+      checkout: () => ({
+        get: async () => ({ value: signed }),
+        close: async () => {}
+      })
+    }
+  }
+  core.opened = true
+  core.spaces = new Map([[space.id, space]])
+  core._removing = new Map()
+  core.account = { forgetSpace: async () => changes.push('account') }
+  core._hold = async () => {
+    changes.push('purge')
+    core.spaces.delete(space.id)
+  }
+  core.on('event', (name, data) => {
+    if (name === 'spaces.changed') changes.push(data?.access ?? 'catalogue')
+  })
+  async function check() {
+    core._checkRemovedSpace(space)
+    await waitFor(() => !space._removalCheck)
+  }
+
+  t.is((await core.listSpaces())[0]?.access, 'person-removed', 'person removal has its own access value')
+  await check()
+  t.alike(await core.listSpaces(), [], 'hidden immediately')
+  t.ok(core.spaces.has(space.id), 'keeps the replica open')
+  t.alike(changes, ['person-removed'], 'only the catalogue changes')
+  await core.removeSpaceLocally(space)
+  t.alike(changes, ['person-removed'], 'an account leave record cannot finalize an unsigned removal')
+
+  current = active
+  await check()
+  t.is((await core.listSpaces())[0]?.access, 'edit', 'a reversal restores access')
+  t.alike(changes, ['person-removed', 'catalogue'])
+
+  current = signed = removed
+  space.writable = false
+  t.alike(await core.spaceLeave({ spaceId: space.id }), { pending: false }, 'an already removed person can leave')
+  t.alike(changes, ['person-removed', 'catalogue', 'person-removed', 'account', 'purge'], 'signing permits cleanup')
+})
+
+test('leave and delete refuse an active member whose device cannot write', async function (t) {
+  const core = Object.create(SpacesCore.prototype)
+  Object.defineProperty(core, 'personId', { value: 'owner' })
+  const person = { status: 'active', role: 'admin' }
+  const space = {
+    id: 'space',
+    writable: false,
+    _myDevice: async () => null,
+    view: {
+      get: async (key) => ({ value: key === 'person/owner' ? person : { kind: 'shared', person: 'owner' } }),
+      async *createReadStream() {}
+    }
+  }
+  core.spaces = new Map([[space.id, space]])
+  let forgotten = 0
+  core.account = { forgetSpace: async () => forgotten++ }
+  core._hold = async () => ({ pending: false })
+  const message =
+    "This device can't make changes in this space yet, so it can't leave it. Open PeerNotes on a device that can edit."
+  for (const method of ['spaceLeave', 'spaceDelete']) {
+    const err = await failure(() => core[method]({ spaceId: space.id }))
+    t.is(err?.code, 'CANNOT_LEAVE')
+    t.is(err?.message, message)
+  }
+  t.is(forgotten, 0, 'active membership never writes the leave record')
+})
+
+test('a reversed pending leave or deletion returns to the catalogue', async function (t) {
+  for (const kind of ['leave', 'delete']) {
+    const core = Object.create(SpacesCore.prototype)
+    Object.defineProperty(core, 'personId', { value: 'owner' })
+    const person = { personId: kind === 'leave' ? 'owner' : 'member', status: 'active' }
+    const entry = { pendingRemoval: { kind, tell: true } }
+    const space = {
+      id: 'space',
+      localId: 'local',
+      _registryEntry: entry,
+      _pendingMembershipRemoval: true,
+      _retiring: true,
+      view: {
+        get: async () => ({ value: person }),
+        async *createReadStream() {
+          yield { value: person }
+        }
+      }
+    }
+    core.opened = true
+    core.spaces = new Map()
+    core._removing = new Map([[space.id, space]])
+    core.registry = { setPendingRemoval: (_id, pending) => (entry.pendingRemoval = pending) }
+    core._removalDelivered = async () => true
+    core._finishRemoval = async () => t.fail('a reversed removal cannot purge')
+    const changes = []
+    core.on('event', (name) => changes.push(name))
+
+    await core._tryFinishRemoval(space)
+    t.is(core.spaces.get(space.id), space, kind + ' reversal restores the space')
+    t.absent(core.isRemoving(space.id), 'no pending removal in memory')
+    t.absent(Object.hasOwn(JSON.parse(JSON.stringify(entry)), 'pendingRemoval'), 'no pending removal on disk')
+    t.alike(changes, ['spaces.changed'])
+  }
+})
+
+test('a role change preserves a name written by an earlier queued update', async function (t) {
+  const tn = await testnet(t)
+  const core = await openCore(t, tn)
+  const space = await core.createSharedSpace('Team')
+  const person = '22'.repeat(32)
+  const spaceId = space.id
+  await core.memberAdd({ spaceId, person, role: 'editor', displayName: 'Old name' })
+  const { promise: queued, resolve: onQueued } = Promise.withResolvers()
+  const { promise: release, resolve: append } = Promise.withResolvers()
+  const renaming = space.write('member.update', { person, role: 'editor', displayName: 'Current name' }, 0, {
+    async beforeAppend() {
+      onQueued()
+      await release
+      return true
+    }
+  })
+  await queued
+  const changing = core.memberUpdate({ spaceId, person, role: 'viewer' })
+  await new Promise((resolve) => setImmediate(resolve))
+  append()
+  await Promise.all([renaming, changing])
+  const updated = await reader.getPerson(space.view, person)
+  t.is(updated.role, 'viewer')
+  t.ok(updated.displayName === 'Current name', 'keeps the name from the earlier queued event')
 })
 
 test('non-owner delete is refused with OWNER_ONLY and keeps the space', async function (t) {
@@ -308,6 +481,40 @@ test('removal waits for async live close before purging, including concurrent ch
   t.is(await coreCount(core), 0, 'no sessions survive the purge')
 })
 
+test('removal purges closed and late cores only in the removed space', async function (t) {
+  t.timeout(60000)
+  const core = await openCore(t, await testnet(t))
+  const space = await core.createSharedSpace('Remove')
+  const keep = await core.createSharedSpace('Keep')
+  // Autobase records its key on unnamed remote writers and old view cores.
+  // Their sessions may be gone before the space closes.
+  const retired = space.store.get({ keyPair: require('hypercore-crypto').keyPair() })
+  await retired.append('retired writer')
+  await retired.setUserData('referrer', space.base.key)
+  const retiredKey = retired.discoveryKey
+  await retired.close()
+  const other = keep.store.get({ name: 'unrelated' })
+  await other.append('keep')
+  const old = space.store.get({ name: 'inactive' })
+  await old.append('old')
+  await old.close()
+  const beforeClose = space._beforeClose
+  space._beforeClose = async () => {
+    await beforeClose()
+    const late = space.blobsStore.get({ name: 'late' })
+    await late.append('late')
+    await late.close()
+  }
+  await core.spaceLeave({ spaceId: space.id })
+  t.absent(await core.store.getAuth(retiredKey), 'retired unnamed writer removed')
+  for (const store of [space.store, space.blobsStore]) {
+    const keys = []
+    for await (const key of core.store.list(store.ns)) keys.push(key)
+    t.is(keys.length, 0, 'no named cores remain')
+  }
+  t.is((await other.get(0)).toString(), 'keep', 'other space remains intact')
+})
+
 test('space close can retry a failed pending flush', async function (t) {
   t.timeout(60000)
   const tn = await testnet(t)
@@ -321,7 +528,11 @@ test('space close can retry a failed pending flush', async function (t) {
   }
   await t.exception(() => space.close(), /injected flush failure/)
   t.absent(space.closing, 'failed flush leaves the space open')
+  const spaceId = space.id
+  t.ok((await core.spaceLeave({ spaceId })).pending, 'a failed flush keeps removal pending')
+  t.ok(await coreCount(core), 'no purge before the flush succeeds')
   fail = false
-  await core.spaceLeave({ spaceId: space.id })
+  await core._tryFinishRemoval(space)
+  t.absent(core.isRemoving(spaceId), 'retry completes the removal')
   t.is(await coreCount(core), 0, 'a later close completes and purges safely')
 })

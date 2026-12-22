@@ -11,6 +11,7 @@ import { NoteEditor, type NoteEditorHandle, type NoteWritingStats } from '../com
 import { EmptyState } from './EmptyState'
 import { FormatToolbar } from './FormatToolbar'
 import type { EditorContext } from '@peernotes/editor'
+import { spaceAccessMessage, type SpaceAccess } from '@peernotes/shared/space-access'
 import type { EditorMode } from './types'
 import type { Folder, Note } from '../types'
 
@@ -24,6 +25,7 @@ const CodeIcon = commandIcon('code')
 
 export interface EditorPaneProps {
   note: Note | null
+  aiWriting?: React.ReactNode
   title: string
   titleInputRef: React.RefObject<HTMLInputElement | null>
   focusTitle: boolean
@@ -36,6 +38,7 @@ export interface EditorPaneProps {
   onMode: (mode: EditorMode) => void
   onToggleMode: () => void
   writable: boolean
+  access?: SpaceAccess
   pinned: boolean
   errorMsg: string | null
   /** Narrow viewport: show a Back button that returns to the list. */
@@ -101,6 +104,7 @@ function NotePath({
 
 export function EditorPane({
   note,
+  aiWriting,
   title,
   titleInputRef,
   focusTitle,
@@ -113,6 +117,7 @@ export function EditorPane({
   onMode,
   onToggleMode,
   writable,
+  access,
   pinned,
   errorMsg,
   showBack,
@@ -143,7 +148,11 @@ export function EditorPane({
   return (
     <div className="editor-column" role="region" aria-label={onClose ? 'Side editor' : 'Editor'} tabIndex={-1}>
       {errorMsg ? <div className="editor-banner error">{errorMsg}</div> : null}
-      {!writable && note ? <div className="editor-banner warning">This space is read-only on this device.</div> : null}
+      {hasSpace && !writable ? (
+        <div className="editor-banner warning" role="status">
+          {spaceAccessMessage(access)}
+        </div>
+      ) : null}
 
       {note ? (
         <>
@@ -177,6 +186,7 @@ export function EditorPane({
             >
               {mode === 'reading' ? <Pencil size={16} /> : <BookOpen size={16} />}
             </button>
+            {writable ? aiWriting : null}
             <button
               className={`button-ghost toolbar-button ${infoActive ? 'active' : ''}`}
               aria-label="Note info"

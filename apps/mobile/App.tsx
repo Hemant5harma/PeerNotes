@@ -8,12 +8,15 @@ import type { NetInfoState } from '@react-native-community/netinfo'
 import { CalendarDays, PanelsTopLeft, Search, SquarePen } from 'lucide-react-native'
 
 import { backend, call, onEvent } from './src/api'
+import { useBackendEvent } from './src/hooks/useBackendEvent'
+import { spaceAccessMessage } from '@peernotes/shared/space-access'
 import { NoteExporter } from './src/components/NoteExporter'
 import { flushAll } from './src/lifecycle'
 import { initBackgroundSync, isBackgroundSyncEnabled, onBackgroundSyncEnabledChanged } from './src/foreground'
 import { NavProvider, useNav, type Route } from './src/nav'
 import { useDeepLinks } from './src/deeplinks'
 import { SettingsProvider } from './src/settings'
+import { eraseWritingSettings } from './src/ai/settings'
 import { ThemeProvider, useTheme } from './src/theme'
 import Starting from './src/screens/Starting'
 import Home from './src/screens/Home'
@@ -231,6 +234,9 @@ function useEraseRestart() {
         setErasing(true)
         void (async () => {
           try {
+            const removed = await eraseWritingSettings()
+            if (!removed)
+              Alert.alert('Could not remove the saved AI key', 'Clear the app data in Android settings to remove it.')
             await backend.restart()
           } catch {
             /* Starting shows the backend error and a retry */
@@ -248,6 +254,11 @@ function Root() {
   const { current } = useNav()
   useDeepLinks()
   const erasing = useEraseRestart()
+  useBackendEvent('spaces.changed', (data) => {
+    if ((data as { access?: string } | undefined)?.access === 'person-removed') {
+      Alert.alert(spaceAccessMessage('person-removed'))
+    }
+  })
   const theme = useTheme()
   const insets = useSafeAreaInsets()
   const showTabBar = showsTabBar(current.name)
