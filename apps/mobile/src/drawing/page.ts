@@ -390,7 +390,8 @@ function addPoint(event: PointerEvent, rect: DOMRect) {
   }
   const point = paperPoint(x, y, event.pointerType === 'pen' ? event.pressure || 0.2 : 0.5, drawing.height)
   const tail = live.points.at(-1)
-  if (tail && tail[0] === point[0] && tail[1] === point[1] && tail[2] === point[2]) return
+  if (tail && tail[0] === point[0] && tail[1] === point[1] && (tail[2] === point[2] || event.type === 'pointerup'))
+    return
   live.points.push(point)
   changed()
   if (live.points.length === 1) updateControls()
@@ -500,6 +501,8 @@ viewport.addEventListener('pointermove', (event) => {
 
 function endPointer(event: PointerEvent) {
   if (event.pointerId === writer) {
+    // Android can deliver the last part of a fast stroke only on release.
+    if (event.type === 'pointerup' && live && !saving && !canceling) addPoint(event, paper.getBoundingClientRect())
     writer = nextStrokeCheckpoint = null
     if (event.pointerType === 'pen') {
       penDown = false

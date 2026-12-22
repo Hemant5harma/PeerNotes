@@ -1,7 +1,7 @@
 # Pen drawing (beta)
 
-This Android beta is for the owner’s test. It starts off and applies only to
-this device. In Settings, under **Beta**, turn on **Pen drawing (beta)**.
+Pen drawing is off by default. On each Android device where you want to try it,
+open **Settings** and turn on **Pen drawing (beta)** under **Beta**.
 
 In a note you can edit, open **Insert** and choose **Drawing**. Write with your
 pen, scroll with one finger, and pinch with two fingers to zoom. In **More**,
@@ -12,6 +12,9 @@ Once there’s ink on the page, tap **Done** to save the drawing as a picture in
 view the picture. To make changes on Android with the beta on, tap the picture
 in the editor and choose **Edit drawing**. If the original link has been
 removed, PeerNotes adds a new picture. Previous versions keep the old picture.
+
+<img src="../assets/android/drawing.png" width="260" alt="Editing a garden shed sketch with the Android pen tools" />
+<img src="../assets/android/saved-drawing.png" width="260" alt="The saved sketch in the Garden plans note" />
 
 PeerNotes keeps a draft on this device while you draw. When you leave the
 drawing, choose **Keep editing**, **Close** to keep the draft, or **Discard**

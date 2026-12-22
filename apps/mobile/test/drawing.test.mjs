@@ -37,6 +37,12 @@ import * as model from '../src/drawing/model.ts'
 import * as pngModule from '../src/drawing/png.ts'
 import { compile, component, find, read } from './component-harness.mjs'
 
+test('drawing tool labels keep their natural width on narrow phones', () => {
+  const html = read('../src/drawing/page.html')
+  assert.match(html, /#tools\s*\{[^}]*flex-wrap: wrap/)
+  assert.match(html, /#tools > \*\s*\{[^}]*flex-shrink: 0/)
+})
+
 const pen = {
   tool: 'pen',
   color: 1,
@@ -406,6 +412,7 @@ test('drawing page grows by copying pixels, clips erases and only enables Done w
   )
   const pointer = (event, x, y) =>
     get('viewport').events[event]({
+      type: event,
       pointerId: 1,
       pointerType: 'pen',
       clientX: x,
@@ -449,9 +456,10 @@ test('drawing page grows by copying pixels, clips erases and only enables Done w
   now = 5500
   tick()
   assert.equal(draftCount(), 1)
-  pointer('pointerup', 30, 950)
+  pointer('pointerup', 40, 960)
   tick()
   assert.equal(draftCount(), 2)
+  assert.deepEqual(JSON.parse(messages.at(-1).drawing).strokes[0].points.at(-1), paperPoint(40, 960, 0.5, MAX_HEIGHT))
   get('eraser').onclick()
   calls.length = 0
   pointer('pointerdown', 20, 940)
