@@ -139,6 +139,26 @@ test('leave while offline: hidden and pending, purged once a peer connects, resu
   t.is(await personStatus(a2, spaceId, aPerson), 'active', 'A is untouched')
 })
 
+test('removal waits for its own delivery, not subsequent acknowledgements', async function (t) {
+  const core = Object.create(SpacesCore.prototype)
+  const nets = new Set(['recipient'])
+  core._otherPeopleNets = async () => nets
+  const space = {
+    base: { local: { length: 6, peers: [] } },
+    _registryEntry: { pendingRemoval: { removalLength: 5 } },
+    _deliveredLengths: new Map([
+      ['recipient', 4],
+      ['unrelated', 6]
+    ])
+  }
+  t.absent(await core._removalDelivered(space), 'an unrelated peer cannot count')
+  space._deliveredLengths.set('recipient', 5)
+  t.ok(await core._removalDelivered(space), 'the recipient got the removal before disconnecting')
+  t.absent(core._deliveredTo(space, nets), 'ordinary delivery still waits for the entire writer')
+  delete space._registryEntry.pendingRemoval.removalLength
+  t.absent(await core._removalDelivered(space), 'legacy entries retain the stricter check')
+})
+
 test('delete while offline stays pending until a member is reached', async function (t) {
   t.timeout(180000)
   const tn = await testnet(t)
@@ -152,6 +172,7 @@ test('delete while offline stays pending until a member is reached', async funct
   t.is((await a.spaceDelete({ spaceId })).pending, true, 'pending while B is offline')
   t.absent(a.account.data.skipped?.[spaceId], 'no account leave record while the deletion is unsigned')
   t.ok(a.isRemoving(spaceId), 'still held')
+  t.ok(a.registry.entries().find((entry) => entry.key === spaceId).pendingRemoval.removalLength > 0)
   const b2 = await openCore(t, tn, bDir)
   await waitFor(() => !a.isRemoving(spaceId), 90000)
   t.is(await coreCount(a), 0, 'purged after B received the removal')
@@ -465,6 +486,13 @@ test('removal purges closed and late cores only in the removed space', async fun
   const core = await openCore(t, await testnet(t))
   const space = await core.createSharedSpace('Remove')
   const keep = await core.createSharedSpace('Keep')
+  // Autobase records its key on unnamed remote writers and old view cores.
+  // Their sessions may be gone before the space closes.
+  const retired = space.store.get({ keyPair: require('hypercore-crypto').keyPair() })
+  await retired.append('retired writer')
+  await retired.setUserData('referrer', space.base.key)
+  const retiredKey = retired.discoveryKey
+  await retired.close()
   const other = keep.store.get({ name: 'unrelated' })
   await other.append('keep')
   const old = space.store.get({ name: 'inactive' })
@@ -478,6 +506,7 @@ test('removal purges closed and late cores only in the removed space', async fun
     await late.close()
   }
   await core.spaceLeave({ spaceId: space.id })
+  t.absent(await core.store.getAuth(retiredKey), 'retired unnamed writer removed')
   for (const store of [space.store, space.blobsStore]) {
     const keys = []
     for await (const key of core.store.list(store.ns)) keys.push(key)

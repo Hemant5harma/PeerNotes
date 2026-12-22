@@ -2942,6 +2942,9 @@ class SpacesCore extends EventEmitter {
         for (const noteId of space.pendingNotes.keys()) await this.commitNote(space, noteId)
       }
       for (const person of personIds) await space.write('member.remove', { person })
+      // A later Autobase acknowledgement can advance this writer after the
+      // recipient has already removed its copy and disconnected.
+      const removalLength = personIds.length ? space.base.local.length : undefined
       if (personIds.length > 0) {
         await space.base.update()
         for (const person of personIds) {
@@ -2952,7 +2955,7 @@ class SpacesCore extends EventEmitter {
         }
       }
       if (personIds.length === 0) await this.account.forgetSpace(space.id)
-      return await this._hold(space, { kind, since: Date.now(), tell: personIds.length > 0 })
+      return await this._hold(space, { kind, since: Date.now(), tell: personIds.length > 0, removalLength })
     } catch (err) {
       space._retiring = false
       throw err
@@ -3066,24 +3069,26 @@ class SpacesCore extends EventEmitter {
     }
   }
 
-  // True once a device of another person holds all of our local writer's events.
+  // Older pending removals have no recorded length and still require the full writer.
   async _removalDelivered(space) {
-    return this._deliveredTo(space, await this._otherPeopleNets(space))
+    const length = space._registryEntry.pendingRemoval.removalLength
+    return this._deliveredTo(space, await this._otherPeopleNets(space), length)
   }
 
   // True once a peer whose swarm key is in `nets` (null = any peer) holds all of
   // our local writer's events, including peers that already disconnected.
-  _deliveredTo(space, nets) {
+  _deliveredTo(space, nets, through) {
     if (!space.base || space.closing) return false
     const local = space.base.local
+    const required = Number.isSafeInteger(through) && through > 0 ? through : local.length
     if (
       local.peers.some(
-        (peer) => peer.remoteLength >= local.length && (nets === null || nets.has(hex(peer.stream.remotePublicKey)))
+        (peer) => peer.remoteLength >= required && (nets === null || nets.has(hex(peer.stream.remotePublicKey)))
       )
     )
       return true
     for (const [net, length] of space._deliveredLengths || []) {
-      if (length >= local.length && (nets === null || nets.has(net))) return true
+      if (length >= required && (nets === null || nets.has(net))) return true
     }
     return false
   }
@@ -3133,6 +3138,27 @@ class SpacesCore extends EventEmitter {
     return nets.size > 0 ? nets : null
   }
 
+  async _includeRetiredCores(spaceId, keys) {
+    // Autobase sets local referrer metadata on writers and views. Retired
+    // ones may have neither a name nor an open session. Read only metadata,
+    // without opening replication sessions for the other spaces.
+    for await (const key of this.store.list()) {
+      const id = hex(key)
+      if (keys.has(id)) continue
+      const storage = await this.store.storage.resumeCore(key)
+      if (!storage) continue
+      try {
+        const batch = storage.read()
+        const pending = batch.getUserData('referrer')
+        batch.tryFlush()
+        const owner = await pending
+        if (owner && hex(owner) === spaceId) keys.set(id, key)
+      } finally {
+        await storage.close()
+      }
+    }
+  }
+
   async _finishRemoval(space) {
     const entry = space._registryEntry
     if (!space._purgeKeys) space._purgeKeys = space.coreDiscoveryKeys()
@@ -3146,6 +3172,7 @@ class SpacesCore extends EventEmitter {
       if (!store.ns?.length) throw new PeerNotesError('INTERNAL', 'Missing space namespace')
       for await (const key of this.store.list(store.ns)) keys.set(b4a.toString(key, 'hex'), key)
     }
+    await this._includeRetiredCores(entry.key, keys)
     // corestore keeps every core of every space in one database, so cores are purged by key
     await this.store.purge(
       Array.from(keys.values(), (discoveryKey) => ({ discoveryKey })),
