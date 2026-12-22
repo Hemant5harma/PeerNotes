@@ -22,6 +22,7 @@ Use your own account and API key for a hosted provider. Choose a model from the 
 | Claude     | Create an Anthropic API key and use `https://api.anthropic.com`. Choose `claude-opus-5-5` if it is available to you.                                                                                                                                                |
 | Gemini     | Create a Gemini API key in Google AI Studio and use `https://generativelanguage.googleapis.com/v1beta/openai`.                                                                                                                                                      |
 | DeepSeek   | Create a DeepSeek API key and use `https://api.deepseek.com/v1`.                                                                                                                                                                                                    |
+| OpenCode   | Enter your OpenCode API key and choose a [model](https://opencode.ai/docs/console/models/) that supports `/inference/openai/v1/chat/completions`. Models that require Responses or Messages are incompatible with this preset.                                      |
 | OpenRouter | Create an OpenRouter API key and use `https://openrouter.ai/api/v1`.                                                                                                                                                                                                |
 | Ollama     | Start Ollama, download the model you want using `ollama pull <model>`, and enter that model name. Use `http://localhost:11434/v1` on the same device. From another device, use the Ollama host's private LAN address and allow local HTTP. Ollama needs no API key. |
 | Custom     | Enter the base address of an OpenAI-compatible server, including its API path such as `/v1`. Add a key if the server requires one. Use HTTPS unless you explicitly allow HTTP on a local device or private LAN.                                                     |
@@ -33,6 +34,8 @@ For Ollama on another device, the Ollama server must listen on its LAN interface
 Open **Settings → AI writing** to turn writing help on and choose a provider.
 Ollama and Custom require an HTTPS address on Android. Ollama over HTTP is
 unavailable, including on a home network.
+
+<img src="../assets/android/providers.png" width="280" alt="Android AI writing settings with the provider list open, including OpenCode" />
 
 Saved API keys are encrypted on this device. If secure storage is unavailable,
 the key lasts until the app closes. Logging out or erasing this device removes

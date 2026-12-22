@@ -47,11 +47,25 @@ function fake(...replies) {
   }
 }
 
+test('OpenCode lists only compatible writing models for loading and testing', async () => {
+  const catalog = response(200, {
+    data: [
+      { id: 'writing', type: 'chat', api: { 'chat-completions': {} } },
+      { id: 'audio', type: 'speech' },
+      { id: 'responses', type: 'chat', api: { responses: {} } }
+    ]
+  })
+  const settings = { ...config, provider: 'opencode' }
+  assert.deepEqual(await listModels(settings, fake(catalog)), ['writing'])
+  assert.deepEqual(await testConnection(settings, fake(catalog)), { models: ['writing'] })
+})
+
 test('all OpenAI-compatible providers use the expected base, headers and body', async () => {
   const bases = {
     openai: 'https://api.openai.com/v1',
     gemini: 'https://generativelanguage.googleapis.com/v1beta/openai',
     deepseek: 'https://api.deepseek.com/v1',
+    opencode: 'https://opencode.ai/inference/openai/v1',
     openrouter: 'https://openrouter.ai/api/v1',
     ollama: 'http://localhost:11434/v1',
     custom: 'https://models.example.test/api'

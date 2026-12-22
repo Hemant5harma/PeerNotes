@@ -1,3 +1,6 @@
+import { AiError } from './ai-error'
+
+export { AiError, type AiErrorCode } from './ai-error'
 export { aiActions, buildPrompt, checkResult, parseResult, splitAiFrontMatter } from './ai-actions'
 export type { AiAction, AiActionInput, AiFolder, AiResultCheck } from './ai-actions'
 
@@ -17,6 +20,12 @@ export const aiProviders = {
     keyRequired: true
   },
   deepseek: { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', format: 'openai', keyRequired: true },
+  opencode: {
+    label: 'OpenCode',
+    baseUrl: 'https://opencode.ai/inference/openai/v1',
+    format: 'openai',
+    keyRequired: true
+  },
   openrouter: { label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', format: 'openai', keyRequired: true },
   ollama: { label: 'Ollama', baseUrl: 'http://localhost:11434/v1', format: 'openai', keyRequired: false },
   custom: { label: 'Custom', baseUrl: '', format: 'openai', keyRequired: false }
@@ -65,34 +74,6 @@ export interface AiRequestOptions {
   signal?: AbortSignal
   /** Deadline for the entire operation, including the retry and response body. */
   timeoutMs?: number
-}
-
-const messages = {
-  BAD_KEY: 'Check your API key.',
-  NO_CREDIT: 'Check your balance or billing with the provider.',
-  MODEL_NOT_FOUND: 'Choose a model available from this provider.',
-  RATE_LIMITED: 'Too many requests. Try again in a moment.',
-  TOO_LONG: 'This text is too long. Select a smaller part and try again.',
-  REFUSED: 'The model declined this request.',
-  CUT_OFF: 'The model stopped before finishing. Try a smaller part.',
-  OFFLINE: 'Could not reach the provider. Check your connection and address.',
-  TIMEOUT: 'The provider took too long to respond. Try again.',
-  CANCELLED: 'Request cancelled.',
-  BAD_ADDRESS: 'Use a valid HTTPS address. HTTP is only available for local connections.',
-  SERVER: 'The provider could not complete the request. Try again.',
-  EMPTY: 'The model returned no text.'
-} as const
-
-export type AiErrorCode = keyof typeof messages
-
-export class AiError extends Error {
-  readonly code: AiErrorCode
-
-  constructor(code: AiErrorCode, message: string = messages[code]) {
-    super(message)
-    this.name = 'AiError'
-    this.code = code
-  }
 }
 
 function isLocalHost(host: string): boolean {
@@ -254,20 +235,30 @@ async function withProvider<T>(
 
 const modelsPath = (claude: boolean) => (claude ? '/v1/models?limit=1000' : '/models')
 
-function readModels({ status, data }: Awaited<ReturnType<Request>>): string[] {
+function readModels({ status, data }: Awaited<ReturnType<Request>>, provider: AiProvider): string[] {
   if (status < 200 || status >= 300) throw statusError(status, data)
   const list = record(data).data
   if (!Array.isArray(list)) throw new AiError('SERVER')
+  // OpenCode publishes image, audio and Responses-only models alongside chat models.
+  const compatible = list.filter((entry: unknown) => {
+    if (provider !== 'opencode') return true
+    const model = record(entry)
+    return (!model.type || model.type === 'chat') && (!model.api || !!record(model.api)['chat-completions'])
+  })
   return [
     ...new Set(
-      list.map((entry: unknown) => record(entry).id).filter((id): id is string => typeof id === 'string' && !!id.trim())
+      compatible
+        .map((entry: unknown) => record(entry).id)
+        .filter((id): id is string => typeof id === 'string' && !!id.trim())
     )
   ]
 }
 
 /** Model IDs in provider order. Use the Claude suggestion only when it is in the list. */
 export function listModels(config: AiConfig, options: AiRequestOptions): Promise<string[]> {
-  return withProvider(config, options, async (request, claude) => readModels(await request(modelsPath(claude))))
+  return withProvider(config, options, async (request, claude) =>
+    readModels(await request(modelsPath(claude)), config.provider)
+  )
 }
 
 async function complete(request: Request, claude: boolean, model: string | undefined, { system, user }: AiPrompt) {
@@ -321,7 +312,7 @@ export function testConnection(
   return withProvider(config, options, async (request, claude) => {
     const response = await request(modelsPath(claude))
     if (![404, 405, 501].includes(response.status)) {
-      const models = readModels(response)
+      const models = readModels(response, config.provider)
       const suggestedModel = aiProviders.claude.suggestedModel
       return claude && models.includes(suggestedModel) ? { models, suggestedModel } : { models }
     }

@@ -8,7 +8,7 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Added
 
-- AI writing on desktop and Android. One button cleans up, summarises, finds tasks, suggests a title or folder, fixes grammar, shortens, expands or translates. It is off until you connect your own provider, shows the result before changing the note, and can be undone. Works with OpenAI, Claude, Gemini, DeepSeek, OpenRouter, Ollama or another compatible address.
+- AI writing on desktop and Android. One button cleans up, summarises, finds tasks, suggests a title or folder, fixes grammar, shortens, expands or translates. It is off until you connect your own provider, shows the result before changing the note, and can be undone. Works with OpenAI, Claude, Gemini, DeepSeek, OpenCode, OpenRouter, Ollama or another compatible address.
 - Android has a pen drawing beta, off by default under Settings, Beta. Drawings are saved as images in the note, can be edited again on Android and open on every device.
 
 ### Changed
@@ -31,7 +31,7 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
-- Android can again choose a folder for a new note, and share, duplicate, save to the device or show details of a note that is open for editing. These stopped with "Couldn't save Â· Retry" or "The editor did not finish saving", although the note's text was saved.
+- Android can again choose a folder for a new note, and share, duplicate, save to the device or show details of a note that is open for editing. These stopped with "Couldn't save · Retry" or "The editor did not finish saving", although the note's text was saved.
 
 ## [0.2.5] - 2026-12-20
 
@@ -48,7 +48,7 @@ All notable changes to PeerNotes are recorded here. The format follows
 ### Changed
 
 - The desktop sidebar is simpler and stays manageable with many spaces and folders.
-- A single note exported as Markdown keeps the note exactly as written, without added metadata, and includes its images in the file. "Export as Markdown" on desktop is now "Share or exportâ€¦".
+- A single note exported as Markdown keeps the note exactly as written, without added metadata, and includes its images in the file. "Export as Markdown" on desktop is now "Share or export…".
 - Sync status says "Up to date" only when a connected device has your notes, and "Waiting for other devices" when none is connected.
 - Android first launch is shorter, and recovery wording explains what the phrase can and cannot restore.
 - Android shows a note's text at once while the editor starts, and the editor starts faster.
@@ -172,10 +172,10 @@ All notable changes to PeerNotes are recorded here. The format follows
 - Autoformat preserves all cursors when typing with multiple selections.
 - Inserting or deleting items keeps sequential ordered lists numbered and preserves custom numbering.
 - Inline Code keeps backticks in the selection by using a longer fence.
-- Heading, quote and list commands format the first line when itâ€™s blank.
+- Heading, quote and list commands format the first line when it’s blank.
 - Dividers inserted after text leave a blank line so the text stays a paragraph.
 - The slash menu stays closed inside code and front matter.
-- The slash menu opens file pickers for images and attachments and adds note links, math blocks, Mermaid diagrams, headings 4â€“6 and footnotes.
+- The slash menu opens file pickers for images and attachments and adds note links, math blocks, Mermaid diagrams, headings 4–6 and footnotes.
 - Note link completion preserves existing aliases and headings, handles special characters in titles and suggests headings.
 - Desktop and Android formatting bars show the styles applied to the cursor or selection, including mixed selections.
 - The Android keyboard bar shows body formatting controls only while editing the note body.
@@ -209,7 +209,7 @@ All notable changes to PeerNotes are recorded here. The format follows
 - Reading updates keep unchanged Mermaid diagrams on screen, even in notes with many diagrams.
 - Wide Mermaid diagrams scroll within the note, and Gantt charts use the note column width.
 - On Android, tap a Mermaid diagram in Reading to pan and zoom full screen.
-- Desktop and Android show local saves separately from the open noteâ€™s sync status.
+- Desktop and Android show local saves separately from the open note’s sync status.
 - Desktop: undo and redo survive open-note reloads when the refreshed note includes the current edits.
 - On desktop, Ctrl+D (Cmd+D on macOS) selects the next occurrence in the editor.
 - Desktop: viewers of a read-only space can no longer tick tasks, resize images or reset
@@ -325,7 +325,7 @@ All notable changes to PeerNotes are recorded here. The format follows
 - Desktop (Windows): notes being edited are saved when Windows shuts down, restarts or
   logs off.
 - The reading view no longer fails on a link whose text contains a footnote, wiki link,
-  tag, math or highlight, such as `[see [^1]](https://â€¦)`.
+  tag, math or highlight, such as `[see [^1]](https://…)`.
 - Search finds notes while its index is still being built, keeps up with edits without
   rebuilding the whole index, and no longer waits indefinitely in a busy shared space.
 - Git backup reads each note once instead of twice, and backup folders whose path

@@ -1,4 +1,5 @@
-import { AiError, type AiPrompt } from './ai'
+import type { AiPrompt } from './ai'
+import { AiError } from './ai-error'
 
 export const aiActions = {
   tidy: {
