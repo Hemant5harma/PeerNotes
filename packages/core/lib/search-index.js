@@ -55,16 +55,74 @@ function matchingSnippet(body, terms) {
   }
 }
 
-// Local full-text index per space. Built from the space's
-// notes (name + merged body) using FlexSearch; persisted/rebuildable is the
-// app's concern (indexed data is derivable from the view). Full Unicode.
+// FlexSearch's word splitting, so notes and queries are folded the same way.
+const { encoder } = new Flex.Index({ tokenize: TOKENIZE })
+const RESOLUTION = 9 // FlexSearch's default number of ranks
+const RANK_SIZE = 16 // a posting is doc * RANK_SIZE + rank
+const MAX_RESULTS = 100
 
-function newIndex() {
-  return new Flex.Document({
-    document: { id: 'id', index: ['name', 'body'] },
-    tokenize: TOKENIZE,
-    cache: true
-  })
+// Finds and ranks like a FlexSearch index with the 'forward' tokenizer. That one stores every
+// prefix of every word; this stores each word once and matches prefixes while searching, which
+// takes a fraction of the time and memory to build. Documents are increasing numbers.
+class WordIndex {
+  constructor() {
+    this.words = new Map() // word -> postings, in document order
+  }
+
+  add(doc, text) {
+    const words = new Set(encoder.encode(text, true))
+    let i = 0
+    for (const word of words) {
+      // Earlier words rank higher (0 is best).
+      const rank = i === 0 ? 0 : words.size <= RESOLUTION ? i : Math.floor(((RESOLUTION - 1) / words.size) * i + 1)
+      i++
+      const postings = this.words.get(word)
+      if (postings) postings.push(doc * RANK_SIZE + rank)
+      else this.words.set(word, [doc * RANK_SIZE + rank])
+    }
+  }
+
+  // Forget documents that are not in `docs` (a Map or Set of live documents).
+  prune(docs) {
+    for (const [word, postings] of this.words) {
+      const kept = postings.filter((posting) => docs.has(Math.floor(posting / RANK_SIZE)))
+      if (kept.length) this.words.set(word, kept)
+      else this.words.delete(word)
+    }
+  }
+
+  // Documents holding a word that starts with the term, grouped by their best rank.
+  _ranked(term, docs) {
+    const best = new Map()
+    for (const [word, postings] of this.words) {
+      if (!word.startsWith(term)) continue
+      for (const posting of postings) {
+        const doc = Math.floor(posting / RANK_SIZE)
+        const rank = posting % RANK_SIZE
+        if (docs.has(doc) && !(best.get(doc) <= rank)) best.set(doc, rank)
+      }
+    }
+    const ranks = Array.from({ length: RESOLUTION + 1 }, () => [])
+    for (const doc of [...best.keys()].sort((a, b) => a - b)) ranks[best.get(doc)].push(doc)
+    return ranks
+  }
+
+  // Live documents that match every term, best first.
+  search(text, docs) {
+    const terms = [...new Set(encoder.encode(text, true))].map((term) => this._ranked(term, docs))
+    const matched = new Map()
+    const out = []
+    for (let rank = 0; rank <= RESOLUTION; rank++) {
+      for (const ranks of terms) {
+        for (const doc of ranks[rank]) {
+          const count = (matched.get(doc) || 0) + 1
+          matched.set(doc, count)
+          if (count === terms.length && out.push(doc) === MAX_RESULTS) return out
+        }
+      }
+    }
+    return out
+  }
 }
 
 async function noteBody(view, noteId) {
@@ -80,12 +138,18 @@ function sigOf(note) {
   return JSON.stringify([note.seq, note.updatedAt, note.updatedBy, note.name])
 }
 
+// Local full-text index of a space's notes (name + merged body). It lives in memory
+// and is derived from the view. Full Unicode.
 class SearchIndex {
   constructor({ details = false } = {}) {
-    this.index = newIndex()
+    this.names = new WordIndex()
+    this.bodies = new WordIndex()
+    this.docs = new Map() // document number -> noteId
+    this.entries = new Map() // noteId -> { doc, sig }: its document and record signature (see refresh)
+    this.nextDoc = 0
+    this.pruned = 0 // document numbers already cleaned out of the word lists
     this.built = false
     this.count = 0
-    this.sigs = new Map() // noteId -> record signature at index time (see refresh)
     this.details = details ? new Map() : null
   }
 
@@ -109,21 +173,9 @@ class SearchIndex {
 
   // Rebuild the whole index from the space's view (note name + body).
   async build(view) {
-    const index = newIndex()
-    const sigs = new Map()
-    const details = this.details ? new Map() : null
-    for (const note of await reader.listNotes(view)) {
-      if (note.deleted) continue
-      const body = await noteBody(view, note.noteId)
-      index.add({ id: note.noteId, name: note.name || '', body })
-      sigs.set(note.noteId, sigOf(note))
-      details?.set(note.noteId, { note, body })
-    }
-    this.index = index
-    this.sigs = sigs
-    this.details = details
-    this.count = sigs.size
-    this.built = true
+    const next = new SearchIndex({ details: this.details !== null })
+    await next.refresh(view)
+    Object.assign(this, next, { built: true })
   }
 
   // Re-index only the notes whose record changed since the last build/refresh
@@ -134,24 +186,36 @@ class SearchIndex {
       if (note.deleted) continue
       seen.add(note.noteId)
       const sig = sigOf(note)
-      if (this.sigs.get(note.noteId) === sig) {
+      if (this.entries.get(note.noteId)?.sig === sig) {
         const detail = this.details?.get(note.noteId)
         if (detail) detail.note = note
         continue
       }
       const body = await noteBody(view, note.noteId)
-      this.index.remove(note.noteId)
-      this.index.add({ id: note.noteId, name: note.name || '', body })
-      this.sigs.set(note.noteId, sig)
+      this._remove(note.noteId)
+      const doc = this.nextDoc++
+      this.names.add(doc, note.name || '')
+      this.bodies.add(doc, body)
+      this.docs.set(doc, note.noteId)
+      this.entries.set(note.noteId, { doc, sig })
       this.details?.set(note.noteId, { note, body })
     }
-    for (const id of this.sigs.keys()) {
-      if (seen.has(id)) continue
-      this.index.remove(id)
-      this.sigs.delete(id)
-      this.details?.delete(id)
+    for (const id of this.entries.keys()) if (!seen.has(id)) this._remove(id)
+    // Replaced documents stay in the word lists until they outnumber the live ones.
+    if (this.nextDoc - this.pruned > 2 * this.docs.size) {
+      this.names.prune(this.docs)
+      this.bodies.prune(this.docs)
+      this.pruned = this.nextDoc - this.docs.size
     }
-    this.count = this.sigs.size
+    this.count = this.entries.size
+  }
+
+  _remove(noteId) {
+    const entry = this.entries.get(noteId)
+    if (!entry) return
+    this.docs.delete(entry.doc)
+    this.entries.delete(noteId)
+    this.details?.delete(noteId)
   }
 
   // Search a raw text string; returns note ids (ranked by relevance across
@@ -159,19 +223,12 @@ class SearchIndex {
   search(term, bodyMatches) {
     const text = String(term || '').trim()
     if (text === '') return []
-    const res = this.index.search(text)
-    const seen = new Set()
-    const out = []
-    for (const field of res) {
-      for (const id of field.result) {
-        if (field.field === 'body') bodyMatches?.add(id)
-        if (!seen.has(id)) {
-          seen.add(id)
-          out.push(id)
-        }
-      }
+    const out = new Set(this.names.search(text, this.docs))
+    for (const doc of this.bodies.search(text, this.docs)) {
+      bodyMatches?.add(this.docs.get(doc))
+      out.add(doc)
     }
-    return out
+    return Array.from(out, (doc) => this.docs.get(doc))
   }
 
   searchDetails(term) {
@@ -187,5 +244,7 @@ class SearchIndex {
     return { noteIds, hits }
   }
 }
+
+SearchIndex.WordIndex = WordIndex
 
 module.exports = SearchIndex

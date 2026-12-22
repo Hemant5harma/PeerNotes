@@ -91,13 +91,42 @@ async function getFolder(view, folderId) {
   return getValue(view, K.folder(folderId))
 }
 
+const noteRecords = new WeakMap() // view -> promise of the last readNoteRecords result
+
+// All note records in key order. `last` is an earlier result for the same view: only what
+// changed since then is read. A new fork means blocks were rewritten, so everything is read.
+async function readNoteRecords(view, last) {
+  const { version } = view
+  const fork = view.core?.fork
+  const range = K.prefixRange('note/')
+  if (last && last.fork === fork && last.version <= version) {
+    if (last.version === version) return last
+    let records = new Map(last.records)
+    let added = false
+    for await (const { left, right } of view.createDiffStream(last.version, range)) {
+      if (left) {
+        if (!records.has(left.key)) added = true
+        records.set(left.key, left.value)
+      } else records.delete(right.key)
+    }
+    if (added) records = new Map([...records].sort(([a], [b]) => (a < b ? -1 : 1)))
+    return { version, fork, records }
+  }
+  const records = new Map()
+  for await (const { key, value } of view.createReadStream(range)) records.set(key, value)
+  return { version, fork, records }
+}
+
 async function listNotes(view) {
   const live = new Set((await effectiveFolders(view)).map((f) => f.folderId))
-  const out = []
-  for await (const { value } of view.createReadStream(K.prefixRange('note/'))) {
-    out.push(value.deleted || live.has(value.folderId) ? value : { ...value, deleted: true })
-  }
-  return out
+  // Chained, so calls at the same version share one read.
+  const read = (noteRecords.get(view) || Promise.resolve(null))
+    .catch(() => null)
+    .then((last) => readNoteRecords(view, last))
+  noteRecords.set(view, read)
+  const { records } = await read
+  // Copies: the records are shared between calls.
+  return Array.from(records.values(), (note) => ({ ...note, deleted: note.deleted || !live.has(note.folderId) }))
 }
 
 async function getNote(view, noteId) {
@@ -304,7 +333,7 @@ async function listRequests(view) {
 
 // ---- backlink index ------------------------------------------------------
 
-const backlinkCaches = new Map() // spaceId -> { promise, map: Map<normalizedTarget, note[]> }
+const backlinkIndexes = new Map() // spaceId -> { notes: Map<noteId, entry>, stale, ready }
 
 function normalizeBacklinkTarget(s) {
   return s
@@ -338,73 +367,78 @@ function extractWikilinkTargets(text) {
   return [...targets]
 }
 
-async function buildBacklinksCache(view, spaceId, loadText) {
-  const notes = await listNotes(view)
-  const entries = await Promise.all(
-    notes.map(async (note) => {
-      if (note.deleted) return null
-      let text = ''
-      try {
-        text = await (loadText ? loadText(note.noteId) : getNoteText(view, note.noteId))
-      } catch (err) {
-        if (!err || err.code !== 'NOTE_TOO_LARGE') throw err
-      }
-      return { note, text, targets: extractWikilinkTargets(text) }
-    })
-  )
-  const map = new Map()
-  for (const e of entries) {
-    if (!e) continue
-    for (const target of e.targets) {
-      const key = normalizeBacklinkTarget(target)
-      let arr = map.get(key)
-      if (!arr) {
-        arr = []
-        map.set(key, arr)
-      }
-      arr.push({ noteId: e.note.noteId, name: e.note.name, folderId: e.note.folderId, text: e.text })
+// Every text write bumps seq; the excerpt depends on the name.
+function backlinkSig(note) {
+  return JSON.stringify([note.seq, note.updatedAt, note.updatedBy, note.name])
+}
+
+// Re-read only the notes whose record changed since the last refresh, and the live ones: their
+// text can be ahead of or behind the record, so what was read is never kept.
+async function refreshBacklinkIndex(index, view, loadText, isLive) {
+  const notes = new Map()
+  for (const note of await listNotes(view)) {
+    if (note.deleted) continue
+    const sig = isLive(note.noteId) ? null : backlinkSig(note)
+    const known = index.notes.get(note.noteId)
+    if (sig !== null && known && known.sig === sig) {
+      notes.set(note.noteId, { ...known, folderId: note.folderId })
+      continue
     }
+    let text = ''
+    try {
+      text = await loadText(note.noteId)
+    } catch (err) {
+      if (!err || err.code !== 'NOTE_TOO_LARGE') throw err
+    }
+    const targets = new Set(extractWikilinkTargets(text).map(normalizeBacklinkTarget))
+    notes.set(note.noteId, {
+      sig,
+      name: note.name,
+      folderId: note.folderId,
+      targets,
+      excerpt: targets.size ? excerptOf(text, note.name) : ''
+    })
   }
-  return map
+  index.notes = notes
 }
 
-function ensureBacklinksCache(view, spaceId, loadText) {
-  let cache = backlinkCaches.get(spaceId)
-  if (cache) return cache
-  cache = { promise: null, map: null }
-  cache.promise = buildBacklinksCache(view, spaceId, loadText).then((map) => {
-    if (backlinkCaches.get(spaceId) === cache) cache.map = map
-    return map
-  })
-  backlinkCaches.set(spaceId, cache)
-  return cache
-}
-
-async function backlinksFor(view, spaceId, noteId, loadText) {
+async function backlinksFor(view, spaceId, noteId, loadText = (id) => getNoteText(view, id), isLive = () => false) {
   const note = await getNote(view, noteId)
   if (!note || note.deleted || (await isUnderDeleted(view, note.folderId))) return []
-  const cache = ensureBacklinksCache(view, spaceId, loadText)
-  // An update may invalidate this cache while the scan is in flight. Its
-  // promise still resolves to the scan's map even when it is no longer cached.
-  const map = cache.map === null ? await cache.promise : cache.map
-  if (!map) return []
+  let index = backlinkIndexes.get(spaceId)
+  if (!index) {
+    index = { notes: new Map(), stale: true, ready: Promise.resolve() }
+    backlinkIndexes.set(spaceId, index)
+  }
+  if (index.stale) {
+    index.stale = false
+    // Chained, so two refreshes never run on one index at the same time.
+    index.ready = index.ready
+      .catch(() => {})
+      .then(() => refreshBacklinkIndex(index, view, loadText, isLive))
+      .catch((err) => {
+        index.stale = true
+        throw err
+      })
+  }
+  await index.ready
   const key = normalizeBacklinkTarget(note.name || '')
-  const items = map.get(key) || []
   const out = []
-  for (const item of items) {
-    if (item.noteId === noteId) continue
-    out.push({
-      noteId: item.noteId,
-      name: item.name,
-      folderId: item.folderId,
-      excerpt: excerptOf(item.text, item.name)
-    })
+  for (const [id, { name, folderId, targets, excerpt }] of index.notes) {
+    if (id !== noteId && targets.has(key)) out.push({ noteId: id, name, folderId, excerpt })
   }
   return out
 }
 
+// The space changed: the next backlinksFor re-reads the changed notes.
 function invalidateBacklinksCache(spaceId) {
-  backlinkCaches.delete(spaceId)
+  const index = backlinkIndexes.get(spaceId)
+  if (index) index.stale = true
+}
+
+// Forget the space: it was closed, or cached live text was discarded without a new note record.
+function dropBacklinksCache(spaceId) {
+  backlinkIndexes.delete(spaceId)
 }
 
 module.exports = {
@@ -439,5 +473,6 @@ module.exports = {
   listRemovedKeys,
   listRequests,
   backlinksFor,
-  invalidateBacklinksCache
+  invalidateBacklinksCache,
+  dropBacklinksCache
 }

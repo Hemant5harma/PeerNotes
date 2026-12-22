@@ -715,7 +715,7 @@ class SpacesCore extends EventEmitter {
           .track(
             Promise.all(reapplies).then(() => {
               if (space.closing || this._closed || !space.live) return
-              this._invalidateBacklinks(space)
+              reader.dropBacklinksCache(space.id)
               this.emit('event', 'note.reload', { spaceId: space.id })
             })
           )
@@ -767,6 +767,7 @@ class SpacesCore extends EventEmitter {
   async _receiveEdit(space, noteId, buf) {
     try {
       const update = await this.cache.apply(space.id, noteId, buf, 'remote')
+      this._invalidateBacklinks(space)
       if (update && !space.closing && !this._closed)
         this.emit('event', 'note.remoteUpdate', { spaceId: space.id, noteId, update: b4a.toString(update, 'base64') })
     } catch {
@@ -2994,7 +2995,7 @@ class SpacesCore extends EventEmitter {
     for (const map of [this._lastSnap, this._excerptJobs]) {
       for (const key of [...map.keys()]) if (key.startsWith(space.id)) map.delete(key)
     }
-    this._invalidateBacklinks(space)
+    reader.dropBacklinksCache(space.id)
   }
 
   _startRemovalTimer() {
@@ -3499,12 +3500,11 @@ class SpacesCore extends EventEmitter {
     const space = this._getSpace(spaceId)
     const note = await reader.getNote(space.view, noteId)
     if (!note) throw new PeerNotesError('NOT_FOUND', 'Note not found')
-    const items = await reader.backlinksFor(
-      space.view,
-      space.id,
-      noteId,
-      this.liveSync ? (id) => this.cache.text(space.id, id) : null
-    )
+    // Cached documents can hold live edits that are not in the view yet. The rest are read
+    // from the view, so a scan never pushes open notes out of the cache.
+    const isLive = (id) => this.liveSync && this.cache.has(space.id, id)
+    const loadText = (id) => (isLive(id) ? this.cache.text(space.id, id) : reader.getNoteText(space.view, id))
+    const items = await reader.backlinksFor(space.view, space.id, noteId, loadText, isLive)
     return items.sort((a, b) => a.name.localeCompare(b.name) || a.noteId.localeCompare(b.noteId))
   }
 
@@ -3515,22 +3515,29 @@ class SpacesCore extends EventEmitter {
   }
 
   async _createNote(space, noteId, { folderId, name, order, update }, requireApplied = false) {
-    await space.write('note.create', { noteId, folderId, name: name || '', order: order || 'a0' }, 0, {
-      requireApplied
-    })
+    // One append: a note is never saved without its text, and it costs one storage write.
+    const followUps = []
+    let text = ''
     if (update) {
-      await space.write('note.update', { noteId, update })
-      // history starts with the initial text; the list preview is stored with the note
+      followUps.push({ type: 'note.update', payload: { noteId, update } })
       try {
-        const text = this._textFromUpdate(update)
-        if (text !== '') {
-          await this._writeSnapshot(space, noteId, text, {})
-          await this._setExcerpt(space, noteId, text)
-        }
+        text = this._textFromUpdate(update)
       } catch (err) {
         this.log('warn', 'create-extras-failed', { message: err.message })
       }
     }
+    if (text !== '') {
+      // history starts with the initial text; the list preview is stored with the note
+      const version = { noteId, label: null, text: reader.encodeVersionText(text), author: 'user' }
+      followUps.push({ type: 'note.version', payload: version, optional: true })
+      const excerpt = excerptOf(text, name || '')
+      if (excerpt !== '') followUps.push({ type: 'note.excerpt', payload: { noteId, excerpt }, optional: true })
+    }
+    const ev = await space.write('note.create', { noteId, folderId, name: name || '', order: order || 'a0' }, 0, {
+      requireApplied,
+      followUps
+    })
+    if (text !== '') this._lastSnap.set(space.id + noteId, ev.ts)
     this._invalidateBacklinks(space)
     return { noteId }
   }
