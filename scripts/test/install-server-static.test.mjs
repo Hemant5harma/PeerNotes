@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { findBash } from './find-bash.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const SCRIPT = path.join(ROOT, 'scripts', 'install-server.sh')
@@ -40,28 +41,6 @@ function run(label, command, args) {
     process.exit(1)
   }
   return { ok: true }
-}
-
-// On Windows, `bash` on PATH is often the WSL launcher, which fails when no
-// distro is installed. Prefer Git Bash there, and skip (with a notice) only when
-// no working bash exists at all.
-function findBash() {
-  const candidates = []
-  if (process.platform === 'win32') {
-    for (const base of [
-      process.env.ProgramFiles,
-      process.env['ProgramFiles(x86)'],
-      process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs')
-    ]) {
-      if (base) candidates.push(path.join(base, 'Git', 'bin', 'bash.exe'))
-    }
-  }
-  candidates.push('bash')
-  for (const c of candidates) {
-    const probe = spawnSync(c, ['-c', 'true'], { encoding: 'utf8' })
-    if (!probe.error && probe.status === 0) return c
-  }
-  return null
 }
 
 const bashCmd = findBash()

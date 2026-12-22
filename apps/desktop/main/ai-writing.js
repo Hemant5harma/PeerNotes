@@ -64,7 +64,7 @@ function createAiWriting({
 
   function keySlot({ provider, baseUrl }) {
     if (provider === 'ollama') return null
-    return provider === 'custom' ? (baseUrl ? 'custom:' + new URL(baseUrl).origin : null) : provider
+    return provider === 'custom' ? (baseUrl ? 'custom:' + baseUrl : null) : provider
   }
 
   function readKey(config) {

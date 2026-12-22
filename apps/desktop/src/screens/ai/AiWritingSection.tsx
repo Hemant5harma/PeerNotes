@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { aiProviders, type AiProvider } from '@peernotes/shared/ai'
+import { aiProviders, connectionStatus, type AiProvider } from '@peernotes/shared/ai'
 import { ApiError, call } from '../../api'
 import { writingDisclosure, type AiInfo } from './ai-writing'
 
@@ -74,7 +74,7 @@ export function AiWritingSection() {
         if (!info.model && suggestedModel) {
           setDraft({ ...info, model: suggestedModel })
         }
-        setStatus('Connection works.')
+        setStatus(connectionStatus(info.provider))
       } else {
         setStatus(action === 'remove' ? 'Key removed.' : 'Settings saved.')
       }

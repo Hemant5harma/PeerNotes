@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { StyleSheet, Switch, Text, TextInput, View } from 'react-native'
-import { aiProviders, type AiProvider } from '@peernotes/shared/ai'
+import { aiProviders, connectionStatus, type AiProvider } from '@peernotes/shared/ai'
 import { SettingsHeading, SettingsRow } from '../screens/AccountSection'
 import { useTheme } from '../theme'
 import { radii, space, type } from '../theme/tokens'
@@ -95,7 +95,7 @@ export function AiSettings() {
       const result = await testWriting(next, controller.signal)
       if (controller.signal.aborted) return
       setModels(result.models)
-      setStatus('Connection works.')
+      setStatus(connectionStatus(next.provider))
       if (!next.model && result.suggestedModel) {
         await setSettings({ ...settings, model: result.suggestedModel })
       }

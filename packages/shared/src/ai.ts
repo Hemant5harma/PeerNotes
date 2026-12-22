@@ -304,6 +304,12 @@ async function complete(request: Request, claude: boolean, model: string | undef
   return text
 }
 
+export function connectionStatus(provider: AiProvider): string {
+  return provider === 'opencode'
+    ? 'OpenCode is reachable. Its public model list cannot verify your API key or model access.'
+    : 'Connection works.'
+}
+
 /** Tests the model list, or uses the configured model when the list endpoint is unavailable. */
 export function testConnection(
   config: AiConfig,

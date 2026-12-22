@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { findBash } from './find-bash.mjs'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, readdir, writeFile, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -8,6 +9,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { releaseChecksums } from '../release-checksums.mjs'
 
+const bashCmd = findBash() ?? 'bash'
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const version = '9.9.9'
 const assets = {
@@ -20,6 +22,14 @@ const assets = {
 }
 const forward = (value) => value.replaceAll('\\', '/')
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('PEERNOTES_')))
+
+// Let Windows PowerShell 5.1 construct its own module path for Get-FileHash
+// when the test runner inherited PowerShell 7's modules.
+if (process.platform === 'win32') {
+  for (const key of Object.keys(cleanEnv)) {
+    if (key.toLowerCase() === 'psmodulepath') delete cleanEnv[key]
+  }
+}
 
 for (const [file, dir] of [
   ['scripts/install.sh', 'apps/desktop'],
@@ -59,7 +69,7 @@ function bash(dir, { distro = 'ubuntu', osName = 'Linux', arch = 'x86_64', args 
     }
   }
   const argv = ['--dry-run', '--from', forward(from), '--version', version, ...args]
-  return spawnSync('bash', ['scripts/install.sh', ...argv], options)
+  return spawnSync(bashCmd, ['scripts/install.sh', ...argv], options)
 }
 
 function plan(result, method, asset, checksum = 'ok', status = 0) {
@@ -157,7 +167,7 @@ test('Bash rejects unsupported CPUs, operating systems, and cross-platform metho
 test('piping the script to bash is safe and uninstall dry-run preserves data and the app', async (t) => {
   const dir = await fixture(t)
   const input = await readFile(path.join(root, 'scripts/install.sh'), 'utf8')
-  const result = spawnSync('bash', ['-s', '--', '--dry-run', '--from', forward(dir), '--version', version], {
+  const result = spawnSync(bashCmd, ['-s', '--', '--dry-run', '--from', forward(dir), '--version', version], {
     cwd: root,
     encoding: 'utf8',
     timeout: 15000,
@@ -179,7 +189,7 @@ test('piping the script to bash is safe and uninstall dry-run preserves data and
 })
 
 test('bash -n accepts the script', () => {
-  const result = spawnSync('bash', ['-n', 'scripts/install.sh'], {
+  const result = spawnSync(bashCmd, ['-n', 'scripts/install.sh'], {
     cwd: root,
     encoding: 'utf8',
     timeout: 10000,
@@ -300,7 +310,7 @@ test('URL downloads require checksums and are deleted after success or rejection
     PEERNOTES_DRY_RUN: '1',
     PEERNOTES_YES: '1'
   }
-  const commands = [['bash', ['scripts/install.sh', '--dry-run', '--version', version, '--from', url, '--yes'], 'deb']]
+  const commands = [[bashCmd, ['scripts/install.sh', '--dry-run', '--version', version, '--from', url, '--yes'], 'deb']]
   if (!powershell.error && powershell.status === 0) {
     commands.push([
       'powershell',

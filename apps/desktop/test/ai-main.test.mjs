@@ -45,7 +45,7 @@ test('disabled by default and invalid parameters are rejected before contacting 
   assert.equal(calls.length, 0)
 })
 
-test('keys are encrypted, write-only, scoped by provider and scoped by Custom origin', async () => {
+test('keys are encrypted, write-only, scoped by provider and scoped by Custom endpoint', async () => {
   const { invoke, calls, settings } = setup()
   const custom = 'https://first.example/v1'
   const saved = await invoke('ai.save', { enabled: true, provider: 'custom', baseUrl: custom, key: fixtureKey })
@@ -79,6 +79,10 @@ test('keys are encrypted, write-only, scoped by provider and scoped by Custom or
   assert.equal((await invoke('ai.models', {})).error.code, 'BAD_KEY')
   assert.equal(calls.length, 1)
   await invoke('ai.save', { provider: 'custom', baseUrl: 'https://first.example/v2' })
+  assert.equal((await invoke('ai.info', {})).result.hasKey, false)
+  await invoke('ai.models', {})
+  assert.equal(calls.at(-1).init.headers.Authorization, undefined)
+  await invoke('ai.save', { baseUrl: custom + '/' })
   assert.equal((await invoke('ai.info', {})).result.hasKey, true)
   await invoke('ai.save', { key: '' })
   assert.equal((await invoke('ai.info', {})).result.hasKey, false)

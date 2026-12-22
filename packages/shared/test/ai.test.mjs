@@ -7,12 +7,18 @@ import {
   buildPrompt,
   checkBaseUrl,
   checkResult,
+  connectionStatus,
   listModels,
   parseResult,
   runAi,
   splitAiFrontMatter,
   testConnection
 } from '../src/ai.ts'
+
+test('a public OpenCode catalog does not imply that the key works', () => {
+  assert.match(connectionStatus('opencode'), /cannot verify your API key/)
+  assert.equal(connectionStatus('openai'), 'Connection works.')
+})
 
 const secret = 'fake-key-never-in-errors'
 const prompt = { system: 'Instructions', user: 'Private sample text' }

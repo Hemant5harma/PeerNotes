@@ -6,6 +6,8 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [Desktop and Android 0.2.7] - 2026-12-22
+
 ### Added
 
 - AI writing on desktop and Android. One button cleans up, summarises, finds tasks, suggests a title or folder, fixes grammar, shortens, expands or translates. It is off until you connect your own provider, shows the result before changing the note, and can be undone. Works with OpenAI, Claude, Gemini, DeepSeek, OpenCode, OpenRouter, Ollama or another compatible address.
@@ -23,6 +25,8 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ### Fixed
 
+- Desktop keeps custom AI keys separate for each provider address, including different paths on the same host.
+- OpenCode connection tests explain that a public model list cannot confirm access to a model.
 - Cancelling a log out, or logging out while no other device can receive it, no longer leaves the device able only to view its shared spaces.
 - Leaving or deleting a space keeps the local copy until the removal has been recorded.
 - Approving a device that has already disconnected no longer uses up its code.
