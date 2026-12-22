@@ -91,7 +91,10 @@ test('note list: matches a full scan while two devices write at once', async fun
   const { folderId } = await a.folderCreate({ spaceId, name: 'Notes' })
   await waitFor(async () => (await b.foldersList({ spaceId })).length === 1)
 
-  const forks = new Set()
+  // Make the histories diverge before reconnecting. With a live connection
+  // writes can arrive in order, or only the other peer's view may be rewritten.
+  await b.swarm.suspend()
+  const forks = cores.map((core) => core.spaces.get(spaceId).view.core.fork)
   for (let round = 0; round < 12; round++) {
     await Promise.all(
       cores.map(async (core, i) => {
@@ -100,12 +103,15 @@ test('note list: matches a full scan while two devices write at once', async fun
       })
     )
     for (const core of cores) await reader.listNotes(core.spaces.get(spaceId).view)
-    forks.add(b.spaces.get(spaceId).view.core.fork)
   }
+  await b.swarm.resume()
   await waitFor(
     async () => (await a.notesList({ spaceId })).length === 24 && (await b.notesList({ spaceId })).length === 24
   )
-  t.ok(forks.size > 1, 'the view was rewritten at least once')
+  t.ok(
+    cores.some((core, i) => core.spaces.get(spaceId).view.core.fork !== forks[i]),
+    'the view was rewritten at least once'
+  )
   for (const core of cores) {
     const { view } = core.spaces.get(spaceId)
     await waitFor(async () => {
