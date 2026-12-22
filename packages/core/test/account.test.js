@@ -563,6 +563,7 @@ async function failedLinkRetry(t, cancelDuringOpen) {
   // space can download its device.add. The injectable timeout exercises onError.
   const joinDiscovery = b._joinDiscovery.bind(b)
   const register = b._registerSpace.bind(b)
+  let suspending
   b._joinDiscovery = (space) => {
     if (space.id === originalId) joinDiscovery(space)
   }
@@ -570,7 +571,7 @@ async function failedLinkRetry(t, cancelDuringOpen) {
     register(space)
     if (space.id !== originalId) {
       for (const conn of b.conns) conn.destroy()
-      a.swarm.suspend()
+      suspending = a.swarm.suspend()
     }
   }
   const joining = guard(b.accountLinkJoin({ code: lnk.code }))
@@ -591,7 +592,10 @@ async function failedLinkRetry(t, cancelDuringOpen) {
   b._joinDiscovery = joinDiscovery
   b._registerSpace = register
   b.joinWritableTimeoutMs = 30000
-  a.swarm.resume()
+  // The forced timeout may fire while the swarm is still shutting down.
+  // Finish both transitions before the next link starts discovery.
+  await suspending
+  await a.swarm.resume()
   a.account.refresh()
   requests.length = 0
   const retryLink = await a.accountLinkCreate()
