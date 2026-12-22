@@ -2977,7 +2977,7 @@ class SpacesCore extends EventEmitter {
     if (membershipRemoval && this.spaces.has(spaceId)) {
       throw new PeerNotesError('INTERNAL', 'The removal was reversed. Try again.')
     }
-    if (this._removing.has(space.id)) {
+    if (this._removing.has(spaceId)) {
       this._startRemovalTimer()
       return { pending: true }
     }
@@ -3135,13 +3135,20 @@ class SpacesCore extends EventEmitter {
 
   async _finishRemoval(space) {
     const entry = space._registryEntry
-    if (!space._purgeKeys) {
-      space._purgeKeys = space.coreDiscoveryKeys()
-      await this._closeSpace(space)
+    if (!space._purgeKeys) space._purgeKeys = space.coreDiscoveryKeys()
+    await this._closeSpace(space, { removing: true })
+    // Open sessions include remote writers without aliases. Also collect named
+    // cores after shutdown, including inactive ones and any opened by the flush.
+    const keys = new Map(space._purgeKeys.map((key) => [b4a.toString(key, 'hex'), key]))
+    for (const store of [space.store, space.blobsStore]) {
+      if (!store) continue
+      // An unscoped list would include every other space on this device.
+      if (!store.ns?.length) throw new PeerNotesError('INTERNAL', 'Missing space namespace')
+      for await (const key of this.store.list(store.ns)) keys.set(b4a.toString(key, 'hex'), key)
     }
     // corestore keeps every core of every space in one database, so cores are purged by key
     await this.store.purge(
-      space._purgeKeys.map((discoveryKey) => ({ discoveryKey })),
+      Array.from(keys.values(), (discoveryKey) => ({ discoveryKey })),
       { force: true }
     )
     this.registry.removeNotebook(entry.localId)
@@ -3150,11 +3157,12 @@ class SpacesCore extends EventEmitter {
     this._removing.delete(entry.key) // space.id is empty once the space is closed
   }
 
-  async _closeSpace(space) {
+  async _closeSpace(space, { removing = false } = {}) {
     try {
       await space.close()
     } catch (err) {
       this.log('warn', 'space-close-error', { message: err.message })
+      if (removing) throw err
     }
     if (space.member) {
       try {
@@ -3177,6 +3185,7 @@ class SpacesCore extends EventEmitter {
           await store.close()
         } catch (err) {
           this.log('warn', 'space-store-close-error', { message: err.message })
+          if (removing) throw err
         }
       }
     }

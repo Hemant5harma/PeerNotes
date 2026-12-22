@@ -145,6 +145,9 @@ test('delete while offline stays pending until a member is reached', async funct
   const bDir = await tmp(t)
   const { a, b, spaceId } = await sharedPair(t, tn, { bDir })
   await b.close()
+  // Wait for the admin to observe the disconnect before deleting offline.
+  // Otherwise the old connection can still be closing when B reconnects.
+  await waitFor(() => a.conns.size === 0)
 
   t.is((await a.spaceDelete({ spaceId })).pending, true, 'pending while B is offline')
   t.absent(a.account.data.skipped?.[spaceId], 'no account leave record while the deletion is unsigned')
@@ -457,6 +460,32 @@ test('removal waits for async live close before purging, including concurrent ch
   t.is(await coreCount(core), 0, 'no sessions survive the purge')
 })
 
+test('removal purges closed and late cores only in the removed space', async function (t) {
+  t.timeout(60000)
+  const core = await openCore(t, await testnet(t))
+  const space = await core.createSharedSpace('Remove')
+  const keep = await core.createSharedSpace('Keep')
+  const other = keep.store.get({ name: 'unrelated' })
+  await other.append('keep')
+  const old = space.store.get({ name: 'inactive' })
+  await old.append('old')
+  await old.close()
+  const beforeClose = space._beforeClose
+  space._beforeClose = async () => {
+    await beforeClose()
+    const late = space.blobsStore.get({ name: 'late' })
+    await late.append('late')
+    await late.close()
+  }
+  await core.spaceLeave({ spaceId: space.id })
+  for (const store of [space.store, space.blobsStore]) {
+    const keys = []
+    for await (const key of core.store.list(store.ns)) keys.push(key)
+    t.is(keys.length, 0, 'no named cores remain')
+  }
+  t.is((await other.get(0)).toString(), 'keep', 'other space remains intact')
+})
+
 test('space close can retry a failed pending flush', async function (t) {
   t.timeout(60000)
   const tn = await testnet(t)
@@ -470,7 +499,11 @@ test('space close can retry a failed pending flush', async function (t) {
   }
   await t.exception(() => space.close(), /injected flush failure/)
   t.absent(space.closing, 'failed flush leaves the space open')
+  const spaceId = space.id
+  t.ok((await core.spaceLeave({ spaceId })).pending, 'a failed flush keeps removal pending')
+  t.ok(await coreCount(core), 'no purge before the flush succeeds')
   fail = false
-  await core.spaceLeave({ spaceId: space.id })
+  await core._tryFinishRemoval(space)
+  t.absent(core.isRemoving(spaceId), 'retry completes the removal')
   t.is(await coreCount(core), 0, 'a later close completes and purges safely')
 })
