@@ -21,6 +21,11 @@ const appJson = require('../app.json')
 const easJsonPath = fileURLToPath(new URL('../eas.json', import.meta.url))
 const pluginPath = fileURLToPath(new URL('../plugins/with-release-signing.js', import.meta.url))
 
+test('the local AI key module declares the version required by Expo Gradle', () => {
+  const gradle = readFileSync(new URL('../modules/ai-key/android/build.gradle', import.meta.url), 'utf8')
+  assert.match(gradle, /^version\s*=\s*['"]\d+\.\d+\.\d+['"]/m)
+})
+
 // The standard Expo SDK android/app/build.gradle shape (trimmed to the parts
 // the transform touches): debug signingConfig, debug and release buildTypes,
 // both pointing at signingConfigs.debug.
