@@ -47,7 +47,7 @@ native addons ship prebuilds.
 
 ```bash
 git clone https://github.com/Hemant5harma/PeerNotes.git
-cd peernotes
+cd PeerNotes
 npm ci                         # every workspace, one lockfile
 cd apps/desktop && npm start   # run the desktop app
 ```

@@ -26,7 +26,7 @@ the community and maintainers will help when they can.
 
 ## Filing a good bug report
 
-Include your platform (Windows, Linux or Android) and version, what you did, what
+Include your platform (Windows, macOS, Linux or Android) and version, what you did, what
 you expected and what happened, and relevant logs. Logs stay local and exclude
 note content, but check them and remove anything private before you attach them.
 Never post your recovery phrase, invite codes, QR codes, MCP tokens or server

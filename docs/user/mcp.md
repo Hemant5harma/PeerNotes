@@ -128,7 +128,7 @@ Rotate it with `peernotes-server token rotate` — the running server picks up
 the new token immediately; update the client config afterwards.
 
 Permissions work differently from the desktop: on the server, **the per-space
-permissions are set from the desktop app** — Settings → Account → "Your
+permissions are set from the desktop app** — Settings → Your account & devices → "Your
 devices" → your server → **"AI access on this server"** — with Off / Read /
 Read & write per space. The default is deny: until you grant a space there,
 the server's MCP endpoint refuses everything. "Ask before each change" is not

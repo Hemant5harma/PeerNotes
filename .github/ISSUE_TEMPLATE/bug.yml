@@ -26,7 +26,7 @@ body:
     attributes:
       label: PeerNotes version
       description: The version you installed (for the server, the release you installed).
-      placeholder: '0.1.0'
+      placeholder: '0.2.5'
     validations:
       required: true
   - type: input

@@ -60,17 +60,20 @@ a private Node 24 runtime, the server bundle, the `peernotes` user, the data
 directory and a hardened systemd unit, then runs `init` for you.
 
 ```sh
-curl -fsSL https://github.com/Hemant5harma/PeerNotes/releases/download/v0.1.0/install-server.sh | \
+curl -fsSL https://github.com/Hemant5harma/PeerNotes/releases/download/v0.2.5/install-server.sh | \
   sudo bash -s -- --name "Home server"
 ```
 
-The repo is not public yet; until it is, download a release bundle locally and
-point the installer at it:
+Not every release includes the server. For a newer version, use the
+`install-server.sh` link from the newest release that has one on the
+[releases page](https://github.com/Hemant5harma/PeerNotes/releases).
+
+To install from a checkout instead, build the bundle and point the installer at it:
 
 ```sh
 npm run pack:server
 sudo bash scripts/install-server.sh \
-  --from release/server/peernotes-server-0.1.0.tar.gz \
+  --from release/server/peernotes-server-0.2.5.tar.gz \
   --name "Home server"
 ```
 
@@ -81,8 +84,8 @@ linked" state and prints the exact next command:
 sudo peernotes-server link <code> && sudo systemctl enable --now peernotes-server
 ```
 
-Keep the desktop app open, get the code from **Settings → Account → "Add your
-own device"**, then run that command.
+Keep the desktop app open, get the code from **Settings → Your account &
+devices → Add a device**, then run that command.
 
 ### Public HTTPS with `--mcp-domain`
 
@@ -90,7 +93,7 @@ To let AI clients reach the MCP endpoint from anywhere, give the installer your
 domain. It downloads Caddy, writes a Caddyfile, and sets the host allow-list:
 
 ```sh
-curl -fsSL https://github.com/Hemant5harma/PeerNotes/releases/download/v0.1.0/install-server.sh | \
+curl -fsSL https://github.com/Hemant5harma/PeerNotes/releases/download/v0.2.5/install-server.sh | \
   sudo bash -s -- --name "Home server" --mcp-domain notes.example.com
 ```
 
@@ -118,7 +121,7 @@ Re-running the installer upgrades the app in place, keeps the data directory and
 `server.env`, refreshes the private Node runtime, and restarts the service:
 
 ```sh
-curl -fsSL https://github.com/Hemant5harma/PeerNotes/releases/download/v0.1.0/install-server.sh | \
+curl -fsSL https://github.com/Hemant5harma/PeerNotes/releases/download/v0.2.5/install-server.sh | \
   sudo bash -s -- --name "Home server"
 ```
 
@@ -135,7 +138,7 @@ Add `--purge` to also remove `/var/lib/peernotes` and `/etc/peernotes/server.env
 If you prefer not to pipe directly to bash:
 
 ```sh
-curl -fsSL -o install-server.sh https://github.com/Hemant5harma/PeerNotes/releases/download/v0.1.0/install-server.sh
+curl -fsSL -o install-server.sh https://github.com/Hemant5harma/PeerNotes/releases/download/v0.2.5/install-server.sh
 less install-server.sh
 sudo bash ./install-server.sh --name "Home server"
 ```
@@ -286,7 +289,7 @@ reachable only on the compose network.
    runs TypeScript directly):
 
    ```sh
-   cd peernotes
+   cd PeerNotes
    (cd packages/core && npm ci --omit=dev)
    (cd packages/mcp && npm ci --omit=dev)
    (cd packages/server && npm ci --omit=dev)
@@ -335,7 +338,7 @@ The server enrols with the same code + approval flow as any new device — the
 **recovery phrase is never typed on the server**, and because `link` requires
 a fresh data directory, the server cannot be enrolled from the phrase at all.
 
-1. On your desktop: **Settings → Account → "Add your own device"**. You get an
+1. On your desktop: **Settings → Your account & devices → Add a device**. You get an
    8-digit code (and a QR — the server has no camera, just use the code).
    Keep the desktop app open.
 2. On the server:
