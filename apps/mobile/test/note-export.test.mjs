@@ -88,10 +88,8 @@ function filesFixture() {
     './api': {
       call: async (method, params) => {
         if (method === 'notes.get') return { name: title, body: 'Été 🚢' }
-        if (method === 'notes.list') return [{ name: ' Other ' }, { name: 'OTHER' }, { name: 'Old', deleted: true }]
-        if (method === 'attachments.list') {
-          return [{ hash, name: 'Ship', mime: 'image/png', size: 16, thumb: '' }, { deleted: true }]
-        }
+        if (method === 'notes.titles') return ['Other', 'Apple']
+        if (method === 'attachments.metadata') return [{ hash, name: 'Ship', mime: 'image/png', size: 16 }]
         assert.equal(method, 'attachment.get')
         assert.deepEqual(params, { spaceId: 'space', hash })
         return { mime: 'image/png', data: 'bytes' }
@@ -102,7 +100,7 @@ function filesFixture() {
         assert.equal(name, title)
         assert.equal(body, 'Été 🚢')
         assert.deepEqual(attachments, [{ hash, name: 'Ship', mime: 'image/png', size: 16 }])
-        assert.deepEqual(noteTitles, ['Other'])
+        assert.deepEqual(noteTitles, ['Apple', 'Other'])
         assert.equal(webImages, true)
         assert.equal(await loadAttachment(hash), 'data:image/png;base64,bytes')
         assert.equal(await loadAttachment('invalid'), null)

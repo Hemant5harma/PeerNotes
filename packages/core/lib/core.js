@@ -3514,10 +3514,11 @@ class SpacesCore extends EventEmitter {
 
   async notesList({ spaceId, folderId }) {
     const space = this._getSpace(spaceId)
-    const notes = await reader.listNotes(space.view)
-    const liveFolders = new Set((await reader.effectiveFolders(space.view)).map((f) => f.folderId))
-    const filtered = notes.filter((n) => liveFolders.has(n.folderId) && (!folderId || n.folderId === folderId))
-    return filtered.map((n) => ({ ...n, excerpt: n.excerpt || '' }))
+    return reader.visibleFolderNotes(space.view, folderId)
+  }
+
+  async noteTitles({ spaceId }) {
+    return reader.noteTitles(this._getSpace(spaceId).view)
   }
 
   async noteGet({ spaceId, noteId, commitPending }) {
@@ -4203,6 +4204,10 @@ class SpacesCore extends EventEmitter {
   async attachmentsList({ spaceId }) {
     const space = this._getSpace(spaceId)
     return reader.listAttachments(space.view)
+  }
+
+  async attachmentMetadata({ spaceId }) {
+    return reader.attachmentMetadata(this._getSpace(spaceId).view)
   }
 
   async attachmentDelete({ spaceId, hash }) {

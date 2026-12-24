@@ -26,21 +26,12 @@ export async function shareNoteMessage(spaceId: string, noteId: string) {
 }
 
 export async function listNoteTitles(spaceId: string) {
-  const notes = await call<NoteSummary[]>('notes.list', { spaceId })
-  const seen = new Set<string>()
-  const titles: string[] = []
-  for (const note of notes) {
-    const name = (note.name || '').trim()
-    if (note.deleted || name === '' || seen.has(name.toLowerCase())) continue
-    seen.add(name.toLowerCase())
-    titles.push(name)
-  }
+  const titles = await call<string[]>('notes.titles', { spaceId })
   return titles.sort((a, b) => a.localeCompare(b))
 }
 
-export async function listNoteAttachments(spaceId: string) {
-  const list = await call<(AttachmentInfo & { deleted?: boolean })[]>('attachments.list', { spaceId })
-  return list.filter((file) => !file.deleted).map(({ hash, name, mime, size }) => ({ hash, name, mime, size }))
+export function listNoteAttachments(spaceId: string) {
+  return call<Pick<AttachmentInfo, 'hash' | 'name' | 'mime' | 'size'>[]>('attachments.metadata', { spaceId })
 }
 
 export async function loadNoteImage(spaceId: string, hash: string): Promise<string | null> {

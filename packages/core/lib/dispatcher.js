@@ -86,6 +86,7 @@ function createDispatcher(getCore, { mobile = false } = {}) {
     'folders.delete': (core, p) => core.folderDelete(p),
     'folders.restore': (core, p) => core.folderRestore(p),
     'notes.list': (core, p) => core.notesList({ spaceId: p.spaceId, folderId: p.folderId || null }),
+    'notes.titles': (core, p) => core.noteTitles(p),
     'notes.get': async (core, p) => {
       if (!mobile || p.query === undefined) return core.noteGet(p)
       validateParams('search.query', p)
@@ -139,6 +140,7 @@ function createDispatcher(getCore, { mobile = false } = {}) {
     'attachment.put': (core, p) => core.attachmentPut(p),
     'attachment.get': (core, p) => core.attachmentGet({ spaceId: p.spaceId, hash: p.hash }),
     'attachments.list': (core, p) => core.attachmentsList({ spaceId: p.spaceId }),
+    'attachments.metadata': (core, p) => core.attachmentMetadata(p),
     'attachment.delete': (core, p) => core.attachmentDelete({ spaceId: p.spaceId, hash: p.hash }),
     'storage.stats': (core, p) => core.storageStats({ spaceId: p.spaceId }),
     'export.space': (core, p) => core.exportSpace({ spaceId: p.spaceId }),

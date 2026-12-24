@@ -232,6 +232,8 @@ function editorFixture({
       if (params.spaceId === 'other') return missingReplacement ? [] : [{ noteId: 'replacement', folderId: 'inbox' }]
       return [{ noteId: 'ferry', name: 'Ferries' }]
     }
+    if (method === 'notes.titles') return ['Ferries']
+    if (method === 'attachments.metadata') return attachments.filter((file) => !file.deleted)
     if (method === 'attachments.list') return attachments
     if (method === 'attachment.get') return { mime: 'image/jpeg', name: 'Ferry.jpg', data: 'bytes' }
     if (method === 'attachment.put') {

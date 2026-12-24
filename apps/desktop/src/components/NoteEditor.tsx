@@ -843,10 +843,10 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     let timer: ReturnType<typeof setTimeout> | undefined
     const loadAttachments = () => {
       const current = ++request
-      void call<EmbedAttachment[]>('attachments.list', { spaceId })
+      void call<EmbedAttachment[]>('attachments.metadata', { spaceId })
         .then((files) => {
           if (current !== request) return
-          attachmentsRef.current = new Map(files.filter((file) => !file.deleted).map((file) => [file.name, file]))
+          attachmentsRef.current = new Map(files.map((file) => [file.name, file]))
           editorRef.current?.refreshEmbeds()
         })
         .catch(() => {})
