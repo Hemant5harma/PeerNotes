@@ -341,16 +341,20 @@ test('live: subscriptions replace routing and unopened notes receive nothing', a
   const got = []
   b.on('edit', (msg) => got.push(msg))
   const bytes = update()
+  const seq = a.seq
   t.is(a.publish(OTHER_NOTE, bytes), 0, 'unsubscribed note is not sent')
+  t.is(a.seq, seq, 'an unsubscribed edit does not generate a signed frame')
   b.setOpenNotes([OTHER_NOTE])
   await waitFor(() => entryA.notes.has(OTHER_NOTE) && !entryA.notes.has(NOTE))
   t.is(a.publish(NOTE, bytes), 0, 'previous subscription is removed')
   t.is(a.publish(OTHER_NOTE, bytes), 1)
+  t.is(a.seq, seq + 1, 'only the subscribed edit consumed a sequence')
   await waitFor(() => got.length === 1)
   t.is(got[0].noteId, OTHER_NOTE)
   b.setOpenNotes([])
   await waitFor(() => entryA.notes.size === 0)
   t.is(a.publish(OTHER_NOTE, bytes), 0, 'empty subscription closes routing')
+  t.is(a.seq, seq + 1)
   await delay()
   t.is(got.length, 1, 'no unsolicited edits')
 })
@@ -657,7 +661,11 @@ test('live: duplicates bypass verification and exhausted writer buckets silently
 })
 
 test('live: seen LRU is bounded, refreshed on duplicates, and cleared on destroy', async function (t) {
-  const { b, signA, signB, entryA } = await pair(t)
+  const { a, b, signA, signB, entryA, entryB } = await pair(t)
+  a.setOpenNotes([NOTE])
+  await waitFor(() => entryB.notes.has(NOTE))
+  // Exercise the publication cache without flooding the receiver's rate limiter.
+  b._send = () => true
   const bytes = update()
   const msg = edit(signA, { update: bytes })
   const id = b4a.toString(crypto.hash(msg.sig), 'hex')
@@ -712,6 +720,7 @@ test('live: caller validation uses PeerNotesError and includes encrypted frame o
   invalid(() => live.publish(NOTE, b4a.alloc(LIVE_MAX_FRAME_BYTES + 1)))
   invalid(() => live.publish(NOTE, b4a.alloc(LIVE_MAX_FRAME_BYTES)))
   t.is(live.publish(NOTE, update()), 0, 'no peers is a valid no-op')
+  t.is(live.seen.size, 0, 'no signed frame was cached')
 })
 
 test('live: destroy closes open and pending channels and unregisters pairing', async function (t) {

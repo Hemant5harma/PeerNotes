@@ -367,6 +367,9 @@ class Live extends EventEmitter {
     if (state.end + BOX_OVERHEAD > LIVE_MAX_FRAME_BYTES) {
       throw new PeerNotesError('INVALID_INPUT', 'Live edit exceeds the frame size limit')
     }
+    // The durable path still runs when nobody has this note open. Avoid signing,
+    // sealing and remembering a live frame that would have no recipients.
+    if (!this._hasSubscriber(noteId)) return 0
     if (!Number.isSafeInteger(this.seq + 1)) throw new PeerNotesError('INVALID_INPUT', 'Live edit sequence exhausted')
     msg.sig = crypto.sign(signatureInput(this.discoveryKey, msg), this.signer.secretKey)
     this.seq++
@@ -377,6 +380,13 @@ class Live extends EventEmitter {
       if (entry.notes.has(noteId) && this._send(entry, wire)) sent++
     }
     return sent
+  }
+
+  _hasSubscriber(noteId) {
+    for (const entry of this.channels) {
+      if (entry.notes.has(noteId)) return true
+    }
+    return false
   }
 
   destroy() {
