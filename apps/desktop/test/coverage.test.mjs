@@ -569,3 +569,37 @@ test('the palette hides mutations for viewers and writing controls in Reading', 
   const editing = titles({ ...context, writable: true, editable: true })
   for (const id of writing) assert.equal(editing.has(id), true, id)
 })
+
+test('desktop handwriting keeps note actions but skips text editing and AI writing in the palette and shortcuts', () => {
+  const previous = desktopCommands.getCommandContext()
+  const text = { ...previous, note: true, writable: true, editable: true }
+  const ink = { ...text, handwritten: true, editable: false }
+  const writing = [
+    'aiWriting.open',
+    'aiWriting.summary',
+    'mode.source',
+    'mode.reading',
+    'fmt.bold',
+    'editor.toggleFocus'
+  ]
+  const actions = ['note.history', 'note.pin', 'note.move']
+  const ran = []
+  for (const id of [...writing, ...actions]) desktopCommands.registerCommand(id, () => ran.push(id))
+  try {
+    desktopCommands.setCommandContext(ink)
+    const palette = desktopCommands.availableCommands().map((command) => command.id)
+    for (const id of writing) {
+      assert.equal(palette.includes(id), false, id)
+      assert.equal(desktopCommands.run(id), false, id)
+    }
+    for (const id of actions) {
+      assert.ok(palette.includes(id), id)
+      assert.ok(desktopCommands.run(id), id)
+    }
+    desktopCommands.setCommandContext(text)
+    for (const id of writing) assert.ok(desktopCommands.run(id), id)
+    assert.deepEqual(ran, [...actions, ...writing])
+  } finally {
+    desktopCommands.setCommandContext(previous)
+  }
+})

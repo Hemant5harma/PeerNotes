@@ -145,6 +145,7 @@ ipcMain.handle('peernotes:invoke', async (_event, { method, params }) => {
       devices: []
     },
     'notes.list': notes.filter((n) => !params.folderId || n.folderId === params.folderId),
+    'privacy.list': { notes: [], folders: [], blockedFolders: [] },
     'notes.history': [version],
     'notes.historySummary': { recent: [version], oldestCreatedAt: version.createdAt },
     'notes.version': { ...version, text: historyText, noteId: params.noteId },

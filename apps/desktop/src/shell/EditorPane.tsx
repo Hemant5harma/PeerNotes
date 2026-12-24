@@ -233,12 +233,14 @@ export function EditorPane({
                       <DropdownMenu.Separator className="menu-separator" />
                     </>
                   ) : null}
-                  <DropdownMenu.Item
-                    className="menu-item"
-                    onSelect={() => requestAnimationFrame(() => editorRef.current?.openFind())}
-                  >
-                    <Search size={14} /> Find in note
-                  </DropdownMenu.Item>
+                  {!ink && (
+                    <DropdownMenu.Item
+                      className="menu-item"
+                      onSelect={() => requestAnimationFrame(() => editorRef.current?.openFind())}
+                    >
+                      <Search size={14} /> Find in note
+                    </DropdownMenu.Item>
+                  )}
                   <DropdownMenu.Item className="menu-item" onSelect={() => run('note.pin')} disabled={!writable}>
                     <PinIcon size={14} /> {pinned ? 'Unpin' : 'Pin'}
                   </DropdownMenu.Item>

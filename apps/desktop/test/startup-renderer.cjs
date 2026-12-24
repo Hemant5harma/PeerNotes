@@ -45,6 +45,7 @@ ipcMain.handle('peernotes:invoke', async (_event, { method }) => {
     'account.status': { displayName: 'Test owner', phraseSaved: true, account: { state: 'ready' }, devices: [] },
     'folders.list': [folder],
     'notes.list': [note],
+    'privacy.list': { notes: [note.noteId], folders: [], blockedFolders: [] },
     'app.getSettings': { startAtLogin: false },
     'link.pending': []
   }
@@ -83,6 +84,7 @@ app
       assert.equal(await win.webContents.executeJavaScript("!!document.querySelector('.app')"), false)
       release()
       await waitFor(win, "document.body.innerText.includes('Existing note before restart')")
+      await waitFor(win, `!!document.querySelector('.note-item [aria-label="Private from AI"]')`)
       assert.equal(reads, 1, 'initial data appears without creating a space or note')
       assert.equal(
         await win.webContents.executeJavaScript(

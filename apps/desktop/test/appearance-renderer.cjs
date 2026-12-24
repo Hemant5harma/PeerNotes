@@ -23,6 +23,7 @@ const results = {
   'spaces.list': [{ spaceId: 'a'.repeat(64), name: 'Personal', kind: 'personal', writable: true, role: 'admin' }],
   'folders.list': [{ folderId: note.folderId, name: 'Lisbon', parentId: null, order: 'a0' }],
   'notes.list': [note],
+  'privacy.list': { notes: [], folders: [], blockedFolders: [] },
   'app.getSettings': { startAtLogin: false },
   'link.pending': []
 }

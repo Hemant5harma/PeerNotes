@@ -50,6 +50,7 @@ import { spaceAccessMessage } from '@peernotes/shared/space-access'
 import { appliedKeys, allSettingValues, useSetting } from './settings-runtime'
 import { getSetting, setSetting } from './settings-store'
 import { settingsFor, settingsSchema } from '@peernotes/shared/settings'
+import { isHandwritten } from '@peernotes/shared/ink'
 import { headingLineFor, splitWikilinkTarget } from '@peernotes/shared/note-info'
 import { Modal } from './components/Modal'
 import { Folder, Note, NoteSummary, Space, Person } from './types'
@@ -688,6 +689,7 @@ function AppInner() {
   // A note moving between panes must never be rendered by both while a load is pending.
   const mainNote = selectedNote?.noteId === visibleRight ? null : selectedNote
   const activeNote = sideActive ? side.note : mainNote
+  const handwritten = !!activeNote && isHandwritten(activeNote.body)
   const activeEditorRef = sideActive ? side.editorRef : editorRef
   const activeMode = sideActive ? side.mode : editorMode
   const setActiveMode = sideActive ? side.setMode : setEditorMode
@@ -1323,8 +1325,9 @@ function AppInner() {
       space: !!selectedSpace,
       note: !!activeNote,
       writable,
+      handwritten,
       reading: activeMode === 'reading',
-      editable: !!activeNote && writable && activeMode !== 'reading',
+      editable: !!activeNote && !handwritten && writable && activeMode !== 'reading',
       aiSelection: activeMode !== 'reading' && (sideActive ? side.context : editorContext)?.hasSelection === true,
       navBack: navRef.current.index > 0,
       navForward: navRef.current.index < navRef.current.entries.length - 1,
@@ -1337,6 +1340,7 @@ function AppInner() {
     [
       selectedSpace,
       activeNote,
+      handwritten,
       writable,
       activeMode,
       navTick,
