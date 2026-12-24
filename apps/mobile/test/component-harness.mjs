@@ -31,6 +31,7 @@ function component(file, mocks, name = 'default', exposeLocal = false) {
     return slots[index].value
   }
   const react = {
+    memo: (view) => view,
     createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat() } }),
     Fragment: 'Fragment',
     Suspense: 'Suspense',

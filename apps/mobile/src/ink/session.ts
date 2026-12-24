@@ -1,7 +1,7 @@
 import { InkBook, parseInkLine, type InkAction } from '@peernotes/shared/ink'
 
-// The native view draws immediately. Only completed, validated operations cross
-// the bridge. Keep the same action id through retries and recovery.
+// Only completed, validated operations enter the save queue. Keep the same
+// action id through retries and recovery.
 type InkIO = {
   append: (line: string) => Promise<unknown>
   read: () => Promise<string>

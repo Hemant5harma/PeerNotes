@@ -217,6 +217,16 @@ flowchart TB
   its strokes until the page is restored. Desktop uses the same reader for a
   read-only preview.
 
+  An opt-in Android handwriting session can send up to 25 position updates
+  per second plus cancellations. A second message slot on the live channel
+  carries explicit viewer subscriptions and signed, encrypted previews.
+  Preview signatures use a separate domain. Only direct subscribers with the
+  note open receive previews. The same editor authorization applies, with an
+  independent rate limit. Congested streams skip previews. Desktop renders
+  bounded, overlapping segments on a temporary layer until cancellation,
+  expiry or the saved page image loads. These events bypass Yjs, the journal,
+  history, backup and relay.
+
 - **Server.** `packages/server` opens `SpacesCore` headless (no Personal space of
   its own; it uses the one it received when linked), starts attachment seeding,
   the MCP host and a local control socket.

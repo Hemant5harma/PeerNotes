@@ -84,6 +84,10 @@ private class Sheet(val id: String, val paper: String) {
 
 class InkView(context: Context, appContext: AppContext) : ExpoView(context,appContext) {
   private val onAction by EventDispatcher<Map<String,Any>>()
+  private val onPreview by EventDispatcher<Map<String,Any>>()
+  private var livePreview = false
+  private var previewId: String? = null
+  private var nextPreview = 0L
   private val onSelection by EventDispatcher<Map<String,Any>>()
   private val onPage by EventDispatcher<Map<String,Any>>()
   private val onFinger by EventDispatcher<Map<String,Any>>()
@@ -142,6 +146,7 @@ class InkView(context: Context, appContext: AppContext) : ExpoView(context,appCo
     weight = config.getInt("width")
     finger = config.getBoolean("finger")
     enabledInk = config.getBoolean("writable")
+    livePreview = config.optBoolean("livePreview", false) && enabledInk
     val ids = config.getJSONArray("selected")
     selected = List(ids.length()) { ids.getString(it) }.toSet()
     if (!enabledInk) cancelMark()
@@ -278,7 +283,25 @@ class InkView(context: Context, appContext: AppContext) : ExpoView(context,appCo
       return Uri.fromFile(file).toString()
     } finally { bitmap.recycle() }
   }
+  // Bound the bridge cost independently of the length of a stroke. Overlap
+  // samples so a skipped preview can be repaired by the next one.
+  private fun previewMark(time: Long) {
+    if (!livePreview || time < nextPreview || samples.isEmpty() || (active != "pen" && active != "marker")) return
+    nextPreview = time + 40L
+    val id = previewId ?: UUID.randomUUID().toString().also { previewId = it }
+    val start = max(0, samples.size - 16 * 3)
+    val frame = JSONObject().put("kind", "draw").put("id", id).put("page", drawingPage)
+      .put("marker", active == "marker").put("color", capturedColor).put("width", capturedWeight)
+      .put("offset", start / 3).put("points", JSONArray(samples.subList(start, samples.size)))
+    onPreview(mapOf("json" to frame.toString()))
+  }
+
   private fun cancelMark() {
+    previewId?.let { id ->
+      val frame = JSONObject().put("kind", "cancel").put("id", id).put("page", drawingPage)
+      onPreview(mapOf("json" to frame.toString()))
+      previewId = null
+    }
     pointer = -1
     stylus = false
     drawingPage = ""
@@ -318,7 +341,8 @@ class InkView(context: Context, appContext: AppContext) : ExpoView(context,appCo
 
   private fun finishMark() {
     val sheet = sheets.firstOrNull { it.id == drawingPage } ?: return
-    val id = UUID.randomUUID().toString()
+    val id = previewId ?: UUID.randomUUID().toString()
+    previewId = null
     val action = mutableMapOf<String, Any>("id" to id, "page" to sheet.id)
     when (active) {
       "erase" -> {
@@ -405,6 +429,7 @@ class InkView(context: Context, appContext: AppContext) : ExpoView(context,appCo
           capturedWeight = weight
           capturedColor = color
           sample(e.getX(i),e.getY(i),e.getPressure(i))
+          previewMark(e.eventTime)
         }
       } else {
         downTimeMs = if(e.pointerCount==1) e.eventTime else 0
@@ -416,6 +441,7 @@ class InkView(context: Context, appContext: AppContext) : ExpoView(context,appCo
       if (action==MotionEvent.ACTION_MOVE) {
         for (h in 0 until e.historySize) sample(e.getHistoricalX(p,h),e.getHistoricalY(p,h),e.getHistoricalPressure(p,h))
         sample(e.getX(p),e.getY(p),e.getPressure(p))
+        previewMark(e.eventTime)
       } else if ((action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_POINTER_UP) && p==i) {
         if (e.flags and MotionEvent.FLAG_CANCELED == 0) {
           sample(e.getX(p),e.getY(p),e.getPressure(p))

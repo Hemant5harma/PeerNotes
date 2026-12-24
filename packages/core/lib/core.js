@@ -672,6 +672,7 @@ class SpacesCore extends EventEmitter {
 
   _startLive(space) {
     space.openNotes = new Map()
+    space.inkViewers = new Map()
     space.pendingNotes = new Map()
     space._beforeClose = async () => {
       if (!space.live) return
@@ -703,6 +704,10 @@ class SpacesCore extends EventEmitter {
     space.live.on('edit', ({ noteId, update }) => {
       if (!space.openNotes.has(noteId) || space.closing || this._closed) return
       space.track(this._receiveEdit(space, noteId, update)).catch(() => {})
+    })
+    space.live.on('preview', ({ noteId, writer, line }) => {
+      if (!space.inkViewers.has(noteId) || space.closing || this._closed) return
+      this.emit('event', 'ink.preview', { spaceId: space.id, noteId, writer, line })
     })
     for (const conn of this.conns) space.live.attach(conn)
     space.on('membership-change', () => {
@@ -986,6 +991,10 @@ class SpacesCore extends EventEmitter {
     this.cache.pin(spaceId, noteId)
     space.openNotes.set(noteId, count + 1)
     space.live.setOpenNotes([...space.openNotes.keys()])
+    if (params.inkPreview === true) {
+      space.inkViewers.set(noteId, (space.inkViewers.get(noteId) || 0) + 1)
+      space.live.setPreviewNotes([...space.inkViewers.keys()])
+    }
     return {}
   }
 
@@ -1003,6 +1012,12 @@ class SpacesCore extends EventEmitter {
     const count = space.openNotes.get(noteId) || 0
     if (count > 1) space.openNotes.set(noteId, count - 1)
     else space.openNotes.delete(noteId)
+    if ((params.inkPreview === true || count <= 1) && space.inkViewers.has(noteId)) {
+      const viewers = space.inkViewers.get(noteId)
+      if (viewers > 1 && count > 1) space.inkViewers.set(noteId, viewers - 1)
+      else space.inkViewers.delete(noteId)
+      space.live.setPreviewNotes([...space.inkViewers.keys()])
+    }
     this.cache.unpin(spaceId, noteId)
     space.live.setOpenNotes([...space.openNotes.keys()])
     return {}
@@ -3613,6 +3628,14 @@ class SpacesCore extends EventEmitter {
     if (text !== '') this._lastSnap.set(space.id + noteId, ev.ts)
     this._invalidateBacklinks(space)
     return { noteId }
+  }
+
+  async inkPreview({ spaceId, noteId, line }) {
+    const space = this._getSpace(spaceId)
+    if (!space.live?.canPreview(noteId) || !space.openNotes.has(noteId) || line.length > 1024) return { sent: 0 }
+    await this._requireLiveEditor(space)
+    if (space.closing || !space.live || !space.openNotes.has(noteId)) return { sent: 0 }
+    return { sent: space.live.publishPreview(noteId, line) }
   }
 
   async inkRead({ spaceId, noteId, cursor }) {

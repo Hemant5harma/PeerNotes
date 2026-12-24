@@ -66,6 +66,7 @@ type CanvasProps = ViewProps & {
   onPage: (e: Event<{ page: string }>) => void
   onSelection: (e: Event<{ page: string; ids: string[] }>) => void
   onAction: (e: Event<{ json: string }>) => void
+  onPreview: (e: Event<{ json: string }>) => void
   onFinger: () => void
 }
 const Canvas = requireNativeView<CanvasProps>('PeerNotesInk') as unknown as React.ComponentType<
@@ -143,6 +144,8 @@ export default function Handwriting(props: Props) {
   const settings = tool === 'marker' ? marker : pen
   const setSettings = tool === 'marker' ? setMarker : setPen
   const [finger, updateFinger] = useState(() => ink.fingerMode())
+  const [livePreview, setLivePreview] = useState(false)
+  const sendingPreview = useRef(false)
   function setFinger(enabled: boolean) {
     ink.setFingerMode(enabled)
     updateFinger(enabled)
@@ -439,6 +442,7 @@ export default function Handwriting(props: Props) {
             />
             <Text style={[s.status, { color: c.textMuted }]} numberOfLines={1}>
               {writable ? status : 'View only'}
+              {editable && livePreview ? ' · Live preview on' : ''}
             </Text>
           </View>
           <Button
@@ -565,8 +569,18 @@ export default function Handwriting(props: Props) {
               selected: selection.ids,
               dark: scheme === 'dark',
               finger,
+              livePreview,
               writable: editable
             })}
+            onPreview={({ nativeEvent }) => {
+              if (!livePreview || !editable || sendingPreview.current) return
+              sendingPreview.current = true
+              void call('notes.inkPreview', { spaceId, noteId, line: nativeEvent.json }, { timeoutMs: 500 })
+                .catch(() => {}) // Optional preview. The completed action has its own save and retry path.
+                .finally(() => {
+                  sendingPreview.current = false
+                })
+            }}
             onFinger={() => setHint(true)}
             onPage={({ nativeEvent }) => {
               const key = spaceId + noteId
@@ -624,6 +638,15 @@ export default function Handwriting(props: Props) {
                 {panel === 'more' && (
                   <>
                     {editable && page && row('Paper · ' + page.paper, () => setPanel('paper'))}
+                    {editable && (
+                      <>
+                        {row('Live handwriting preview', () => setLivePreview(!livePreview), livePreview)}
+                        <Text style={{ color: c.textMuted, paddingHorizontal: 16, paddingBottom: 12 }}>
+                          Until you close this note, people viewing it on desktop can see each stroke as you write, even
+                          if you cancel it.
+                        </Text>
+                      </>
+                    )}
                     {editable &&
                       row(
                         'Write with finger',

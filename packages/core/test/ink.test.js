@@ -80,6 +80,27 @@ test('ink: Android RPC, draft protection, live and committed peer updates, versi
   t.is(mobileNote.body, HEADER)
   t.absent(mobileNote.ydoc)
   t.ok(mobileNote.inkCursor)
+  const previews = []
+  b.on('event', (name, data) => {
+    if (name === 'ink.preview') previews.push(data)
+  })
+  const preview = () => dispatch.handle('notes.inkPreview', { ...params, line: line('a') })
+  t.alike((await preview()).result, { sent: 0 }, 'ordinary open notes do not request previews')
+  const viewer = { ...params, inkPreview: true }
+  await b.notesOpen(viewer)
+  await waitFor(() => space.live.canPreview(params.noteId))
+  const syncs = space.journal.stats.fsyncs
+  t.alike((await preview()).result, { sent: 1 })
+  await waitFor(() => previews.length === 1)
+  t.is(previews[0].line, line('a'))
+  t.is((await b.inkRead(params)).body, HEADER)
+  // Observe without consuming the Android reader's incremental cursor.
+  t.is(await a.cache.text(spaceId, params.noteId), HEADER)
+  t.is(space.journal.stats.fsyncs, syncs)
+  t.absent(space.pendingNotes.has(params.noteId))
+  await b.notesClose(viewer)
+  await waitFor(() => !space.live.canPreview(params.noteId))
+  t.alike((await preview()).result, { sent: 0 }, 'closing just the viewer stops previews')
   t.absent((await send('bad')).ok)
   t.absent((await send(line('a') + '\nbad')).ok)
   t.absent((await send('x'.repeat(48001))).ok)

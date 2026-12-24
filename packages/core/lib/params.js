@@ -46,6 +46,7 @@ const TABLES = {
   'notes.update': { spaceId: 'hex64', noteId: 'hex32', update: 'noteUpdate' },
   'notes.inkCreate': { spaceId: 'hex64', folderId: 'hex32', name: 'string' },
   'notes.inkRead': { spaceId: 'hex64', noteId: 'hex32', cursor: 'hex32?' },
+  'notes.inkPreview': { spaceId: 'hex64', noteId: 'hex32', line: 'string' },
   'notes.inkAppend': { spaceId: 'hex64', noteId: 'hex32', line: 'string' },
   'notes.createText': { spaceId: 'hex64', folderId: 'hex32', name: 'string', order: 'string?', text: 'string' },
   'notes.updateText': { spaceId: 'hex64', noteId: 'hex32', text: 'noteText', expectedText: 'noteText?' },

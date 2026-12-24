@@ -101,6 +101,7 @@ function createDispatcher(getCore, { mobile = false } = {}) {
     'notes.open': (core, p) => core.notesOpen(p),
     'notes.inkCreate': (core, p) => core.inkCreate(p),
     'notes.inkRead': (core, p) => core.inkRead(p),
+    'notes.inkPreview': (core, p) => core.inkPreview(p),
     'notes.inkAppend': (core, { spaceId, noteId, line }) => core.noteUpdate({ spaceId, noteId }, line),
     'notes.close': (core, p) => core.notesClose(p),
     'notes.diff': (core, p) => core.notesDiff(p),

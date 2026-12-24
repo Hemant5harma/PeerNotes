@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { InkBook, INK_HEADER, inkSvg, parseInkLine, papers } from '@peernotes/shared/ink'
 import { InkSession, canvasSnapshot } from '../src/ink/session.ts'
+import { component, find, flush, text } from './component-harness.mjs'
 
 const pen = (id, page = 'first') => ({
   kind: 'draw',
@@ -13,6 +14,73 @@ const pen = (id, page = 'first') => ({
   points: [60, 40, 20, 100, 80, 90]
 })
 const content = (...ops) => INK_HEADER + ops.map((a) => JSON.stringify(a) + '\n').join('')
+test('live handwriting is opt-in and a slow preview never queues up or delays the pen lift', async () => {
+  const calls = []
+  let rejectPreview
+  const screen = component('../src/ink/Handwriting.tsx', {
+    'react-native': {
+      useWindowDimensions: () => ({ width: 400 }),
+      StyleSheet: { create: (styles) => styles },
+      Pressable: 'Pressable'
+    },
+    'react-native-safe-area-context': {},
+    'lucide-react-native': {},
+    'expo-print': {},
+    'expo-sharing': {},
+    'expo-file-system': { File: class {}, Paths: {} },
+    expo: {
+      requireNativeView: () => 'InkView',
+      requireNativeModule: () => ({ fingerMode: () => false, rightRail: () => false })
+    },
+    '../labels': { userMessage: String },
+    '../theme': { useTheme: () => ({ colors: {} }) },
+    '../nav': { useBeforePop() {}, useBackHandler() {} },
+    '../lifecycle': {},
+    '../editor/recovery': {
+      editorRecoveryKey: () => 'test',
+      createEditorRecovery: () => ({ read: () => ({ updates: [] }), write() {} })
+    },
+    './session': { InkSession, canvasSnapshot },
+    '../api': {
+      call: async (method, params) => {
+        calls.push({ method, params })
+        if (method === 'notes.inkPreview')
+          return new Promise((_, reject) => {
+            rejectPreview = reject
+          })
+      }
+    }
+  })
+  const render = () => screen.render({ spaceId: 'space', noteId: 'note', body: INK_HEADER, writable: true })
+  const canvas = () => find(render(), (node) => node.type === 'InkView').props
+  const event = { nativeEvent: { json: JSON.stringify(pen('mark')) } }
+  assert.equal(JSON.parse(canvas().tools).livePreview, false)
+  canvas().onPreview(event)
+  assert.equal(calls.length, 0)
+  find(render(), (node) => node.props.label === 'Note options').props.onPress()
+  const toggle = () =>
+    find(render(), (node) => node.type === 'Pressable' && text(node) === 'Live handwriting preview').props.onPress()
+  toggle()
+  const view = canvas()
+  assert.ok(JSON.parse(view.tools).livePreview)
+  view.onPreview(event)
+  view.onPreview(event)
+  view.onAction(event)
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ['notes.inkPreview', 'notes.inkAppend']
+  )
+  assert.equal(JSON.parse(calls[1].params.line).id, 'mark')
+  rejectPreview(Error('offline'))
+  await flush()
+  canvas().onPreview(event)
+  assert.equal(calls.length, 3)
+  toggle()
+  assert.equal(JSON.parse(canvas().tools).livePreview, false)
+  rejectPreview(Error('offline'))
+  await flush()
+})
+
 test('scrolling across 100 pages keeps a bounded native window without losing offscreen strokes', () => {
   const book = new InkBook()
   for (let i = 1; i < 100; i++) {

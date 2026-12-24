@@ -23,6 +23,12 @@ Text notes still have [Insert → Drawing](pen-drawing.md). That feature uses it
 
 Completed strokes save automatically. **Saved here** means PeerNotes recorded your edits on this device. Other devices receive them when a connection is available. Keep the app open until pending edits finish saving. If a save fails, use **Retry**. Unfinished pen movement is not a confirmed save.
 
+### Live handwriting preview (experimental)
+
+With the experimental builds on both devices, open the same handwritten note on desktop and Android. On Android, turn on **Note options → Live handwriting preview**. The pen and highlighter appear on the desktop page as you move. For a recording, capture the desktop window and keep the page you are writing on in view.
+
+Anyone viewing the note on a compatible, connected desktop can briefly see marks you cancel. The option starts off and resets when you close the note. Previews can skip points or disappear on a slow connection. Completed strokes still sync normally, including to older devices.
+
 An editor in the same space can write on another Android device. Separate strokes merge when devices reconnect. An eraser removes the marks it touched, including marks made by another person. Removed pages retain their contents for recovery. Open **History** to inspect saved versions.
 
 Updated desktop apps display handwriting read-only. Update linked devices before use. Older versions and external Markdown tools may display a header and pen records. Editing these records as ordinary text can damage the notebook. A readable Git backup includes these records. Search for a note by its title. Handwriting recognition is not available.

@@ -99,6 +99,52 @@ async function pair(t, optsA = {}, optsB = {}) {
   return { a, b, signA, signB, entryA, entryB, streams, logs }
 }
 
+test('live: temporary ink respects subscriptions, editor authorization, and backpressure independently of edits', async (t) => {
+  let allowed = false
+  const { a, b, entryA, entryB, logs } = await pair(t, {}, { authorize: async () => allowed })
+  const previews = [],
+    edits = []
+  b.on('preview', (data) => previews.push(data.line))
+  b.on('edit', (data) => edits.push(data))
+  t.is(a.publishPreview(NOTE, 'ignored'), 0)
+  b.setPreviewNotes([NOTE])
+  await waitFor(() => a.canPreview(NOTE))
+  t.is(a.publishPreview(OTHER_NOTE, 'ignored'), 0)
+  t.is(a.publishPreview(NOTE, 'x'.repeat(1025)), 0)
+  t.is(a.publishPreview(NOTE, 'denied'), 1)
+  await waitFor(() => logs.some((l) => l[2].reason === 'unauthorized'))
+  allowed = true
+  entryA.mux.drained = false
+  t.is(a.publishPreview(NOTE, 'busy'), 0)
+  entryA.mux.drained = true
+  t.is(a.publishPreview(NOTE, 'draw'), 1)
+  await waitFor(() => previews.length === 1)
+  t.is(entryB.writers.size, 0, 'no edit tokens consumed')
+  t.is(b.seen.size, 0, 'edit deduplication cache unchanged')
+  entryB.previewRate.tokens = 0
+  entryB.previewRate.last = b.now() + 10000
+  a.publishPreview(NOTE, 'over limit')
+  t.is(a.publish(NOTE, update()), 1)
+  await waitFor(() => edits.length === 1)
+  t.alike(previews, ['draw'])
+  b.setOpenNotes([])
+  await waitFor(() => !a.canPreview(NOTE))
+})
+
+test('live: an older peer ignores the preview subscription and still receives edits', async (t) => {
+  const { a, b, entryB } = await pair(t)
+  // Beta 2 registers just the original Protomux message.
+  entryB.channel.messages.length = 1
+  const edits = []
+  b.on('edit', (msg) => edits.push(msg))
+  a.setOpenNotes([NOTE])
+  a.setPreviewNotes([NOTE])
+  a.publish(NOTE, update())
+  await waitFor(() => edits.length === 1)
+  t.is(a.publishPreview(NOTE, 'draw'), 0)
+  t.is(b.channels.size, 1)
+})
+
 function box(plain, encryptionKey = KEY) {
   const key = b4a.alloc(32)
   sodium.crypto_generichash(key, b4a.from('peernotes-live-v1'), encryptionKey)

@@ -17,7 +17,7 @@ class InkModule : Module() {
     Function("rightRail") { preferences.getBoolean("right",false) }
     Function("setRightRail") { value: Boolean -> preferences.edit().putBoolean("right",value).apply() }
     View(InkView::class) {
-      Events("onAction", "onSelection", "onPage", "onFinger")
+      Events("onAction", "onPreview", "onSelection", "onPage", "onFinger")
       Prop("tools") { view: InkView, data: String -> view.configure(data) }
       Prop("pages") { view: InkView, data: String -> view.replace(data) }
       Prop("jump") { view: InkView, data: String -> view.jump(data.substringBefore(':')) }
