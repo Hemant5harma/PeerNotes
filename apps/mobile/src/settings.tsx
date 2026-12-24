@@ -276,6 +276,7 @@ registerApplier('appearance.writingFont', (value) => {
 })
 registerApplier('editor.typewriterScrolling', (value) => value === true)
 registerApplier('editor.focusMode', (value) => value === true)
+registerApplier('editor.newNote', (value) => (value === 'ink' || value === 'ask' ? value : 'note'))
 registerApplier('editor.defaultView', (value) => {
   const entry = settingsSchema['editor.defaultView']
   return isValidSettingValue(entry, value) ? value : entry.default

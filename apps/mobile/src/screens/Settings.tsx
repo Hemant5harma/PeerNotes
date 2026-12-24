@@ -136,6 +136,7 @@ const defaultViewEntry = settingsSchema['editor.defaultView']
 const keyboardToolsEntry = settingsSchema['editor.keyboardTools']
 const editorTail = [
   defaultViewEntry,
+  settingsSchema['editor.newNote'],
   keyboardToolsEntry,
   settingsSchema['editor.typewriterScrolling'],
   settingsSchema['editor.focusMode']

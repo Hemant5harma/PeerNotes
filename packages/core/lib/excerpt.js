@@ -2,6 +2,7 @@
 // the note list preview. Pure function, no I/O.
 
 const { findFrontMatter } = require('./front-matter.mjs')
+const { isInk } = require('./ink')
 
 const EXCERPT_LENGTH = 140
 const INPUT_CAP = 8000 // only the head of a note is ever looked at
@@ -44,6 +45,7 @@ function clip(s, n) {
 
 function excerptOf(text, name) {
   if (typeof text !== 'string' || text === '') return ''
+  if (isInk(text)) return 'Handwritten note'
   let src = text.length > INPUT_CAP ? text.slice(0, INPUT_CAP) : text
   const block = findFrontMatter(src, true)
   if (block) src = src.slice(block.to + 1)

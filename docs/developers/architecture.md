@@ -204,6 +204,19 @@ flowchart TB
   Both editors use `attachments.metadata` for embeds. The response carries
   only the hash, name, MIME type and size of active attachments.
 
+  Standalone handwritten notes use a separate native Expo view in
+  `apps/mobile/modules/ink`. Android handles motion events, pressure, palm
+  cancellation and drawing locally. The app checkpoints finished operations
+  while the Bare worklet appends them through the existing Yjs journal and live
+  channel. Each bounded operation is a complete JSON line after a version marker
+  in the Markdown body. This preserves ink in the existing history and Git backup
+  paths without changing the space format. It also means existing whole-note
+  snapshot and version size limits still apply. The shared reader validates
+  records, replays actions by ID in Yjs order and ignores duplicate IDs. Erasing
+  names observed stroke IDs. Undo toggles an action by ID. Removing a page hides
+  its strokes until the page is restored. Desktop uses the same reader for a
+  read-only preview.
+
 - **Server.** `packages/server` opens `SpacesCore` headless (no Personal space of
   its own; it uses the one it received when linked), starts attachment seeding,
   the MCP host and a local control socket.

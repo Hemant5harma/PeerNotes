@@ -93,12 +93,15 @@ function createDispatcher(getCore, { mobile = false } = {}) {
     'notes.list': (core, p) => core.notesList({ spaceId: p.spaceId, folderId: p.folderId || null }),
     'notes.titles': (core, p) => core.noteTitles(p),
     'notes.get': async (core, p) => {
-      if (!mobile || p.query === undefined) return core.noteGet(p)
+      if (!mobile || p.query === undefined) return core.noteGet(p, mobile)
       validateParams('search.query', p)
-      const note = await core.noteGet(p)
+      const note = await core.noteGet(p, true)
       return { ...note, matchLine: SearchIndex.findMatchingLine(note.body, p.query) }
     },
     'notes.open': (core, p) => core.notesOpen(p),
+    'notes.inkCreate': (core, p) => core.inkCreate(p),
+    'notes.inkRead': (core, p) => core.inkRead(p),
+    'notes.inkAppend': (core, { spaceId, noteId, line }) => core.noteUpdate({ spaceId, noteId }, line),
     'notes.close': (core, p) => core.notesClose(p),
     'notes.diff': (core, p) => core.notesDiff(p),
     'notes.create': (core, p) => core.noteCreate(p),

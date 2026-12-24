@@ -3,7 +3,7 @@ import * as LegacyFileSystem from 'expo-file-system/legacy'
 import { call } from './api'
 import type { Folder } from './types'
 
-export type NewNoteKind = 'note' | 'checklist'
+export type NewNoteKind = 'note' | 'ink' | 'checklist'
 
 const DESTINATION_LIMIT = 50
 const destinations = new Map<string, string>()
@@ -74,6 +74,15 @@ export async function createNewNote(
   { rememberDestination = true } = {}
 ) {
   const targetFolder = folderId ?? (await defaultNoteFolder(spaceId))
+  if (kind === 'ink') {
+    const { noteId } = await call<{ noteId: string }>('notes.inkCreate', {
+      spaceId,
+      folderId: targetFolder,
+      name: 'Untitled'
+    })
+    if (rememberDestination) await rememberNoteDestination(spaceId, targetFolder)
+    return { spaceId, noteId, ink: true as const, draft: undefined, focus: undefined }
+  }
   const checklist = kind === 'checklist'
   const { noteId } = await call<{ noteId: string }>('notes.createText', {
     spaceId,

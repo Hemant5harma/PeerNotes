@@ -584,7 +584,8 @@ for (const code of [null, 'NOT_READY']) {
         openedRef: { current: true },
         mountedRef: { current: true },
         queuedRemoteRef: { current: ['rejected-live-state'] },
-        noteRef: { current: { ydoc: 'stale', name: 'N' } },
+        isHandwritten: (await import('../../shared/src/ink.ts')).isHandwritten,
+        noteRef: { current: { ydoc: 'stale', name: 'N', body: 'Existing text' } },
         postToWebRef: {
           current: (type, payload) => {
             messages.push({ type, payload })
