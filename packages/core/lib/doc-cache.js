@@ -32,7 +32,18 @@ class DocCache {
     return this._entries.has(entryKey(spaceId, noteId))
   }
 
-  async apply(spaceId, noteId, updateBuffer, origin) {
+  apply(spaceId, noteId, updateBuffer, origin) {
+    return this._apply(spaceId, noteId, updateBuffer, origin, false)
+  }
+
+  // Yjs can buffer a dependent insert or deletion without emitting an update.
+  // Keep the original editor bytes for the journal in that case. The remote
+  // path still returns only an actual integrated delta to the UI.
+  applyForSave(spaceId, noteId, updateBuffer) {
+    return this._apply(spaceId, noteId, updateBuffer, 'local', true)
+  }
+
+  async _apply(spaceId, noteId, updateBuffer, origin, forSave) {
     try {
       requireBytes(updateBuffer)
       Y.decodeUpdate(updateBuffer)
@@ -55,6 +66,7 @@ class DocCache {
       // Count received bytes conservatively, including updates awaiting dependencies.
       entry.bytes += updateBuffer.byteLength
       this._bytes += updateBuffer.byteLength
+      if (forSave) return updates.length > 0 || !!entry.doc.store.pendingStructs || !!entry.doc.store.pendingDs
       return updates.length ? b4a.from(updates.length === 1 ? updates[0] : Y.mergeUpdates(updates)) : null
     })
   }

@@ -3597,16 +3597,21 @@ class SpacesCore extends EventEmitter {
       )
       if (!check.ok) throw new PeerNotesError('INVALID_INPUT', check.reason || 'invalid event')
       const buf = b4a.from(update, 'base64')
-      let newContent
+      let needsSave
       let pending = space.pendingNotes.get(noteId)
       this.cache.pin(spaceId, noteId)
       try {
-        newContent = await this.cache.apply(spaceId, noteId, buf, 'local')
-        if (newContent) pending = this._pendingNote(space, noteId)
+        needsSave = await this.cache.applyForSave(spaceId, noteId, buf)
+        if (needsSave) pending = this._pendingNote(space, noteId)
       } finally {
         this.cache.unpin(spaceId, noteId)
       }
-      if (!newContent) return { saved: Promise.resolve({ noteId }) }
+      if (!needsSave) {
+        // A timed-out RPC can retry an edit that is only in the cache. Wait
+        // outside the note lock, including retrying a failed durable fallback.
+        if (!pending) return { saved: Promise.resolve({ noteId }) }
+        return { saved: this._editorSaved(space, noteId, Promise.all(pending.edits.map((edit) => edit.ready))) }
+      }
       if (space.openNotes.has(noteId)) {
         try {
           space.live.publish(noteId, buf)
@@ -3631,14 +3636,15 @@ class SpacesCore extends EventEmitter {
       pending.edits.push(edit)
       pending.bytes += edit.bytes
       this._scheduleCommit(space, noteId, pending)
-      return {
-        saved: edit.ready.then(async () => {
-          if (space.journalFailed) await this.commitNote(space, noteId)
-          return { noteId }
-        })
-      }
+      return { saved: this._editorSaved(space, noteId, edit.ready) }
     })
     return result.saved
+  }
+
+  async _editorSaved(space, noteId, ready) {
+    await ready
+    if (space.journalFailed) await this.commitNote(space, noteId)
+    return { noteId }
   }
 
   async _noteUpdateImmediate(space, { noteId, update, author, label }) {

@@ -78,6 +78,71 @@ test('batch: a pause commits within the idle deadline, duplicate saves add no ev
   t.is(space.pendingNotes.size, 0)
 })
 
+test('batch: a duplicate RPC waits for the original journal acknowledgement', async (t) => {
+  const { core, space, params, delta } = await setup(t)
+  const update = delta(' once')
+  const append = space.journal.append.bind(space.journal)
+  const gate = Promise.withResolvers()
+  space.journal.append = async (...args) => {
+    await gate.promise
+    return append(...args)
+  }
+  const receipts = []
+  const send = () => core.noteUpdate({ ...params, update }).then((result) => receipts.push(result))
+  const first = send()
+  await waitFor(() => space.pendingNotes.get(params.noteId)?.edits.length === 1)
+  const bytes = core.cache.size(params.spaceId, params.noteId)
+  const retry = send()
+  await waitFor(() => core.cache.size(params.spaceId, params.noteId) > bytes)
+  await delay(0)
+  t.is(receipts.length, 0, 'cache presence is not a save receipt')
+  gate.resolve()
+  await Promise.all([first, retry])
+  t.is(receipts.length, 2)
+  t.is(space.journal.stats.fsyncs, 1)
+  t.is(space.journal._records.length, 1, 'one journal entry for both calls')
+  await core.notesClose(params)
+  t.is((await core.noteGet(params)).body, 'start once')
+})
+
+test('batch: a duplicate cannot acknowledge a failed journal and failed durable write', async (t) => {
+  const { core, space, params, delta } = await setup(t)
+  const update = delta(' recover')
+  const write = space.write
+  space.journal.append = async () => {
+    throw new Error('journal full')
+  }
+  space.write = async () => {
+    throw new Error('disk full')
+  }
+  const retry = () => core.noteUpdate({ ...params, update })
+  await t.exception(retry(), /disk full/)
+  await t.exception(retry(), /disk full/)
+  t.is(space.pendingNotes.get(params.noteId).edits.length, 1)
+  space.write = write
+  await retry()
+  t.is((await core.noteGet(params)).body, 'start recover')
+  t.is(space.pendingNotes.size, 0)
+})
+
+test('batch: a dependent insert and deletion survive commit and restart before their predecessor', async (t) => {
+  const { core, doc, params, delta, storageDir } = await setup(t)
+  const first = delta('XY')
+  const next = delta('Z')
+  const before = Y.encodeStateVector(doc)
+  doc.getText('md').delete(5, 1)
+  const deletion = Buffer.from(Y.encodeStateAsUpdate(doc, before)).toString('base64')
+  await core.noteUpdate({ ...params, update: deletion })
+  await core.noteUpdate({ ...params, update: next })
+  await core.close()
+  const reopened = new SpacesCore({ storageDir, bootstrap: [] })
+  await reopened.open()
+  t.teardown(() => reopened.close())
+  await reopened.noteUpdate({ ...params, update: first })
+  await reopened.notesClose(params)
+  t.is((await reopened.noteGet(params)).body, 'startYZ')
+})
+
 test('batch: a committed note read includes the last journaled edit', async (t) => {
   const { core, params, edit, space } = await setup(t)
   await edit(' last sentence')
