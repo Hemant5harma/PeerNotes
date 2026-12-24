@@ -870,6 +870,9 @@ class SpacesCore extends EventEmitter {
     const edits = pending.edits.splice(0)
     pending.bytes = 0
     try {
+      // A commit holds the note queue. Start an outstanding group now so the
+      // next live edit doesn't have to wait for the journal timer as well.
+      if (edits.some((edit) => edit.seq === null)) space.journal.flushPending()
       await Promise.all(edits.map((edit) => edit.ready))
       await this._requireLiveEditor(space)
       const merged = b4a.from(Y.mergeUpdates(edits.map((edit) => edit.buf)))

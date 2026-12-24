@@ -153,6 +153,12 @@ class Journal {
     })
   }
 
+  // Start the current group once. Each append promise remains the authority
+  // for success or failure, including a group that is already being written.
+  flushPending() {
+    if (this._pending.length) this._flush().catch(ignore)
+  }
+
   async drop(seqs) {
     this._assertOpen()
     if (

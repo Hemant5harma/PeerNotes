@@ -234,6 +234,62 @@ test('batch: AI, text, version, restore and delete flush editor edits first', as
   t.is(space.pendingNotes.size, 0)
 })
 
+test('batch: a due commit starts the pending journal group and releases later edits', async (t) => {
+  t.timeout(10000)
+  const { core, space, params, edit } = await setup(t)
+  space.journal.groupMs = 60000
+  const first = edit(' first')
+  await waitFor(() => space.journal._pending.length === 1)
+  const committing = core.commitNote(space, params.noteId)
+  const next = edit(' second')
+  await Promise.all([first, committing])
+  await waitFor(() => space.journal._pending.length === 1)
+  t.is(space.journal.stats.fsyncs, 1, 'the next edit gets its own normal group deadline')
+  t.is((await core.noteGet(params)).body, 'start first')
+  await core.suspend()
+  await next
+  await core.resume()
+  t.is((await core.noteGet(params)).body, 'start first second')
+  t.is(space.pendingNotes.size, 0)
+})
+
+test('batch: a failed early journal sync waits for the durable fallback', async (t) => {
+  t.timeout(10000)
+  const { core, space, params, edit, events } = await setup(t)
+  space.journal.groupMs = 60000
+  const fs = require('fs')
+  const original = fs.fsync
+  const write = space.write
+  const started = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  let saved = false
+  space.write = async (type, ...args) => {
+    if (type === 'note.update') {
+      started.resolve()
+      await gate.promise
+    }
+    return write(type, ...args)
+  }
+  const receipt = edit(' kept').then(() => {
+    saved = true
+  })
+  await waitFor(() => space.journal._pending.length === 1)
+  fs.fsync = (fd, done) => (fd === space.journal._fd ? done(new Error('sync failed')) : original(fd, done))
+  try {
+    const closing = core.notesClose(params)
+    await started.promise
+    t.is(saved, false)
+    t.is(space.journalFailed, true)
+    gate.resolve()
+    await Promise.all([closing, receipt])
+  } finally {
+    gate.resolve()
+    fs.fsync = original
+  }
+  t.is((await core.noteGet(params)).body, 'start kept')
+  t.is(events.filter((e) => e.type === 'note.update').length, 1)
+})
+
 test('batch: journal failure permanently falls back to immediate commits', async (t) => {
   const { core, params, space, edit, events } = await setup(t)
   await edit(' pending')
