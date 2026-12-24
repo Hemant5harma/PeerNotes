@@ -1,13 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  AccessibilityInfo,
-  Animated,
-  PanResponder,
-  StyleSheet,
-  TouchableOpacity,
-  View,
-  useWindowDimensions
-} from 'react-native'
+import { Animated, PanResponder, StyleSheet, TouchableOpacity, View, useWindowDimensions } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { NoteInfoPanel } from './noteinfo/NoteInfoPanel'
@@ -25,7 +17,7 @@ export interface NoteSheetProps {
   onJumpToLine?: (line: number) => void
 }
 
-const SLIDE_MS = 220
+const SLIDE_MS = 180
 
 export function NoteSheet({ open, ...props }: NoteSheetProps) {
   if (!open) return null
@@ -47,20 +39,10 @@ function OpenDetails({ spaceId, noteId, onClose, onJumpToLine, docked }: Omit<No
   const paneOffset = useRef(new Animated.Value(DETAILS_PANE_WIDTH)).current
   const closing = useRef(false)
   const afterClose = useRef(onClose)
-  const reduceMotion = useRef(false)
   afterClose.current = onClose
 
   useEffect(() => {
-    let active = true
-    void AccessibilityInfo.isReduceMotionEnabled().then((value) => {
-      if (active) reduceMotion.current = value
-    })
-    const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', (value) => {
-      reduceMotion.current = value
-    })
     return () => {
-      active = false
-      subscription.remove()
       height.stopAnimation()
       paneOffset.stopAnimation()
     }
@@ -70,13 +52,13 @@ function OpenDetails({ spaceId, noteId, onClose, onJumpToLine, docked }: Omit<No
     (toHeight: number, toOffset: number, done?: () => void) => {
       Animated.timing(pane ? paneOffset : height, {
         toValue: pane ? toOffset : toHeight,
-        duration: reduceMotion.current ? 0 : SLIDE_MS,
+        duration: theme.reduceMotion ? 0 : SLIDE_MS,
         useNativeDriver: pane
       }).start(({ finished }) => {
         if (finished) done?.()
       })
     },
-    [height, pane, paneOffset]
+    [height, pane, paneOffset, theme.reduceMotion]
   )
 
   useEffect(() => {

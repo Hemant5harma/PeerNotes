@@ -57,6 +57,10 @@ export function NoteRow({
   const panResponder = useMemo(() => {
     const resetSwipe = () => {
       lastDx.current = 0
+      if (theme.reduceMotion) {
+        translateX.setValue(0)
+        return
+      }
       Animated.spring(translateX, { toValue: 0, friction: 8, tension: 40, useNativeDriver: true }).start()
     }
     return PanResponder.create({
@@ -77,7 +81,7 @@ export function NoteRow({
       },
       onPanResponderTerminate: resetSwipe
     })
-  }, [translateX])
+  }, [translateX, theme.reduceMotion])
 
   const title = note.name || 'Untitled'
   const time = formatRelativeTime(note.updatedAt)

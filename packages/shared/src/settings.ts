@@ -1,4 +1,5 @@
 import { DEFAULT_KEYBOARD_TOOLS } from '@peernotes/shared/format-toolbar'
+import { decodeTheme } from './custom-theme'
 // @peernotes/shared — settings registry schema.
 //
 // One schema drives everything: the Settings UI is generated from it (search
@@ -146,6 +147,18 @@ export const settingsSchema = {
     label: 'Accent colour',
     description: 'Used for buttons, links and highlights.',
     mcp: 'write'
+  },
+  'appearance.reduceMotion': {
+    key: 'appearance.reduceMotion',
+    type: 'boolean',
+    default: false,
+    control: 'toggle',
+    platforms: ['desktop', 'mobile'],
+    scope: 'device',
+    category: 'Appearance',
+    label: 'Reduce motion',
+    description: 'Minimise transitions on this device. System reduced motion always takes priority.',
+    mcp: 'hidden'
   },
   'appearance.textSize': {
     key: 'appearance.textSize',
@@ -457,6 +470,7 @@ export function isValidSettingValue(entry: SettingEntry, value: unknown): boolea
         (entry.allowedValues === undefined || entry.allowedValues.includes(value))
       )
     case 'enum':
+      if (entry.key === 'appearance.theme' && decodeTheme(value)) return true
       return typeof value === 'string' && (entry.options as readonly string[]).includes(value)
     case 'font':
       return typeof value === 'string' && (fontIds as readonly string[]).includes(value)

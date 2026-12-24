@@ -1,5 +1,29 @@
 # Themes
 
+Open **Settings → Appearance** to try a theme. Choose **System**, **Light** or
+**Dark**, then select a thumbnail to preview a sample note. **See all** shows
+the complete collection. Dark-only themes stay dark even in light mode.
+Choose **Apply theme** to switch or **Cancel** to discard the preview.
+Writing, layout and motion preferences take effect immediately.
+
+## Create a personal theme
+
+Choose a starting theme and select **Create theme**. Give the copy a name.
+Choose **Light** or **Dark** to edit that set of colours. Change the page,
+sidebar, text and accent with six-digit hex values. Desktop also offers a
+colour picker. **Build from accent** suggests matching colours for this mode.
+**Generate light colours** or **Generate dark colours** replaces the other set.
+Check both previews and choose a writing font. If contrast is too low,
+**Fix contrast** adjusts the colours for readability.
+
+**Save & apply** stores the theme under **My themes** in your Personal space.
+Linked devices can select it after syncing and reopening Appearance.
+The applied selection is cached on each device, so you can start writing
+offline. Apply a changed copy again on another device to use its latest colours.
+Select a personal theme to edit, duplicate or delete it. **Undo** reverses
+the last application or deletion while the panel is open. Resetting Appearance
+keeps the saved themes.
+
 How PeerNotes themes work, where the palettes come from, and every place an
 official palette value was adjusted to meet our contrast thresholds. The model
 and thresholds are described below; the data
@@ -58,6 +82,10 @@ light variant and the bright dark-mode set in its dark variant.
 `#1F1E1D`, accent `#A84E38` (white text). Dark: paper `#262624`, ink
 `#F5F4EE`, accent `#D97757` (dark text on the accent). It is a PeerNotes
 design; no other product, company or font is referenced by it.
+
+**Harbour** and **Dusk** are dark-only PeerNotes designs. Harbour combines
+deep green and mint. Dusk uses a muted plum background with lavender links.
+Each keeps its own accent. Make a copy to change it.
 
 ## Contrast thresholds
 

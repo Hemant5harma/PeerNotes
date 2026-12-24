@@ -187,7 +187,7 @@ const sheet = component(
       ...settings,
       useSetting: (key) => [settings.getSetting(key), (value) => settings.setSetting(key, value)]
     },
-    '../theme': { useTheme: () => ({ colors: {} }) }
+    '../theme': { useTheme: () => ({ colors: {}, reduceMotion: true }) }
   },
   'TypographySheet'
 )

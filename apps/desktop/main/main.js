@@ -166,7 +166,7 @@ function main() {
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return out
     for (const [key, value] of Object.entries(raw)) {
       if (Object.keys(out).length >= 64) break
-      if (isPrefKey(key) && isPrefValue(value)) out[key] = value
+      if (isPrefKey(key) && isPrefValue(value, key)) out[key] = value
     }
     return out
   }
@@ -175,7 +175,10 @@ function main() {
     return typeof key === 'string' && /^[a-z]+\.[A-Za-z]+$/.test(key)
   }
 
-  function isPrefValue(value) {
+  function isPrefValue(value, key) {
+    if (key === 'appearance.theme' && typeof value === 'string' && value.startsWith('custom:')) {
+      return value.length <= 128 && /^custom:[a-f0-9]{32}:[a-fA-F0-9]{48}:(serif|sans|mono):[^\r\n]{1,36}$/.test(value)
+    }
     return (
       typeof value === 'boolean' ||
       (typeof value === 'number' && Number.isFinite(value)) ||
@@ -200,6 +203,8 @@ function main() {
     dracula: { dark: '#282A36' },
     github: { light: '#FFFFFF', dark: '#0D1117' },
     oled: { dark: '#000000' },
+    harbour: { dark: '#162526' },
+    dusk: { dark: '#231F2B' },
     'high-contrast': { light: '#FFFFFF', dark: '#000000' }
   }
 
@@ -240,6 +245,11 @@ function main() {
   function themeBackground() {
     const { family, mode } = themeFamilyAndMode()
     const variant = resolveFamilyVariant(family, mode)
+    const theme = settings.prefs['appearance.theme']
+    if (typeof theme === 'string' && theme.startsWith('custom:') && isPrefValue(theme, 'appearance.theme')) {
+      const start = variant === 'dark' ? 24 : 0
+      return '#' + theme.split(':')[2].slice(start, start + 6)
+    }
     const familyBg = THEME_BACKGROUNDS[family]
     return (familyBg && familyBg[variant]) || (variant === 'dark' ? '#000000' : '#FFFFFF')
   }
@@ -1365,7 +1375,7 @@ function main() {
         const value = params && params.value
         if (
           !isPrefKey(key) ||
-          !isPrefValue(value) ||
+          !isPrefValue(value, key) ||
           (key === 'updates.channel' && !['stable', 'beta'].includes(value)) ||
           (key === 'updates.autoCheck' && typeof value !== 'boolean') ||
           key === 'updates.lastCheck'

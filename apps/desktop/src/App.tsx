@@ -3220,6 +3220,7 @@ function AppInner() {
       {aiWriting.dialog ? <AiWritingDialog writing={aiWriting} canWrite={writable} /> : null}
       <BackupNotifier />
       <SettingsDialog
+        layout={layout}
         open={settingsOpen}
         onOpenChange={(o) => {
           setSettingsOpen(o)

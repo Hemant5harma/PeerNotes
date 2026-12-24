@@ -24,7 +24,6 @@ const family = { spaceId: 'family', name: 'Family', kind: 'shared', writable: tr
 function setup({ reduceMotion = true, width = 360 } = {}) {
   const calls = []
   const transitions = []
-  let motionChanged
   class Value {
     constructor(value) {
       this.value = value
@@ -64,14 +63,6 @@ function setup({ reduceMotion = true, width = 360 } = {}) {
             return transition
           }
         },
-        AccessibilityInfo: {
-          isReduceMotionEnabled: async () => reduceMotion,
-          addEventListener: (event, handler) => {
-            assert.equal(event, 'reduceMotionChanged')
-            motionChanged = handler
-            return { remove() {} }
-          }
-        },
         Alert: { alert: (...args) => calls.push(['alert', ...args]) },
         Modal: 'Modal',
         Pressable: 'Pressable',
@@ -83,7 +74,7 @@ function setup({ reduceMotion = true, width = 360 } = {}) {
       },
       'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 24, bottom: 24 }) },
       'lucide-react-native': new Proxy({}, { get: (_, name) => name }),
-      '../theme': { useTheme: () => ({ colors }) },
+      '../theme': { useTheme: () => ({ colors, reduceMotion }) },
       '../nav': {
         useNav: () => ({
           push: (...args) => calls.push(args),
@@ -130,7 +121,9 @@ function setup({ reduceMotion = true, width = 360 } = {}) {
     backendCalls,
     transitions,
     effects: screen.effects,
-    setMotion: (v) => motionChanged(v)
+    setMotion: (v) => {
+      reduceMotion = v
+    }
   }
 }
 

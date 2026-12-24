@@ -5,7 +5,8 @@
 
 import { call } from './api'
 import { registerSetting } from './settings-store'
-import { isThemeFamilyId, isThemeModeSetting } from '@peernotes/shared/palette'
+import { accentVars, themeVars, isThemeFamilyId, isThemeModeSetting } from '@peernotes/shared/palette'
+import { customPalette, decodeTheme, type PersonalTheme } from '@peernotes/shared/custom-theme'
 
 function root(): HTMLElement {
   return document.documentElement
@@ -36,16 +37,41 @@ const LINE_WIDTHS: Record<string, string> = {
 // process (told by the persistence call in settings-store) sets nativeTheme
 // and the window background so the next launch has no white flash.
 
+let personal: PersonalTheme | null = null
+let overrides: string[] = []
+const systemDark = typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)')
+function refreshColours() {
+  if (!personal) return
+  const mode = root().dataset.mode
+  const variant = mode === 'dark' || (mode === 'system' && systemDark && systemDark.matches) ? 'dark' : 'light'
+  const { t, a } = customPalette(personal[variant], variant)
+  const vars = { ...themeVars(t), ...accentVars(a) }
+  overrides = Object.keys(vars)
+  for (const [key, value] of Object.entries(vars)) root().style.setProperty(key, value)
+}
+if (systemDark) systemDark.addEventListener('change', refreshColours)
+
 registerSetting('appearance.theme', (v) => {
+  personal = decodeTheme(v)
+  if (!personal && overrides.length) {
+    for (const key of overrides) root().style.removeProperty(key)
+    overrides = []
+  }
   root().dataset.theme = isThemeFamilyId(v) ? v : 'default'
+  refreshColours()
 })
 
 registerSetting('appearance.mode', (v) => {
   root().dataset.mode = isThemeModeSetting(v) ? v : 'system'
+  refreshColours()
 })
 
 registerSetting('appearance.accent', (v) => {
   root().dataset.accent = String(v)
+})
+
+registerSetting('appearance.reduceMotion', (v) => {
+  root().dataset.reduceMotion = v === true ? 'on' : 'off'
 })
 
 registerSetting('appearance.textSize', (v) => {

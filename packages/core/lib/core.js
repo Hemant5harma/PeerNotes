@@ -4055,6 +4055,34 @@ class SpacesCore extends EventEmitter {
     return {}
   }
 
+  // Only the account's Personal space can hold the user's theme library.
+  // Keep this interface narrower than theme.put (no CSS or arbitrary tokens).
+  async personalThemes(action, { themeId, name, colours, font } = {}) {
+    const space = await this.account.resolvePersonal()
+    if (!space) throw new PeerNotesError('NOT_READY', 'Personal space not ready')
+    if (action === 'list') {
+      return (await reader.listThemes(space.view))
+        .filter(({ theme }) => theme.mode === 'both' && typeof theme.colours === 'string')
+        .map(({ themeId, theme }) => ({ themeId, name: theme.name, colours: theme.colours, font: theme.font }))
+    }
+    if (action === 'remove') {
+      await space.write('theme.remove', { themeId })
+      return {}
+    }
+    if (
+      !name.trim() ||
+      name.length > 36 ||
+      /[\r\n]/.test(name) ||
+      !/^[\da-f]{48}$/i.test(colours) ||
+      !['serif', 'sans', 'mono'].includes(font)
+    ) {
+      throw new PeerNotesError('INVALID_INPUT', 'Invalid theme')
+    }
+    const id = themeId || newId()
+    await space.write('theme.put', { themeId: id, theme: { name: name.trim(), mode: 'both', colours, font } })
+    return { themeId: id }
+  }
+
   async settingPut({ spaceId, key, value }) {
     const space = this._getSpace(spaceId)
     await space.write('settings.put', { key, value })

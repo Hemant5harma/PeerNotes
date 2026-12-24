@@ -18,7 +18,6 @@ import {
   ArrowDown,
   ArrowUp,
   Bold,
-  Check,
   CodeXml,
   ChevronDown,
   ChevronUp,
@@ -38,7 +37,6 @@ import {
   List,
   ListChecks,
   ListOrdered,
-  LockKeyhole,
   Minus,
   Palette,
   Outdent,
@@ -54,7 +52,7 @@ import {
   Undo2,
   X
 } from 'lucide-react-native'
-import { accentIds, fontIds } from '@peernotes/shared/tokens'
+import { fontIds } from '@peernotes/shared/tokens'
 import { settingsSchema, type SettingEntry } from '@peernotes/shared/settings'
 import {
   cleanKeyboardTools,
@@ -62,13 +60,10 @@ import {
   KEYBOARD_TOOL_CHOICES,
   type KeyboardToolChoice
 } from '@peernotes/shared/format-toolbar'
-import {
-  themeFamilyList,
-  hasVariant,
-  resolveVariant,
-  resolveFamilyAccent,
-  type ThemeFamilyId
-} from '@peernotes/shared/palette'
+import { themeFamilyList } from '@peernotes/shared/palette'
+import { decodeTheme } from '@peernotes/shared/custom-theme'
+
+const ThemeGallery = React.lazy(() => import('./ThemeGallery'))
 
 import { useAccountStatus } from '../account'
 import { isBackgroundSyncEnabled, onBackgroundSyncEnabledChanged } from '../foreground'
@@ -135,6 +130,7 @@ function stateForRoute(route: Route): SettingsState {
   )
 }
 
+const themeKeys = ['appearance.theme', 'appearance.mode', 'appearance.accent']
 const accentEntry = settingsSchema['appearance.accent']
 const defaultViewEntry = settingsSchema['editor.defaultView']
 const keyboardToolsEntry = settingsSchema['editor.keyboardTools']
@@ -192,47 +188,6 @@ const units: Partial<Record<string, string>> = {
 }
 const displayName = (id: string) => id.charAt(0).toUpperCase() + id.slice(1)
 
-function ThemeGallery({ value, select }: { value: string; select: (value: ThemeFamilyId) => void }) {
-  const theme = useTheme()
-  return (
-    <View style={s.gallery}>
-      {themeFamilyList.map((family) => {
-        const variant = hasVariant(family.id, theme.variant)
-          ? theme.variant
-          : hasVariant(family.id, 'light')
-            ? 'light'
-            : 'dark'
-        const palette = resolveVariant(family.id, variant)
-        const accent = resolveFamilyAccent(family.id, variant, theme.accent)
-        const selected = value === family.id
-        return (
-          <TouchableOpacity
-            key={family.id}
-            accessibilityRole="radio"
-            accessibilityLabel={'Select theme ' + family.label}
-            accessibilityState={{ checked: selected }}
-            activeOpacity={0.7}
-            onPress={() => {
-              select(family.id)
-            }}
-            style={[s.themeCard, { borderColor: selected ? theme.colors.accent : theme.colors.borderStrong }]}
-          >
-            <View style={[s.noteSwatch, { backgroundColor: palette.paper, borderBottomColor: palette.rule }]}>
-              <Text style={[s.sectionLabel, { color: palette.ink }]}>Trip to Lisbon</Text>
-              <Text style={[s.previewText, { color: palette.ink }]}>Take the first ferry.</Text>
-              <Text style={[s.previewText, s.underlined, { color: accent.accent }]}>Ferry timetable</Text>
-            </View>
-            <View style={s.themeLabel}>
-              <Text style={[s.sectionLabel, s.shrink, { color: theme.colors.text }]}>{family.label}</Text>
-              {selected ? <Check size={18} color={theme.colors.accent} strokeWidth={1.75} /> : null}
-            </View>
-          </TouchableOpacity>
-        )
-      })}
-    </View>
-  )
-}
-
 function Segments({
   label,
   options,
@@ -279,48 +234,6 @@ function Segments({
         )
       })}
     </View>
-  )
-}
-
-function AccentChoices({ value, select }: { value: string; select: (value: string) => void }) {
-  const { colors, family, variant } = useTheme()
-  const locked = family === 'clay'
-  return (
-    <>
-      {locked ? (
-        <View style={s.inline}>
-          <LockKeyhole size={18} color={colors.textMuted} strokeWidth={1.75} />
-          <Text style={[s.description, s.shrink, { color: colors.textMuted }]}>
-            Clay uses its own terracotta accent.
-          </Text>
-        </View>
-      ) : null}
-      <View accessibilityRole="radiogroup" accessibilityLabel="Accent colour" style={s.accents}>
-        {accentIds.map((id) => {
-          const { accent, onAccent } = resolveFamilyAccent(family, variant, id)
-          const selected = !locked && value === id
-          return (
-            <TouchableOpacity
-              key={id}
-              accessibilityRole="radio"
-              accessibilityLabel={'Select ' + id + ' accent'}
-              accessibilityState={{ checked: selected, disabled: locked }}
-              disabled={locked}
-              onPress={() => {
-                select(id)
-              }}
-              activeOpacity={0.7}
-              style={s.accentOption}
-            >
-              <View style={[s.dot, { backgroundColor: accent }]}>
-                {selected ? <Check size={18} color={onAccent} strokeWidth={1.75} /> : null}
-              </View>
-              <Text style={[s.segmentText, { color: colors.text }]}>{displayName(id)}</Text>
-            </TouchableOpacity>
-          )
-        })}
-      </View>
-    </>
   )
 }
 
@@ -500,18 +413,13 @@ function Control({ entry }: { entry: SettingEntry }) {
   if (entry.type === 'boolean') {
     return <SettingToggle label={entry.label} hint={entry.description} value={Boolean(value)} select={select} />
   }
-  if (entry.key === 'appearance.theme') return <ThemeGallery value={String(value)} select={select} />
-  if (entry.key === 'appearance.accent' || entry.type === 'accent')
-    return <AccentChoices value={String(value)} select={select} />
   if (entry.type === 'enum' || entry.type === 'font') {
     const options =
       entry.type === 'font'
         ? fontIds.map((id) => ({ id, label: displayName(id) }))
         : entry.options.map((id) => ({
             id,
-            label: entry.optionLabels?.[id] ?? displayName(id),
-            disabled:
-              entry.key === 'appearance.mode' && (id === 'light' || id === 'dark') && !hasVariant(theme.family, id)
+            label: entry.optionLabels?.[id] ?? displayName(id)
           }))
     return <Segments label={entry.label} options={options} value={String(value)} select={select} />
   }
@@ -872,6 +780,7 @@ export default function Settings() {
   const scroll = useRef<ScrollInstance>(null)
   const targetY = useRef<{ route: Route; y: number } | null>(null)
   const [family] = useSetting<string>('appearance.theme')
+  const [galleryVersion, resetGallery] = useState(0)
   const [defaultView] = useSetting<(typeof defaultViewEntry.options)[number]>(
     defaultViewEntry.key,
     defaultViewEntry.default
@@ -925,7 +834,7 @@ export default function Settings() {
   const summaries: Record<Page, string> = {
     profile: status?.displayName || 'Name and recovery',
     account: status ? status.devices.length + (status.devices.length === 1 ? ' device' : ' devices') : 'Linked devices',
-    appearance: themeFamilyList.find((item) => item.id === family)?.label ?? 'PeerNotes',
+    appearance: decodeTheme(family)?.name ?? themeFamilyList.find((item) => item.id === family)?.label ?? 'PeerNotes',
     editor: defaultViewEntry.optionLabels[defaultView],
     ai: 'Writing help and connection settings',
     sync: background ? 'Background on' : 'Background off',
@@ -1044,43 +953,54 @@ export default function Settings() {
           {page.id === 'about' ? <SettingsRow label="Installed version" value={installedVersion} /> : null}
           {page.id === 'editor' ? <SettingsHeading>While writing</SettingsHeading> : null}
           {page.id === 'ai' ? <AiSettings /> : null}
-          {entries.map((entry) => (
-            <React.Fragment key={entry.key}>
-              {entry.key === 'appearance.mobileTextSize' ? (
-                <>
-                  <SettingsHeading>Preview</SettingsHeading>
-                  <TypographyPreview />
-                </>
-              ) : null}
-              {entry.key === keyboardToolsEntry.key ? (
-                <>
-                  <SettingsHeading>Writing tools</SettingsHeading>
+          {page.id === 'appearance' && (
+            <React.Suspense fallback={<Text style={{ color: colors.text }}>Loading themes…</Text>}>
+              <ThemeGallery
+                key={galleryVersion}
+                highlighted={!!target && themeKeys.includes(target)}
+                onLayout={target && themeKeys.includes(target) ? selectTarget : undefined}
+              />
+            </React.Suspense>
+          )}
+          {entries
+            .filter((entry) => !themeKeys.includes(entry.key))
+            .map((entry) => (
+              <React.Fragment key={entry.key}>
+                {entry.key === 'appearance.mobileTextSize' ? (
+                  <>
+                    <SettingsHeading>Preview</SettingsHeading>
+                    <TypographyPreview />
+                  </>
+                ) : null}
+                {entry.key === keyboardToolsEntry.key ? (
+                  <>
+                    <SettingsHeading>Writing tools</SettingsHeading>
+                    <SettingsRow
+                      label={entry.label}
+                      detail={entry.description}
+                      highlighted={target === entry.key}
+                      onLayout={target === entry.key ? selectTarget : undefined}
+                      onPress={() => setDestination({ page: 'editor', target, subpage: 'keyboardToolbar' })}
+                    />
+                  </>
+                ) : entry.key === 'sync.backgroundSync' ? (
                   <SettingsRow
+                    icon={<Laptop size={20} color={colors.textMuted} strokeWidth={1.75} />}
                     label={entry.label}
-                    detail={entry.description}
+                    detail="Manage background sync and linked devices"
                     highlighted={target === entry.key}
                     onLayout={target === entry.key ? selectTarget : undefined}
-                    onPress={() => setDestination({ page: 'editor', target, subpage: 'keyboardToolbar' })}
+                    onPress={() => void nav.push('devices')}
                   />
-                </>
-              ) : entry.key === 'sync.backgroundSync' ? (
-                <SettingsRow
-                  icon={<Laptop size={20} color={colors.textMuted} strokeWidth={1.75} />}
-                  label={entry.label}
-                  detail="Manage background sync and linked devices"
-                  highlighted={target === entry.key}
-                  onLayout={target === entry.key ? selectTarget : undefined}
-                  onPress={() => void nav.push('devices')}
-                />
-              ) : (
-                <SettingRow
-                  entry={entry}
-                  highlighted={target === entry.key}
-                  onLayout={target === entry.key ? selectTarget : undefined}
-                />
-              )}
-            </React.Fragment>
-          ))}
+                ) : (
+                  <SettingRow
+                    entry={entry}
+                    highlighted={target === entry.key}
+                    onLayout={target === entry.key ? selectTarget : undefined}
+                  />
+                )}
+              </React.Fragment>
+            ))}
           {page.id === 'sync' ? <SyncDetails /> : null}
           {page.id === 'privacy' ? <PrivacyDetails target={target} onTargetLayout={selectTarget} /> : null}
           {entries.some((entry) => entry.key !== accentEntry.key) ? (
@@ -1089,8 +1009,8 @@ export default function Settings() {
               accessibilityLabel={'Reset ' + page.title + ' settings'}
               style={s.reset}
               onPress={() => {
-                for (const entry of entries)
-                  if (entry.key !== accentEntry.key) void setSetting(entry.key, entry.default)
+                const reset = entries.map((entry) => setSetting(entry.key, entry.default))
+                if (page.id === 'appearance') void Promise.all(reset).then(() => resetGallery((n) => n + 1))
               }}
             >
               <Text style={[s.sectionLabel, { color: colors.accent }]}>Reset</Text>
@@ -1133,26 +1053,6 @@ const s = StyleSheet.create({
   stacked: { flexDirection: 'column', alignItems: 'stretch', paddingVertical: space.lg, borderBottomWidth: 0 },
   settingCopy: { flex: 1, minWidth: 0, gap: space.tight },
   settingLabel: { gap: space.tight },
-  gallery: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
-  themeCard: {
-    width: '48%',
-    flexGrow: 1,
-    minHeight: 48,
-    borderWidth: 1,
-    borderRadius: corner.card,
-    overflow: 'hidden'
-  },
-  noteSwatch: { paddingHorizontal: space.md, paddingVertical: space.sm, borderBottomWidth: 1 },
-  previewText: { fontSize: size.ui, lineHeight: 20 },
-  themeLabel: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: space.sm,
-    paddingHorizontal: space.md,
-    paddingVertical: space.sm
-  },
-  shrink: { flexShrink: 1 },
   underlined: { textDecorationLine: 'underline' },
   segments: { flexDirection: 'row', flexWrap: 'wrap', borderWidth: 1, borderRadius: corner.control },
   segment: {
@@ -1168,18 +1068,6 @@ const s = StyleSheet.create({
     borderRadius: corner.control
   },
   segmentText: { fontSize: size.ui, textAlign: 'center' },
-  accents: { flexDirection: 'row', flexWrap: 'wrap', gap: space.xs },
-  accentOption: {
-    flexGrow: 1,
-    minWidth: 48,
-    minHeight: 48,
-    gap: space.xs,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: space.xs
-  },
-  inline: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
-  dot: { width: 28, height: 28, borderRadius: corner.pill, alignItems: 'center', justifyContent: 'center' },
   stepper: {
     flexDirection: 'row',
     alignItems: 'center',

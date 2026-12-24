@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  AccessibilityInfo,
   Alert,
   Animated,
   Modal,
@@ -101,30 +100,13 @@ export function showSharedSpaceActions(space: Space, actions: SharedSpaceAction[
 }
 
 export function useOverlayTransition(open: boolean) {
-  const [reduceMotion, setReduceMotion] = useState<boolean | null>(null)
+  const { reduceMotion } = useTheme()
   const [present, setPresent] = useState(false)
   const [progress] = useState(() => new Animated.Value(0))
   const hasOpened = useRef(false)
 
   useEffect(() => {
-    let active = true
-    let changed = false
-    const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', (enabled) => {
-      changed = true
-      setReduceMotion(enabled)
-    })
-    const update = (enabled: boolean) => {
-      if (active && !changed) setReduceMotion(enabled)
-    }
-    void AccessibilityInfo.isReduceMotionEnabled().then(update, () => update(false))
-    return () => {
-      active = false
-      subscription.remove()
-    }
-  }, [])
-
-  useEffect(() => {
-    if (reduceMotion === null || (!open && !hasOpened.current)) return
+    if (!open && !hasOpened.current) return
     if (open) hasOpened.current = true
     if (reduceMotion) {
       progress.setValue(open ? 1 : 0)
@@ -144,7 +126,7 @@ export function useOverlayTransition(open: boolean) {
     return () => transition.stop()
   }, [open, progress, reduceMotion])
 
-  return { visible: reduceMotion !== null && (open || (!reduceMotion && present)), progress, reduceMotion }
+  return { visible: open || (!reduceMotion && present), progress, reduceMotion }
 }
 
 export function Drawer({
