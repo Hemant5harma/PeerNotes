@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { getFileInfo } from 'prettier'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8')
@@ -47,6 +48,13 @@ test('desktop main and the mobile worklet require @peernotes/core', () => {
 
 test('the generated editor bundle is not tracked', () => {
   assert.match(read('.gitignore'), /^apps\/mobile\/src\/generated\/$/m)
+})
+
+test('formatting checks this checkout without traversing nested Git worktrees', async () => {
+  const options = { ignorePath: path.join(ROOT, '.prettierignore'), resolveConfig: false }
+  const source = 'packages/core/lib/core.js'
+  assert.equal((await getFileInfo(path.join(ROOT, source), options)).ignored, false)
+  assert.equal((await getFileInfo(path.join(ROOT, '.claude/worktrees/other', source), options)).ignored, true)
 })
 
 test('removed dead code stays removed', () => {

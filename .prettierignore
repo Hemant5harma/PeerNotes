@@ -7,6 +7,9 @@ build/
 coverage/
 .expo/
 
+# Other local Git checkouts have their own generated files and formatting rules
+/.claude/worktrees/
+
 # Mobile native projects and generated sources
 apps/mobile/android/
 apps/mobile/ios/
