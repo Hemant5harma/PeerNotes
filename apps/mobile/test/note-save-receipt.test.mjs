@@ -64,7 +64,7 @@ test('The recovery journal keeps unacknowledged edits through reopen and interru
   assert.notEqual(editorRecoveryKey('space.one', 'note'), editorRecoveryKey('space', 'one.note'))
 })
 
-test('127 updates drain eight at a time and stay in recovery until individually acknowledged', async (t) => {
+test('127 updates drain in two 267 ms rounds and stay in recovery until acknowledged', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 })
   const files = recoveryFiles()
   const journal = createEditorRecovery(files)
@@ -84,24 +84,50 @@ test('127 updates drain eight at a time and stay in recovery until individually 
   queue.add(updates)
   checkpoint.schedule()
   const drain = queue.drain(send, checkpoint.schedule)
-  assert.deepEqual(sent, updates.slice(0, 8))
+  assert.deepEqual(sent, updates.slice(0, 64))
   t.mock.timers.tick(199)
   checkpoint.schedule()
   assert.deepEqual(recovered(), [])
   t.mock.timers.tick(1)
   assert.deepEqual(recovered(), updates)
-  for (let offset = 0; offset < updates.length; offset += 8) {
-    t.mock.timers.tick(67)
-    await Promise.resolve()
-    assert.deepEqual(sent, updates.slice(0, offset + 16))
-    assert.deepEqual(recovered(), updates.slice(offset), 'acknowledgements do not rewrite immediately')
-    t.mock.timers.tick(200)
-    assert.deepEqual(recovered(), updates.slice(offset + 8))
-  }
+  t.mock.timers.tick(67)
+  await Promise.resolve()
+  assert.deepEqual(sent, updates)
+  assert.deepEqual(recovered(), updates, 'acknowledgements do not rewrite immediately')
+  t.mock.timers.tick(200)
+  assert.deepEqual(recovered(), updates.slice(64))
+  t.mock.timers.tick(67)
   await drain
+  assert.equal(Date.now(), 534)
   assert.equal(queue.hasUnsaved(), false)
+  t.mock.timers.tick(200)
   assert.deepEqual(recovered(), [])
   assert.ok(files.every((file) => !file.exists))
+})
+
+test('The larger backlog allowance ends before new edits are admitted', async () => {
+  const queue = createSaveQueue()
+  const requests = []
+  queue.add(Array.from({ length: 12 }, (_, i) => String(i)))
+  const done = queue.drain(
+    () => {
+      const rpc = Promise.withResolvers()
+      requests.push(rpc)
+      return rpc.promise
+    },
+    () => {}
+  )
+  queue.add(['live'])
+  assert.equal(requests.length, 12)
+  for (let i = 0; i < 4; i++) requests[i].resolve()
+  await Promise.resolve()
+  assert.equal(requests.length, 12)
+  requests[4].resolve()
+  await Promise.resolve()
+  assert.equal(requests.length, 13)
+  for (const request of requests.slice(5)) request.resolve()
+  await done
+  assert.equal(queue.hasUnsaved(), false)
 })
 
 test('An edit arriving during a stalled save dispatches immediately and each reply frees one slot', async () => {

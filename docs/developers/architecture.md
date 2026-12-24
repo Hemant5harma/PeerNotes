@@ -82,8 +82,10 @@ endings after editing. Live tables and Reading mode handle both.
 3. The host calls `notes.open` / `notes.close` to pin or unpin the cached
    document and update live subscriptions. The editor flushes merged Yjs deltas
    every 50 ms through `notes.update`. Android dispatches these in order, with
-   up to eight requests and 256 KiB of base64 payload in flight per editor.
-   A larger update travels alone. Each reply frees its slot. On the first
+   up to eight live requests in flight per editor. For edits already queued
+   at the start of a drain, recovery can send up to 64 requests concurrently.
+   Both paths share a 256 KiB limit on outstanding base64 payloads. A larger
+   update travels alone. Each reply frees its slot. On the first
    failure the editor stops sending, waits for outstanding replies and keeps
    the unacknowledged edits in order for recovery and retry.
 

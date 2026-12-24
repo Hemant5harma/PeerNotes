@@ -1,6 +1,7 @@
 // Base64 travels as ASCII across the Android bridge. Allow one larger paste
 // through on its own so the byte limit can never strand the head of the queue.
-const MAX_IN_FLIGHT = 8
+const LIVE_WINDOW = 8
+const BACKLOG_WINDOW = 64
 const MAX_IN_FLIGHT_BYTES = 256 * 1024
 
 type Request = { update: string }
@@ -37,6 +38,11 @@ export function createSaveQueue() {
       return new Promise<void>((resolve, reject) => {
         let running = 0
         let bytes = 0
+        // Recovery and retry can have many small deltas ready at once. Keep
+        // the old 64-entry capacity only for that prefix, under the same byte
+        // budget. Edits added during the drain use the smaller live window.
+        const backlog = pending.length
+        let submitted = 0
         let failure: { reason: unknown } | null = null
 
         async function submit(request: Request) {
@@ -53,11 +59,13 @@ export function createSaveQueue() {
         }
 
         function pump() {
-          while (wake === pump && !failure && running < MAX_IN_FLIGHT && pending.length && canSend()) {
+          while (wake === pump && !failure && pending.length && canSend()) {
+            if (running >= (submitted < backlog ? BACKLOG_WINDOW : LIVE_WINDOW)) break
             if (running && bytes + pending[0].length > MAX_IN_FLIGHT_BYTES) break
             const request = { update: pending.shift()! }
             unacknowledged.add(request)
             bytes += request.update.length
+            submitted++
             running++
             void submit(request)
           }
