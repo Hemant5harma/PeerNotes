@@ -25,7 +25,7 @@ Completed strokes save automatically. **Saved here** means PeerNotes recorded yo
 
 ### Live handwriting preview (experimental)
 
-With the experimental builds on both devices, open the same handwritten note on desktop and Android. On Android, turn on **Note options → Live handwriting preview**. The pen and highlighter appear on the desktop page as you move. For a recording, capture the desktop window and keep the page you are writing on in view.
+With 0.3.0-beta.3 or later on both devices, open the same handwritten note on desktop and Android. On Android, turn on **Note options → Live handwriting preview**. The pen and highlighter appear on the desktop page as you move. For a recording, capture the desktop window and keep the page you are writing on in view.
 
 Anyone viewing the note on a compatible, connected desktop can briefly see marks you cancel. The option starts off and resets when you close the note. Previews can skip points or disappear on a slow connection. Completed strokes still sync normally, including to older devices.
 

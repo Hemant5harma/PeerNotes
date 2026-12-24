@@ -6,6 +6,13 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [Desktop and Android 0.3.0-beta.3] - 2026-12-24
+
+### Added
+
+- Desktop can show pen and highlighter strokes as you write on Android. Open the same handwritten note on both devices, then turn on **Note options → Live handwriting preview** on Android.
+- The preview starts off and resets when you close the note. Connected desktop viewers can briefly see marks you cancel. If the connection slows down, the preview may skip points. Completed strokes still save and sync normally.
+
 ## [Desktop and Android 0.3.0-beta.2] - 2026-12-24
 
 ### Added
