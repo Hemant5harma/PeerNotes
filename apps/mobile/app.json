@@ -2,7 +2,7 @@
   "expo": {
     "name": "PeerNotes",
     "slug": "peernotes",
-    "version": "0.2.7",
+    "version": "0.3.0-beta.2",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -26,7 +26,7 @@
         "USE_BIOMETRIC",
         "REQUEST_INSTALL_PACKAGES"
       ],
-      "versionCode": 6
+      "versionCode": 7
     },
     "web": {
       "favicon": "./assets/favicon.png"

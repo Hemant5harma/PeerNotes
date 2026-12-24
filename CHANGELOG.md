@@ -6,6 +6,25 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [Desktop and Android 0.3.0-beta.2] - 2026-12-24
+
+### Added
+
+- Android can create multipage handwritten notes with a pen or finger, change paper styles and export PNGs or PDFs. Desktop displays the synced pages read-only.
+- Preview, create and sync personal themes. Each device can apply its own theme and motion preferences.
+- Desktop can connect to ChatGPT and Claude through local MCP. Give each assistant its own permissions, preview accessible notes and approve each change. Mark notes or folders private from AI to exclude them from assistant access and built-in AI writing.
+
+### Changed
+
+- Android can send new edits while earlier saves await confirmation. Recovery keeps unconfirmed edits in order, and the editors load less metadata for titles, history and attachments.
+- Desktop and Android have updated note controls, navigation and layout.
+- Reconnect existing desktop assistants and review permissions before using the new access settings. Older clients and servers do not enforce the new privacy marks. Disable older AI endpoints before testing.
+
+### Testing the beta
+
+- Back up important notes and update linked devices before testing handwriting. Older apps can show raw pen records. Editing them as text can damage a notebook.
+- Select Beta in Settings → Updates on each device. Switching back to Stable does not downgrade an installed beta.
+
 ## [Desktop and Android 0.2.7] - 2026-12-22
 
 ### Added
