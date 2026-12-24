@@ -2,6 +2,8 @@
 
 Ask an assistant to save the action items from a conversation, find a plan, or add a deadline. PeerNotes must be running on this computer. The connection is off by default. The assistant can send what it reads to its provider.
 
+For a handwritten note you share with an assistant, it can find the title and see “Handwritten note” in place of the body. It cannot read or edit pen strokes. Mark the note private to hide its title too.
+
 ## Protect private notes first
 
 Right-click a note or folder in PeerNotes Desktop and choose **Make private from AI**. A lock appears next to it. The mark protects this account’s AI access and built-in AI writing. It does not change who can open a shared note in PeerNotes.

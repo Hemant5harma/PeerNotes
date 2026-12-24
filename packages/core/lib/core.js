@@ -3757,7 +3757,7 @@ class SpacesCore extends EventEmitter {
     return this._queueNote(params.spaceId, params.noteId, () => this._noteUpdateTextInner(params))
   }
 
-  async _noteUpdateTextInner({ spaceId, noteId, text, author, label, expectedText, beforeAppend }) {
+  async _noteUpdateTextInner({ spaceId, noteId, text, author, label, expectedText, beforeAppend }, restoring = false) {
     const space = this._getSpace(spaceId)
     await this._commitNote(space, noteId)
     const next = typeof text === 'string' ? text : ''
@@ -3778,7 +3778,7 @@ class SpacesCore extends EventEmitter {
     const prev = ytext.toString()
     if (prev === next) return { noteId }
     if (beforeAppend) await beforeAppend()
-    if (isInk(prev) && !isInk(next))
+    if (isInk(prev) && !(restoring && isInk(next)))
       throw new PeerNotesError('INVALID_INPUT', 'Use the handwriting editor to edit this note')
     await this._snapshotBefore(space, noteId, { text: prev, author, label, beforeAppend })
     let start = 0
@@ -3947,7 +3947,7 @@ class SpacesCore extends EventEmitter {
     if (!v) throw new PeerNotesError('NOT_FOUND', 'Version not found')
     const current = await reader.getNoteText(space.view, noteId)
     const backup = await this._writeSnapshot(space, noteId, current, { author: 'restore', label: 'Before restore' })
-    await this._noteUpdateTextInner({ spaceId, noteId, text: v.text })
+    await this._noteUpdateTextInner({ spaceId, noteId, text: v.text }, true)
     return { noteId, restoredVersionId: versionId, backupVersionId: backup.id }
   }
 

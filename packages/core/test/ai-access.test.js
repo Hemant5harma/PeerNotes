@@ -3,6 +3,48 @@ const tmp = require('test-tmp')
 const SpacesCore = require('../lib/core')
 const createDispatcher = require('../lib/dispatcher')
 
+test('Assistants can find shared handwriting by title but cannot read strokes or edit the ink log', async (t) => {
+  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await core.open()
+  t.teardown(() => core.close())
+  await core.ensurePersonalSpace()
+  const { spaceId } = (await core.listSpaces())[0]
+  const { folderId } = (await core.foldersList({ spaceId }))[0]
+  const { noteId } = await core.inkCreate({ spaceId, folderId, name: 'Sketchbook' })
+  const params = { spaceId, noteId }
+  const d = createDispatcher(() => core)
+  const line = JSON.stringify({ kind: 'paper', id: 'strokeCanary', page: 'first', paper: 'grid' })
+  t.ok((await d.handle('notes.inkAppend', { ...params, line })).ok)
+  const { body } = await core.noteGet({ ...params, commitPending: true })
+  t.ok(body.includes(line))
+  let approvals = 0
+  const call = (tool, args = {}) =>
+    d.assistant(
+      tool,
+      { ...params, ...args },
+      {
+        permissions: () => ({ spaces: { [spaceId]: 'write' } }),
+        approve: async () => {
+          approvals++
+          return true
+        }
+      }
+    )
+  t.is((await call('read_note')).body, 'Handwritten note')
+  t.is((await call('search_notes', { query: 'Sketchbook' }))[0].excerpt, 'Handwritten note')
+  t.alike(await call('search_notes', { query: 'strokeCanary' }), [])
+  await t.exception(call('append_to_note', { text: 'bad' }), /Item unavailable/)
+  await t.exception(call('update_note', { body: body + 'bad' }), /Item unavailable/)
+  await t.exception(call('create_note', { folderId, name: 'Copy', body }), /Item unavailable/)
+  t.is(approvals, 0)
+  t.absent((await d.handle('privacy.writing', { ...params, text: 'selection' })).ok)
+  t.absent((await d.handle('notes.updateText', { ...params, text: body + 'bad' })).ok)
+  t.is((await core.inkRead(params)).body, body)
+  t.ok((await d.handle('privacy.set', { spaceId, kind: 'note', id: noteId, private: true })).ok)
+  await t.exception(call('read_note'), /Item unavailable/)
+  t.alike(await call('search_notes', { query: 'Sketchbook' }), [])
+})
+
 test('Private items override every assistant and inherited folder rule, including stale writes', async (t) => {
   const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
   await core.open()

@@ -7,6 +7,7 @@ const reader = require('./reader')
 const K = require('./keys')
 const { PeerNotesError } = require('./errors')
 const { isHex, newId } = require('./ids')
+const { isInk } = require('./ink')
 const { validateParams } = require('./params')
 
 function unavailable() {
@@ -133,6 +134,7 @@ async function preserveOnMove(core, spaceId, kind, id, destination) {
 // No resolution of wiki links, deep links, embedded files or their labels.
 // Hand only this projection to the model, never a raw record or Yjs state.
 function mask(text) {
+  if (typeof text === 'string' && isInk(text)) return 'Handwritten note'
   return String(text || '').replace(
     /!?\[\[[\s\S]*?(?:\]\]|$)|!?\[(?:\\.|[^\]\\\n])*\]\(\s*<?(?:peernotes:|attachment:)[^)]*(?:\)|$)|(?:peernotes|attachment):[^\s)]+/gi,
     '[link]'
@@ -151,7 +153,8 @@ async function privacy(core, action, p) {
     }
   if (action === 'writing') {
     const note = view.notes.find((n) => n.noteId === p.noteId)
-    if (!note || mask(p.text) !== p.text) unavailable()
+    if (!note || mask(p.text) !== p.text || isInk(await reader.getNoteText(view.space.view, p.noteId))) unavailable()
+    view.check()
     const folderIds = [...view.levels.keys()].filter((id) => {
       for (let f = view.byId.get(id); f; f = view.byId.get(f.parentId)) if (mask(f.name) !== f.name) return false
       return true
@@ -263,6 +266,8 @@ async function assistant(core, tool, args, { permissions, approve }) {
   const previous = note ? await reader.getNoteText(view.space.view, noteId) : ''
   view.active()
   if (tool === 'read_note') return { ...summary(note), body: mask(previous) }
+  // Appending Markdown would leave the header intact but corrupt the stroke log.
+  if (isInk(previous)) unavailable()
   if (create && args.folderId !== undefined && !isHex(args.folderId, 32)) unavailable()
   const destination = view.access.destination
   const folderId = create ? args.folderId || (destination?.spaceId === spaceId && destination.folderId) : note.folderId
@@ -277,6 +282,7 @@ async function assistant(core, tool, args, { permissions, approve }) {
     tool === 'append_to_note' ? previous + (previous && !previous.endsWith('\n') ? '\n' : '') + args.text : args.body
   const data = { spaceId, folderId, name, text, noteId }
   validateParams(create ? 'notes.createText' : 'notes.updateText', data)
+  if (isInk(text)) unavailable()
   if (
     view.access.askBeforeEachWrite !== false &&
     (!approve ||

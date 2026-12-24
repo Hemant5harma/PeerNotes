@@ -112,6 +112,51 @@ test('ink: Android RPC, draft protection, live and committed peer updates, versi
   )
 })
 
+test('ink: overlapping Android saves remain ordered through a forced journal flush and restart', async (t) => {
+  t.timeout(90000)
+  const storageDir = await tmp(t)
+  const core = new SpacesCore({
+    storageDir,
+    bootstrap: [],
+    commitTiming: { idleMs: 60000, maxPendingMs: 60000 }
+  })
+  await core.open()
+  t.teardown(() => core.close())
+  const space = await core.ensurePersonalSpace({ seed: false })
+  const spaceId = space.id
+  const { folderId } = await core.folderCreate({ spaceId, name: 'Paper' })
+  const { noteId } = await core.inkCreate({ spaceId, folderId, name: 'Sketch' })
+  const params = { spaceId, noteId }
+  await core.notesOpen(params)
+  const { cursor } = await core.inkRead(params)
+  // Keep all three requests in flight until closing the note starts the group.
+  space.journal.groupMs = 60000
+  const dispatch = createDispatcher(() => core, { mobile: true })
+  const actions = [line('one'), line('two') + '\n' + line('three'), line('four')]
+  const tail = actions.join('\n') + '\n'
+  const receipts = []
+  const saves = actions.map(async (action) => {
+    const reply = await dispatch.handle('notes.inkAppend', { ...params, line: action })
+    receipts.push(reply.ok)
+  })
+  await waitFor(() => space.pendingNotes.get(noteId)?.edits.length === actions.length)
+  const live = await core.inkRead({ ...params, cursor })
+  t.ok(live.append)
+  t.is(live.body, tail, 'the live cursor sees every complete record before the journal flush')
+  t.is(receipts.length, 0, 'live updates do not acknowledge a save')
+  await core.notesClose(params)
+  await Promise.all(saves)
+  t.alike(receipts, [true, true, true])
+  t.is(space.journal.stats.fsyncs, 1)
+  t.is((await core.noteGet(params)).body, HEADER + tail)
+  await core.close()
+
+  const reopened = new SpacesCore({ storageDir, bootstrap: [] })
+  await reopened.open()
+  t.teardown(() => reopened.close())
+  t.is((await reopened.inkRead(params)).body, HEADER + tail, 'restart preserves the exact record sequence')
+})
+
 test('ink: edits survive reopening storage without the live channel', async (t) => {
   t.timeout(90000)
   const storageDir = await tmp(t)
