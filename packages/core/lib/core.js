@@ -54,8 +54,19 @@ const {
   CODE_FIND_REFRESH_MS,
   CODE_APPROVAL_TIMEOUT_MS,
   CODE_PROTOCOL,
+  MAX_NOTE_UPDATE,
   MAX_NOTE_UPDATE_INFLATED
 } = require('./constants')
+
+// Valid edits can exceed the event limit when merged, especially on replay.
+// Split only between edits, keeping the same order and one Autobase append.
+function mergeEditorUpdates(buffers) {
+  if (buffers.length === 1) return buffers
+  const merged = Y.mergeUpdates(buffers)
+  if (merged.byteLength <= MAX_NOTE_UPDATE) return [merged]
+  const middle = Math.floor(buffers.length / 2)
+  return [...mergeEditorUpdates(buffers.slice(0, middle)), ...mergeEditorUpdates(buffers.slice(middle))]
+}
 
 // Auto snapshot: first text change once the newest snapshot of a note is this old.
 const SNAPSHOT_GAP_MS = 10 * 60 * 1000
@@ -875,10 +886,12 @@ class SpacesCore extends EventEmitter {
       if (edits.some((edit) => edit.seq === null)) space.journal.flushPending()
       await Promise.all(edits.map((edit) => edit.ready))
       await this._requireLiveEditor(space)
-      const merged = b4a.from(Y.mergeUpdates(edits.map((edit) => edit.buf)))
+      const [first, ...rest] = mergeEditorUpdates(edits.map((edit) => edit.buf))
       const preText = await reader.getNoteText(space.view, noteId)
       await this._snapshotBefore(space, noteId, { text: preText })
-      await space.write('note.update', { noteId, update: b4a.toString(merged, 'base64') })
+      const payload = (buf) => ({ noteId, update: b4a.toString(buf, 'base64') })
+      const followUps = rest.map((buf) => ({ type: 'note.update', payload: payload(buf) }))
+      await space.write('note.update', payload(first), 0, { followUps })
     } catch (err) {
       pending.edits.unshift(...edits)
       pending.bytes += edits.reduce((n, edit) => n + edit.bytes, 0)

@@ -3,6 +3,7 @@ const tmp = require('test-tmp')
 const Y = require('yjs')
 const SpacesCore = require('../lib/core')
 const Journal = require('../lib/journal')
+const { MAX_NOTE_UPDATE } = require('../lib/constants')
 const reader = require('../lib/reader')
 const createDispatcher = require('../lib/dispatcher')
 const { waitFor } = require('./helpers')
@@ -141,6 +142,74 @@ test('batch: a dependent insert and deletion survive commit and restart before t
   await reopened.noteUpdate({ ...params, update: first })
   await reopened.notesClose(params)
   t.is((await reopened.noteGet(params)).body, 'startYZ')
+})
+
+test('batch: large pastes survive a single commit even when their merged delta exceeds one event', async (t) => {
+  const { core, space, params, delta, doc, storageDir } = await setup(t, {
+    commitTiming: { idleMs: 30000, maxPendingMs: 60000, maxPendingBytes: 1024 * 1024 }
+  })
+  const dispatcher = createDispatcher(() => core, { mobile: true })
+  const save = (update) => dispatcher.handle('notes.update', { ...params, update })
+  const first = delta('x'.repeat(225 * 1024))
+  t.ok(first.length > 256 * 1024, 'base64 expands a valid update past the bridge budget')
+  const second = delta('y'.repeat(80 * 1024))
+  t.ok((await save(first)).ok)
+  t.ok((await save(second)).ok)
+  t.is(space.journal._records.length, 2)
+  const append = space.base.append.bind(space.base)
+  const batches = []
+  let blocked = true
+  space.base.append = async (events) => {
+    const edits = events.filter((event) => event.type === 'note.update')
+    if (edits.length && blocked) throw new Error('write unavailable')
+    if (edits.length) batches.push(edits)
+    return append(events)
+  }
+  await t.exception(core.commitNote(space, params.noteId), /write unavailable/)
+  t.is(space.journal._records.length, 2, 'both records survive a failed append')
+  t.is((await core.noteGet(params)).body, 'start')
+  blocked = false
+  await core.commitNote(space, params.noteId)
+  t.alike(
+    batches.map((events) => events.length),
+    [2],
+    'both events are submitted together'
+  )
+  t.ok(batches[0].every((e) => Buffer.from(e.update, 'base64').length <= MAX_NOTE_UPDATE))
+  t.is(space.journal._records.length, 0)
+  const expected = doc.getText('md').toString()
+  t.is((await core.noteGet(params)).body, expected)
+  await core.close()
+  const reopened = new SpacesCore({ storageDir, bootstrap: [] })
+  await reopened.open()
+  t.teardown(() => reopened.close())
+  t.is((await reopened.noteGet(params)).body, expected)
+})
+
+test('batch: the editor RPC enforces the decoded event size, including base64 padding', async (t) => {
+  const { core, space, params } = await setup(t)
+  const d = createDispatcher(() => core)
+  const save = (bytes) => d.handle('notes.update', { ...params, update: bytes.toString('base64') })
+  function encoded(length) {
+    const doc = new Y.Doc()
+    doc.clientID = 12345 // keep the variable-length ID the same width
+    doc.getText('md').insert(0, 'z'.repeat(length))
+    const update = Buffer.from(Y.encodeStateAsUpdate(doc))
+    doc.destroy()
+    return update
+  }
+  const overhead = encoded(MAX_NOTE_UPDATE).length - MAX_NOTE_UPDATE
+  const length = MAX_NOTE_UPDATE - overhead
+  const valid = encoded(length)
+  const large = encoded(length + 1)
+  t.is(valid.length, MAX_NOTE_UPDATE)
+  t.is(valid.toString('base64').length, large.toString('base64').length)
+  t.is((await save(large)).error.code, 'INVALID_INPUT')
+  t.is((await save(encoded(length + 3))).error.code, 'INVALID_INPUT')
+  t.is(space.pendingNotes.size, 0)
+  t.ok((await save(valid)).ok)
+  await core.notesClose(params)
+  t.is((await core.noteGet(params)).body.length, 5 + length)
 })
 
 test('batch: a committed note read includes the last journaled edit', async (t) => {
