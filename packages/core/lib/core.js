@@ -34,6 +34,7 @@ const { exportSpace, exportNote, importMarkdownFolder, buildRecoveryKit } = requ
 const { newId, hex } = require('./ids')
 const { cleanLabel } = require('./schema')
 const { excerptOf } = require('./excerpt')
+const { isInk, inkDelta, readInk, HEADER: INK_HEADER } = require('./ink')
 const { PeerNotesError } = require('./errors')
 const { LEVELS: MCP_LEVELS, deviceMcpKey, normalizeDeviceMcp, isPlainObject } = require('./device-mcp')
 const link = require('./link')
@@ -3520,15 +3521,24 @@ class SpacesCore extends EventEmitter {
     return filtered.map((n) => ({ ...n, excerpt: n.excerpt || '' }))
   }
 
-  async noteGet({ spaceId, noteId, commitPending }) {
+  async noteGet({ spaceId, noteId, commitPending }, mobile = false) {
     const space = this._getSpace(spaceId)
     // Mobile note actions need the last journaled edit before reading the view.
     if (commitPending === true) await this.commitNote(space, noteId)
     const note = await reader.getNote(space.view, noteId)
     if (!note) throw new PeerNotesError('NOT_FOUND', 'Note not found')
     const doc = await reader.loadNoteDoc(space.view, noteId)
-    const ydoc = doc ? b4a.toString(Y.encodeStateAsUpdate(doc), 'base64') : ''
     const body = doc ? doc.getText('md').toString() : ''
+    // Android ink has its own live cursor. Avoid transferring the same notebook
+    // as text, base64 Yjs state and a second full snapshot on editor mount.
+    if (mobile && isInk(body)) {
+      if (this.liveSync && space.openNotes.has(noteId)) {
+        const current = await this.inkRead({ spaceId, noteId })
+        return { ...note, body: current.body, inkCursor: current.cursor }
+      }
+      return { ...note, body }
+    }
+    const ydoc = doc ? b4a.toString(Y.encodeStateAsUpdate(doc), 'base64') : ''
     return { ...note, excerpt: note.excerpt || '', body, ydoc }
   }
 
@@ -3578,11 +3588,42 @@ class SpacesCore extends EventEmitter {
     return { noteId }
   }
 
+  async inkRead({ spaceId, noteId, cursor }) {
+    const space = this._getSpace(spaceId)
+    await space.syncReady
+    if (this.liveSync) {
+      this.cache.pin(spaceId, noteId)
+      try {
+        return readInk(await this.cache.get(spaceId, noteId), cursor)
+      } finally {
+        this.cache.unpin(spaceId, noteId)
+      }
+    }
+    const body = await reader.getNoteText(space.view, noteId)
+    if (!isInk(body)) throw new PeerNotesError('INVALID_INPUT', 'Expected a handwritten note')
+    return { body }
+  }
+
+  async inkCreate({ spaceId, folderId, name }) {
+    return this.noteCreateText({ spaceId, folderId, name, text: INK_HEADER }, true)
+  }
+
   // `author: 'ai'` (+ optional `label`) records the text as it was BEFORE the
   // edit as an 'ai' version, whatever the snapshot gap, so the edit is revertable.
-  async noteUpdate({ spaceId, noteId, update, author, label }) {
+  async noteUpdate({ spaceId, noteId, update, author, label }, inkLine = undefined) {
     const space = this._getSpace(spaceId)
-    if (!this.liveSync) return this._noteUpdateImmediate(space, { noteId, update, author, label })
+    if (!this.liveSync) {
+      if (inkLine === undefined) return this._noteUpdateImmediate(space, { noteId, update, author, label })
+      return this._queueNote(spaceId, noteId, async () => {
+        await this._requireEditor(space)
+        const doc = await reader.loadNoteDoc(space.view, noteId)
+        try {
+          return await this._noteUpdateImmediate(space, { noteId, update: inkDelta(doc, inkLine) })
+        } finally {
+          doc?.destroy()
+        }
+      })
+    }
     await this._readyForWrites(space)
     const result = await this._queueNote(spaceId, noteId, async () => {
       if (author === 'ai' || author === 'import' || author === 'restore') {
@@ -3590,6 +3631,11 @@ class SpacesCore extends EventEmitter {
         return { saved: Promise.resolve(await this._noteUpdateImmediate(space, { noteId, update, author, label })) }
       }
       await this._requireLiveEditor(space)
+      if (inkLine !== undefined) {
+        if (space.pendingNotes.get(noteId)?.bytes >= this.commitTiming.maxPendingBytes)
+          await this._commitNote(space, noteId)
+        update = inkDelta(await this.cache.get(spaceId, noteId), inkLine)
+      }
       const check = validateEvent(
         { v: 2, type: 'note.update', id: newId(), sp: space.id, ts: 1, writer: space.myWriter, noteId, update },
         space.myWriter
@@ -3698,6 +3744,8 @@ class SpacesCore extends EventEmitter {
     const ytext = doc.getText('md')
     const prev = ytext.toString()
     if (prev === next) return { noteId }
+    if (isInk(prev) && !isInk(next))
+      throw new PeerNotesError('INVALID_INPUT', 'Use the handwriting editor to edit this note')
     await this._snapshotBefore(space, noteId, { text: prev, author, label })
     let start = 0
     const max = Math.min(prev.length, next.length)

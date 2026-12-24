@@ -278,6 +278,20 @@ export const settingsSchema = {
     description: 'Keep the current line near the centre.',
     mcp: 'write'
   },
+  'editor.newNote': {
+    key: 'editor.newNote',
+    type: 'enum',
+    default: 'note',
+    options: ['note', 'ink', 'ask'],
+    optionLabels: { note: 'Text', ink: 'Handwritten', ask: 'Ask' },
+    control: 'segmented',
+    platforms: ['mobile'],
+    scope: 'device',
+    category: 'Editor',
+    label: 'Default new note',
+    description: 'Choose what opens when you tap New note on this device.',
+    mcp: 'hidden'
+  },
   'editor.defaultView': {
     key: 'editor.defaultView',
     type: 'enum',

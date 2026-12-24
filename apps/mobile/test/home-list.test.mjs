@@ -1072,7 +1072,7 @@ assert.deepEqual(
         : []
     }
     if (method === 'folders.create') return { folderId: 'created-folder' }
-    if (method === 'notes.createText') {
+    if (method === 'notes.createText' || method === 'notes.inkCreate') {
       if (failCreate) throw new Error('Disk full')
       if (pendingCreate) return pendingCreate
       return { noteId: 'new' }
@@ -1152,6 +1152,7 @@ assert.deepEqual(
     'react-native': native,
     'lucide-react-native': {},
     './src/ai/settings': {},
+    './src/settings': { useSetting: () => ['note'] },
     './src/api': {
       call,
       onEvent: (listener) => {
@@ -1352,6 +1353,14 @@ assert.deepEqual(
   assert.equal(menu().visible, true)
   menu().onClose()
   assert.equal(menu().visible, false)
+  control(render(), 'Choose note type').props.onPress()
+  menu().onPick('ink')
+  await flush()
+  assert.deepEqual(calls.splice(0), [
+    ['folders.list', { spaceId: remembered.spaceId }],
+    ['notes.inkCreate', { spaceId: remembered.spaceId, folderId: 'live', name: 'Untitled' }]
+  ])
+  assert.partialDeepStrictEqual(routes.pop(), ['editor', { noteId: 'new', ink: true }])
   newButton().onLongPress()
   menu().onPick('checklist')
   await flush()
@@ -1389,11 +1398,12 @@ assert.deepEqual(
   const menuActions = []
   const onClose = () => menuActions.push('closed')
   const menuTree = menuScreen.render({ visible: true, onPick: (action) => menuActions.push(action), onClose })
-  control(menuTree, 'New note').props.onPress()
+  control(menuTree, 'Text note').props.onPress()
+  control(menuTree, 'Handwritten note').props.onPress()
   control(menuTree, 'Quick checklist').props.onPress()
   control(menuTree, 'Close new note menu').props.onPress()
   menuTree.props.onRequestClose()
-  assert.deepEqual(menuActions, ['note', 'checklist', 'closed', 'closed'])
+  assert.deepEqual(menuActions, ['note', 'ink', 'checklist', 'closed', 'closed'])
 }
 
 console.log('home-list.test: ok')

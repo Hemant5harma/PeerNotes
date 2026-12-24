@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import * as ink from '../../../packages/shared/src/ink.ts'
 import { test } from 'node:test'
 import { compile, component, find, flush, nodes, read, text } from './component-harness.mjs'
 import { flattenFolders } from '../src/folderTree.ts'
@@ -654,6 +655,7 @@ test('Image viewer reuses loaded bytes for share, save and copy and keeps Androi
   const actions = {}
   let grantStorage = true
   const actionMocks = {
+    '@peernotes/shared/ink': ink,
     'react-native': native,
     'expo-clipboard': { setImageAsync: async (bytes) => operations.push(['copy', bytes]) },
     'expo-file-system': {},

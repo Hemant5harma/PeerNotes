@@ -1,6 +1,6 @@
 import React, { useMemo, useRef } from 'react'
 import { Animated, PanResponder, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
-import { Check, Pin } from 'lucide-react-native'
+import { Check, Pin, PenTool } from 'lucide-react-native'
 import { deviceColorIds } from '@peernotes/shared/palette'
 
 import { formatRelativeTime } from '../format'
@@ -139,6 +139,7 @@ export function NoteRow({
             ) : null}
             <View style={styles.copy}>
               <View style={styles.noteTop}>
+                {note.excerpt === 'Handwritten note' ? <PenTool size={16} color={c.accent} strokeWidth={1.75} /> : null}
                 <Text style={[styles.noteTitle, { color: c.text }]} numberOfLines={1}>
                   {title}
                 </Text>

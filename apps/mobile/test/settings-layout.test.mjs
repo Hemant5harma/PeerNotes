@@ -310,6 +310,7 @@ assert.deepEqual(
     'editor.originalImages',
     'notes.confirmDelete',
     'editor.defaultView',
+    'editor.newNote',
     'Writing tools',
     'Keyboard toolbar',
     'editor.typewriterScrolling',

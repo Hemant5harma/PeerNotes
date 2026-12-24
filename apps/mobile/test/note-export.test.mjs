@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import * as ink from '../../../packages/shared/src/ink.ts'
 import { test } from 'node:test'
 import { sanitizeFileName } from '../src/components/noteinfo/attachmentFileName.ts'
 import { compile, component, find, flush, read } from './component-harness.mjs'
@@ -85,6 +86,7 @@ function filesFixture() {
       shareAsync: async (uri, { mimeType }) => events.push(['share', uri, mimeType, files.get(uri)?.toString()])
     },
     '@peernotes/shared/note-info': {},
+    '@peernotes/shared/ink': ink,
     './api': {
       call: async (method, params) => {
         if (method === 'notes.get') return { name: title, body: 'Été 🚢' }

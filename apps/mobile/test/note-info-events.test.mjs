@@ -3,6 +3,7 @@
 // space, and space-list changes. Everything else (presence, other notes,
 // other spaces) must not trigger a reload.
 import assert from 'node:assert/strict'
+import * as ink from '../../../packages/shared/src/ink.ts'
 import fs from 'node:fs'
 import { test } from 'node:test'
 import vm from 'node:vm'
@@ -96,6 +97,7 @@ function loadOwned(file, mocks) {
 
 function makeNoteActions(call, mocks = {}) {
   return loadOwned('../src/noteActions.ts', {
+    '@peernotes/shared/ink': ink,
     'react-native': {},
     'expo-clipboard': {},
     'expo-file-system': {},

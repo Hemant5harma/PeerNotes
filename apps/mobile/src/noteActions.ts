@@ -5,6 +5,7 @@ import * as FileSystem from 'expo-file-system/legacy'
 import * as Print from 'expo-print'
 import * as Sharing from 'expo-sharing'
 import { extractHeadings, splitWikilinkTarget } from '@peernotes/shared/note-info'
+import { InkBook, isHandwritten, inkPrintHtml } from '@peernotes/shared/ink'
 
 import { call } from './api'
 import { requestNoteExport, type NoteExportFormat } from './components/NoteExporter'
@@ -22,6 +23,7 @@ export function setNotePinned(spaceId: string, note: Pick<NoteSummary, 'noteId' 
 
 export async function shareNoteMessage(spaceId: string, noteId: string) {
   const { name, body } = await call<Note>('notes.get', { spaceId, noteId })
+  if (isHandwritten(body)) return exportNoteFile(spaceId, noteId, 'pdf', 'share')
   await Share.share({ message: [name, body].join('\n\n'), title: name })
 }
 
@@ -93,15 +95,21 @@ export async function exportNoteFile(
       listNoteTitles(spaceId)
     ])
     const { name, body } = note
-    const { content, missing } = await requestNoteExport({
-      format,
-      name,
-      body,
-      attachments,
-      noteTitles,
-      webImages: getSetting<boolean>('privacy.webImages', false) === true,
-      loadAttachment: (hash) => (/^[a-f0-9]{64}$/i.test(hash) ? loadNoteImage(spaceId, hash) : Promise.resolve(null))
-    })
+    const { content, missing } = isHandwritten(body)
+      ? {
+          content: format === 'pdf' ? inkPrintHtml(new InkBook(body).visible) : body,
+          missing: 0
+        }
+      : await requestNoteExport({
+          format,
+          name,
+          body,
+          attachments,
+          noteTitles,
+          webImages: getSetting<boolean>('privacy.webImages', false) === true,
+          loadAttachment: (hash) =>
+            /^[a-f0-9]{64}$/i.test(hash) ? loadNoteImage(spaceId, hash) : Promise.resolve(null)
+        })
     if (missing > 0 && !(await confirmMissingImages(missing))) return
 
     const stem =

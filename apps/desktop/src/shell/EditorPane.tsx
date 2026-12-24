@@ -9,6 +9,8 @@ import { useSetting } from '../settings-runtime'
 import { commandIcon } from '../command-icons'
 import { NoteEditor, type NoteEditorHandle, type NoteWritingStats } from '../components/NoteEditor'
 import { EmptyState } from './EmptyState'
+import { isHandwritten } from '@peernotes/shared/ink'
+import { InkReader } from '../components/InkReader'
 import { FormatToolbar } from './FormatToolbar'
 import type { EditorContext } from '@peernotes/editor'
 import { spaceAccessMessage, type SpaceAccess } from '@peernotes/shared/space-access'
@@ -145,6 +147,7 @@ export function EditorPane({
   onClose
 }: EditorPaneProps) {
   const [spellCheck] = useSetting<boolean>('editor.spellCheck')
+  const ink = note && isHandwritten(note.body)
   return (
     <div className="editor-column" role="region" aria-label={onClose ? 'Side editor' : 'Editor'} tabIndex={-1}>
       {errorMsg ? <div className="editor-banner error">{errorMsg}</div> : null}
@@ -176,17 +179,19 @@ export function EditorPane({
               onChange={onTitleChange}
               onBlur={onTitleBlur}
               onKeyDown={onTitleKeyDown}
-              readOnly={!writable}
+              readOnly={!writable || !!ink}
             />
-            <button
-              className="button-ghost toolbar-button editor-mode-toggle"
-              aria-label={mode === 'reading' ? 'Edit' : 'Read'}
-              title={mode === 'reading' ? 'Edit' : 'Read'}
-              onClick={onToggleMode}
-            >
-              {mode === 'reading' ? <Pencil size={16} /> : <BookOpen size={16} />}
-            </button>
-            {writable ? aiWriting : null}
+            {!ink && (
+              <button
+                className="button-ghost toolbar-button editor-mode-toggle"
+                aria-label={mode === 'reading' ? 'Edit' : 'Read'}
+                title={mode === 'reading' ? 'Edit' : 'Read'}
+                onClick={onToggleMode}
+              >
+                {mode === 'reading' ? <Pencil size={16} /> : <BookOpen size={16} />}
+              </button>
+            )}
+            {writable && !ink ? aiWriting : null}
             <button
               className={`button-ghost toolbar-button ${infoActive ? 'active' : ''}`}
               aria-label="Note info"
@@ -212,7 +217,7 @@ export function EditorPane({
               </DropdownMenu.Trigger>
               <DropdownMenu.Portal>
                 <DropdownMenu.Content className="menu-content" align="end" sideOffset={6}>
-                  {mode !== 'reading' ? (
+                  {!ink && mode !== 'reading' ? (
                     <>
                       <DropdownMenu.CheckboxItem
                         className="menu-item"
@@ -271,7 +276,7 @@ export function EditorPane({
               </button>
             ) : null}
           </div>
-          {showToolbar && writable && mode !== 'reading' && onRunCommand && onImageError ? (
+          {!ink && showToolbar && writable && mode !== 'reading' && onRunCommand && onImageError ? (
             <FormatToolbar
               context={context ?? null}
               onCommand={onRunCommand}
@@ -287,28 +292,32 @@ export function EditorPane({
             />
           ) : null}
           <div className="editor-body">
-            <NoteEditor
-              key={`${spaceId}:${note.noteId}`}
-              noteId={note.noteId}
-              ref={editorRef}
-              title={title}
-              titleInputRef={titleInputRef}
-              focusOnMount={focusEditor}
-              shortcuts={shortcuts}
-              initialText={note.body}
-              initialState={note.ydoc}
-              onChange={onBodyUpdate}
-              mode={mode}
-              disabled={!writable}
-              onOpenWikilink={onOpenWikilink}
-              onOpenLink={onOpenLink}
-              getNoteTitles={getNoteTitles}
-              spaceId={spaceId ?? undefined}
-              onContext={onContext}
-              onWritingStats={onWritingStats}
-              displayName={displayName}
-              personId={personId}
-            />
+            {ink ? (
+              <InkReader key={note.noteId} body={note.body} spaceId={spaceId ?? ''} noteId={note.noteId} />
+            ) : (
+              <NoteEditor
+                key={`${spaceId}:${note.noteId}`}
+                noteId={note.noteId}
+                ref={editorRef}
+                title={title}
+                titleInputRef={titleInputRef}
+                focusOnMount={focusEditor}
+                shortcuts={shortcuts}
+                initialText={note.body}
+                initialState={note.ydoc}
+                onChange={onBodyUpdate}
+                mode={mode}
+                disabled={!writable}
+                onOpenWikilink={onOpenWikilink}
+                onOpenLink={onOpenLink}
+                getNoteTitles={getNoteTitles}
+                spaceId={spaceId ?? undefined}
+                onContext={onContext}
+                onWritingStats={onWritingStats}
+                displayName={displayName}
+                personId={personId}
+              />
+            )}
           </div>
         </>
       ) : !hasSpace ? (

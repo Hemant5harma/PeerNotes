@@ -131,6 +131,8 @@ import { registerFlush } from '../lifecycle'
 import { saveLabels, syncLabel, syncText, userMessage } from '../labels'
 import { useBackHandler, useBeforePop, useNav } from '../nav'
 import { createNewNote, rememberNoteDestination } from '../newNote'
+import { isHandwritten } from '@peernotes/shared/ink'
+import Handwriting from '../ink/Handwriting'
 import {
   listNoteAttachments,
   listNoteTitles,
@@ -572,7 +574,7 @@ export default function Editor() {
       }
       const recovery = recoveryJournal.read()
       const name = recovery.title ?? n.name
-      setLoadedPreview(rememberPreview(name, n.body))
+      setLoadedPreview(rememberPreview(name, isHandwritten(n.body) ? 'Handwritten note' : n.body))
       if (recovery.updates.length > 0 && !n.ydoc) {
         const { update } = await call<{ update: string }>('notes.diff', { spaceId, noteId, stateVector: 'AA==' })
         n = { ...n, ydoc: update }
@@ -1632,7 +1634,7 @@ export default function Editor() {
 
   // Open the note in the editor once both the WebView and the note are ready.
   useEffect(() => {
-    if (!webReady || note === null || openedRef.current) return
+    if (!webReady || note === null || isHandwritten(note.body) || openedRef.current) return
     openedRef.current = true
     const n = noteRef.current ?? note
     const wrappedCodeLines = getWrappedCodeLines(spaceId, noteId)
@@ -1774,6 +1776,7 @@ export default function Editor() {
     [spaceId, noteId, reloadNote]
   )
   useBackendEvent('note.reload', (data) => {
+    if (noteRef.current && isHandwritten(noteRef.current.body)) return
     if (!rendererLostRef.current || reloadingRef.current) onReload(data)
   })
 
@@ -1787,6 +1790,7 @@ export default function Editor() {
     (data: unknown) => {
       const d = data as { spaceId?: string; noteId?: string; update?: string } | undefined
       if (!d || d.spaceId !== spaceId || d.noteId !== noteId || typeof d.update !== 'string') return
+      if (noteRef.current && isHandwritten(noteRef.current.body)) return
       if (reloadingRef.current || !openedRef.current) queuedRemoteRef.current.push(d.update)
       else postToWeb('applyRemote', { updateB64: d.update })
     },
@@ -2338,6 +2342,29 @@ export default function Editor() {
   const previewFont = font === 'sans' ? 'sans-serif' : font === 'mono' ? 'monospace' : 'serif'
   const previewSize = mode === 'source' ? textSize.ui : reading ? sizeSp + 1 : sizeSp
   const previewLeading = mode === 'source' ? 1.6 : reading ? lineHeight + 0.1 : lineHeight
+
+  if (note && isHandwritten(note.body)) {
+    const local = status === 'saving' || status === 'dirty' ? 'Saving…' : 'Saved here'
+    const connection =
+      sync?.state === 'offline' ? ' · Offline' : sync?.state === 'no-peers' ? ' · No devices online' : ''
+    return (
+      <Handwriting
+        key={spaceId + noteId}
+        spaceId={spaceId}
+        noteId={noteId}
+        body={note.body}
+        inkCursor={note.inkCursor}
+        title={title}
+        writable={writable}
+        status={local + connection}
+        error={errorMsg}
+        onTitle={onTitleChange}
+        onBack={() => void nav.pop()}
+        retry={retrySave}
+        history={() => void nav.push('history', { spaceId, noteId })}
+      />
+    )
+  }
 
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.paper }]}>

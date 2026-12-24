@@ -57,7 +57,7 @@ export type NoteSummary = {
  * `ydoc` is the note's merged Yjs state (base64) from notes.get. The editors
  * build their Y.Doc from it so local deltas merge with the backend history.
  */
-export type Note = NoteSummary & { body: string; ydoc?: string }
+export type Note = NoteSummary & { body: string; ydoc?: string; inkCursor?: string }
 
 // docs/developers/note-history.md - note version history (v2 core).
 export type VersionKind = 'auto' | 'named' | 'restore' | 'ai'
