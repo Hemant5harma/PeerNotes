@@ -3784,6 +3784,12 @@ class SpacesCore extends EventEmitter {
     }
   }
 
+  async noteHistorySummary({ spaceId, noteId }) {
+    const space = this._getSpace(spaceId)
+    if (!(await reader.getNote(space.view, noteId))) throw new PeerNotesError('NOT_FOUND', 'Note not found')
+    return reader.historySummary(space.view, noteId)
+  }
+
   async noteHistory({ spaceId, noteId }) {
     const space = this._getSpace(spaceId)
     if (!(await reader.getNote(space.view, noteId))) throw new PeerNotesError('NOT_FOUND', 'Note not found')

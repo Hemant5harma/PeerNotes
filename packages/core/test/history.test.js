@@ -14,6 +14,12 @@ const { testnet, waitFor, fakeView, fakeHost, node, newId } = require('./helpers
 
 const MIN = 60 * 1000
 
+function withoutSize(version) {
+  const header = { ...version }
+  delete header.size
+  return header
+}
+
 test('history: Typing does not add an excerpt event per keystroke', async (t) => {
   const { core, space, spaceId, folderId } = await makeClockCore(t, {
     commitTiming: { idleMs: 100, maxPendingMs: 300 }
@@ -64,6 +70,48 @@ async function makeClockCore(t, opts = {}) {
 async function settle(space) {
   await Promise.allSettled([...space._bg])
 }
+
+test('history: Note Info reads at most four headers, even across tied timestamps and device renames', async (t) => {
+  const view = fakeView()
+  const noteId = newId()
+  const writer = 'aa'.repeat(32)
+  await view.put(K.device(writer), { writer, label: 'Phone' })
+  const stream = view.createReadStream
+  let rows = 0
+  view.createReadStream = async function* (range, options) {
+    for await (const row of stream(range, options)) {
+      if (row.key.startsWith('ver/')) {
+        rows++
+        Object.defineProperty(row.value, 'text', {
+          get() {
+            throw new Error('summary read a snapshot body')
+          }
+        })
+      }
+      yield row
+    }
+  }
+  const ids = []
+  for (let count = 0; count <= 205; count++) {
+    if (count) {
+      const id = count.toString(16).padStart(32, '0')
+      ids.unshift(id)
+      const ts = count === 1 ? 1 : 20
+      await view.put(K.ver(noteId, ts.toString(16).padStart(16, '0'), id), { writer, label: 'Draft ' + count })
+    }
+    if (![0, 1, 3, 205].includes(count)) continue
+    if (count === 205) await view.put(K.device(writer), { writer, label: 'Renamed' })
+    rows = 0
+    const { recent, oldestCreatedAt } = await reader.historySummary(view, noteId)
+    t.alike(
+      recent.map((v) => v.versionId),
+      ids.slice(0, 3)
+    )
+    t.is(oldestCreatedAt, count ? 1 : null)
+    t.ok(rows <= 4)
+    if (count) t.is(recent[0].deviceName, count === 205 ? 'Renamed' : 'Phone')
+  }
+})
 
 test('history: first snapshot on create, auto snapshot after a 10 minute gap', async function (t) {
   t.timeout(60000)
@@ -133,6 +181,15 @@ test('history: named version, errors, label cleaning, RPCs', async function (t) 
   t.is(h.result.length, 2)
   t.is(h.result[0].versionId, saved.result.versionId)
   t.is(h.result[0].kind, 'named')
+  const summary = await d.handle('notes.historySummary', { spaceId, noteId })
+  t.is(summary.ok, true)
+  t.alike(summary.result, {
+    recent: h.result.map(withoutSize),
+    oldestCreatedAt: h.result[1].createdAt
+  })
+  t.is(h.result[0].size, 9)
+  t.is((await d.handle('notes.historySummary', { spaceId, noteId: newId() })).error.code, 'NOT_FOUND')
+  t.is((await d.handle('notes.historySummary', { spaceId, noteId: '' })).error.code, 'INVALID_INPUT')
   const v = await d.handle('notes.version', { spaceId, noteId, versionId: saved.result.versionId })
   t.is(v.result.text, 'draft one')
   t.is(v.result.label, 'First draft')
@@ -167,6 +224,9 @@ test('history: restore is reversible; copy as note', async function (t) {
   const backup = h.find((x) => x.versionId === r.result.backupVersionId)
   t.is(backup.kind, 'restore', 'restore recorded as its own kind')
   t.is(h[0].versionId, backup.versionId, 'newest entry is the restore snapshot')
+  const summary = await core.noteHistorySummary({ spaceId, noteId })
+  t.alike(summary.recent, h.slice(0, 3).map(withoutSize))
+  t.is(summary.oldestCreatedAt, h[h.length - 1].createdAt)
   t.is(
     (await core.noteVersionGet({ spaceId, noteId, versionId: backup.versionId })).text,
     'alpha beta gamma',
@@ -242,6 +302,9 @@ test('history: auto snapshots are capped per note, named ones are kept (apply)',
   // restore / ai kinds are never pruned
   await run(ev('note.version', { noteId, label: null, text: text('r'), author: 'restore' }, 9999))
   t.is([...view._map.keys()].filter((k) => k.startsWith('ver/' + noteId + '/')).length, MAX_AUTO_VERSIONS + 2)
+  const summary = await reader.historySummary(view, noteId)
+  t.is(summary.oldestCreatedAt, 4, 'summary still starts at the named version after pruning')
+  t.is(summary.recent[0].kind, 'restore')
 
   // note.create / folder.create are idempotent on the id; note.excerpt applies
   await run(ev('note.meta', { noteId, name: 'Renamed' }, 10000))

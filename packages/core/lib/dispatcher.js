@@ -107,6 +107,7 @@ function createDispatcher(getCore, { mobile = false } = {}) {
     'notes.deleteEmpty': (core, p) => core.noteDelete(p, true),
     'notes.restore': (core, p) => core.noteRestore(p),
     'notes.history': (core, p) => core.noteHistory(p),
+    'notes.historySummary': (core, p) => core.noteHistorySummary(p),
     'notes.version': (core, p) => core.noteVersionGet(p),
     'notes.saveVersion': (core, p) => core.noteSaveVersion(p),
     'notes.restoreVersion': (core, p) => core.noteRestoreVersion(p),

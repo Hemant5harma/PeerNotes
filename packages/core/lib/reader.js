@@ -205,24 +205,45 @@ function decodeVersionText(value) {
   return bytes ? b4a.toString(bytes) : null
 }
 
-function versionMeta(key, value, devices) {
+function versionHeader(key, value, devices) {
   const { createdAt, versionId } = parseVerKey(key)
   const dev = devices ? devices.get(value.writer) : null
-  let bytes = null
-  try {
-    bytes = decodeVersionBytes(value)
-  } catch (err) {
-    if (!err || err.code !== 'NOTE_TOO_LARGE') throw err
-  }
   return {
     versionId,
     createdAt,
     deviceId: value.writer,
     deviceName: dev ? dev.label || '' : '',
     kind: versionKind(value),
-    label: value.label === undefined ? null : value.label,
-    size: bytes ? bytes.length : 0
+    label: value.label === undefined ? null : value.label
   }
+}
+
+function versionMeta(key, value, devices) {
+  let bytes = null
+  try {
+    bytes = decodeVersionBytes(value)
+  } catch (err) {
+    if (!err || err.code !== 'NOTE_TOO_LARGE') throw err
+  }
+  return { ...versionHeader(key, value, devices), size: bytes ? bytes.length : 0 }
+}
+
+// Note Info needs only the edges of the index. Reverse key order matches
+// listVersions, including the event ID tie-breaker. Never inflate snapshots here.
+async function historySummary(view, noteId) {
+  const devices = new Map((await listDevices(view)).map((d) => [d.writer, d]))
+  const range = K.prefixRange('ver/' + noteId + '/')
+  const recent = []
+  for await (const { key, value } of view.createReadStream(range, { reverse: true, limit: 3 })) {
+    recent.push(versionHeader(key, value, devices))
+  }
+  let oldestCreatedAt = recent.length ? recent[recent.length - 1].createdAt : null
+  if (recent.length === 3) {
+    for await (const { key } of view.createReadStream(range, { limit: 1 })) {
+      oldestCreatedAt = parseVerKey(key).createdAt
+    }
+  }
+  return { recent, oldestCreatedAt }
 }
 
 // All versions of a note, newest first (no text).
@@ -458,6 +479,7 @@ module.exports = {
   getNoteText,
   getNoteYdoc,
   listVersions,
+  historySummary,
   getVersion,
   latestVersion,
   encodeVersionText,

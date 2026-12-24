@@ -16,8 +16,10 @@ function fakeView() {
     async del(k) {
       map.delete(k)
     },
-    createReadStream({ gte, lt }) {
+    createReadStream({ gte, lt }, { reverse = false, limit = -1 } = {}) {
       const keys = [...map.keys()].filter((k) => k >= gte && k < lt).sort()
+      if (reverse) keys.reverse()
+      if (limit >= 0 && keys.length > limit) keys.length = limit
       let i = 0
       return {
         [Symbol.asyncIterator]() {

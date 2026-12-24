@@ -48,6 +48,7 @@ const TABLES = {
   'notes.deleteEmpty': { spaceId: 'hex64', noteId: 'hex32' },
   'notes.restore': { spaceId: 'hex64', noteId: 'hex32' },
   'notes.history': { spaceId: 'hex64', noteId: 'hex32' },
+  'notes.historySummary': { spaceId: 'hex64', noteId: 'hex32' },
   'notes.version': { spaceId: 'hex64', noteId: 'hex32', versionId: 'hex32' },
   'notes.saveVersion': { spaceId: 'hex64', noteId: 'hex32', label: 'string' },
   'notes.restoreVersion': { spaceId: 'hex64', noteId: 'hex32', versionId: 'hex32' },

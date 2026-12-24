@@ -146,6 +146,7 @@ ipcMain.handle('peernotes:invoke', async (_event, { method, params }) => {
     },
     'notes.list': notes.filter((n) => !params.folderId || n.folderId === params.folderId),
     'notes.history': [version],
+    'notes.historySummary': { recent: [version], oldestCreatedAt: version.createdAt },
     'notes.version': { ...version, text: historyText, noteId: params.noteId },
     'notes.backlinks': [],
     'attachments.list': [{ hash, name: 'pixel.png', mime: 'image/png', size: 68, w: 1, h: 1 }],
