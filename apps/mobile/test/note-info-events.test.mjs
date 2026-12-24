@@ -140,6 +140,7 @@ function editorFixture({
   keepReplacementDraft = false,
   journaledBody,
   commitGate,
+  saveUpdate,
   acknowledgeFlush = true,
   photoAssets = [],
   attachments = [],
@@ -241,6 +242,7 @@ function editorFixture({
       return { hash: 'a'.repeat(64) }
     }
     if (method === 'sync.status') return [{ spaceId: S, state: solo ? 'solo' : 'syncing' }]
+    if (method === 'notes.update' && saveUpdate) return saveUpdate(params)
     if (method === 'notes.update' && rejectNextUpdate) {
       rejectNextUpdate = false
       throw new Error('Storage full')
@@ -566,6 +568,7 @@ function editorFixture({
     nav,
     sharedCopies,
     sharedAttachments,
+    journalFiles,
     setPosition: (value) => (position = value),
     setRole: (value) => (role = value),
     event: (name, payload) => events.get(name)(payload),
@@ -597,6 +600,56 @@ function editorFixture({
     beforePop: () => beforePop()
   }
 }
+
+test('Android sends while saving and blocks navigation until every failed edit is recovered', async () => {
+  const calls = []
+  const editor = editorFixture({
+    saveUpdate(params) {
+      const request = Promise.withResolvers()
+      calls.push({ params, ...request })
+      return request.promise
+    }
+  })
+  const latest = () =>
+    [...editor.journalFiles.values()].map((s) => JSON.parse(s)).sort((a, b) => b.revision - a.revision)[0]?.updates
+  await editor.ready()
+  editor.receive('localUpdate', { updateB64: 'first' })
+  await flush()
+  editor.receive('localUpdate', { updateB64: 'second' })
+  await flush()
+  assert.deepEqual(
+    calls.map((request) => request.params),
+    [
+      { spaceId: S, noteId: N, update: 'first' },
+      { spaceId: S, noteId: N, update: 'second' }
+    ]
+  )
+  let left = false
+  const leaving = editor.beforePop().then((allow) => {
+    left = allow
+  })
+  await flush()
+  assert.deepEqual(latest(), ['first', 'second'])
+  calls[1].resolve()
+  await flush()
+  assert.equal(left, false)
+  calls[0].reject(new Error('Storage unavailable'))
+  await flush()
+  assert.deepEqual(latest(), ['first'])
+  assert.equal(editor.alerts.at(-1)[0], 'Not saved')
+  editor.alerts
+    .at(-1)[2]
+    .find((button) => button.text === 'Retry')
+    .onPress()
+  await flush()
+  assert.equal(calls.length, 3)
+  assert.deepEqual(calls[2].params, calls[0].params)
+  assert.equal(left, false)
+  calls[2].resolve()
+  await leaving
+  assert.equal(left, true)
+  assert.equal(editor.journalFiles.size, 0)
+})
 
 test('Android slash messages open the native photo and file pickers', async () => {
   const editor = editorFixture()

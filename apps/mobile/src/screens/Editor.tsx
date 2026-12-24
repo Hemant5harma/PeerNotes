@@ -773,24 +773,26 @@ export default function Editor() {
   }, [spaceId, noteId, acknowledgeSave, applyError, scheduleRecovery])
 
   const drainPending = useCallback(async () => {
-    const canSend = () => (!reloadingRef.current || rendererLostRef.current) && saveQueue.hasPending()
+    const canSend = () => !reloadingRef.current || rendererLostRef.current
     try {
-      if (!canSend()) return
+      if (!canSend() || !saveQueue.hasPending()) return
       savingRef.current += 1
       saveErrorsRef.current.body = null
       applyError(null)
       try {
-        while (canSend()) {
-          await saveQueue.sendRound(
+        while (canSend() && saveQueue.hasPending()) {
+          await saveQueue.drain(
             (update) => call('notes.update', { spaceId, noteId, update }),
             () => {
               acknowledgeSave()
               if (mountedRef.current) scheduleRecovery()
-            }
+            },
+            canSend
           )
         }
       } catch (e) {
         saveErrorsRef.current.body = userMessage(e)
+        persistRecovery()
       } finally {
         savingRef.current -= 1
         applyError(null)
@@ -798,7 +800,7 @@ export default function Editor() {
     } finally {
       sendingRef.current = null
     }
-  }, [spaceId, noteId, acknowledgeSave, applyError, saveQueue, scheduleRecovery])
+  }, [spaceId, noteId, acknowledgeSave, applyError, saveQueue, scheduleRecovery, persistRecovery])
 
   const sendPending = useCallback((): Promise<void> => {
     // One drain loop at a time; later calls join it (it re-checks the queue).
