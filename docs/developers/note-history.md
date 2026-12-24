@@ -59,6 +59,12 @@ All take `spaceId` (hex64) and `noteId` (hex32); `versionId` is hex32.
 | `notes.restoreVersion {spaceId, noteId, versionId}`    | snapshots the current text first (kind `restore`), then sets the note text via the normal `updateText` path -> `{noteId, restoredVersionId, backupVersionId}`. Restoring the `restore` snapshot undoes the restore. |
 | `notes.copyVersionAsNote {spaceId, noteId, versionId}` | new note `"<name> (copy)"` in the same folder -> `{noteId, folderId}`                                                                                                                                               |
 
+Desktop Note Info calls `notes.historySummary {spaceId, noteId}`. It returns
+`{recent, oldestCreatedAt}` with the first three history entries in the same
+order, omitting `size`. The oldest timestamp is null when there are no versions.
+The reader scans at most four version records and never inflates snapshot text.
+Opening full history still uses `notes.history` and includes the byte counts.
+
 Errors: `NOT_FOUND` (note / version), `NOT_WRITABLE` (read-only member or
 non-writable space, for save / restore / copy), `INVALID_INPUT` (params).
 History and version reads work for read-only members.

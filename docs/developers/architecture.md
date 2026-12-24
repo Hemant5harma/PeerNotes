@@ -81,12 +81,19 @@ endings after editing. Live tables and Reading mode handle both.
    after its peers go offline.
 3. The host calls `notes.open` / `notes.close` to pin or unpin the cached
    document and update live subscriptions. The editor flushes merged Yjs deltas
-   every 50 ms through `notes.update`. The engine applies them to its in-memory
-   document and appends them to the local journal. Appends and fsyncs are grouped
-   every 250 ms. Only then does the call resolve and the editor report "saved".
-   If the journal fails, the engine waits for a durable commit before reporting
-   saved.
-4. **Live path.** In parallel with journalling, the engine signs each update
+   every 50 ms through `notes.update`. Android dispatches these in order, with
+   up to eight requests and 256 KiB of base64 payload in flight per editor.
+   A larger update travels alone. Each reply frees its slot. On the first
+   failure the editor stops sending, waits for outstanding replies and keeps
+   the unacknowledged edits in order for recovery and retry.
+
+   The engine applies each delta to its cached document. A delta waiting for
+   a Yjs dependency still goes into the journal, even if the document emits
+   no change yet. The journal groups appends and fsyncs for up to 250 ms.
+   A due commit starts its pending group early. A save or a duplicate retry
+   waits for the journal sync or, if that fails, a durable commit.
+
+4. **Live path.** When a peer subscribes to the note, the engine signs each update
    with the origin writer's key, seals the frame with a key derived from the
    space key, and sends it on `peernotes/live/1` to peers with the note open.
    Each receiver checks the signature and authorizes the origin writer against
@@ -180,6 +187,12 @@ flowchart TB
   the client. The editor runs in a WebView built from `packages/editor`. The
   Android pen drawing beta opens a separate offline WebView. It stores drawings
   as ordinary PNG attachments with a bounded stroke-data chunk for editing.
+
+  Android requests `notes.titles` for wiki links. It receives unique,
+  trimmed titles from visible notes and sorts them in the UI locale.
+  Both editors use `attachments.metadata` for embeds. The response carries
+  only the hash, name, MIME type and size of active attachments.
+
 - **Server.** `packages/server` opens `SpacesCore` headless (no Personal space of
   its own; it uses the one it received when linked), starts attachment seeding,
   the MCP host and a local control socket.
