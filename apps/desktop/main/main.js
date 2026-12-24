@@ -21,7 +21,8 @@ const {
 } = require('electron')
 const { startMcpServer } = require('./mcp')
 const { retryOnAddrInUse } = require('./mcp-retry')
-const { cleanWriteMode, cleanAlwaysAllow, isChoice, createApprovalBroker } = require('./mcp-approval')
+const { createClients, cleanClients } = require('./mcp-clients')
+const { isChoice, createApprovalBroker } = require('./mcp-approval')
 const { writeExport } = require('./export-utils')
 const { createNoteFile, validNoteFile } = require('./note-file')
 const { settingsAfterErase } = require('./erase')
@@ -83,6 +84,7 @@ function main() {
   let syncStatusLabel = 'Searching…'
   let traySyncTimer = null
   let settings = loadSettings()
+  let assistants
   const aiWriting = createAiWriting({ getSettings: () => settings, saveSettings, safeStorage })
   let updater = null
 
@@ -123,13 +125,10 @@ function main() {
         return {
           startAtLogin: !!parsed.startAtLogin,
           backgroundSync: parsed.backgroundSync !== false,
-          aiAccess: !!parsed.aiAccess,
+          // Legacy credentials and blanket permissions are never inherited.
+          aiAccess: parsed.aiAccess === true && !!parsed.mcpClients,
           aiWriting: parsed.aiWriting,
-          mcpSpaces: cleanMcpSpaces(parsed.mcpSpaces),
-          mcpToken: typeof parsed.mcpToken === 'string' ? parsed.mcpToken.slice(0, 2048) : '',
-          // "AI changes": ask before each write (default) or allow everything.
-          mcpWriteMode: cleanWriteMode(parsed.mcpWriteMode),
-          mcpAlwaysAllow: cleanAlwaysAllow(parsed.mcpAlwaysAllow),
+          mcpClients: cleanClients(parsed.mcpClients),
           prefs: cleanPrefs(parsed.prefs)
         }
       }
@@ -140,22 +139,9 @@ function main() {
       startAtLogin: false,
       backgroundSync: true,
       aiAccess: false,
-      mcpSpaces: {},
-      mcpToken: '',
-      mcpWriteMode: 'ask',
-      mcpAlwaysAllow: [],
+      mcpClients: {},
       prefs: {}
     }
-  }
-
-  // AI access: { [spaceId]: 'read' | 'write' }; a space not listed is "None".
-  function cleanMcpSpaces(raw) {
-    const out = {}
-    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return out
-    for (const [id, level] of Object.entries(raw)) {
-      if (/^[0-9a-f]{64}$/.test(id) && (level === 'read' || level === 'write')) out[id] = level
-    }
-    return out
   }
 
   // UI preferences (Settings dialog): { 'appearance.theme': 'dark', ... }.
@@ -287,52 +273,16 @@ function main() {
     }
   }
 
-  // The connection token is kept across restarts (so an AI client's config
-  // keeps working), encrypted with the OS keystore. Without a keystore it is
-  // regenerated on every start. It is never logged.
-  function mcpToken() {
-    try {
-      if (settings.mcpToken && safeStorage.isEncryptionAvailable()) {
-        return safeStorage.decryptString(Buffer.from(settings.mcpToken, 'base64'))
-      }
-    } catch {
-      // A replacement token is generated below.
-    }
-    const fresh = require('crypto').randomBytes(32).toString('hex')
-    try {
-      if (safeStorage.isEncryptionAvailable()) {
-        settings.mcpToken = safeStorage.encryptString(fresh).toString('base64')
-        saveSettings()
-      }
-    } catch {
-      // The live MCP host can still use the new token.
-    }
-    return fresh
-  }
-
-  // "Ask before each AI change": one approval request per AI write, shown by
-  // AiWriteApprovalPrompt in the window and answered with app.mcpRespond.
   const mcpApprovals = createApprovalBroker({
-    getAlwaysAllow: () => settings.mcpAlwaysAllow,
-    rememberAlways: (tool) => {
-      settings.mcpAlwaysAllow = cleanAlwaysAllow([...settings.mcpAlwaysAllow, tool])
-      saveSettings()
-    },
     canAsk: () => win !== null && !win.isDestroyed(),
-    ask: async ({ requestId, tool, spaceId }) => {
-      let spaceName = ''
-      if (spaceId && dispatcher !== null) {
-        const res = await dispatcher.handle('spaces.list', {})
-        const found = res.ok ? res.result.find((s) => s.spaceId === spaceId) : null
-        if (found) spaceName = found.name || ''
-      }
+    ask: (request) => {
       if (win === null || win.isDestroyed()) throw new Error('No window')
       // Like a device-link request: bring the window up even from the tray.
       if (win.isMinimized()) win.restore()
       win.show()
       win.focus()
       win.flashFrame(true)
-      emitEvent('mcp.approval', { requestId, tool, spaceId: spaceId || null, spaceName })
+      emitEvent('mcp.approval', request)
     },
     ended: (requestId) => emitEvent('mcp.approval.ended', { requestId })
   })
@@ -349,9 +299,9 @@ function main() {
   async function startMcpOnce() {
     const server = startMcpServer(dispatcher, {
       enabled: true,
-      token: mcpToken(),
-      spaces: settings.mcpSpaces,
-      askBeforeWrite: () => settings.mcpWriteMode !== 'all',
+      connections: () => (settings.aiAccess && !quitting && !restartingAfterErase ? assistants.connections() : []),
+      connected: assistants.connected,
+      onSaved: (client) => emitEvent('mcp.saved', { client }),
       approveWrite: mcpApprovals.approve
     })
     if (server === null) return
@@ -407,8 +357,7 @@ function main() {
     }
   }
 
-  // Everything the Settings "AI access" section shows. The token is only
-  // returned while the server is on.
+  // Raw keys never go to the renderer.
   async function mcpInfo() {
     const res = dispatcher !== null ? await dispatcher.handle('spaces.list', {}) : { ok: false }
     const names = new Map(res.ok ? res.result.map((s) => [s.spaceId, s.name]) : [])
@@ -418,15 +367,15 @@ function main() {
       running,
       error: mcp !== null ? mcp.state.error : settings.aiAccess === true ? mcpLastError : null,
       url: running ? mcp.url : null,
-      token: running ? mcp.token : null,
-      spaces: settings.mcpSpaces,
-      writeMode: settings.mcpWriteMode,
-      alwaysAllow: settings.mcpAlwaysAllow,
+      clients: assistants.info(),
+      helper: path.join(__dirname, 'assistants', 'peernotes-mcp.cjs'),
       activity:
         mcp !== null
           ? mcp.activityList(30).map((a) => ({
               id: a.id,
               tool: a.tool,
+              ok: a.ok,
+              client: a.client,
               spaceName: a.spaceId ? names.get(a.spaceId) || '' : '',
               description: a.description,
               at: a.at
@@ -1166,7 +1115,10 @@ function main() {
     restartingAfterErase = true
     try {
       aiWriting.clear()
+      mcpApprovals.denyAll()
+      assistants.reset()
       settings = settingsAfterErase(settings)
+      applyMcpSetting()
       saveSettings()
       backupMemToken = null
       try {
@@ -1332,6 +1284,20 @@ function main() {
     }
     const { method, params } = msg
     try {
+      if (method.startsWith('app.mcp') || method === 'privacy.set') {
+        if (
+          !win ||
+          event.sender !== win.webContents ||
+          event.senderFrame !== win.webContents.mainFrame ||
+          quitting ||
+          restartingAfterErase
+        )
+          return { ok: false, error: { code: 'ACCESS_DENIED', message: 'Request unavailable.' } }
+        if (method === 'privacy.set') {
+          mcpApprovals.denyAll()
+          aiWriting.abortRequests()
+        }
+      }
       if (method.startsWith('ai.')) {
         if (
           !win ||
@@ -1341,6 +1307,21 @@ function main() {
           restartingAfterErase
         ) {
           return { ok: false, error: { code: 'INTERNAL', message: 'AI writing is unavailable.' } }
+        }
+        if (method === 'ai.run') {
+          const { spaceId, noteId, ...input } = params || {}
+          const access = await dispatcher?.handle('privacy.writing', { spaceId, noteId, text: input.text })
+          if (!access?.ok)
+            return {
+              ok: false,
+              error: {
+                code: 'ACCESS_DENIED',
+                message: 'AI writing is unavailable for private notes or text containing internal links.'
+              }
+            }
+          if (Array.isArray(input.folders))
+            input.folders = input.folders.filter((f) => access.result.folderIds.includes(f.id))
+          return aiWriting.invoke(method, input)
         }
         return await aiWriting.invoke(method, params)
       }
@@ -1360,11 +1341,10 @@ function main() {
         return { ok: true, result: {} }
       }
       if (method === 'app.getSettings') {
-        const { prefs, mcpToken, mcpSpaces, aiWriting: privateAiSettings, ...rest } = settings
+        const { prefs, mcpClients, aiWriting: privateAiSettings, ...rest } = settings
         void privateAiSettings
         void prefs
-        void mcpToken
-        void mcpSpaces
+        void mcpClients
         return { ok: true, result: { ...rest } }
       }
       if (method === 'app.update.status') return { ok: true, result: getUpdater().status() }
@@ -1418,18 +1398,18 @@ function main() {
       if (method === 'app.setSettings') {
         if (params && typeof params.startAtLogin === 'boolean') settings.startAtLogin = params.startAtLogin
         if (params && typeof params.backgroundSync === 'boolean') settings.backgroundSync = params.backgroundSync
-        if (params && typeof params.aiAccess === 'boolean') settings.aiAccess = params.aiAccess
-        if (params && (params.mcpWriteMode === 'ask' || params.mcpWriteMode === 'all'))
-          settings.mcpWriteMode = params.mcpWriteMode
-        saveSettings()
+        if (typeof params?.aiAccess === 'boolean') {
+          settings.aiAccess = params.aiAccess
+          if (!params.aiAccess) assistants.reset()
+        }
+        saveSettings(typeof params?.aiAccess === 'boolean')
         applyLoginItemSetting()
         applyMcpSetting()
         rebuildTrayMenu()
-        const { prefs, mcpToken, mcpSpaces, aiWriting: privateAiSettings, ...rest } = settings
+        const { prefs, mcpClients, aiWriting: privateAiSettings, ...rest } = settings
         void privateAiSettings
         void prefs
-        void mcpToken
-        void mcpSpaces
+        void mcpClients
         return { ok: true, result: { ...rest } }
       }
       if (method === 'spell.languages') return { ok: true, result: spellLanguagesInfo() }
@@ -1444,20 +1424,49 @@ function main() {
         // false: already answered, timed out, or MCP was turned off.
         return { ok: true, result: { answered: mcpApprovals.respond(requestId, choice) } }
       }
-      if (method === 'app.mcpResetAlwaysAllow') {
-        settings.mcpAlwaysAllow = []
-        saveSettings()
-        return { ok: true, result: await mcpInfo() }
-      }
-      if (method === 'app.mcpSetSpace') {
-        const id = params && params.spaceId
-        const level = params && params.level
-        if (typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id) || !['off', 'read', 'write'].includes(level)) {
-          return { ok: false, error: { code: 'INVALID_INPUT', message: 'Bad AI access setting' } }
+      if (method === 'app.mcpClient') {
+        if (!settings.aiAccess || !params || !['ChatGPT', 'Claude'].includes(params.client))
+          return { ok: false, error: { code: 'INVALID_INPUT', message: 'Turn on AI access first.' } }
+        const token = assistants.token(params.client)
+        if (params.action === 'copy' && token) {
+          clipboard.writeText(token)
+          setTimeout(() => {
+            if (clipboard.readText() === token) clipboard.clear()
+          }, 60000).unref()
+        } else if (params.action === 'reveal') {
+          const filename = params.skill
+            ? 'peernotes-skill.zip'
+            : params.client === 'ChatGPT'
+              ? 'peernotes-chatgpt.zip'
+              : 'peernotes-claude.mcpb'
+          const file = path.join(__dirname, 'assistants', filename)
+          if (!fs.existsSync(file))
+            return {
+              ok: false,
+              error: { code: 'NOT_FOUND', message: 'Assistant package missing. Rebuild the desktop app.' }
+            }
+          shell.showItemInFolder(file)
+        } else if (params.action === 'test' && token && mcp?.state.running) {
+          const response = await fetch(mcp.url, {
+            method: 'POST',
+            redirect: 'error',
+            signal: AbortSignal.timeout(5000),
+            headers: {
+              'content-type': 'application/json',
+              accept: 'application/json, text/event-stream',
+              authorization: 'Bearer ' + token,
+              'x-peernotes-check': 'local'
+            },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })
+          })
+          if (!response.ok || !(await response.text()).includes('"read_note"'))
+            return { ok: false, error: { code: 'NOT_READY', message: 'The local connection failed.' } }
+        } else {
+          if (!assistants.configure(params))
+            return { ok: false, error: { code: 'INVALID_INPUT', message: 'Invalid assistant setting.' } }
+          mcpApprovals.denyAll(params.client)
+          saveSettings(true)
         }
-        if (level === 'off') delete settings.mcpSpaces[id]
-        else settings.mcpSpaces[id] = level
-        saveSettings()
         return { ok: true, result: await mcpInfo() }
       }
       if (method === 'app.wake') {
@@ -1555,6 +1564,8 @@ function main() {
   })
 
   app.whenReady().then(() => {
+    // Existing connection keys can only be decrypted after Electron is ready.
+    assistants = createClients(settings, safeStorage)
     cleanupNoteFiles()
     app.setAppUserModelId('app.peernotes.desktop')
     Menu.setApplicationMenu(null)

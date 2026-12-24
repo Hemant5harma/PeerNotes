@@ -4,7 +4,7 @@
 // Settings that belong to the account include AI writing and AI access. App
 // preferences (start at login, background sync, theme and other prefs) stay.
 function settingsAfterErase(settings) {
-  const next = { ...settings, aiAccess: false, mcpSpaces: {}, mcpToken: '' }
+  const next = { ...settings, aiAccess: false, mcpSpaces: {}, mcpToken: '', mcpClients: {} }
   delete next.aiWriting
   return next
 }

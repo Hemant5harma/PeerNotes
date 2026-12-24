@@ -15,7 +15,7 @@ arch=('x86_64')
 url='https://github.com/Hemant5harma/PeerNotes'
 license=('Apache-2.0')
 depends=('gtk3' 'nss' 'alsa-lib' 'libxss')
-optdepends=('libsecret: keyring (optional)')
+optdepends=('libsecret: keyring (optional)' 'nodejs: local PeerNotes MCP helper')
 provides=('peernotes')
 conflicts=('peernotes')
 options=('!strip')
@@ -41,7 +41,7 @@ package() {
     install -dm755 "${pkgdir}/usr/bin"
     ln -s '/opt/PeerNotes/peernotes' "${pkgdir}/usr/bin/peernotes"
     # peernotes-mcp is the MCP stdio shim bundled with the desktop app.
-    ln -s '/opt/PeerNotes/main/peernotes-mcp' "${pkgdir}/usr/bin/peernotes-mcp"
+    install -m755 "${pkgdir}/opt/PeerNotes/resources/app/main/assistants/peernotes-mcp.cjs" "${pkgdir}/usr/bin/peernotes-mcp"
 }
 
 # ---------------------------------------------------------------------------

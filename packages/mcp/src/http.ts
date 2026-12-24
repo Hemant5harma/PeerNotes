@@ -24,6 +24,9 @@ export interface StartMcpHttpOptions {
   settingsPlatform?: CreateMcpServerOptions['settingsPlatform']
   getPermissions?: () => McpPermissions
   getToken?: () => string
+  /** One independent, revocable grant per desktop client. */
+  connections?: () => { token: string; permissions: McpPermissions }[]
+  connected?: (client: string) => void
   host?: string
   port?: number
   allowedHosts?: string[]
@@ -105,18 +108,20 @@ interface PendingEntry {
  */
 class RequestActivityLog extends ActivityLog {
   private readonly _shared: ActivityLog
+  private readonly _client?: string
   private readonly _pending: PendingEntry[] = []
 
-  constructor(shared: ActivityLog) {
+  constructor(shared: ActivityLog, client?: string) {
     super()
     this._shared = shared
+    this._client = client
   }
 
   override log(entry: LogEntry): void {
     // Entries that already carry an outcome (denied / rate-limited calls) never
     // reach the dispatcher, so nothing would finish them: forward immediately.
     if (entry.ok === false) {
-      this._shared.log({ ...entry, duration: entry.duration ?? 0 })
+      this._shared.log({ ...entry, client: this._client, duration: entry.duration ?? 0 })
       return
     }
     this._pending.push({
@@ -133,6 +138,7 @@ class RequestActivityLog extends ActivityLog {
     if (!last) return
     this._shared.log({
       tool: last.tool,
+      client: this._client,
       spaceId: last.spaceId,
       ok: outcome?.ok ?? true,
       errorCode: outcome?.errorCode,
@@ -165,9 +171,10 @@ class RequestActivityLog extends ActivityLog {
 
 function wrapDispatcher(dispatcher: Dispatcher, activity: RequestActivityLog): Dispatcher {
   return {
-    async handle(method, params) {
+    scoped: dispatcher.scoped,
+    async handle(method, params, connection) {
       try {
-        const result = await dispatcher.handle(method, params)
+        const result = await dispatcher.handle(method, params, connection)
         activity.finish({ ok: result.ok, errorCode: result.ok ? undefined : result.error.code })
         return result
       } catch (err) {
@@ -242,16 +249,17 @@ export async function startMcpHttp(options: StartMcpHttpOptions): Promise<McpHtt
       }
 
       const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization : ''
-      const token = getToken()
-      if (typeof token !== 'string' || token === '') {
-        // Fail closed: with no token configured the compare below runs against
-        // 'Bearer ' and requests are only rejected by accident of header
-        // parsing. An unconfigured server must reject every request by design.
-        res.writeHead(401).end('Unauthorized')
-        return
+      const resolveAccess = () => {
+        if (res.destroyed || req.aborted) return null
+        if (options.connections) {
+          const match = options.connections().find((entry) => entry.token && tokensEqual(auth, 'Bearer ' + entry.token))
+          return match?.permissions ?? null
+        }
+        const token = getToken()
+        return token && tokensEqual(auth, 'Bearer ' + token) ? getPermissions() : null
       }
-      const expectedAuth = 'Bearer ' + token
-      if (!tokensEqual(auth, expectedAuth)) {
+      const authenticated = resolveAccess()
+      if (!authenticated) {
         res.writeHead(401).end('Unauthorized')
         return
       }
@@ -278,15 +286,17 @@ export async function startMcpHttp(options: StartMcpHttpOptions): Promise<McpHtt
       }
 
       mcpRequests++
+      if (authenticated.client && !req.headers['x-peernotes-check']) options.connected?.(authenticated.client)
       if (options.onRequest) {
         await options.onRequest()
       }
-      const requestActivity = new RequestActivityLog(sharedActivity)
+      const requestActivity = new RequestActivityLog(sharedActivity, authenticated.client)
       const wrappedDispatcher = wrapDispatcher(dispatcher, requestActivity)
       const mcp = createMcpServer({
         dispatcher: wrappedDispatcher,
         settingsPlatform: options.settingsPlatform,
-        permissions: getPermissions(),
+        permissions: authenticated,
+        currentPermissions: resolveAccess,
         activity: requestActivity,
         limiter,
         getServerState,

@@ -15,6 +15,7 @@ import {
 import { run, shortcutLabel } from '../commands'
 import { buildTree, isSelfOrDescendant, type TreeNode } from '../folderTree'
 import { commandIcon } from '../command-icons'
+import { PrivacyIcon } from '../screens/ai/Privacy'
 import { FolderContextMenu, SpaceContextMenu } from '../components/AppContextMenu'
 import { Folder, Space } from '../types'
 import { DragPayload, DropTarget } from './types'
@@ -576,6 +577,7 @@ function renderFolderTree(
     return (
       <React.Fragment key={folderId}>
         <FolderContextMenu
+          folder={node.folder}
           canWrite={canWrite}
           onRename={() => actions.onRename(node.folder)}
           onDelete={() => actions.onDelete(node.folder)}
@@ -638,6 +640,7 @@ function renderFolderTree(
             )}
             <FolderIcon size={14} className="folder-icon folder-icon-solid" />
             <span className="folder-name">{node.folder.name}</span>
+            <PrivacyIcon kind="folder" id={folderId} parent={node.folder.parentId} />
           </div>
         </FolderContextMenu>
         {open ? renderFolderTree(node.children, selectedFolderId, onSelect, canWrite, actions, depth + 1) : null}

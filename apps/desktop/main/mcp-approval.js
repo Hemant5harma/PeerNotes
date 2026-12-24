@@ -1,39 +1,12 @@
-// "Ask before each AI change" for the desktop MCP server (fix-mcp-ask-before-write).
-//
-// Pure parts, kept out of main.js so they can be tested without Electron:
-// cleaning the two device-local settings, and the broker that turns one AI
-// write into one approval request, waits for the person's answer and gives
-// up after a timeout. main.js supplies the side effects (showing the window,
-// sending events, saving settings).
-
+// Each answer is scoped to one proposal and expires automatically.
 const DEFAULT_TIMEOUT_MS = 45000
-const MAX_ALWAYS_ALLOW = 100
-const TOOL_NAME = /^[a-z_]{1,64}$/
-const CHOICES = ['once', 'always', 'deny']
-
-// 'ask' (the default, also for a missing or unknown value) or 'all'.
-function cleanWriteMode(raw) {
-  return raw === 'all' ? 'all' : 'ask'
-}
-
-// Tool names the person chose "Always allow" for, deduplicated and bounded.
-function cleanAlwaysAllow(raw) {
-  const out = []
-  if (!Array.isArray(raw)) return out
-  for (const name of raw) {
-    if (typeof name === 'string' && TOOL_NAME.test(name) && !out.includes(name)) out.push(name)
-    if (out.length >= MAX_ALWAYS_ALLOW) break
-  }
-  return out
-}
+const CHOICES = ['once', 'deny']
 
 function isChoice(value) {
   return CHOICES.includes(value)
 }
 
 // opts:
-//   getAlwaysAllow(): string[]       tools that run without asking
-//   rememberAlways(tool)             persist an "Always allow" answer
 //   canAsk(): boolean                is there a window to ask in?
 //   ask({ requestId, tool, spaceId }) show the request (may be async)
 //   ended(requestId)                 the request went away without an answer
@@ -43,9 +16,8 @@ function createApprovalBroker(opts) {
   const pending = new Map()
   let nextId = 1
 
-  function approve({ tool, spaceId } = {}) {
+  function approve({ tool, spaceId, ...proposal } = {}) {
     if (typeof tool !== 'string') return Promise.resolve(false)
-    if (opts.getAlwaysAllow().includes(tool)) return Promise.resolve(true)
     if (!opts.canAsk()) return Promise.resolve(false)
     const requestId = 'mcp-' + nextId++ + '-' + Date.now().toString(36)
     return new Promise((resolve, reject) => {
@@ -58,9 +30,9 @@ function createApprovalBroker(opts) {
           })
         )
       }, timeoutMs)
-      pending.set(requestId, { tool, resolve, timer })
+      pending.set(requestId, { client: proposal.client, resolve, timer })
       Promise.resolve()
-        .then(() => opts.ask({ requestId, tool, spaceId }))
+        .then(() => pending.has(requestId) && opts.ask({ ...proposal, requestId, tool, spaceId }))
         .catch(() => {
           // Could not show the request: deny rather than run unasked.
           const entry = pending.get(requestId)
@@ -79,14 +51,14 @@ function createApprovalBroker(opts) {
     if (!entry || !isChoice(choice)) return false
     clearTimeout(entry.timer)
     pending.delete(requestId)
-    if (choice === 'always') opts.rememberAlways(entry.tool)
     entry.resolve(choice !== 'deny')
     return true
   }
 
   // MCP turned off or the window went away: every open request is denied.
-  function denyAll() {
+  function denyAll(client) {
     for (const [requestId, entry] of pending) {
+      if (client && entry.client !== client) continue
       clearTimeout(entry.timer)
       pending.delete(requestId)
       opts.ended(requestId)
@@ -97,4 +69,4 @@ function createApprovalBroker(opts) {
   return { approve, respond, denyAll, pendingCount: () => pending.size }
 }
 
-module.exports = { cleanWriteMode, cleanAlwaysAllow, isChoice, createApprovalBroker, DEFAULT_TIMEOUT_MS }
+module.exports = { isChoice, createApprovalBroker, DEFAULT_TIMEOUT_MS }

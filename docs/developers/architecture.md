@@ -169,6 +169,12 @@ flowchart TB
   (`contextIsolation` on, sandbox on, `peernotes:invoke` / `peernotes:event`).
   The MCP host is bundled from `packages/mcp` into `main/mcp-lib.cjs` by
   `npm run build:mcp` and started in the same process when AI access is on.
+  This also packages the stdio helper, ChatGPT plugin, Claude extension and
+  skill in `apps/desktop/main/assistants/`. The host authenticates each
+  assistant and passes a trusted permissions callback to the restricted
+  dispatcher. `packages/core/lib/ai-access.js` applies the current space role,
+  folder grants and Personal exclusions before returning data or appending
+  an approved edit. Built-in writing on both platforms checks the same marks.
   The same build bundles the shared AI writing provider client into `main/ai-lib.cjs`.
   Only main makes provider requests. AI writing uses device-local settings and
   OS-encrypted provider keys, with session memory as the fallback.

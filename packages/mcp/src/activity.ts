@@ -9,6 +9,8 @@ export interface ActivityEntry {
   spaceId?: string
   description: string
   at: string
+  ok?: boolean
+  client?: string
 }
 
 export interface ActivityLogOptions {
@@ -19,6 +21,7 @@ export interface LogEntry {
   tool: string
   spaceId?: string
   description?: string
+  client?: string
   ok?: boolean
   errorCode?: string
   duration?: number
@@ -37,6 +40,7 @@ export class ActivityLog {
   log(entry: LogEntry): void {
     this._entries.push({
       id: String(this._nextId++),
+      ...(entry.client && { client: entry.client, ok: entry.ok }),
       tool: entry.tool,
       spaceId: entry.spaceId,
       description: entry.description ?? '',

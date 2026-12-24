@@ -12,7 +12,7 @@ register(new URL('../../mcp/test/ts-extension-loader.mjs', import.meta.url).toSt
 const { startServer } = await import('../src/runtime.ts')
 
 const nodeRequire = createRequire(import.meta.url)
-const SpacesCore = nodeRequire('@peernotes/core').SpacesCore
+const { SpacesCore, createDispatcher } = nodeRequire('@peernotes/core')
 const createTestnet = nodeRequire('hyperdht/testnet')
 
 const silent = () => ({ log() {} })
@@ -137,7 +137,7 @@ async function main() {
     assert.ok(!read.isError, 'read_note succeeds with read grant')
     const created = await client.callTool({
       name: 'create_note',
-      arguments: { spaceId: personalId, name: 'nope', body: 'x' }
+      arguments: { spaceId: personalId, folderId, name: 'nope', body: 'x' }
     })
     assert.equal(created.isError, true, 'create_note denied with read-only grant')
     await close()
@@ -153,7 +153,7 @@ async function main() {
     const { client, close } = await connect()
     const created = await client.callTool({
       name: 'create_note',
-      arguments: { spaceId: personalId, name: 'From MCP', body: 'written by MCP' }
+      arguments: { spaceId: personalId, folderId, name: 'From MCP', body: 'written by MCP' }
     })
     await close()
     return !created.isError
@@ -164,6 +164,17 @@ async function main() {
     return notes.some((n) => n.name === 'From MCP' && !n.deleted)
   }, 20000)
 
+  const d = createDispatcher(() => a)
+  assert.ok((await d.handle('privacy.set', { spaceId: personalId, kind: 'note', id: noteId, private: true })).ok)
+  await waitFor(async () => {
+    const { client, close } = await connect()
+    try {
+      const result = await client.callTool({ name: 'read_note', arguments: { spaceId: personalId, noteId } })
+      return result.isError && result.content[0].text === 'Item unavailable'
+    } finally {
+      await close()
+    }
+  }, 20000)
   console.log('mcp-e2e tests passed')
   await server.close()
   await a.close()

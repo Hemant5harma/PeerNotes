@@ -38,6 +38,7 @@ import { HistoryDialog } from './screens/HistoryDialog'
 import { ExportDialog } from './screens/ExportDialog'
 import { ShareDialog } from './screens/ShareDialog'
 import { LinkApprovalPrompt } from './screens/LinkApprovalPrompt'
+import { PrivacyProvider } from './screens/ai/Privacy'
 import { AiWriteApprovalPrompt } from './screens/ai/AiWriteApprovalPrompt'
 import { AiWritingDialog } from './screens/ai/AiWritingDialog'
 import { AiWritingMenu } from './screens/ai/AiWritingMenu'
@@ -135,6 +136,14 @@ export default function App() {
       <LinkApprovalPrompt />
       <AiWriteApprovalPrompt />
     </Tooltip.Provider>
+  )
+}
+
+function AppMain({ spaceId, children }: { spaceId: string | null; children: React.ReactNode }) {
+  return (
+    <PrivacyProvider spaceId={spaceId}>
+      <div className="app-main">{children}</div>
+    </PrivacyProvider>
   )
 }
 
@@ -2821,7 +2830,7 @@ function AppInner() {
     <div className="app">
       <UpdateBanner />
       <UpdateRequired spaceId={selectedSpaceId} />
-      <div className="app-main">
+      <AppMain spaceId={selectedSpaceId}>
         {leftOverlayOpen ? (
           <div className="sidebar-overlay-open">
             <div className="sidebar-overlay-scrim" onClick={closeSidebarOverlay} aria-hidden="true" />
@@ -3187,7 +3196,7 @@ function AppInner() {
             </Panel>
           </Group>
         ) : null}
-      </div>
+      </AppMain>
 
       <CommandPalette
         open={paletteOpen}

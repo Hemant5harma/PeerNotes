@@ -2,6 +2,9 @@ export type SpacePermission = 'off' | 'read' | 'write'
 
 export interface McpPermissions {
   spaces: Record<string, SpacePermission>
+  folders?: Record<string, Record<string, SpacePermission>>
+  destination?: { spaceId: string; folderId: string }
+  client?: string
   customizeAppearance: boolean
   manageTemplatesSmartFolders: boolean
   askBeforeEachWrite: boolean

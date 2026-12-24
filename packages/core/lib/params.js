@@ -5,6 +5,10 @@ const { MAX_NOTE_TOTAL_INFLATED } = require('./constants')
 // Param validation for the RPC surface.
 
 const TABLES = {
+  'privacy.set': { spaceId: 'hex64', kind: 'string', id: 'hex32', private: 'boolean' },
+  'privacy.list': { spaceId: 'hex64' },
+  'privacy.preview': { spaceId: 'hex64', grant: 'object' },
+  'privacy.writing': { spaceId: 'hex64', noteId: 'hex32', text: 'noteText' },
   'app.networkChanged': { online: 'boolean?', expensive: 'boolean?' },
   'app.wake': {},
   'app.suspend': {},
