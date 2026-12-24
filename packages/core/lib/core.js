@@ -29,6 +29,7 @@ const { verifyManifest, pickArtifact, verifyFile } = require('./updates')
 const { Registry } = require('./registry')
 const { createLogger } = require('./log')
 const reader = require('./reader')
+const { preserveOnMove } = require('./ai-access')
 const { storageStats } = require('./storage')
 const { exportSpace, exportNote, importMarkdownFolder, buildRecoveryKit } = require('./import-export')
 const { newId, hex } = require('./ids')
@@ -3502,7 +3503,10 @@ class SpacesCore extends EventEmitter {
       }
       fields.name = name
     }
-    if (parentId !== undefined) fields.parentId = parentId
+    if (parentId !== undefined) {
+      await preserveOnMove(this, spaceId, 'folder', folderId, parentId)
+      fields.parentId = parentId
+    }
     if (order !== undefined) fields.order = order
     if (color !== undefined) fields.color = color
     if (icon !== undefined) fields.icon = icon
@@ -3567,7 +3571,12 @@ class SpacesCore extends EventEmitter {
     return this._createNote(space, newId(), { folderId, name, order, update }, requireApplied)
   }
 
-  async _createNote(space, noteId, { folderId, name, order, update }, requireApplied = false) {
+  async _createNote(
+    space,
+    noteId,
+    { folderId, name, order, update, author = 'user', beforeAppend },
+    requireApplied = false
+  ) {
     // One append: a note is never saved without its text, and it costs one storage write.
     const followUps = []
     let text = ''
@@ -3581,13 +3590,14 @@ class SpacesCore extends EventEmitter {
     }
     if (text !== '') {
       // history starts with the initial text; the list preview is stored with the note
-      const version = { noteId, label: null, text: reader.encodeVersionText(text), author: 'user' }
+      const version = { noteId, label: null, text: reader.encodeVersionText(text), author }
       followUps.push({ type: 'note.version', payload: version, optional: true })
       const excerpt = excerptOf(text, name || '')
       if (excerpt !== '') followUps.push({ type: 'note.excerpt', payload: { noteId, excerpt }, optional: true })
     }
     const ev = await space.write('note.create', { noteId, folderId, name: name || '', order: order || 'a0' }, 0, {
       requireApplied,
+      beforeAppend,
       followUps
     })
     if (text !== '') this._lastSnap.set(space.id + noteId, ev.ts)
@@ -3701,7 +3711,7 @@ class SpacesCore extends EventEmitter {
     return this._queueNote(params.spaceId, params.noteId, () => this._noteUpdateTextInner(params))
   }
 
-  async _noteUpdateTextInner({ spaceId, noteId, text, author, label, expectedText }) {
+  async _noteUpdateTextInner({ spaceId, noteId, text, author, label, expectedText, beforeAppend }) {
     const space = this._getSpace(spaceId)
     await this._commitNote(space, noteId)
     const next = typeof text === 'string' ? text : ''
@@ -3712,7 +3722,7 @@ class SpacesCore extends EventEmitter {
     }
     if (!doc) {
       const update = this._textToUpdate(next)
-      await space.write('note.update', { noteId, update })
+      await space.write('note.update', { noteId, update }, 0, { beforeAppend })
       if (this.liveSync) await this.cache.apply(spaceId, noteId, b4a.from(update, 'base64'), 'local')
       await this._trySetExcerpt(space, noteId, next)
       this._invalidateBacklinks(space)
@@ -3721,7 +3731,8 @@ class SpacesCore extends EventEmitter {
     const ytext = doc.getText('md')
     const prev = ytext.toString()
     if (prev === next) return { noteId }
-    await this._snapshotBefore(space, noteId, { text: prev, author, label })
+    if (beforeAppend) await beforeAppend()
+    await this._snapshotBefore(space, noteId, { text: prev, author, label, beforeAppend })
     let start = 0
     const max = Math.min(prev.length, next.length)
     while (start < max && prev.charCodeAt(start) === next.charCodeAt(start)) start++
@@ -3748,7 +3759,7 @@ class SpacesCore extends EventEmitter {
       if (endNext > start) ytext.insert(start, next.slice(start, endNext))
     })
     const delta = Y.encodeStateAsUpdate(doc, before)
-    await space.write('note.update', { noteId, update: b4a.toString(delta, 'base64') })
+    await space.write('note.update', { noteId, update: b4a.toString(delta, 'base64') }, 0, { beforeAppend })
     if (this.liveSync) await this.cache.apply(spaceId, noteId, delta, 'local')
     await this._trySetExcerpt(space, noteId, next)
     this._invalidateBacklinks(space)
@@ -3765,8 +3776,10 @@ class SpacesCore extends EventEmitter {
     if (!(await this._canEdit(space))) throw new PeerNotesError('NOT_WRITABLE', 'This space is read-only for you')
   }
 
-  async _writeSnapshot(space, noteId, text, { author = 'user', label = null }) {
-    const ev = await space.write('note.version', { noteId, label, text: reader.encodeVersionText(text), author })
+  async _writeSnapshot(space, noteId, text, { author = 'user', label = null, beforeAppend }) {
+    const ev = await space.write('note.version', { noteId, label, text: reader.encodeVersionText(text), author }, 0, {
+      beforeAppend
+    })
     this._lastSnap.set(space.id + noteId, ev.ts)
     return ev
   }
@@ -3775,13 +3788,17 @@ class SpacesCore extends EventEmitter {
   // the note is >= 10 minutes old (or there is none), snapshot the text as it is
   // right now (= the end state of the previous editing burst). Never throws: a
   // failed snapshot must not fail the edit.
-  async _snapshotBefore(space, noteId, { text, author, label }) {
+  async _snapshotBefore(space, noteId, { text, author, label, beforeAppend }) {
     try {
       const getText = async () => (typeof text === 'string' ? text : reader.getNoteText(space.view, noteId))
       if (author === 'ai') {
         if (!(await this._canEdit(space))) return
         const cleaned = typeof label === 'string' ? cleanLabel(label) : ''
-        await this._writeSnapshot(space, noteId, await getText(), { author: 'ai', label: cleaned || 'Edited by AI' })
+        await this._writeSnapshot(space, noteId, await getText(), {
+          author: 'ai',
+          label: cleaned || 'Edited by AI',
+          beforeAppend
+        })
         return
       }
       const key = space.id + noteId
@@ -4012,6 +4029,7 @@ class SpacesCore extends EventEmitter {
 
   async noteMove({ spaceId, noteId, folderId }, requireApplied = false) {
     const space = this._getSpace(spaceId)
+    await preserveOnMove(this, spaceId, 'note', noteId, folderId)
     await space.write('note.meta', { noteId, folderId }, 0, { requireApplied })
     this._invalidateBacklinks(space)
     return {}

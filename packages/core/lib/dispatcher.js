@@ -1,5 +1,6 @@
 const { validateParams } = require('./params')
 const { PeerNotesError } = require('./errors')
+const { assistant, privacy } = require('./ai-access')
 const SearchIndex = require('./search-index')
 
 // RPC dispatcher for the spaces core:
@@ -66,6 +67,10 @@ function createDispatcher(getCore, { mobile = false } = {}) {
   }
 
   const map = {
+    'privacy.set': (core, p) => privacy(core, 'set', p),
+    'privacy.list': (core, p) => privacy(core, 'list', p),
+    'privacy.preview': (core, p) => privacy(core, 'preview', p),
+    'privacy.writing': (core, p) => privacy(core, 'writing', p),
     'app.suspend': (core) => core.suspend().then(() => ({})),
     'app.resume': (core) => core.resume().then(() => ({})),
     'app.networkChanged': (core, p) => core.appNetworkChanged(p),
@@ -208,7 +213,14 @@ function createDispatcher(getCore, { mobile = false } = {}) {
     }
   }
 
-  return { handle }
+  return {
+    handle,
+    async assistant(tool, args, context) {
+      const core = getCore()
+      if (!core?.opened) throw new PeerNotesError('NOT_READY', 'PeerNotes is unavailable')
+      return assistant(core, tool, args, context)
+    }
+  }
 }
 
 module.exports = createDispatcher

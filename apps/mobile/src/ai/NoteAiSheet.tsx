@@ -176,7 +176,6 @@ export function NoteAiSheet({
         }))
       if (action === 'folder' && offered.length === 0) throw new AiError('EMPTY', 'There are no other folders.')
       const input = { text, folders: offered, language: choice.language }
-      const prompt = buildPrompt(action, input)
       if (shared && !hasAiConsent(spaceId, settings)) {
         if (approved) {
           await recordAiConsent(spaceId, settings)
@@ -192,7 +191,14 @@ export function NoteAiSheet({
       const before = await readNote(signal)
       if (signal.aborted) return
       assertCurrent(snapshot, before)
-      const response = await runWriting(settings, prompt, signal)
+      const access = await call<{ folderIds: string[] }>('privacy.writing', { spaceId, noteId, text }).catch(() => null)
+      if (!access)
+        throw new AiError('SERVER', 'AI writing is unavailable for private notes or text containing internal links.')
+      if (signal.aborted) return
+      input.folders = offered.filter((f) => access.folderIds.includes(f.id))
+      if (action === 'folder' && !input.folders.length)
+        throw new AiError('EMPTY', 'There are no other available folders.')
+      const response = await runWriting(settings, buildPrompt(action, input), signal)
       if (signal.aborted) return
       const after = await readNote(signal)
       if (signal.aborted) return

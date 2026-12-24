@@ -2,6 +2,8 @@
 
 AI writing help can clean up or summarise a note, find tasks, and suggest a title or folder. You can fix grammar or translate a note or selection, or shorten or expand selected text. Review the suggestion before applying it.
 
+On desktop and Android, PeerNotes checks [AI privacy](mcp.md#protect-private-notes-first) before sending text. A private note or folder blocks writing help, including for a selection. Private folders are omitted from folder suggestions. Text containing internal links or attachment references is blocked to avoid sending hidden titles or identifiers. Select a passage without those links to use writing help on an allowed note.
+
 ## Use it on desktop
 
 Open **Settings → AI writing**, enable it, and choose a provider. Save your settings or use **Load models** or **Test** to save and check them together. The key stays on this device and is protected by the operating system when secure storage is available. PeerNotes forgets a temporary key when the app closes. **AI access** in Settings is for connecting outside tools.

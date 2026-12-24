@@ -305,7 +305,7 @@ export function useAiWriting(options: Options) {
       if (accept) consent.remember(session.target.spaceId, info)
       const { action, input } = session
       const { text, folders, language } = input
-      const response = await call<string>('ai.run', { action, text, folders, language, requestId })
+      const response = await call<string>('ai.run', { ...session.target, action, text, folders, language, requestId })
       if (!isLive(session)) return
       const parsed = parseResult(action, response, input)
       const folderName = action === 'folder' ? folders?.find(({ id }) => id === parsed)?.name : undefined

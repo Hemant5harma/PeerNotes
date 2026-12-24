@@ -419,8 +419,10 @@ With the server running behind HTTPS:
    }
    ```
 
-It is the same MCP server with the same 46 tools as the desktop's
-(docs/user/mcp.md), with one difference: it stays up when your devices are off.
+The server uses the same [nine note tools](../user/mcp.md#available-tools) and
+private exclusions as the updated desktop app. Grants and tokens stay separate.
+A private mark takes effect here when your Personal space syncs. Keep MCP
+disabled on older servers and during restores until the account is up to date.
 
 Rotate the token with `peernotes-server token rotate` — a running server
 picks up the new token immediately; update the client config afterwards.
@@ -620,7 +622,7 @@ compromised? Treat the account as exposed — see the threat model.
   (any `Origin` header → 403); the `Host` header must be allow-listed;
   requests are rate-limited (120/minute by default), capped at 4 MB and 60 s;
   `/healthz` reveals only `{"ok":true}`. A leaked token still grants whatever
-  the desktop's per-space permissions allow — rotate it if in doubt.
+  the server's space permissions and synced private marks allow. Rotate it if in doubt.
 - **What stays as before:** all peer-to-peer traffic is end-to-end encrypted;
   the discovery network stores addresses, not notes.
 

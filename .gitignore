@@ -10,6 +10,7 @@ apps/mobile/ios/
 *.tmp
 .env
 ui-qa/
+apps/desktop/main/assistants/
 apps/desktop/main/mcp-lib.cjs
 /builds/
 apps/desktop/resources/dictionaries/

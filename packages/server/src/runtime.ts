@@ -205,18 +205,6 @@ export async function startServer(opts: StartServerOptions): Promise<ServerRunti
     mcpConfig.start()
     mcpConfigStarted = mcpConfig
 
-    // list_spaces needs the full space list (id + name); refreshed per request.
-    let spaceList: Array<{ spaceId: string; name: string }> = []
-    async function refreshSpaces() {
-      try {
-        const sync = await core.syncStatus()
-        spaceList = sync.map((s) => ({ spaceId: s.spaceId, name: s.name }))
-      } catch {
-        /* keep the previous list */
-      }
-    }
-    await refreshSpaces()
-
     // MCP host (optional; enabled by default in server.json).
     mcp = null
     if (config.mcp.enabled) {
@@ -229,19 +217,13 @@ export async function startServer(opts: StartServerOptions): Promise<ServerRunti
         rateLimitPerMinute: config.mcp.rateLimitPerMinute,
         getToken: () => token,
         getPermissions: () => mcpConfig.getPermissions(),
-        getServerState: () => ({
-          spaces: spaceList.filter((s) => {
-            const perm = mcpConfig.getPermissions().spaces[s.spaceId]
-            return perm === 'read' || perm === 'write'
-          })
-        }),
+        onRequest: () => mcpConfig.refresh(),
         activityLogPath: p.activityLog,
         logger: {
           info: (m) => log.log('info', 'mcp', { message: m }),
           warn: (m) => log.log('warn', 'mcp', { message: m }),
           error: (m) => log.log('error', 'mcp', { message: m })
-        },
-        onRequest: refreshSpaces
+        }
       })
     }
 

@@ -4,6 +4,7 @@ import React from 'react'
 import { Check, ChevronsUpDown, Pin } from 'lucide-react'
 import { shortcutLabel } from '../commands'
 import { commandIcon } from '../command-icons'
+import { PrivacyIcon } from '../screens/ai/Privacy'
 import { NoteContextMenu } from '../components/AppContextMenu'
 import { EmptyState } from './EmptyState'
 import { NOTE_SORTS, NOTE_SORT_LABELS, type NoteSort } from './layout'
@@ -153,6 +154,7 @@ const NoteRow = React.memo(function NoteRow({
   const onOpenInNewTab = () => actions.current.onOpenNoteInNewTab(note.noteId)
   return (
     <NoteContextMenu
+      note={note}
       pinned={note.pinned}
       canWrite={canWrite}
       onPin={() => actions.current.onPinNote(note)}
@@ -197,6 +199,7 @@ const NoteRow = React.memo(function NoteRow({
         onDragEnd={() => actions.current.onDragEnd()}
       >
         <div className="note-item-title">
+          <PrivacyIcon kind="note" id={note.noteId} parent={note.folderId} />
           {note.pinned ? <Pin size={14} className="note-item-pin" /> : null}
           {note.name || 'Untitled'}
         </div>

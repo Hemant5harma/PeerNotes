@@ -26,7 +26,9 @@ function boot({
   update = null,
   windows = false,
   answers = [],
-  fastTimers = false
+  fastTimers = false,
+  savedSettings,
+  aiRequests
 } = {}) {
   const opened = deferred()
   const seeded = deferred()
@@ -77,6 +79,8 @@ function boot({
       async handle(method, params) {
         requests.push(method)
         calls.push([method, params])
+        if (method === 'privacy.writing')
+          return params.noteId === 'private' ? { ok: false } : { ok: true, result: { folderIds: ['allowed'] } }
         return { ok: true, result: [{ spaceId: 'existing-space', name: 'My old notes' }] }
       }
     })
@@ -166,6 +170,16 @@ function boot({
         if (name === 'url') return { pathToFileURL }
         if (name === './spellcheck-utils') return nodeRequire(path.join(mainDir, 'spellcheck-utils.js'))
         if (name === './erase') return nodeRequire(path.join(mainDir, 'erase.js'))
+        if (name === './ai-writing' && aiRequests)
+          return {
+            createAiWriting: () => ({
+              invoke(method, input) {
+                aiRequests.push([method, input])
+                return { ok: true, result: 'done' }
+              },
+              abortRequests() {}
+            })
+          }
         if (name === './ai-writing') return nodeRequire(path.join(mainDir, 'ai-writing.js'))
         if (name === './note-file') {
           return {
@@ -180,11 +194,13 @@ function boot({
             validNoteFile: nodeRequire(path.join(mainDir, 'note-file.js')).validNoteFile
           }
         }
+        if (name === './mcp-clients') return nodeRequire(path.join(mainDir, 'mcp-clients.js'))
         if (name === './mcp-approval') return nodeRequire(path.join(mainDir, 'mcp-approval.js'))
         if (name === 'fs')
           return {
             writeFileSync() {},
-            readFileSync() {
+            readFileSync(file) {
+              if (savedSettings && file.endsWith('settings.json')) return JSON.stringify(savedSettings)
               throw Object.assign(new Error('Missing'), { code: 'ENOENT' })
             },
             existsSync: () => false
@@ -267,6 +283,47 @@ const rejected = boot()
 assert.equal((await rejected.invoke('spaces.list', { senderFrame: { url: 'https://example.com' } })).ok, false)
 assert.equal(rejected.opens, 0, 'untrusted senders cannot start the backend')
 console.log('PASS startup.test.mjs (cold start, seeding, concurrent reads, failure, retry, sender validation)')
+
+// A private selection must never reach a writing provider. Legacy secrets
+// and blanket permissions must never transfer to the new desktop clients.
+{
+  const aiRequests = []
+  const f = boot({
+    windows: true,
+    aiRequests,
+    savedSettings: { aiAccess: true, mcpToken: 'old-key', mcpSpaces: { work: 'write' }, mcpWriteMode: 'all' }
+  })
+  const sender = f.window.webContents
+  const event = { sender, senderFrame: sender.mainFrame }
+  f.opened.resolve()
+  f.seeded.resolve()
+  await f.invoke('spaces.list')
+  const settings = await f.invoke('app.getSettings', event)
+  assert.equal(settings.result.aiAccess, false)
+  assert.doesNotMatch(JSON.stringify(settings), /old-key|mcpClients|mcpToken|mcpSpaces|mcpWriteMode/)
+  assert.equal((await f.invoke('privacy.set', undefined, { private: false })).ok, false)
+  assert.equal((await f.invoke('app.mcpClient', undefined, { action: 'copy', client: 'Claude' })).ok, false)
+  const denied = await f.invoke('ai.run', event, {
+    spaceId: 'space',
+    noteId: 'private',
+    text: 'confidential selection'
+  })
+  assert.equal(denied.error.code, 'ACCESS_DENIED')
+  assert.deepEqual(aiRequests, [])
+  const offered = [
+    { id: 'allowed', name: 'Open' },
+    { id: 'private', name: 'Hidden' }
+  ]
+  const success = await f.invoke('ai.run', event, {
+    spaceId: 'space',
+    noteId: 'public',
+    text: 'Plan',
+    folders: offered
+  })
+  assert.equal(success.ok, true)
+  assert.equal(JSON.stringify(aiRequests), JSON.stringify([['ai.run', { text: 'Plan', folders: offered.slice(0, 1) }]]))
+}
+console.log('PASS private selections, folder suggestions and AI access migration')
 
 // Exercise the real IPC and quit path: core.close cannot precede the renderer's
 // flush acknowledgement, and cancellation reopens the old backend.

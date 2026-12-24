@@ -219,7 +219,15 @@ function setupSheet(options = {}) {
         call: async (method) => {
           calls.push(method)
           if (method === 'notes.get') return { body, name, folderId: 'root' }
-          if (method === 'folders.list') return [{ folderId: 'projects', name: 'Projects', parentId: null }]
+          if (method === 'folders.list')
+            return [
+              { folderId: 'projects', name: 'Projects', parentId: null },
+              { folderId: 'secret', name: 'Confidential budget', parentId: null }
+            ]
+          if (method === 'privacy.writing') {
+            if (options.private) throw new Error('Item unavailable')
+            return { folderIds: ['projects'] }
+          }
           if (method === 'members.list') return { persons: [{ status: 'active', isMe: true }, { status: 'active' }] }
           if (method === 'spaces.list') return [{ spaceId: 'space', role: 'editor', writable: true }]
         }
@@ -377,6 +385,26 @@ test('backgrounding cancels a running request and preserves an open result', asy
   await flush()
   finished.background()
   assert.match(text(finished.render()), /A result/)
+})
+
+test('AI writing blocks private notes and removes excluded folders before sending', async () => {
+  const blocked = setupSheet({ private: true })
+  blocked.start()
+  await flush()
+  labelled(blocked.render(), 'Summarise').props.onPress()
+  await flush()
+  assert.ok(blocked.calls.includes('privacy.writing'))
+  assert.equal(blocked.requests.length, 0)
+  const allowed = setupSheet()
+  allowed.start()
+  await flush()
+  labelled(allowed.render(), 'Suggest a folder').props.onPress()
+  await flush()
+  assert.equal(allowed.requests.length, 1)
+  assert.match(JSON.stringify(allowed.requests), /Projects/)
+  assert.doesNotMatch(JSON.stringify(allowed.requests), /Confidential budget|secret/)
+  allowed.reply('projects')
+  await flush()
 })
 
 test('shared spaces ask once before sending, and read-only results cannot apply', async () => {

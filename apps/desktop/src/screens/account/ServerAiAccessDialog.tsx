@@ -98,8 +98,8 @@ export function ServerAiAccessDialog({
                 Allow AI access on this server
               </div>
               <p className="settings-row-desc">
-                AI clients connect to the server, not to this computer. They can only reach the spaces you allow below.
-                Anything they change is saved as an AI version you can restore.
+                The server uses separate space permissions and makes changes without prompting you. Updated servers hide
+                private notes and folders as soon as your privacy settings sync.
               </p>
             </div>
             <div className="settings-row-control">
