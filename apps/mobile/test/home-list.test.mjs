@@ -656,6 +656,17 @@ assert.deepEqual(
   const rowTree = row.render(rowProps)
   const menuButton = find(rowTree, (n) => n.props.accessibilityLabel?.startsWith('Actions for '))
   assert.ok(menuButton.props.style.minWidth >= 48)
+  const notebook = { ...rowProps.note, name: 'Sketchbook', excerpt: 'Handwritten note' }
+  const notebookRow = row.render({
+    ...rowProps,
+    note: notebook,
+    onLongPress: (item) => routes.push(['actions', item])
+  })
+  assert.ok(nodes(notebookRow).some((n) => n.type === 'PenTool'))
+  const notebookMenu = control(notebookRow, 'Actions for Sketchbook')
+  assert.ok(nodes(notebookMenu).some((n) => n.type === 'MoreVertical'))
+  notebookMenu.props.onPress()
+  assert.deepEqual(routes.pop(), ['actions', notebook])
   assert.match(text(rowTree), /Travel › PortugalYou/)
   assert.ok(nodes(rowTree).some((n) => n.props.style?.[0]?.width === 8))
   const compact = row.render({ ...rowProps, compact: true, interactive: false })

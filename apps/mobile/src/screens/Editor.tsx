@@ -380,7 +380,10 @@ export default function Editor() {
     return getEditorMode<NoteView>(spaceId, noteId) ?? defaultView
   })
   const [keyboardTools] = useSetting<string[]>('editor.keyboardTools')
-  const [webReady, setWebReady] = useState(false)
+  const [webViewReady, setWebReady] = useState(false)
+  // The WebView can report ready while notes.get is still resolving. Once
+  // handwriting takes over, stop sending it text-editor metadata and settings.
+  const webReady = webViewReady && !(note && isHandwritten(note.body))
   const [webOpened, setWebOpened] = useState(false)
   const [webVersion, setWebVersion] = useState(0)
   const [rendererRecovery, setRendererRecovery] = useState<{ reason: string | null } | null>(null)
@@ -1636,7 +1639,7 @@ export default function Editor() {
 
   // Open the note in the editor once both the WebView and the note are ready.
   useEffect(() => {
-    if (!webReady || note === null || isHandwritten(note.body) || openedRef.current) return
+    if (!webReady || note === null || openedRef.current) return
     openedRef.current = true
     const n = noteRef.current ?? note
     const wrappedCodeLines = getWrappedCodeLines(spaceId, noteId)

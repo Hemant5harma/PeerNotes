@@ -140,6 +140,7 @@ function editorFixture({
   missingReplacement = false,
   keepOriginalDraft = false,
   keepReplacementDraft = false,
+  notebook,
   journaledBody,
   commitGate,
   saveUpdate,
@@ -153,7 +154,8 @@ function editorFixture({
     noteId: N,
     name: untitled ? 'Untitled' : 'Trip to Lisbon',
     body: untitled ? '' : 'First ferry\n\n## Boarding times',
-    folderId: 'child'
+    folderId: 'child',
+    ...notebook
   }
   const replacement = { noteId: 'replacement', name: 'Untitled', body: '', folderId: 'inbox', deleted: false }
   const folders = [
@@ -509,6 +511,7 @@ function editorFixture({
   const render = () => {
     tree = screen.render()
     screen.effects()
+    if (tree.type === 'Handwriting') return tree
     const props = find(tree, (node) => node.type === 'NoteActionsSheet').props
     if (props.note && !wasOpen)
       openActions = component('../src/components/NoteActionsSheet.tsx', sheetMocks, 'OpenNoteActions', true)
@@ -602,6 +605,30 @@ function editorFixture({
     beforePop: () => beforePop()
   }
 }
+
+test('an early WebView ready event leaves handwriting on the native sync path and still saves the title', async () => {
+  const notebook = { body: ink.INK_HEADER, inkCursor: 'a'.repeat(32) }
+  const editor = editorFixture({ notebook })
+  editor.render()
+  const injections = []
+  editor.web().props.ref.current = { injectJavaScript: (code) => injections.push(code) }
+  editor.receive('ready')
+  await flush()
+  const canvas = editor.render()
+  assert.equal(canvas.type, 'Handwriting')
+  assert.partialDeepStrictEqual(canvas.props, notebook)
+  editor.event('note.remoteUpdate', { spaceId: S, noteId: N, update: 'remote' })
+  editor.event('note.reload', { spaceId: S, noteIds: [N] })
+  canvas.props.onTitle('Sketchbook')
+  assert.equal(await editor.beforePop(), true)
+  assert.deepEqual(injections, [])
+  assert.deepEqual(
+    editor.calls.filter(([method]) =>
+      ['notes.rename', 'notes.update', 'notes.diff', 'notes.titles', 'attachments.metadata'].includes(method)
+    ),
+    [['notes.rename', { spaceId: S, noteId: N, name: 'Sketchbook' }]]
+  )
+})
 
 test('Android sends while saving and blocks navigation until every failed edit is recovered', async () => {
   const calls = []
