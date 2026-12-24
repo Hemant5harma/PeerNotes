@@ -148,7 +148,7 @@ export function encodeTheme(theme: PersonalTheme) {
   return ['custom', r.themeId, r.colours, r.font, r.name].join(':')
 }
 export function decodeTheme(value: unknown): PersonalTheme | null {
-  if (typeof value !== 'string' || !value.startsWith('custom:') || value.length > 128) return null
+  if (typeof value !== 'string' || !value.startsWith('custom:')) return null
   const parts = /^custom:([a-f0-9]{32}):([a-f0-9A-F]{48}):(serif|sans|mono):([^\r\n]{1,36})$/.exec(value)
   if (!parts || !parts[4].trim()) return null
   const swatch = (start: number) =>

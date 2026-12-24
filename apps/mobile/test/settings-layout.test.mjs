@@ -502,6 +502,9 @@ let galleryTree = gallery.render({})
 gallery.effects()
 const cards = (tree) => nodes(tree).filter((n) => n.props?.accessibilityLabel?.startsWith('Select theme '))
 assert.equal(cards(galleryTree).length, 4)
+labelled(galleryTree, 'Expand preview').props.onPress()
+assert.match(text(gallery.render({})), /Book the train/)
+labelled(gallery.render({}), 'Collapse preview').props.onPress()
 labelled(galleryTree, 'Dark').props.onPress()
 galleryTree = gallery.render({})
 labelled(galleryTree, 'Select theme Harbour').props.onPress()
@@ -512,6 +515,12 @@ assert.equal(cards(galleryTree).filter((n) => n.props.accessibilityState.checked
 assert.ok(cards(galleryTree).every((n) => styleOf(n).minHeight >= 48))
 labelled(galleryTree, 'Create theme').props.onPress()
 galleryTree = gallery.render({})
+labelled(galleryTree, 'Choose Sidebar colour').props.onPress()
+labelled(gallery.render({}), 'Dusk Sidebar colour').props.onPress()
+assert.equal(
+  labelled(gallery.render({}), 'Sidebar hex colour').props.value,
+  palette.resolveVariant('dusk', 'dark').paper2
+)
 labelled(galleryTree, 'Text hex colour').props.onChangeText('#162526')
 assert.ok(labelled(gallery.render({}), 'Save & apply').props.disabled)
 labelled(gallery.render({}), 'Fix contrast').props.onPress()

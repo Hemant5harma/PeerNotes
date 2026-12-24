@@ -14,7 +14,6 @@ import type { PairAction } from './tabs'
 // Registry icons so the glyphs match the palette, menus and tooltips.
 const BackIcon = commandIcon('arrow-left')
 const ForwardIcon = commandIcon('arrow-right')
-const ShareIcon = commandIcon('share-2')
 const ViewIcon = commandIcon('layout-template')
 const NewSpaceIcon = commandIcon('plus')
 const JoinIcon = commandIcon('user-plus')
@@ -108,7 +107,12 @@ export function TitleBar({
     if (!strip) return
     const show = (behavior: ScrollBehavior) =>
       strip.querySelector('.tab-half.focused')?.scrollIntoView({ behavior, block: 'nearest', inline: 'nearest' })
-    show(window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth')
+    show(
+      document.documentElement.dataset.reduceMotion === 'on' ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        ? 'instant'
+        : 'smooth'
+    )
     if (typeof ResizeObserver === 'undefined') return
     let width = strip.clientWidth
     const observer = new ResizeObserver(() => {
@@ -231,8 +235,14 @@ export function TitleBar({
       </button>
 
       <div className="toolbar-right">
-        <button className="button-ghost titlebar-share" onClick={() => run('space.share')} disabled={!canShare}>
-          <ShareIcon size={16} /> Share
+        <button
+          className="button-ghost titlebar-share"
+          aria-label="Manage space access"
+          title="Manage space access"
+          onClick={() => run('space.share')}
+          disabled={!canShare}
+        >
+          <MembersIcon size={16} /> <span>Manage access</span>
         </button>
 
         <DropdownMenu.Root>

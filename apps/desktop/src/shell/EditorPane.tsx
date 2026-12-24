@@ -198,8 +198,8 @@ export function EditorPane({
             </button>
             <button
               className="button-ghost toolbar-button"
-              aria-label="Share or export"
-              title="Share or export"
+              aria-label="Share or export note"
+              title="Share or export note"
               onClick={() => run('note.export')}
             >
               <ExportIcon size={16} />

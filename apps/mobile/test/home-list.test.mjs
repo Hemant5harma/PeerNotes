@@ -654,9 +654,15 @@ assert.deepEqual(
   assert.equal(rowProps.writerName, 'You')
   assert.equal(list.renderItem({ item: list.data[2] }).props.writerName, 'Mira')
   const rowTree = row.render(rowProps)
+  const menuButton = find(rowTree, (n) => n.props.accessibilityLabel?.startsWith('Actions for '))
+  assert.ok(menuButton.props.style.minWidth >= 48)
   assert.match(text(rowTree), /Travel › PortugalYou/)
   assert.ok(nodes(rowTree).some((n) => n.props.style?.[0]?.width === 8))
   const compact = row.render({ ...rowProps, compact: true, interactive: false })
+  assert.equal(
+    nodes(compact).some((n) => n.props.accessibilityLabel?.startsWith('Actions for ')),
+    false
+  )
   assert.doesNotMatch(text(compact), /Excerpt/)
   assert.match(text(compact), /Travel › PortugalYou/)
   const openCompact = find(compact, (n) => n.props.accessibilityRole === 'button')
@@ -687,7 +693,9 @@ assert.deepEqual(
   const activeNote = () => renderList().data.find((item) => item.note?.noteId === 'n99')?.note
   const renderActions = () => noteActions.render(noteActionsProps())
   const openActions = () => {
-    rowProps.onLongPress(activeNote())
+    find(row.render({ ...rowProps, note: activeNote() }), (n) =>
+      n.props.accessibilityLabel?.startsWith('Actions for ')
+    ).props.onPress()
     assert.equal(noteActionsProps().note, activeNote())
     assert.equal(noteActionsProps().spaceId, 'personal')
     assert.equal(noteActionsProps().writable, true)

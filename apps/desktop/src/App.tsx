@@ -2767,7 +2767,6 @@ function AppInner() {
     notes: sortedNotes,
     sort: noteSort,
     selectedNoteId: currentTabs.active,
-    openNote: activeNote,
     writable,
     onSelectSort: setNoteSort,
     // The overlay left column stays open while choosing a space and folder; picking a note closes it.

@@ -82,6 +82,9 @@ test('drafts do not persist until apply and library records survive reload and d
   assert.equal(theme.name, 'Sea: breeze')
   assert.equal(theme.font, 'mono')
   assert.equal(encodeTheme(theme), value)
+  const longest = { ...theme, font: 'serif', name: 'x'.repeat(36) }
+  assert.deepEqual(decodeTheme(encodeTheme(longest)), longest)
+  assert.equal(decodeTheme(encodeTheme(longest) + 'x'), null)
   for (const v of [
     'custom:bad',
     value.replace(':mono:', ':url(a):'),

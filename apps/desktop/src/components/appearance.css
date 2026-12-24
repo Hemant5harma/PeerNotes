@@ -203,6 +203,29 @@
 }
 .studio-sample > div {
   padding: 20px 22px;
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.studio-sample code {
+  display: block;
+  font: 14px var(--font-mono);
+  padding: 8px;
+  border-radius: 5px;
+}
+.studio-sample table {
+  width: 100%;
+  margin-top: 12px;
+  text-align: left;
+  border-collapse: collapse;
+}
+.studio-sample :is(thead, tbody, tr) {
+  border-color: inherit;
+}
+.studio-sample :is(td, th) {
+  border: 1px solid;
+  border-color: inherit;
+  padding: 3px 6px;
 }
 .studio-sample strong {
   font-size: 26px;

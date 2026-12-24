@@ -177,7 +177,7 @@ function main() {
 
   function isPrefValue(value, key) {
     if (key === 'appearance.theme' && typeof value === 'string' && value.startsWith('custom:')) {
-      return value.length <= 128 && /^custom:[a-f0-9]{32}:[a-fA-F0-9]{48}:(serif|sans|mono):[^\r\n]{1,36}$/.test(value)
+      return /^custom:[a-f0-9]{32}:[a-fA-F0-9]{48}:(serif|sans|mono):[^\r\n]{1,36}$/.test(value)
     }
     return (
       typeof value === 'boolean' ||

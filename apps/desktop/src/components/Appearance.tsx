@@ -73,7 +73,7 @@ export default function Appearance({
           ))}
         </div>
       )}
-      {showThemes && <ThemePanel key={version} font={font} />}
+      {(!searching || showThemes) && <ThemePanel key={version} font={font} visible={showThemes} />}
       {rows
         .filter(
           (e) =>
@@ -103,7 +103,8 @@ export default function Appearance({
   )
 }
 
-function ThemePanel({ font }: { font: Choice['font'] }) {
+function ThemePanel({ font, visible }: { font: Choice['font']; visible: boolean }) {
+  const [detailed, setDetailed] = useState(false)
   const [studio] = useState(
     () =>
       new ThemeStudio(
@@ -121,6 +122,8 @@ function ThemePanel({ font }: { font: Choice['font'] }) {
   useEffect(() => studio.connect(set), [studio])
   useEffect(() => studio.writingFontChanged(font), [studio, font])
   const dark = useSyncExternalStore(followSystem, () => system.matches)
+  // Keep the draft and undo history when visiting the other Appearance tabs.
+  if (!visible) return null
   const os = dark ? 'dark' : 'light'
   const mode = s.mode === 'system' ? os : s.mode
   const p = studioPreview(s, os)
@@ -274,6 +277,9 @@ function ThemePanel({ font }: { font: Choice['font'] }) {
         <div className="studio-preview">
           <div className="studio-row">
             <h3>Live preview</h3>
+            <button className="studio-link" aria-pressed={detailed} onClick={() => setDetailed(!detailed)}>
+              {detailed ? 'Show note' : 'Show code & table'}
+            </button>
             <span>{p.mode === 'light' ? 'Light' : 'Dark'}</span>
           </div>
           <div
@@ -286,15 +292,44 @@ function ThemePanel({ font }: { font: Choice['font'] }) {
             </aside>
             <div>
               <strong>Trip to Lisbon</strong>
-              <p>Take the first ferry to Cacilhas, then walk along the river.</p>
-              <u style={{ color: p.a.accent }}>Ferry timetable</u>
-              <h4>Saturday</h4>
-              <div>
-                <Check size={15} style={{ background: p.a.accent, color: p.a.onAccent }} /> <s>Book the train</s>
-              </div>
-              <div>
-                <i style={{ borderColor: p.t.ruleStrong }} /> Pack the map
-              </div>
+              {detailed ? (
+                <>
+                  <p>
+                    Meet at <mark style={{ color: p.t.ink, background: p.a.selected }}>Cais do Sodré</mark>.
+                  </p>
+                  <code style={{ background: p.t.paper2, color: p.a.accent }}>route = "Cacilhas"</code>
+                  <table style={{ borderColor: p.t.rule }}>
+                    <thead style={{ color: p.t.ink2 }}>
+                      <tr>
+                        <th>Ferry</th>
+                        <th>Departure</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td>Outbound</td>
+                        <td>09:20</td>
+                      </tr>
+                      <tr>
+                        <td>Return</td>
+                        <td>17:45</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </>
+              ) : (
+                <>
+                  <p>Take the first ferry to Cacilhas, then walk along the river.</p>
+                  <u style={{ color: p.a.accent }}>Ferry timetable</u>
+                  <h4>Saturday</h4>
+                  <div>
+                    <Check size={15} style={{ background: p.a.accent, color: p.a.onAccent }} /> <s>Book the train</s>
+                  </div>
+                  <div>
+                    <i style={{ borderColor: p.t.ruleStrong }} /> Pack the map
+                  </div>
+                </>
+              )}
             </div>
           </div>
           {d ? (

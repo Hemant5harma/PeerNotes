@@ -735,14 +735,35 @@ button:disabled {
   align-items: center;
   gap: 2px;
   padding: 6px 12px;
-  background: var(--paper-2);
+  background: var(--paper);
   border-bottom: 1px solid var(--border-subtle);
   overflow-x: auto;
-  scrollbar-width: none;
+  scrollbar-width: thin;
 }
 
-.format-toolbar::-webkit-scrollbar {
-  display: none;
+.format-toolbar .format-more {
+  position: sticky;
+  right: 0;
+  background: var(--paper);
+  box-shadow: -4px 0 0 var(--paper);
+}
+
+.format-toolbar .format-more[aria-expanded='true'] {
+  color: var(--accent);
+  background: var(--selected);
+}
+
+.format-toolbar-button:is([data-format='heading'], [data-format='list'], [data-format='link']) {
+  margin-left: 10px;
+  position: relative;
+}
+
+.format-toolbar-button:is([data-format='heading'], [data-format='list'], [data-format='link'])::before {
+  content: '';
+  position: absolute;
+  left: -7px;
+  height: 16px;
+  border-left: 1px solid var(--rule);
 }
 
 .format-toolbar-button {
@@ -773,7 +794,7 @@ button:disabled {
   flex: 1;
   min-width: 0;
   font-family: var(--pn-font);
-  font-size: 16px;
+  font-size: clamp(20px, 2vw, 28px);
   line-height: 1.25;
   font-weight: 600;
   padding: 6px 0;
@@ -790,6 +811,7 @@ button:disabled {
 
 .editor-title-input:focus-visible {
   outline: 0 solid transparent;
+  box-shadow: inset 0 -2px var(--accent);
 }
 
 .editor-body {
@@ -2540,6 +2562,12 @@ button:disabled {
   gap: 6px;
   padding: 6px 10px;
   font-size: 13px;
+}
+
+@media (max-width: 960px) {
+  .titlebar-share span {
+    display: none;
+  }
 }
 
 .app-panels {
@@ -4827,30 +4855,104 @@ button:disabled {
   transform: rotate(90deg);
 }
 
-/* Rows: soft hover/selection change and a small entrance when a list (re)appears. */
+/* Keep lists ready immediately, even when thousands of rows mount together. */
 .sidebar-space-row,
 .folder-item,
 .note-item {
   transition: background var(--motion-fast) var(--ease);
 }
 
-.sidebar-space-row,
-.folder-item,
-.note-item,
-.sidebar-section-empty,
-.sidebar-empty {
-  animation: sidebar-row-in var(--motion-base) var(--ease) both;
+.sidebar-space-row.selected,
+.folder-item.selected {
+  background: var(--paper-hover);
+  color: var(--accent);
 }
 
-@keyframes sidebar-row-in {
+.note-item.selected {
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+.note-item .note-item-title {
+  font-size: var(--text-ui);
+}
+
+.note-item:not(.selected) .note-item-meta,
+.sidebar-section-header,
+.notes-column-header {
+  color: var(--ink-2);
+}
+
+.notes-column {
+  container-type: inline-size;
+}
+.notes-column-header {
+  height: 40px;
+}
+.notes-new {
+  white-space: nowrap;
+  font-size: var(--text-small);
+  padding: 5px 9px;
+  gap: 4px;
+  font-weight: 600;
+}
+@container (max-width:225px) {
+  .notes-new span {
+    display: none;
+  }
+  .notes-new {
+    padding: 5px;
+  }
+}
+
+:is(
+  .button-primary,
+  .button-secondary,
+  .format-toolbar-button,
+  .studio-card,
+  .studio-segments button,
+  .studio-dots button
+) {
+  transition:
+    transform 100ms var(--ease),
+    background-color var(--motion-fast) var(--ease);
+}
+:is(
+    .button-primary,
+    .button-secondary,
+    .format-toolbar-button,
+    .studio-card,
+    .studio-segments button,
+    .studio-dots button
+  ):active:not(:disabled) {
+  transform: scale(0.97);
+}
+.studio-mini b {
+  animation: theme-check var(--motion-base) var(--ease);
+}
+@keyframes theme-check {
   from {
     opacity: 0;
-    transform: translateY(-2px);
+    transform: scale(0.75);
   }
   to {
     opacity: 1;
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(
+      .button-primary,
+      .button-secondary,
+      .format-toolbar-button,
+      .studio-card,
+      .studio-segments button,
+      .studio-dots button
+    ):active:not(:disabled) {
     transform: none;
   }
+}
+:root[data-reduce-motion='on'] button:active:not(:disabled) {
+  transform: none;
 }
 
 /* One-line space rows: icon, name, role. */
@@ -4901,7 +5003,6 @@ button:disabled {
 .sidebar-space-actions {
   padding: 0 8px 1px 0;
   margin-left: -6px;
-  animation: sidebar-row-in var(--motion-base) var(--ease) both;
 }
 
 /* Bigger target for the folder expand arrow; the chevron itself stays 14px. */

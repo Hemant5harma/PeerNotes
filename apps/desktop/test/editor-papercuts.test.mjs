@@ -20,6 +20,44 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const read = (file) => fs.readFileSync(path.join(here, '..', 'src', file), 'utf8')
 
 const styles = read('styles.css')
+test('a large folder shares date formatters while keeping local labels', () => {
+  let count = 0
+  const context = {
+    Intl: {
+      DateTimeFormat: class extends Intl.DateTimeFormat {
+        constructor(...args) {
+          super(...args)
+          count++
+        }
+      }
+    }
+  }
+  const format = runInNewContext(
+    stripTypeScriptTypes(read('format.ts').replace('export function', 'function')) + '\nformatTime',
+    context
+  )
+  const today = new Date()
+  today.setHours(12, 30, 0, 0)
+  const yesterday = new Date(today)
+  yesterday.setDate(today.getDate() - 1)
+  const older = new Date(today)
+  older.setDate(today.getDate() - 8)
+  for (let i = 0; i < 1000; i++) {
+    assert.match(format(+today), /^Today /)
+    assert.match(format(+yesterday), /^Yesterday /)
+    assert.doesNotMatch(format(+older), /^(Today|Yesterday) /)
+  }
+  assert.equal(count, 2)
+})
+
+test('editing the open document does not rebuild every note row', () => {
+  const list = read('shell/NoteList.tsx')
+  assert.doesNotMatch(list, /notePreview|openNote\.body/)
+  assert.match(list, /const rows = React\.useMemo\(/)
+  assert.match(list, /const NoteRow = React\.memo\(/)
+  assert.match(list, /actions\.current\.onSelectNote\(note\.noteId\)/)
+})
+
 assert.match(styles, /@import .*reading\.css/, 'desktop loads the shared Reading styles')
 const reading = fs.readFileSync(path.join(here, '../../../packages/editor/src/reading.css'), 'utf8')
 assert.match(reading, /\.pn-table-scroll\s*\{[^}]*overflow-x: auto/, 'wide tables scroll locally')
@@ -502,8 +540,21 @@ assert.match(
 
 assert.match(read('main.tsx'), /^import 'katex\/dist\/katex\.min\.css'$/m, 'Reading loads the KaTeX stylesheet')
 
+test('space access and sharing a note have distinct names and targets', () => {
+  assert.match(read('shell/TitleBar.tsx'), /aria-label="Manage space access"[\s\S]*?run\('space.share'\)/)
+  assert.match(read('shell/EditorPane.tsx'), /aria-label="Share or export note"[\s\S]*?run\('note.export'\)/)
+  assert.match(read('shell/NoteList.tsx'), /className="button-primary notes-new"[\s\S]*?onClick=\{onNewNote\}/)
+})
+
 test('desktop toolbar renders mixed formatting, block style and shortcut labels', () => {
+  let expanded = false
   const React = {
+    useState: () => [
+      expanded,
+      (change) => {
+        expanded = change(expanded)
+      }
+    ],
     createElement: (type, props, ...children) => ({ type, props, children }),
     useCallback: (fn) => fn,
     useRef: () => ({ current: null })
@@ -527,7 +578,14 @@ test('desktop toolbar renders mixed formatting, block style and shortcut labels'
   })
   const loaded = {}
   new Function('require', 'exports', outputText)((id) => modules[id], loaded)
-  const view = loaded.FormatToolbar({ context: { formatting: { bold: 'mixed', heading6: true, link: true } } })
+  const render = () => loaded.FormatToolbar({ context: { formatting: { bold: 'mixed', heading6: true, link: true } } })
+  const compact = render()
+  assert.ok(compact.children[0].length < formatToolbar.DESKTOP_TOOLBAR.length)
+  assert.equal(compact.children[1].props['aria-expanded'], false)
+  compact.children[1].props.onClick()
+  const view = render()
+  assert.equal(view.children[0].length, formatToolbar.DESKTOP_TOOLBAR.length)
+  assert.equal(view.children[1].props['aria-expanded'], true)
   const buttons = view.children[0].map((tooltip) => tooltip.children[0].children[0].props)
   const button = (label) => buttons.find((props) => props['aria-label'] === label)
   assert.equal(button('Bold')['aria-pressed'], 'mixed')
