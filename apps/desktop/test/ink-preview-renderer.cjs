@@ -147,6 +147,63 @@ app.whenReady().then(async () => {
     send({ ...frame, page: 'removed' })
     await delay(50)
     assert.equal(await js(count), 0)
+    // Busy tablets can skip a whole 16-point window between two previews.
+    // The pen is still down. The next window must extend the same line.
+    send(pen('fast', [[100, 100]]))
+    await wait(count + '===1')
+    send(
+      pen(
+        'fast',
+        [
+          [160, 120],
+          [170, 130]
+        ],
+        30
+      )
+    )
+    await wait(d + '.endsWith("170 130")')
+    const joined = await js(d)
+    assert.equal(joined.split('M').length, 2, 'one continuous path even when samples are missing')
+    assert.ok(joined.endsWith('L160 120L170 130'))
+    send(pen('fast', [[120, 110]], 8))
+    send(
+      pen(
+        'fast',
+        [
+          [170, 130],
+          [180, 140]
+        ],
+        31
+      )
+    )
+    await wait(d + '.endsWith("180 140")')
+    assert.equal(await js(d), joined + 'L180 140', 'stale and overlapping samples never backtrack')
+    send(
+      pen(
+        'fast',
+        [
+          [188, 140],
+          [192, 136]
+        ],
+        34
+      )
+    )
+    await wait(d + '.endsWith("192 136")')
+    assert.match(await js(d), /C[^ML]+188 140L192 136$/, 'short gaps follow the incoming and outgoing directions')
+    send(
+      pen(
+        'fast',
+        [
+          [610, 220],
+          [614, 222]
+        ],
+        150
+      )
+    )
+    await wait(d + '.endsWith("614 222")')
+    assert.ok((await js(d)).endsWith('L610 220L614 222'), 'a long gap cannot overshoot the next point')
+    send({ kind: 'cancel', id: 'fast' })
+    await wait(count + '===0')
     send(frame)
     await wait(count + '===1')
     const initial = await js(d)

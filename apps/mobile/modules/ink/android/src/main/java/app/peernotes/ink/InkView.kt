@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.*
 import android.net.Uri
 import android.view.MotionEvent
+import android.view.PointerIcon
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
@@ -19,43 +20,11 @@ private const val STEP = H + 24f
 private const val MAX_SAMPLES = 3000
 private fun JSONArray.ints() = IntArray(length()) { getInt(it) }
 
-private class Mark(val id: String, val points: IntArray, val color: Int, val weight: Int, val marker: Boolean) {
-  val bounds = RectF()
-  // Retain geometry, never the native MotionEvent. Quantize pressure into
-  // eight paths to avoid a draw call per sample during scroll or rotation.
-  private val lines = arrayOfNulls<Path>(8)
-  init {
-    var x = points[0] / 4f
-    var y = points[1] / 4f
-    bounds.set(x, y, x, y)
-    for (i in 0 until points.size step 3) {
-      val nx = points[i] / 4f
-      val ny = points[i+1] / 4f
-      val band = if (marker) 4 else (points[i+2] * 7 / 100).coerceIn(0,7)
-      val path = lines[band] ?: Path().also { lines[band] = it }
-      if (i > 0 || points.size == 3) {
-        path.moveTo(x,y)
-        path.lineTo(if (i == 0) nx + .05f else nx,ny)
-      }
-      bounds.union(nx, ny)
-      x = nx
-      y = ny
-    }
-    bounds.inset(-weight/2f, -weight/2f)
-  }
-
-  fun paint(canvas: Canvas, brush: Paint, palette: IntArray) {
-    brush.color = palette[color]
-    brush.alpha = if (marker) 90 else 255
-    for (band in lines.indices) {
-      val path = lines[band] ?: continue
-      brush.strokeWidth = weight * if (marker) 1f else (.5f + band / 7f)
-      canvas.drawPath(path,brush)
-    }
-  }
+private class Mark(val id: String, val points: IntArray, val ink: InkPath) {
+  val bounds = RectF(ink.bounds).apply { inset(-ink.weight / 2f, -ink.weight / 2f) }
 
   fun hit(x: Float, y: Float, tolerance: Float): Boolean {
-    val r = tolerance + weight / 2f
+    val r = tolerance + ink.weight / 2f
     if (x < bounds.left-r || x > bounds.right+r || y < bounds.top-r || y > bounds.bottom+r) return false
     var ax = points[0]/4f
     var ay = points[1]/4f
@@ -125,10 +94,18 @@ class InkView(context: Context, appContext: AppContext) : ExpoView(context,appCo
   private val samples = mutableListOf<Int>()
   private val erased = linkedSetOf<String>()
   private val trace = Path()
+  private var activeInk: InkPath? = null
   private val scale get() = max(.001f, width / W * zoom)
   private val gap get() = max(0f,(height/scale - H)/2f)
   private val density get() = resources.displayMetrics.density
   init { setWillNotDraw(false) }
+
+  override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
+    if (enabledInk && tool == "pen" && event.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_STYLUS) {
+      return PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
+    }
+    return super.onResolvePointerIcon(event, pointerIndex)
+  }
 
   fun configure(data: String) {
     val config = JSONObject(data)
@@ -163,7 +140,10 @@ class InkView(context: Context, appContext: AppContext) : ExpoView(context,appCo
       for (i in 0 until marks.length()) {
         val s = marks.getJSONObject(i)
         val id = s.getString("id")
-        sheet.marks[id] = Mark(id, s.getJSONArray("points").ints(), s.getInt("color"), s.getInt("width"), s.getBoolean("marker"))
+        val points = s.getJSONArray("points").ints()
+        val ink = InkPath(s.getInt("color"), s.getInt("width"), s.getBoolean("marker"))
+        for (i in points.indices step 3) ink.add(points[i], points[i+1], points[i+2])
+        sheet.marks[id] = Mark(id, points, ink)
       }
       sheet
     }
@@ -218,7 +198,7 @@ class InkView(context: Context, appContext: AppContext) : ExpoView(context,appCo
         c.save()
         c.translate((samples[samples.size-3]-samples[0])/4f,(samples[samples.size-2]-samples[1])/4f)
       }
-      s.paint(c,brush,if (exporting) light else palette)
+      s.ink.paint(c,brush,if (exporting) light else palette)
       if (!exporting && s.id in selected) {
         brush.color = Color.rgb(22,163,152)
         brush.strokeWidth = 2f
@@ -242,11 +222,13 @@ class InkView(context: Context, appContext: AppContext) : ExpoView(context,appCo
       }
       c.drawRenderNode(node)
     } else paper(c,sheet,dark)
-    if (sheet.id == drawingPage && samples.isNotEmpty() && active != "erase" && active != "move") {
-      brush.color = if (active == "lasso") Color.rgb(22,163,152) else palette[capturedColor]
-      brush.alpha = if (active=="marker") 90 else 255
-      brush.strokeWidth = if (active=="lasso") 2f else capturedWeight.toFloat()
-      if (samples.size==3) c.drawPoint(samples[0]/4f,samples[1]/4f,brush) else c.drawPath(trace,brush)
+    if (sheet.id == drawingPage && samples.isNotEmpty()) {
+      activeInk?.paint(c, brush, palette)
+      if (active == "lasso") {
+        brush.color = Color.rgb(22,163,152)
+        brush.strokeWidth = 2f
+        if (samples.size==3) c.drawPoint(samples[0]/4f,samples[1]/4f,brush) else c.drawPath(trace,brush)
+      }
     }
   }
 
@@ -307,6 +289,7 @@ class InkView(context: Context, appContext: AppContext) : ExpoView(context,appCo
     drawingPage = ""
     active = ""
     samples.clear()
+    activeInk = null
     trace.reset()
     erased.clear()
     invalidate()
@@ -330,13 +313,18 @@ class InkView(context: Context, appContext: AppContext) : ExpoView(context,appCo
       if (active != "pen" && active != "marker") return
       finishMark()
       samples.subList(0,samples.size-3).clear()
-      trace.reset()
-      trace.moveTo(samples[0]/4f,samples[1]/4f)
+      activeInk = InkPath(capturedColor, capturedWeight, active == "marker").also {
+        it.add(samples[0], samples[1], samples[2])
+      }
     }
-    if (samples.isEmpty()) trace.moveTo(x,y) else trace.lineTo(x,y)
+    if (active == "lasso") {
+      if (samples.isEmpty()) trace.moveTo(x,y) else trace.lineTo(x,y)
+    }
+    val force = if (stylus && pressure.isFinite() && pressure > 0) (pressure*100).roundToInt().coerceIn(0,100) else 50
+    activeInk?.add(qx, qy, force)
     samples.add(qx)
     samples.add(qy)
-    samples.add(if (stylus && pressure.isFinite() && pressure > 0) (pressure*100).roundToInt().coerceIn(0,100) else 50)
+    samples.add(force)
   }
 
   private fun finishMark() {
@@ -371,14 +359,14 @@ class InkView(context: Context, appContext: AppContext) : ExpoView(context,appCo
       "pen", "marker" -> {
         if (samples.isEmpty()) return
         val points = samples.toList()
-        val mark = Mark(id,samples.toIntArray(),capturedColor,capturedWeight,active=="marker")
+        val mark = Mark(id, samples.toIntArray(), requireNotNull(activeInk))
         sheet.marks[id] = mark
         sheet.invalidate()
         action["kind"] = "draw"
         action["points"] = points
         action["color"] = capturedColor
         action["width"] = capturedWeight
-        action["marker"] = mark.marker
+        action["marker"] = mark.ink.marker
       }
       else -> return
     }
@@ -428,6 +416,7 @@ class InkView(context: Context, appContext: AppContext) : ExpoView(context,appCo
           }
           capturedWeight = weight
           capturedColor = color
+          if (active == "pen" || active == "marker") activeInk = InkPath(color, weight, active == "marker")
           sample(e.getX(i),e.getY(i),e.getPressure(i))
           previewMark(e.eventTime)
         }
