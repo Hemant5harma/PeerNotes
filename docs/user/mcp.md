@@ -1,165 +1,96 @@
-# PeerNotes MCP — connect an AI assistant
+# Connect desktop assistants to PeerNotes with MCP
 
-PeerNotes ships a local **Model Context Protocol (MCP) server** that lets an
-assistant read and write your notes, and customize the whole app (themes,
-settings, layouts, shortcuts, templates, smart folders) — all through the same
-permissions as the desktop app. The MCP server is **off by default** in the
-desktop app; enable it in **Settings → AI access**. If you run your own
-always-on server ([docs/self-hosting/server.md](../self-hosting/server.md)), the same MCP endpoint is
-available over HTTPS so AI clients work even when this computer is off — see
-[Connect to your own server](#connect-to-your-own-server-optional) below.
+To use your ChatGPT plan inside PeerNotes, see [AI writing](ai-writing.md#use-a-chatgpt-plan). No MCP setup is needed for that.
 
-- Desktop: runs on `127.0.0.1` only. Both variants require a **bearer token**.
-- Per-space permissions (Off / Read / Read and write), plus separate toggles for
-  "Customize appearance and settings" and "Manage templates and smart folders",
-  and an "AI changes" choice: ask before each write (the default) or allow
-  everything. See [Approving AI changes](#approving-ai-changes).
-- Every AI change is attributed and undoable (versions + Activity log).
-- **Keys, invites, codes and recovery data are never exposed.**
+Ask an external assistant to save the action items from a conversation, find a plan, or add a deadline. PeerNotes must be running on this computer. The connection is off by default. The assistant can send what it reads to its provider.
 
-The server is implemented in `packages/mcp` (46 tools, resources, prompts).
-It is started by the desktop app (`apps/desktop`) or, over HTTPS, by your
-self-hosted always-on server (`packages/server`).
+For a handwritten note, text tools can find the title and see “Handwritten note” in place of the body. Each desktop connection can request a [saved page image](#share-saved-handwriting) only with your separate permission. Mark a note private to hide its title and pages.
 
-## Enabling
+## Protect private notes first
 
-1. Open PeerNotes → **Settings → AI access** → turn on "Enable MCP server".
-2. Note the **port** and **token** shown.
-3. Point your MCP client at the HTTP transport below.
+Right-click a note or folder in PeerNotes Desktop and choose **Make private from AI**. A lock appears next to it. The mark protects this account’s AI access and built-in AI writing. It does not change who can open a shared note in PeerNotes.
 
-## Approving AI changes
+- **Private always wins.** Even with write access to the entire space or an explicit grant on a subfolder, the assistant cannot see a private note or anything inside a private folder. This applies to titles, search, recent notes, direct IDs and changes.
+- Marks follow item IDs through renames, moves and restores. Moving an item out of a private folder on this updated client gives it its own mark. Removing a folder’s mark leaves individual marks in place. Use **Remove AI privacy** in PeerNotes to lift an individual mark. A lock inherited from a folder must be managed on that folder.
+- Marks sync through your Personal space. They apply here when saved and on other updated devices when they sync. Upgrade any self-hosted server and other devices before enabling their AI features. Disable older endpoints or ones that cannot sync. Other members control their own copies.
+- A mark cannot retract text a provider already received or protect copies pasted into allowed notes. Screen sharing, broad filesystem permissions and other apps’ tools are separate from PeerNotes.
 
-By default the desktop **asks you before every AI change**. Reading never
-asks. When an AI client wants to create, edit, move or delete something, or
-change your themes or settings, PeerNotes comes to the front and shows
-"Allow this AI change?" with the action and the space:
+## Connect on this computer
 
-- **Allow once**: this one change goes ahead.
-- **Always allow**: this change goes ahead, and that tool (for example
-  `create_note`) stops asking on this computer. It still only works in spaces
-  set to "Read & write".
-- **Deny** (or Esc, or closing the prompt): nothing is written and the AI
-  client gets an error.
+1. Open **Settings → AI access** and turn on **Connect desktop assistants**. Choose **ChatGPT Desktop**, **Claude Desktop** or **Other MCP client**, then select its connect button. This creates a separate key with no access to notes.
+2. Use **Test connection** to check the local PeerNotes server. Follow the matching setup below. Use **Copy key** only for the assistant’s local settings. Never paste the key into chat. PeerNotes clears the clipboard after 60 seconds if it still contains that key. Clipboard history and other apps may retain it.
+3. After setup, ask the assistant to list the accessible PeerNotes spaces. Check **Last request** in PeerNotes. An empty result is expected before you grant access.
+4. Set permissions and check **What … can see in this space**. Repeat for the other assistant if needed.
 
-If nobody answers within **45 seconds**, the change is denied. Prompts are
-shown one at a time.
+**Upgrading from the old AI access setting?** The previous shared token, space grants and blanket approvals are retired. Review your private marks, reconnect each client and choose new grants. Disconnecting deletes that client’s key and grants. Switching off AI access disconnects all assistants and cancels pending desktop changes. If the OS keystore is unavailable, you must reconnect after restarting PeerNotes.
 
-In **Settings → AI access → AI changes** you can switch to **Allow
-everything** (no prompts; every space set to "Read & write" can be changed
-freely). In "Ask before each change" mode the **Always allowed** row lists the
-tools you allowed for good; **Reset** clears the list so every tool asks again.
-These choices are stored on this computer only.
+### Other MCP client
 
-## Connect Claude Desktop
+Choose **Other MCP client → Connect MCP**. Use one client per key. Disconnect before changing clients to revoke the old key and grants. The earlier local Codex-specific connection is retired. Reconnect it here if you used that build.
 
-`claude_desktop_config.json` (Windows: `%APPDATA%\Claude\claude_desktop_config.json`, Linux: `~/.config/Claude/claude_desktop_config.json`):
+1. Install Node.js. In the assistant's personal MCP settings, create a local STDIO server named `peernotes`.
+2. Set the command to `node`. Choose **Copy helper path** in PeerNotes. Add that full path as one argument, then add `mcp` as the second argument.
+3. Use **Copy key** to supply `PEERNOTES_MCP_TOKEN` in the assistant’s protected environment. Keep it out of commands saved in shell history, shared configuration and project files. Anyone with the key can use its grants while the connection is active.
+4. Leave **Whole space** off and grant **Read only** on one test folder. Restart your assistant, then ask it to find a note there via PeerNotes MCP.
 
-```json
-{
-  "mcpServers": {
-    "peernotes": {
-      "type": "http",
-      "url": "http://127.0.0.1:9876/mcp",
-      "headers": { "Authorization": "Bearer <token>" }
-    }
-  }
-}
+![Other MCP client with read-only access to Lessons and optional handwriting access enabled](../assets/mcp-permissions.png)
+
+For example, in a [Codex MCP configuration](https://developers.openai.com/codex/mcp/) you can use the block below. Replace the path, set the environment variable outside the file, and remove any older PeerNotes block. This example limits the assistant to five read tools.
+
+```toml
+[mcp_servers.peernotes]
+command = "node"
+args = ["/absolute/path/to/peernotes-mcp.cjs", "mcp"]
+env_vars = ["PEERNOTES_MCP_TOKEN"]
+enabled_tools = ["list_spaces", "get_tree", "search_notes", "read_note", "read_handwriting_page"]
 ```
 
-## Connect Claude Code
+The helper communicates with the running desktop app over loopback and never opens your note files. PeerNotes cannot restrict the assistant's other tools. For exclusive MCP access, use an isolated environment that denies access to PeerNotes data and backups. Disable independent file, shell and desktop tools and keep the connection key out of subprocesses. Read-only filesystem access still permits reads.
 
-`~/.claude.json` (Linux) or `%USERPROFILE%\.claude.json` (Windows):
+### ChatGPT Desktop
 
-```json
-{
-  "mcpServers": {
-    "peernotes": {
-      "type": "http",
-      "url": "http://127.0.0.1:9876/mcp",
-      "headers": { "Authorization": "Bearer <token>" }
-    }
-  }
-}
-```
+Use a desktop thread with [local MCP support](https://learn.chatgpt.com/docs/extend/mcp#connect-an-existing-mcp-server) and Node.js available.
 
-## Connect Cursor
+1. In ChatGPT, open **Settings → MCP servers → Add server**. Name it `peernotes` and select **STDIO**.
+2. Set the command to `node`. In PeerNotes, choose **Copy helper path**. Paste the full path as a single argument, including any spaces.
+3. In the server’s environment settings, set `PEERNOTES_CHATGPT_TOKEN` to the ChatGPT connection key. Save and restart the server. Keep the key out of shared or project configuration.
+4. Use a local thread to try “List my PeerNotes spaces.”
 
-`~/.cursor/mcp.json` (Linux) or `%USERPROFILE%\.cursor\mcp.json` (Windows):
+**Show plugin** reveals `peernotes-chatgpt.zip`, a local [desktop plugin package](https://developers.openai.com/plugins/deploy/desktop-only) containing the same helper and the PeerNotes skill. Use it with a plugin host that supports local packages and forwards the connection variable. If the host does not support this, use the STDIO setup above. Configure just one copy of the server. **Show skill** also provides the instructions as a separate ZIP for hosts that accept custom skills. A web-only thread cannot start the helper.
 
-```json
-{
-  "mcpServers": {
-    "peernotes": {
-      "url": "http://127.0.0.1:9876/mcp",
-      "headers": { "Authorization": "Bearer <token>" }
-    }
-  }
-}
-```
+### Claude Desktop
 
-## Connect to your own server (optional)
+1. Choose **Show extension** and open `peernotes-claude.mcpb` in [Claude Desktop Extensions](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop).
+2. Install the extension and paste the Claude key in its **PeerNotes connection key** field. Enable it.
+3. Optionally choose **Show skill** and upload `peernotes-skill.zip` under [Claude Skills](https://support.claude.com/en/articles/12512180-use-skills-in-claude). The skill contains instructions only. The extension supplies the tools.
 
-If you run the self-hosted always-on server ([docs/self-hosting/server.md](../self-hosting/server.md)) —
-linked to your account and running behind HTTPS (Caddy) — point your client at
-`https://notes.example.com/mcp` instead of the local address. The same
-config shape works for Claude Desktop, Claude Code and Cursor:
+## Share saved handwriting
 
-```json
-{
-  "mcpServers": {
-    "peernotes-server": {
-      "type": "http",
-      "url": "https://notes.example.com/mcp",
-      "headers": { "Authorization": "Bearer <token>" }
-    }
-  }
-}
-```
+Turn on **Allow this assistant to read handwritten pages** for the selected desktop connection. It starts off and applies to every readable location for that connection. Check the access preview and mark sensitive notes private first. Restart the assistant to refresh its tools.
 
-The token comes from the server:
+Try “Use only PeerNotes MCP. Find my test note by title and transcribe page 1. Mark uncertain words.” Check **Recent activity**. Turning off handwriting, making a note private or disconnecting blocks future requests. It cannot recall an image already shared.
 
-```sh
-peernotes-server token show
-# in Docker:
-docker compose exec peernotes node /app/packages/server/src/cli.ts token show
-```
+The page tool returns one saved page as a PNG plus its page number and count. It excludes live previews, erased strokes, author identifiers and raw ink records. Wait for edits to save and sync before retrying. Oversized or invalid pages may be refused. The assistant may send images to its provider. Use a model that accepts images and check the result against the original.
 
-Rotate it with `peernotes-server token rotate` — the running server picks up
-the new token immediately; update the client config afterwards.
+## Choose access
 
-Permissions work differently from the desktop: on the server, **the per-space
-permissions are set from the desktop app** — Settings → Your account & devices → "Your
-devices" → your server → **"AI access on this server"** — with Off / Read /
-Read & write per space. The default is deny: until you grant a space there,
-the server's MCP endpoint refuses everything. "Ask before each change" is not
-offered for a server (nobody is there to approve), so grant "Read & write"
-there only to spaces you are happy for an AI to change unasked. Check what the server is
-enforcing with `peernotes-server mcp list`.
+Select a space for the current assistant. **Whole space** starts **Off**. Set a single folder to **Read only** or **Read & write** to share just that folder and its descendants. **Inherit** follows the closest folder rule, then the whole-space setting. An explicit folder rule still applies when the whole-space setting is Off. Check the preview or disconnect to revoke all grants. Your own space role also limits what the assistant can do.
 
-## stdio shim (for clients that need stdio)
+For new notes choose a writable folder under **Save new notes to**. Each assistant has one optional destination. Name the space and folder in your request if you have more than one match. Without a valid destination the assistant needs a folder from you.
 
-A `peernotes-mcp` shim is shipped with the app (Windows `.cmd`, Linux shell
-script / symlink in `/usr/bin` for deb/pacman). It forwards stdio to the HTTP
-server:
+Try “Save the decisions from this chat in Work → Projects → Launch.” Check the assistant, folder path, title and proposed text. **Allow once** approves that change only. **Deny**, closing the prompt or waiting 45 seconds cancels it. A changed or private target blocks the save. Ask for a fresh proposal after a conflict. Review **Recent activity** and the note’s version history to check a change.
 
-```bash
-peernotes-mcp            # Windows: peernotes-mcp.cmd
-```
+## Available tools
 
-## Tools (46)
+| Purpose                            | Tools                                                                           |
+| ---------------------------------- | ------------------------------------------------------------------------------- |
+| Find allowed locations             | `list_spaces`, `get_tree`, `list_folder`                                        |
+| Find and read notes                | `search_notes`, `list_recent`, `read_note`                                      |
+| Read a saved page (desktop opt-in) | `read_handwriting_page` with `spaceId`, `noteId` and `pageNumber` starting at 1 |
+| Propose a change                   | `create_note`, `append_to_note`, `update_note`                                  |
 
-- **Notes:** `list_spaces`, `list_folder`, `get_tree`, `search_notes`, `read_note`,
-  `read_note_section`, `get_backlinks`, `get_outgoing_links`, `list_tags`,
-  `list_recent`, `get_daily_note`, `list_versions`, `list_attachments`,
-  `read_attachment_text`, `create_note`, `update_note`, `append_to_note`,
-  `insert_under_heading`, `replace_in_note`, `rename_note`, `move_note`,
-  `set_note_properties`, `pin_note`, `delete_note`, `restore_version`,
-  `create_folder`, `rename_folder`, `move_folder`.
-- **Customization:** `get_settings`, `update_settings`, `list_themes`, `get_theme`,
-  `create_theme`, `update_theme`, `apply_theme`, `list_css_snippets`,
-  `create_css_snippet`, `toggle_css_snippet`, `get_layout`, `set_layout`,
-  `list_shortcuts`, `set_shortcut`, `list_templates`, `create_template`,
-  `list_smart_folders`, `create_smart_folder`.
-- **Resources:** `peernotes://settings-schema`, `peernotes://theme-schema`,
-  `peernotes://design-tokens`.
-- **Prompts:** `daily_review`, `summarize_folder`, `organize_inbox`, `make_theme`.
+The assistant sees placeholders for wiki links, PeerNotes links and attachments. It can append to a note with hidden links, but cannot replace the whole text of that note. There are no tools for history, attachments, deletion, moves, bulk changes, settings or permissions. The local helper uses authenticated requests to `http://127.0.0.1:9876/mcp`. It needs no public URL or access to your note files.
+
+## Optional self-hosted server
+
+The [server endpoint](../self-hosting/server.md) has its own bearer token and whole-space grants, independent of desktop connections. It has no page image tool. Manage it under **Settings → Your account & devices → Your devices → your server → AI access on this server**. It starts with no access and uses the same private marks after sync. There is no desktop prompt for server writes. Grant write access there only if you want unattended edits. Check effective grants with `peernotes-server mcp list`. Rotate the server key with `peernotes-server token rotate` and update clients using that server.

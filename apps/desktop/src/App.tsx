@@ -38,6 +38,7 @@ import { HistoryDialog } from './screens/HistoryDialog'
 import { ExportDialog } from './screens/ExportDialog'
 import { ShareDialog } from './screens/ShareDialog'
 import { LinkApprovalPrompt } from './screens/LinkApprovalPrompt'
+import { PrivacyProvider } from './screens/ai/Privacy'
 import { AiWriteApprovalPrompt } from './screens/ai/AiWriteApprovalPrompt'
 import { AiWritingDialog } from './screens/ai/AiWritingDialog'
 import { AiWritingMenu } from './screens/ai/AiWritingMenu'
@@ -49,6 +50,7 @@ import { spaceAccessMessage } from '@peernotes/shared/space-access'
 import { appliedKeys, allSettingValues, useSetting } from './settings-runtime'
 import { getSetting, setSetting } from './settings-store'
 import { settingsFor, settingsSchema } from '@peernotes/shared/settings'
+import { isHandwritten } from '@peernotes/shared/ink'
 import { headingLineFor, splitWikilinkTarget } from '@peernotes/shared/note-info'
 import { Modal } from './components/Modal'
 import { Folder, Note, NoteSummary, Space, Person } from './types'
@@ -135,6 +137,14 @@ export default function App() {
       <LinkApprovalPrompt />
       <AiWriteApprovalPrompt />
     </Tooltip.Provider>
+  )
+}
+
+function AppMain({ spaceId, children }: { spaceId: string | null; children: React.ReactNode }) {
+  return (
+    <PrivacyProvider spaceId={spaceId}>
+      <div className="app-main">{children}</div>
+    </PrivacyProvider>
   )
 }
 
@@ -679,6 +689,7 @@ function AppInner() {
   // A note moving between panes must never be rendered by both while a load is pending.
   const mainNote = selectedNote?.noteId === visibleRight ? null : selectedNote
   const activeNote = sideActive ? side.note : mainNote
+  const handwritten = !!activeNote && isHandwritten(activeNote.body)
   const activeEditorRef = sideActive ? side.editorRef : editorRef
   const activeMode = sideActive ? side.mode : editorMode
   const setActiveMode = sideActive ? side.setMode : setEditorMode
@@ -1314,8 +1325,9 @@ function AppInner() {
       space: !!selectedSpace,
       note: !!activeNote,
       writable,
+      handwritten,
       reading: activeMode === 'reading',
-      editable: !!activeNote && writable && activeMode !== 'reading',
+      editable: !!activeNote && !handwritten && writable && activeMode !== 'reading',
       aiSelection: activeMode !== 'reading' && (sideActive ? side.context : editorContext)?.hasSelection === true,
       navBack: navRef.current.index > 0,
       navForward: navRef.current.index < navRef.current.entries.length - 1,
@@ -1328,6 +1340,7 @@ function AppInner() {
     [
       selectedSpace,
       activeNote,
+      handwritten,
       writable,
       activeMode,
       navTick,
@@ -1405,6 +1418,7 @@ function AppInner() {
   // selects the line) never see a chord that is a PeerNotes command.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      if (document.fullscreenElement?.classList.contains('ink-reader')) return
       const chord = chordForEvent(e)
       if (!chord) return
       const commandId = keymap.get(chord)
@@ -1437,6 +1451,7 @@ function AppInner() {
   useEffect(() => {
     const PANE_SELECTORS = ['.sidebar', '.notes-column', '.editor-column', '.panel-side .editor-column', '.right-panel']
     function onF6(e: KeyboardEvent) {
+      if (document.fullscreenElement?.classList.contains('ink-reader')) return
       if (e.key !== 'F6') return
       if (e.ctrlKey || e.altKey || e.metaKey) return
       // While a dialog or menu is open, its layer owns the keys.
@@ -2767,7 +2782,6 @@ function AppInner() {
     notes: sortedNotes,
     sort: noteSort,
     selectedNoteId: currentTabs.active,
-    openNote: activeNote,
     writable,
     onSelectSort: setNoteSort,
     // The overlay left column stays open while choosing a space and folder; picking a note closes it.
@@ -2822,7 +2836,7 @@ function AppInner() {
     <div className="app">
       <UpdateBanner />
       <UpdateRequired spaceId={selectedSpaceId} />
-      <div className="app-main">
+      <AppMain spaceId={selectedSpaceId}>
         {leftOverlayOpen ? (
           <div className="sidebar-overlay-open">
             <div className="sidebar-overlay-scrim" onClick={closeSidebarOverlay} aria-hidden="true" />
@@ -3188,7 +3202,7 @@ function AppInner() {
             </Panel>
           </Group>
         ) : null}
-      </div>
+      </AppMain>
 
       <CommandPalette
         open={paletteOpen}
@@ -3220,6 +3234,7 @@ function AppInner() {
       {aiWriting.dialog ? <AiWritingDialog writing={aiWriting} canWrite={writable} /> : null}
       <BackupNotifier />
       <SettingsDialog
+        layout={layout}
         open={settingsOpen}
         onOpenChange={(o) => {
           setSettingsOpen(o)

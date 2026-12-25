@@ -6,6 +6,8 @@ import { routedNames } from '../../../scripts/qa/route-coverage.mjs'
 register('../../../packages/shared/test/ts-extension-loader.mjs', import.meta.url)
 const schema = await import('@peernotes/shared/settings')
 const palette = await import('@peernotes/shared/palette')
+const custom = await import('@peernotes/shared/custom-theme')
+const studio = await import('@peernotes/shared/theme-studio')
 const tokens = await import('@peernotes/shared/tokens')
 const formatToolbar = await import('@peernotes/shared/format-toolbar')
 const { createUpdateStore } = await import('../src/updates/store.ts')
@@ -72,6 +74,7 @@ const native = Object.fromEntries(
 Object.assign(native, {
   StyleSheet: { create: (styles) => styles, hairlineWidth: 1 },
   Platform: { OS: 'android' },
+  useColorScheme: () => 'light',
   Keyboard: { dismiss() {} },
   Alert: { alert: (...args) => calls.push(['alert', ...args]) },
   Share: {
@@ -136,12 +139,15 @@ const common = {
   '../settings': {
     useSetting: (key, fallback) => [values.get(key) ?? fallback, (value) => storeSetting(key, value)],
     useSettingsEntries: () => ({ byCategory }),
+    getSetting: (key) => values.get(key),
     setSetting: storeSetting
   },
   '@peernotes/shared/settings': schema,
   '@peernotes/shared/format-toolbar': formatToolbar,
   '@peernotes/shared/tokens': tokens,
   '@peernotes/shared/palette': palette,
+  '@peernotes/shared/custom-theme': custom,
+  '@peernotes/shared/theme-studio': studio,
   './AccountSection': {
     __esModule: true,
     default: 'AccountSection',
@@ -219,22 +225,21 @@ row(tree, 'Appearance').props.onPress()
 tree = settings.render()
 assert.equal(header(tree).props.title, 'Appearance')
 assert.ok(!has(tree, (node) => node.type === 'TextInput'), 'page scroll has no root search field')
+const themeKeys = ['appearance.theme', 'appearance.mode', 'appearance.accent']
 assert.deepEqual(
-  entries(tree).filter((key) => key !== 'appearance.accent'),
+  entries(tree),
   byCategory
     .get('Appearance')
-    .filter((entry) => entry.key !== 'appearance.accent')
-    .map((entry) => entry.key)
+    .filter((e) => !themeKeys.includes(e.key))
+    .map((e) => e.key)
 )
-assert.ok(entries(tree).includes('appearance.accent'))
+assert.ok(has(tree, (n) => n.type === 'LazyComponent'))
 labelled(tree, 'Reset Appearance settings').props.onPress()
 assert.deepEqual(
-  assignments.splice(0),
-  byCategory
-    .get('Appearance')
-    .filter((entry) => entry.key !== 'appearance.accent')
-    .map((entry) => [entry.key, entry.default])
+  assignments.splice(0).sort(),
+  [...byCategory.get('Appearance'), schema.settingsSchema['appearance.accent']].map((e) => [e.key, e.default]).sort()
 )
+await flush()
 header(tree).props.onBack()
 assert.equal(header(settings.render()).props.title, 'Settings')
 
@@ -249,7 +254,9 @@ for (const [query, label, page, key] of [
   row(tree, label).props.onPress()
   tree = settings.render()
   assert.equal(header(tree).props.title, page)
-  const match = find(tree, (node) => node.props?.entry?.key === key)
+  const match = find(tree, (node) =>
+    themeKeys.includes(key) ? node.type === 'LazyComponent' : node.props?.entry?.key === key
+  )
   assert.equal(match.props.highlighted, true)
   scroll = find(tree, (node) => node.type === 'ScrollView')
   const jumps = []
@@ -310,6 +317,7 @@ assert.deepEqual(
     'editor.originalImages',
     'notes.confirmDelete',
     'editor.defaultView',
+    'editor.newNote',
     'Writing tools',
     'Keyboard toolbar',
     'editor.typewriterScrolling',
@@ -490,11 +498,40 @@ assert.ok(styleOf(spell).minHeight >= 48 && styleOf(spell).minWidth >= 48)
 spell.props.onPress()
 assert.deepEqual(assignments.pop(), ['editor.spellCheck', false])
 
-const gallery = local('ThemeGallery').render({ value: 'default', select() {} })
-const themeCards = nodes(gallery).filter((node) => node.props?.accessibilityRole === 'radio')
-assert.equal(themeCards.length, palette.themeFamilyList.length)
-assert.equal(themeCards.filter((node) => node.props.accessibilityState.checked).length, 1)
-assert.ok(themeCards.every((node) => styleOf(node).minHeight >= 48))
+const gallery = component('../src/screens/ThemeGallery.tsx', common)
+let galleryTree = gallery.render({})
+gallery.effects()
+const cards = (tree) => nodes(tree).filter((n) => n.props?.accessibilityLabel?.startsWith('Select theme '))
+assert.equal(cards(galleryTree).length, 4)
+labelled(galleryTree, 'Expand preview').props.onPress()
+assert.match(text(gallery.render({})), /Book the train/)
+labelled(gallery.render({}), 'Collapse preview').props.onPress()
+labelled(galleryTree, 'Dark').props.onPress()
+galleryTree = gallery.render({})
+labelled(galleryTree, 'Select theme Harbour').props.onPress()
+labelled(gallery.render({}), 'See all').props.onPress()
+galleryTree = gallery.render({})
+assert.equal(cards(galleryTree).length, palette.themeFamilyList.length)
+assert.equal(cards(galleryTree).filter((n) => n.props.accessibilityState.checked).length, 1)
+assert.ok(cards(galleryTree).every((n) => styleOf(n).minHeight >= 48))
+labelled(galleryTree, 'Create theme').props.onPress()
+galleryTree = gallery.render({})
+labelled(galleryTree, 'Choose Sidebar colour').props.onPress()
+labelled(gallery.render({}), 'Dusk Sidebar colour').props.onPress()
+assert.equal(
+  labelled(gallery.render({}), 'Sidebar hex colour').props.value,
+  palette.resolveVariant('dusk', 'dark').paper2
+)
+labelled(galleryTree, 'Text hex colour').props.onChangeText('#162526')
+assert.ok(labelled(gallery.render({}), 'Save & apply').props.disabled)
+labelled(gallery.render({}), 'Fix contrast').props.onPress()
+assert.equal(labelled(gallery.render({}), 'Save & apply').props.disabled, false)
+labelled(gallery.render({}), 'Cancel').props.onPress()
+assert.deepEqual(assignments.splice(0), [], 'previews and cancelled drafts do not write')
+labelled(gallery.render({}), 'Select theme Clay').props.onPress()
+labelled(gallery.render({}), 'Apply theme').props.onPress()
+await flush()
+assert.deepEqual(assignments.splice(0), [['appearance.theme', 'clay']])
 
 const updatesPage = local('UpdatesPage')
 const updateProps = { scroll: { current: null }, onTargetLayout() {}, onContentSizeChange() {} }

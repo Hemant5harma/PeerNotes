@@ -16,6 +16,48 @@ async function setup(t) {
   return { core, space, spaceId: space.id }
 }
 
+test('editor metadata omits hidden notes, duplicate titles, excerpts and attachment previews', async (t) => {
+  const { core, spaceId } = await setup(t)
+  const view = fakeView()
+  const folderId = newId()
+  const hidden = newId()
+  await view.put(K.folder(folderId), { folderId, parentId: null, name: 'Visible', order: 'a0' })
+  await view.put(K.folder(hidden), { folderId: hidden, parentId: null, deleted: true })
+  const names = [' Plan ', 'PLAN', '   ', 'Trash', 'Hidden', 'Meeting']
+  for (const [i, name] of names.entries()) {
+    const noteId = String(i).padStart(32, '0')
+    await view.put(K.note(noteId), {
+      noteId,
+      name,
+      folderId: i === 4 ? hidden : folderId,
+      deleted: i === 3,
+      excerpt: 'Long preview'
+    })
+  }
+  const file = { hash: 'aa'.repeat(32), name: 'Cover', mime: 'image/png', size: 42 }
+  await view.put(K.att(file.hash), { ...file, thumb: 'thumbnail', w: 100, h: 50 })
+  await view.put(K.att('bb'.repeat(32)), { ...file, deleted: true })
+  let folderReads = 0
+  const stream = view.createReadStream
+  view.createReadStream = (range, options) => {
+    if (range.gte === 'folder/') folderReads++
+    return stream(range, options)
+  }
+  const api = Object.create(core)
+  api.spaces = new Map([[spaceId, { view }]])
+  const d = createDispatcher(() => api, { mobile: true })
+  const list = await api.notesList({ spaceId, folderId })
+  t.is(folderReads, 1)
+  t.is(list.length, 5, 'explicitly trashed notes stay available')
+  t.is(list[3].deleted, true)
+  list[0].name = 'mutated a copy'
+  t.alike((await d.handle('notes.titles', { spaceId })).result, ['Plan', 'Meeting'])
+  t.alike((await d.handle('attachments.metadata', { spaceId })).result, [file])
+  t.is((await api.attachmentsList({ spaceId }))[0].thumb, 'thumbnail')
+  t.is((await d.handle('notes.titles', { spaceId: 'bad' })).error.code, 'INVALID_INPUT')
+  t.is((await d.handle('attachments.metadata', { spaceId: 'ff'.repeat(32) })).error.code, 'NOT_FOUND')
+})
+
 test('backlink scans finish safely when a remote update invalidates an in-flight cache', async function (t) {
   const view = fakeView()
   const folderId = newId()
@@ -58,10 +100,12 @@ test('folder deletion hides the subtree in lists, search and cached backlinks; r
     await core.noteCreateText({ spaceId, folderId, name: 'Hidden', text: 'needle [[Target]]' })
   }
   t.is((await core.notesBacklinks({ spaceId, noteId: target })).length, 2)
+  t.alike((await core.noteTitles({ spaceId })).sort(), ['Hidden', 'Target'])
   const index = new SearchIndex()
   await index.build(space.view)
   t.is(index.search('needle').length, 2)
   await core.folderDelete({ spaceId, folderId: root })
+  t.alike(await core.noteTitles({ spaceId }), ['Target'])
   t.alike(
     (await core.foldersList({ spaceId })).map((f) => f.folderId),
     [outside]

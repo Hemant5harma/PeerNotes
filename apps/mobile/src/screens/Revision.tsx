@@ -14,6 +14,8 @@ import { useTheme } from '../theme'
 import { radii, space, type, weight } from '../theme/tokens'
 import type { Note, NoteVersion, Space } from '../types'
 import { versionLabel, VersionDevice } from './History'
+import { InkBook, isHandwritten, inkSvg } from '@peernotes/shared/ink'
+import { SvgXml } from 'react-native-svg'
 
 type RevisionParams = { spaceId?: string; noteId?: string; versionId?: string }
 type VersionWithText = NoteVersion & { text: string }
@@ -148,7 +150,18 @@ export default function Revision() {
     )
   }
 
-  const diff = useMemo(() => (version && current ? compare(version.text, current.body) : null), [current, version])
+  const previews = useMemo(() => {
+    if (!version || !isHandwritten(version.text)) return null
+    try {
+      return new InkBook(version.text).visible.map((page) => inkSvg(page))
+    } catch {
+      return []
+    }
+  }, [version])
+  const diff = useMemo(
+    () => (!previews && version && current ? compare(version.text, current.body) : null),
+    [current, version, previews]
+  )
 
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: colors.paper }]}>
@@ -176,68 +189,80 @@ export default function Revision() {
                 </Text>
                 <VersionDevice version={version} />
               </View>
-              <Text accessibilityRole="header" style={[styles.headerTitle, { color: colors.text }]}>
-                Changes to the current version
-              </Text>
-              {comparisonLoading ? (
-                <ActivityIndicator accessibilityLabel="Loading comparison" color={colors.accent} />
-              ) : diff ? (
-                <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.paper2 }]}>
-                  {[
-                    {
-                      change: diff.before,
-                      title: 'Before',
-                      action: 'Removed',
-                      tint: colors.danger,
-                      decoration: 'line-through'
-                    },
-                    {
-                      change: diff.after,
-                      title: 'After',
-                      action: 'Added',
-                      tint: colors.success,
-                      decoration: 'underline'
-                    }
-                  ].map(({ change, title, action, tint, decoration }, index) => (
-                    <View
-                      key={title}
-                      style={[styles.diffRow, index === 1 && { borderTopWidth: 1, borderColor: colors.border }]}
-                    >
-                      <Text style={[styles.diffLabel, { color: colors.textMuted }]}>
-                        {title}
-                        {change.change ? ' · ' + action : ''}
-                      </Text>
-                      <Text style={[styles.body, { color: colors.text }]}>
-                        {change.left}
-                        <Text style={{ color: tint, textDecorationLine: decoration as 'line-through' | 'underline' }}>
-                          {change.change}
-                        </Text>
-                        {change.right}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
+              {previews ? (
+                previews.length ? (
+                  previews.map((xml, i) => <SvgXml key={i} xml={xml} height={360} width="100%" />)
+                ) : (
+                  <Text style={{ color: colors.textMuted }}>No pages to preview</Text>
+                )
               ) : (
-                <Text style={[styles.secondary, { color: colors.textMuted }]}>
-                  {current ? 'No text changes.' : 'The current version is unavailable.'}
-                </Text>
+                <>
+                  <Text accessibilityRole="header" style={[styles.headerTitle, { color: colors.text }]}>
+                    Changes to the current version
+                  </Text>
+                  {comparisonLoading ? (
+                    <ActivityIndicator accessibilityLabel="Loading comparison" color={colors.accent} />
+                  ) : diff ? (
+                    <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.paper2 }]}>
+                      {[
+                        {
+                          change: diff.before,
+                          title: 'Before',
+                          action: 'Removed',
+                          tint: colors.danger,
+                          decoration: 'line-through'
+                        },
+                        {
+                          change: diff.after,
+                          title: 'After',
+                          action: 'Added',
+                          tint: colors.success,
+                          decoration: 'underline'
+                        }
+                      ].map(({ change, title, action, tint, decoration }, index) => (
+                        <View
+                          key={title}
+                          style={[styles.diffRow, index === 1 && { borderTopWidth: 1, borderColor: colors.border }]}
+                        >
+                          <Text style={[styles.diffLabel, { color: colors.textMuted }]}>
+                            {title}
+                            {change.change ? ' · ' + action : ''}
+                          </Text>
+                          <Text style={[styles.body, { color: colors.text }]}>
+                            {change.left}
+                            <Text
+                              style={{ color: tint, textDecorationLine: decoration as 'line-through' | 'underline' }}
+                            >
+                              {change.change}
+                            </Text>
+                            {change.right}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  ) : (
+                    <Text style={[styles.secondary, { color: colors.textMuted }]}>
+                      {current ? 'No text changes.' : 'The current version is unavailable.'}
+                    </Text>
+                  )}
+                  <TouchableOpacity
+                    style={styles.toggle}
+                    accessibilityRole="button"
+                    accessibilityLabel={expanded ? 'Hide full version' : 'Show full version'}
+                    accessibilityState={{ expanded }}
+                    onPress={() => setExpanded(!expanded)}
+                  >
+                    <Text style={[styles.buttonText, { color: colors.accent }]}>
+                      {expanded ? 'Hide full version' : 'Show full version'}
+                    </Text>
+                  </TouchableOpacity>
+                  {expanded ? (
+                    <Text selectable style={[styles.body, { color: colors.text }]}>
+                      {version.text}
+                    </Text>
+                  ) : null}
+                </>
               )}
-              <TouchableOpacity
-                style={styles.toggle}
-                accessibilityRole="button"
-                accessibilityLabel={expanded ? 'Hide full version' : 'Show full version'}
-                accessibilityState={{ expanded }}
-                onPress={() => setExpanded(!expanded)}
-              >
-                <Text style={[styles.buttonText, { color: colors.accent }]}>
-                  {expanded ? 'Hide full version' : 'Show full version'}
-                </Text>
-              </TouchableOpacity>
-              {expanded ? (
-                <Text selectable style={[styles.body, { color: colors.text }]}>
-                  {version.text}
-                </Text>
-              ) : null}
               {error ? (
                 <Text accessibilityRole="alert" style={[styles.secondary, { color: colors.danger }]}>
                   {error}

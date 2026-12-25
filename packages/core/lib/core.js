@@ -29,11 +29,13 @@ const { verifyManifest, pickArtifact, verifyFile } = require('./updates')
 const { Registry } = require('./registry')
 const { createLogger } = require('./log')
 const reader = require('./reader')
+const { preserveOnMove } = require('./ai-access')
 const { storageStats } = require('./storage')
 const { exportSpace, exportNote, importMarkdownFolder, buildRecoveryKit } = require('./import-export')
 const { newId, hex } = require('./ids')
 const { cleanLabel } = require('./schema')
 const { excerptOf } = require('./excerpt')
+const { isInk, inkDelta, readInk, HEADER: INK_HEADER } = require('./ink')
 const { PeerNotesError } = require('./errors')
 const { LEVELS: MCP_LEVELS, deviceMcpKey, normalizeDeviceMcp, isPlainObject } = require('./device-mcp')
 const link = require('./link')
@@ -54,8 +56,19 @@ const {
   CODE_FIND_REFRESH_MS,
   CODE_APPROVAL_TIMEOUT_MS,
   CODE_PROTOCOL,
+  MAX_NOTE_UPDATE,
   MAX_NOTE_UPDATE_INFLATED
 } = require('./constants')
+
+// Valid edits can exceed the event limit when merged, especially on replay.
+// Split only between edits, keeping the same order and one Autobase append.
+function mergeEditorUpdates(buffers) {
+  if (buffers.length === 1) return buffers
+  const merged = Y.mergeUpdates(buffers)
+  if (merged.byteLength <= MAX_NOTE_UPDATE) return [merged]
+  const middle = Math.floor(buffers.length / 2)
+  return [...mergeEditorUpdates(buffers.slice(0, middle)), ...mergeEditorUpdates(buffers.slice(middle))]
+}
 
 // Auto snapshot: first text change once the newest snapshot of a note is this old.
 const SNAPSHOT_GAP_MS = 10 * 60 * 1000
@@ -659,6 +672,7 @@ class SpacesCore extends EventEmitter {
 
   _startLive(space) {
     space.openNotes = new Map()
+    space.inkViewers = new Map()
     space.pendingNotes = new Map()
     space._beforeClose = async () => {
       if (!space.live) return
@@ -690,6 +704,10 @@ class SpacesCore extends EventEmitter {
     space.live.on('edit', ({ noteId, update }) => {
       if (!space.openNotes.has(noteId) || space.closing || this._closed) return
       space.track(this._receiveEdit(space, noteId, update)).catch(() => {})
+    })
+    space.live.on('preview', ({ noteId, writer, line }) => {
+      if (!space.inkViewers.has(noteId) || space.closing || this._closed) return
+      this.emit('event', 'ink.preview', { spaceId: space.id, noteId, writer, line })
     })
     for (const conn of this.conns) space.live.attach(conn)
     space.on('membership-change', () => {
@@ -870,12 +888,17 @@ class SpacesCore extends EventEmitter {
     const edits = pending.edits.splice(0)
     pending.bytes = 0
     try {
+      // A commit holds the note queue. Start an outstanding group now so the
+      // next live edit doesn't have to wait for the journal timer as well.
+      if (edits.some((edit) => edit.seq === null)) space.journal.flushPending()
       await Promise.all(edits.map((edit) => edit.ready))
       await this._requireLiveEditor(space)
-      const merged = b4a.from(Y.mergeUpdates(edits.map((edit) => edit.buf)))
+      const [first, ...rest] = mergeEditorUpdates(edits.map((edit) => edit.buf))
       const preText = await reader.getNoteText(space.view, noteId)
       await this._snapshotBefore(space, noteId, { text: preText })
-      await space.write('note.update', { noteId, update: b4a.toString(merged, 'base64') })
+      const payload = (buf) => ({ noteId, update: b4a.toString(buf, 'base64') })
+      const followUps = rest.map((buf) => ({ type: 'note.update', payload: payload(buf) }))
+      await space.write('note.update', payload(first), 0, { followUps })
     } catch (err) {
       pending.edits.unshift(...edits)
       pending.bytes += edits.reduce((n, edit) => n + edit.bytes, 0)
@@ -968,6 +991,10 @@ class SpacesCore extends EventEmitter {
     this.cache.pin(spaceId, noteId)
     space.openNotes.set(noteId, count + 1)
     space.live.setOpenNotes([...space.openNotes.keys()])
+    if (params.inkPreview === true) {
+      space.inkViewers.set(noteId, (space.inkViewers.get(noteId) || 0) + 1)
+      space.live.setPreviewNotes([...space.inkViewers.keys()])
+    }
     return {}
   }
 
@@ -985,6 +1012,12 @@ class SpacesCore extends EventEmitter {
     const count = space.openNotes.get(noteId) || 0
     if (count > 1) space.openNotes.set(noteId, count - 1)
     else space.openNotes.delete(noteId)
+    if ((params.inkPreview === true || count <= 1) && space.inkViewers.has(noteId)) {
+      const viewers = space.inkViewers.get(noteId)
+      if (viewers > 1 && count > 1) space.inkViewers.set(noteId, viewers - 1)
+      else space.inkViewers.delete(noteId)
+      space.live.setPreviewNotes([...space.inkViewers.keys()])
+    }
     this.cache.unpin(spaceId, noteId)
     space.live.setOpenNotes([...space.openNotes.keys()])
     return {}
@@ -3486,7 +3519,10 @@ class SpacesCore extends EventEmitter {
       }
       fields.name = name
     }
-    if (parentId !== undefined) fields.parentId = parentId
+    if (parentId !== undefined) {
+      await preserveOnMove(this, spaceId, 'folder', folderId, parentId)
+      fields.parentId = parentId
+    }
     if (order !== undefined) fields.order = order
     if (color !== undefined) fields.color = color
     if (icon !== undefined) fields.icon = icon
@@ -3514,21 +3550,31 @@ class SpacesCore extends EventEmitter {
 
   async notesList({ spaceId, folderId }) {
     const space = this._getSpace(spaceId)
-    const notes = await reader.listNotes(space.view)
-    const liveFolders = new Set((await reader.effectiveFolders(space.view)).map((f) => f.folderId))
-    const filtered = notes.filter((n) => liveFolders.has(n.folderId) && (!folderId || n.folderId === folderId))
-    return filtered.map((n) => ({ ...n, excerpt: n.excerpt || '' }))
+    return reader.visibleFolderNotes(space.view, folderId)
   }
 
-  async noteGet({ spaceId, noteId, commitPending }) {
+  async noteTitles({ spaceId }) {
+    return reader.noteTitles(this._getSpace(spaceId).view)
+  }
+
+  async noteGet({ spaceId, noteId, commitPending }, mobile = false) {
     const space = this._getSpace(spaceId)
     // Mobile note actions need the last journaled edit before reading the view.
     if (commitPending === true) await this.commitNote(space, noteId)
     const note = await reader.getNote(space.view, noteId)
     if (!note) throw new PeerNotesError('NOT_FOUND', 'Note not found')
     const doc = await reader.loadNoteDoc(space.view, noteId)
-    const ydoc = doc ? b4a.toString(Y.encodeStateAsUpdate(doc), 'base64') : ''
     const body = doc ? doc.getText('md').toString() : ''
+    // Android ink has its own live cursor. Avoid transferring the same notebook
+    // as text, base64 Yjs state and a second full snapshot on editor mount.
+    if (mobile && isInk(body)) {
+      if (this.liveSync && space.openNotes.has(noteId)) {
+        const current = await this.inkRead({ spaceId, noteId })
+        return { ...note, body: current.body, inkCursor: current.cursor }
+      }
+      return { ...note, body }
+    }
+    const ydoc = doc ? b4a.toString(Y.encodeStateAsUpdate(doc), 'base64') : ''
     return { ...note, excerpt: note.excerpt || '', body, ydoc }
   }
 
@@ -3550,7 +3596,12 @@ class SpacesCore extends EventEmitter {
     return this._createNote(space, newId(), { folderId, name, order, update }, requireApplied)
   }
 
-  async _createNote(space, noteId, { folderId, name, order, update }, requireApplied = false) {
+  async _createNote(
+    space,
+    noteId,
+    { folderId, name, order, update, author = 'user', beforeAppend },
+    requireApplied = false
+  ) {
     // One append: a note is never saved without its text, and it costs one storage write.
     const followUps = []
     let text = ''
@@ -3564,13 +3615,14 @@ class SpacesCore extends EventEmitter {
     }
     if (text !== '') {
       // history starts with the initial text; the list preview is stored with the note
-      const version = { noteId, label: null, text: reader.encodeVersionText(text), author: 'user' }
+      const version = { noteId, label: null, text: reader.encodeVersionText(text), author }
       followUps.push({ type: 'note.version', payload: version, optional: true })
       const excerpt = excerptOf(text, name || '')
       if (excerpt !== '') followUps.push({ type: 'note.excerpt', payload: { noteId, excerpt }, optional: true })
     }
     const ev = await space.write('note.create', { noteId, folderId, name: name || '', order: order || 'a0' }, 0, {
       requireApplied,
+      beforeAppend,
       followUps
     })
     if (text !== '') this._lastSnap.set(space.id + noteId, ev.ts)
@@ -3578,11 +3630,50 @@ class SpacesCore extends EventEmitter {
     return { noteId }
   }
 
+  async inkPreview({ spaceId, noteId, line }) {
+    const space = this._getSpace(spaceId)
+    if (!space.live?.canPreview(noteId) || !space.openNotes.has(noteId) || line.length > 1024) return { sent: 0 }
+    await this._requireLiveEditor(space)
+    if (space.closing || !space.live || !space.openNotes.has(noteId)) return { sent: 0 }
+    return { sent: space.live.publishPreview(noteId, line) }
+  }
+
+  async inkRead({ spaceId, noteId, cursor }) {
+    const space = this._getSpace(spaceId)
+    await space.syncReady
+    if (this.liveSync) {
+      this.cache.pin(spaceId, noteId)
+      try {
+        return readInk(await this.cache.get(spaceId, noteId), cursor)
+      } finally {
+        this.cache.unpin(spaceId, noteId)
+      }
+    }
+    const body = await reader.getNoteText(space.view, noteId)
+    if (!isInk(body)) throw new PeerNotesError('INVALID_INPUT', 'Expected a handwritten note')
+    return { body }
+  }
+
+  async inkCreate({ spaceId, folderId, name }) {
+    return this.noteCreateText({ spaceId, folderId, name, text: INK_HEADER }, true)
+  }
+
   // `author: 'ai'` (+ optional `label`) records the text as it was BEFORE the
   // edit as an 'ai' version, whatever the snapshot gap, so the edit is revertable.
-  async noteUpdate({ spaceId, noteId, update, author, label }) {
+  async noteUpdate({ spaceId, noteId, update, author, label }, inkLine = undefined) {
     const space = this._getSpace(spaceId)
-    if (!this.liveSync) return this._noteUpdateImmediate(space, { noteId, update, author, label })
+    if (!this.liveSync) {
+      if (inkLine === undefined) return this._noteUpdateImmediate(space, { noteId, update, author, label })
+      return this._queueNote(spaceId, noteId, async () => {
+        await this._requireEditor(space)
+        const doc = await reader.loadNoteDoc(space.view, noteId)
+        try {
+          return await this._noteUpdateImmediate(space, { noteId, update: inkDelta(doc, inkLine) })
+        } finally {
+          doc?.destroy()
+        }
+      })
+    }
     await this._readyForWrites(space)
     const result = await this._queueNote(spaceId, noteId, async () => {
       if (author === 'ai' || author === 'import' || author === 'restore') {
@@ -3590,22 +3681,32 @@ class SpacesCore extends EventEmitter {
         return { saved: Promise.resolve(await this._noteUpdateImmediate(space, { noteId, update, author, label })) }
       }
       await this._requireLiveEditor(space)
+      if (inkLine !== undefined) {
+        if (space.pendingNotes.get(noteId)?.bytes >= this.commitTiming.maxPendingBytes)
+          await this._commitNote(space, noteId)
+        update = inkDelta(await this.cache.get(spaceId, noteId), inkLine)
+      }
       const check = validateEvent(
         { v: 2, type: 'note.update', id: newId(), sp: space.id, ts: 1, writer: space.myWriter, noteId, update },
         space.myWriter
       )
       if (!check.ok) throw new PeerNotesError('INVALID_INPUT', check.reason || 'invalid event')
       const buf = b4a.from(update, 'base64')
-      let newContent
+      let needsSave
       let pending = space.pendingNotes.get(noteId)
       this.cache.pin(spaceId, noteId)
       try {
-        newContent = await this.cache.apply(spaceId, noteId, buf, 'local')
-        if (newContent) pending = this._pendingNote(space, noteId)
+        needsSave = await this.cache.applyForSave(spaceId, noteId, buf)
+        if (needsSave) pending = this._pendingNote(space, noteId)
       } finally {
         this.cache.unpin(spaceId, noteId)
       }
-      if (!newContent) return { saved: Promise.resolve({ noteId }) }
+      if (!needsSave) {
+        // A timed-out RPC can retry an edit that is only in the cache. Wait
+        // outside the note lock, including retrying a failed durable fallback.
+        if (!pending) return { saved: Promise.resolve({ noteId }) }
+        return { saved: this._editorSaved(space, noteId, Promise.all(pending.edits.map((edit) => edit.ready))) }
+      }
       if (space.openNotes.has(noteId)) {
         try {
           space.live.publish(noteId, buf)
@@ -3630,14 +3731,15 @@ class SpacesCore extends EventEmitter {
       pending.edits.push(edit)
       pending.bytes += edit.bytes
       this._scheduleCommit(space, noteId, pending)
-      return {
-        saved: edit.ready.then(async () => {
-          if (space.journalFailed) await this.commitNote(space, noteId)
-          return { noteId }
-        })
-      }
+      return { saved: this._editorSaved(space, noteId, edit.ready) }
     })
     return result.saved
+  }
+
+  async _editorSaved(space, noteId, ready) {
+    await ready
+    if (space.journalFailed) await this.commitNote(space, noteId)
+    return { noteId }
   }
 
   async _noteUpdateImmediate(space, { noteId, update, author, label }) {
@@ -3678,7 +3780,7 @@ class SpacesCore extends EventEmitter {
     return this._queueNote(params.spaceId, params.noteId, () => this._noteUpdateTextInner(params))
   }
 
-  async _noteUpdateTextInner({ spaceId, noteId, text, author, label, expectedText }) {
+  async _noteUpdateTextInner({ spaceId, noteId, text, author, label, expectedText, beforeAppend }, restoring = false) {
     const space = this._getSpace(spaceId)
     await this._commitNote(space, noteId)
     const next = typeof text === 'string' ? text : ''
@@ -3689,7 +3791,7 @@ class SpacesCore extends EventEmitter {
     }
     if (!doc) {
       const update = this._textToUpdate(next)
-      await space.write('note.update', { noteId, update })
+      await space.write('note.update', { noteId, update }, 0, { beforeAppend })
       if (this.liveSync) await this.cache.apply(spaceId, noteId, b4a.from(update, 'base64'), 'local')
       await this._trySetExcerpt(space, noteId, next)
       this._invalidateBacklinks(space)
@@ -3698,7 +3800,10 @@ class SpacesCore extends EventEmitter {
     const ytext = doc.getText('md')
     const prev = ytext.toString()
     if (prev === next) return { noteId }
-    await this._snapshotBefore(space, noteId, { text: prev, author, label })
+    if (beforeAppend) await beforeAppend()
+    if (isInk(prev) && !(restoring && isInk(next)))
+      throw new PeerNotesError('INVALID_INPUT', 'Use the handwriting editor to edit this note')
+    await this._snapshotBefore(space, noteId, { text: prev, author, label, beforeAppend })
     let start = 0
     const max = Math.min(prev.length, next.length)
     while (start < max && prev.charCodeAt(start) === next.charCodeAt(start)) start++
@@ -3725,7 +3830,7 @@ class SpacesCore extends EventEmitter {
       if (endNext > start) ytext.insert(start, next.slice(start, endNext))
     })
     const delta = Y.encodeStateAsUpdate(doc, before)
-    await space.write('note.update', { noteId, update: b4a.toString(delta, 'base64') })
+    await space.write('note.update', { noteId, update: b4a.toString(delta, 'base64') }, 0, { beforeAppend })
     if (this.liveSync) await this.cache.apply(spaceId, noteId, delta, 'local')
     await this._trySetExcerpt(space, noteId, next)
     this._invalidateBacklinks(space)
@@ -3742,8 +3847,10 @@ class SpacesCore extends EventEmitter {
     if (!(await this._canEdit(space))) throw new PeerNotesError('NOT_WRITABLE', 'This space is read-only for you')
   }
 
-  async _writeSnapshot(space, noteId, text, { author = 'user', label = null }) {
-    const ev = await space.write('note.version', { noteId, label, text: reader.encodeVersionText(text), author })
+  async _writeSnapshot(space, noteId, text, { author = 'user', label = null, beforeAppend }) {
+    const ev = await space.write('note.version', { noteId, label, text: reader.encodeVersionText(text), author }, 0, {
+      beforeAppend
+    })
     this._lastSnap.set(space.id + noteId, ev.ts)
     return ev
   }
@@ -3752,13 +3859,17 @@ class SpacesCore extends EventEmitter {
   // the note is >= 10 minutes old (or there is none), snapshot the text as it is
   // right now (= the end state of the previous editing burst). Never throws: a
   // failed snapshot must not fail the edit.
-  async _snapshotBefore(space, noteId, { text, author, label }) {
+  async _snapshotBefore(space, noteId, { text, author, label, beforeAppend }) {
     try {
       const getText = async () => (typeof text === 'string' ? text : reader.getNoteText(space.view, noteId))
       if (author === 'ai') {
         if (!(await this._canEdit(space))) return
         const cleaned = typeof label === 'string' ? cleanLabel(label) : ''
-        await this._writeSnapshot(space, noteId, await getText(), { author: 'ai', label: cleaned || 'Edited by AI' })
+        await this._writeSnapshot(space, noteId, await getText(), {
+          author: 'ai',
+          label: cleaned || 'Edited by AI',
+          beforeAppend
+        })
         return
       }
       const key = space.id + noteId
@@ -3782,6 +3893,12 @@ class SpacesCore extends EventEmitter {
     } catch (err) {
       this.log('warn', 'snapshot-failed', { message: err.message })
     }
+  }
+
+  async noteHistorySummary({ spaceId, noteId }) {
+    const space = this._getSpace(spaceId)
+    if (!(await reader.getNote(space.view, noteId))) throw new PeerNotesError('NOT_FOUND', 'Note not found')
+    return reader.historySummary(space.view, noteId)
   }
 
   async noteHistory({ spaceId, noteId }) {
@@ -3853,7 +3970,7 @@ class SpacesCore extends EventEmitter {
     if (!v) throw new PeerNotesError('NOT_FOUND', 'Version not found')
     const current = await reader.getNoteText(space.view, noteId)
     const backup = await this._writeSnapshot(space, noteId, current, { author: 'restore', label: 'Before restore' })
-    await this._noteUpdateTextInner({ spaceId, noteId, text: v.text })
+    await this._noteUpdateTextInner({ spaceId, noteId, text: v.text }, true)
     return { noteId, restoredVersionId: versionId, backupVersionId: backup.id }
   }
 
@@ -3983,6 +4100,7 @@ class SpacesCore extends EventEmitter {
 
   async noteMove({ spaceId, noteId, folderId }, requireApplied = false) {
     const space = this._getSpace(spaceId)
+    await preserveOnMove(this, spaceId, 'note', noteId, folderId)
     await space.write('note.meta', { noteId, folderId }, 0, { requireApplied })
     this._invalidateBacklinks(space)
     return {}
@@ -4053,6 +4171,34 @@ class SpacesCore extends EventEmitter {
     await space.write('note.version', { noteId, label: label || null, text, author: author || 'user' })
     this._invalidateBacklinks(space)
     return {}
+  }
+
+  // Only the account's Personal space can hold the user's theme library.
+  // Keep this interface narrower than theme.put (no CSS or arbitrary tokens).
+  async personalThemes(action, { themeId, name, colours, font } = {}) {
+    const space = await this.account.resolvePersonal()
+    if (!space) throw new PeerNotesError('NOT_READY', 'Personal space not ready')
+    if (action === 'list') {
+      return (await reader.listThemes(space.view))
+        .filter(({ theme }) => theme.mode === 'both' && typeof theme.colours === 'string')
+        .map(({ themeId, theme }) => ({ themeId, name: theme.name, colours: theme.colours, font: theme.font }))
+    }
+    if (action === 'remove') {
+      await space.write('theme.remove', { themeId })
+      return {}
+    }
+    if (
+      !name.trim() ||
+      name.length > 36 ||
+      /[\r\n]/.test(name) ||
+      !/^[\da-f]{48}$/i.test(colours) ||
+      !['serif', 'sans', 'mono'].includes(font)
+    ) {
+      throw new PeerNotesError('INVALID_INPUT', 'Invalid theme')
+    }
+    const id = themeId || newId()
+    await space.write('theme.put', { themeId: id, theme: { name: name.trim(), mode: 'both', colours, font } })
+    return { themeId: id }
   }
 
   async settingPut({ spaceId, key, value }) {
@@ -4169,6 +4315,10 @@ class SpacesCore extends EventEmitter {
   async attachmentsList({ spaceId }) {
     const space = this._getSpace(spaceId)
     return reader.listAttachments(space.view)
+  }
+
+  async attachmentMetadata({ spaceId }) {
+    return reader.attachmentMetadata(this._getSpace(spaceId).view)
   }
 
   async attachmentDelete({ spaceId, hash }) {

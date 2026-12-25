@@ -8,6 +8,7 @@
 - [Privacy](user/privacy.md): what the app does and does not do with your data.
 - [Git backup](user/backup.md): opt-in backup of your notes to a private Git repository.
 - [Pen drawing (beta)](user/pen-drawing.md): draw and edit pictures in notes on Android.
+- [Handwritten notes](user/handwriting.md): write on plain, ruled, dotted or grid paper and sync editable pages.
 - [Themes](user/themes.md): how themes work, palette sources and contrast adjustments.
 - [Search on Android](user/search.md): find notes and jump to the matching line.
 - [Updates](user/updates.md): how the apps update, and the stable and beta channels.

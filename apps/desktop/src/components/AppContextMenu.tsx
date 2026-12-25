@@ -12,6 +12,7 @@ import {
   Users
 } from 'lucide-react'
 import React from 'react'
+import { PrivacyItem } from '../screens/ai/Privacy'
 
 const ContextMenuContent = ({ children }: { children: React.ReactNode }) => (
   <ContextMenu.Portal>
@@ -45,6 +46,7 @@ const ContextMenuItem = ({
 )
 
 export function FolderContextMenu({
+  folder,
   children,
   onRename,
   onDelete,
@@ -55,6 +57,7 @@ export function FolderContextMenu({
   children: React.ReactNode
   onRename: () => void
   onDelete: () => void
+  folder: { folderId: string; parentId: string | null }
   onNewNote: () => void
   onNewFolder: () => void
   canWrite: boolean
@@ -85,6 +88,7 @@ export function FolderContextMenu({
         >
           <FolderPlus size={14} /> New folder inside
         </ContextMenuItem>
+        <PrivacyItem kind="folder" id={folder.folderId} parent={folder.parentId} />
         <ContextMenu.Separator className="context-menu-separator" />
         <ContextMenuItem
           onSelect={onDelete}
@@ -134,6 +138,7 @@ export function SpaceContextMenu({
 }
 
 export function NoteContextMenu({
+  note,
   children,
   pinned,
   onRename,
@@ -145,6 +150,7 @@ export function NoteContextMenu({
   canWrite
 }: {
   children: React.ReactNode
+  note: { noteId: string; folderId: string }
   pinned: boolean
   onRename: () => void
   onDelete: () => void
@@ -173,6 +179,7 @@ export function NoteContextMenu({
         >
           <Pencil size={14} /> Rename
         </ContextMenuItem>
+        <PrivacyItem kind="note" id={note.noteId} parent={note.folderId} />
         <ContextMenuItem onSelect={onPin}>
           <Pin size={14} /> {pinned ? 'Unpin' : 'Pin'}
         </ContextMenuItem>

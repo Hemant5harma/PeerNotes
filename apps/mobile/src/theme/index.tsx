@@ -1,5 +1,5 @@
-import React, { createContext, useContext, useMemo } from 'react'
-import { useColorScheme } from 'react-native'
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import { AccessibilityInfo, useColorScheme } from 'react-native'
 
 import {
   defaultAccent,
@@ -13,6 +13,8 @@ import {
   type ThemeModeSetting
 } from '@peernotes/shared/palette'
 import { useSetting } from '../settings'
+import { customPalette, decodeTheme } from '@peernotes/shared/custom-theme'
+import { isThemeFamilyId } from '@peernotes/shared/palette'
 import { nativeElevation, radii, space, type, weight, type NativeElevation } from './tokens'
 
 export type ThemeColors = {
@@ -61,6 +63,7 @@ export type Fonts = {
 }
 
 export type Theme = {
+  reduceMotion: boolean
   scheme: 'light' | 'dark'
   family: ThemeFamilyId
   mode: ThemeModeSetting
@@ -85,7 +88,29 @@ const ThemeContext = createContext<Theme | null>(null)
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const systemScheme = useColorScheme()
-  const [family = 'default'] = useSetting<ThemeFamilyId>('appearance.theme')
+  const [reduced] = useSetting<boolean>('appearance.reduceMotion')
+  const [systemReduced, setSystemReduced] = useState(true)
+  useEffect(() => {
+    let active = true
+    const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', (enabled) => {
+      active = false
+      setSystemReduced(enabled)
+    })
+    void AccessibilityInfo.isReduceMotionEnabled().then(
+      (enabled) => {
+        if (active) setSystemReduced(enabled)
+      },
+      () => {}
+    )
+    return () => {
+      active = false
+      subscription.remove()
+    }
+  }, [])
+  const reduceMotion = systemReduced || reduced
+  const [choice = 'default'] = useSetting<string>('appearance.theme')
+  const personal = useMemo(() => decodeTheme(choice), [choice])
+  const family = isThemeFamilyId(choice) ? choice : 'default'
   const [mode = 'system'] = useSetting<ThemeModeSetting>('appearance.mode')
   const [accent = defaultAccent] = useSetting<AccentName>('appearance.accent')
   const [writingFont = 'serif'] = useSetting<'serif' | 'sans' | 'mono'>('appearance.writingFont')
@@ -101,12 +126,17 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }, [family, scheme])
 
   const theme = useMemo<Theme>(() => {
-    const t = resolveVariant(family, variant)
-    const a = resolveFamilyAccent(family, variant, accent)
+    const { t, a } = personal
+      ? customPalette(personal[variant], variant)
+      : {
+          t: resolveVariant(family, variant),
+          a: resolveFamilyAccent(family, variant, accent)
+        }
     const writingStack =
       writingFont === 'sans' ? fontStacks.sans : writingFont === 'mono' ? fontStacks.mono : fontStacks.serif
 
     return {
+      reduceMotion,
       scheme,
       family,
       mode,
@@ -163,7 +193,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         red: t.danger
       }
     }
-  }, [family, variant, accent, writingFont, scheme, mode])
+  }, [family, variant, accent, writingFont, scheme, mode, personal, reduceMotion])
 
   return <ThemeContext.Provider value={theme}>{children}</ThemeContext.Provider>
 }

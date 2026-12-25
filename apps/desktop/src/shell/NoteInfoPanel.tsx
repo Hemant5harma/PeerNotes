@@ -54,6 +54,13 @@ interface VersionInfo {
   label: string | null
 }
 
+interface HistorySummary {
+  recent: VersionInfo[]
+  oldestCreatedAt: number | null
+}
+
+const EMPTY_HISTORY: HistorySummary = { recent: [], oldestCreatedAt: null }
+
 interface NoteInfoPanelProps {
   spaceId: string | null
   space: Space | null
@@ -213,7 +220,8 @@ export function NoteInfoPanel({
   const [error, setError] = useState<string | null>(null)
   const [backlinks, setBacklinks] = useState<BacklinkInfo[]>([])
   const [attachments, setAttachments] = useState<AttachmentInfo[]>([])
-  const [history, setHistory] = useState<VersionInfo[]>([])
+  const [summary, setHistory] = useState<HistorySummary>(EMPTY_HISTORY)
+  const history = summary.recent
   const [members, setMembers] = useState<Person[]>([])
   const [selectedAttachment, setSelectedAttachment] = useState<{ info: AttachmentInfo; data?: string } | null>(null)
 
@@ -238,7 +246,7 @@ export function NoteInfoPanel({
       reloadRef.current = null
       setBacklinks([])
       setAttachments([])
-      setHistory([])
+      setHistory(EMPTY_HISTORY)
       setMembers([])
       setError(null)
       return
@@ -250,7 +258,7 @@ export function NoteInfoPanel({
         const [backlinksResult, attachmentsResult, historyResult, membersResult] = await Promise.allSettled([
           call<BacklinkInfo[]>('notes.backlinks', { spaceId, noteId }),
           call<AttachmentInfo[]>('attachments.list', { spaceId }),
-          call<VersionInfo[]>('notes.history', { spaceId, noteId }),
+          call<HistorySummary>('notes.historySummary', { spaceId, noteId }),
           call<{ persons: Person[] }>('members.list', { spaceId })
         ])
         if (cancelled) return
@@ -285,7 +293,7 @@ export function NoteInfoPanel({
         if (!cancelled) {
           setBacklinks([])
           setAttachments([])
-          setHistory([])
+          setHistory(EMPTY_HISTORY)
           setMembers([])
           setError(e instanceof ApiError ? e.message : 'Could not load note info.')
         }
@@ -349,12 +357,7 @@ export function NoteInfoPanel({
     return out
   }, [wikilinks, backlinks])
 
-  const recentHistory = useMemo(() => history.slice(0, 3), [history])
-
-  const createdAt = useMemo(() => {
-    if (history.length > 0) return history[history.length - 1].createdAt
-    return note?.updatedAt ?? 0
-  }, [history, note])
+  const createdAt = summary.oldestCreatedAt ?? note?.updatedAt ?? 0
 
   const lastEdit = useMemo(() => {
     if (history.length > 0) return formatDateTime(history[0].createdAt)
@@ -513,7 +516,7 @@ export function NoteInfoPanel({
             onToggle={() => toggleSection('history')}
           >
             <div className="right-panel-history">
-              {recentHistory.map((v) => (
+              {history.map((v) => (
                 <div key={v.versionId} className="right-panel-history-row">
                   <span className="right-panel-device-dot" style={formatDeviceDot(v.deviceName)} />
                   <span className="right-panel-history-meta">

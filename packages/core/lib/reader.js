@@ -117,7 +117,7 @@ async function readNoteRecords(view, last) {
   return { version, fork, records }
 }
 
-async function listNotes(view) {
+async function noteListing(view) {
   const live = new Set((await effectiveFolders(view)).map((f) => f.folderId))
   // Chained, so calls at the same version share one read.
   const read = (noteRecords.get(view) || Promise.resolve(null))
@@ -125,8 +125,37 @@ async function listNotes(view) {
     .then((last) => readNoteRecords(view, last))
   noteRecords.set(view, read)
   const { records } = await read
+  return { live, records }
+}
+
+async function listNotes(view) {
+  const { live, records } = await noteListing(view)
   // Copies: the records are shared between calls.
   return Array.from(records.values(), (note) => ({ ...note, deleted: note.deleted || !live.has(note.folderId) }))
+}
+
+// The list RPC omits hidden subtrees, but keeps individually trashed notes.
+async function visibleFolderNotes(view, folderId) {
+  const { live, records } = await noteListing(view)
+  const out = []
+  for (const note of records.values()) {
+    if ((folderId && note.folderId !== folderId) || !live.has(note.folderId)) continue
+    out.push({ ...note, excerpt: note.excerpt || '' })
+  }
+  return out
+}
+
+// Keep the first spelling in key order. The UI sorts in the user's locale.
+async function noteTitles(view) {
+  const { live, records } = await noteListing(view)
+  const titles = new Map()
+  for (const note of records.values()) {
+    if (note.deleted || !live.has(note.folderId)) continue
+    const name = (note.name || '').trim()
+    const key = name.toLowerCase()
+    if (name && !titles.has(key)) titles.set(key, name)
+  }
+  return [...titles.values()]
 }
 
 async function getNote(view, noteId) {
@@ -205,24 +234,45 @@ function decodeVersionText(value) {
   return bytes ? b4a.toString(bytes) : null
 }
 
-function versionMeta(key, value, devices) {
+function versionHeader(key, value, devices) {
   const { createdAt, versionId } = parseVerKey(key)
   const dev = devices ? devices.get(value.writer) : null
-  let bytes = null
-  try {
-    bytes = decodeVersionBytes(value)
-  } catch (err) {
-    if (!err || err.code !== 'NOTE_TOO_LARGE') throw err
-  }
   return {
     versionId,
     createdAt,
     deviceId: value.writer,
     deviceName: dev ? dev.label || '' : '',
     kind: versionKind(value),
-    label: value.label === undefined ? null : value.label,
-    size: bytes ? bytes.length : 0
+    label: value.label === undefined ? null : value.label
   }
+}
+
+function versionMeta(key, value, devices) {
+  let bytes = null
+  try {
+    bytes = decodeVersionBytes(value)
+  } catch (err) {
+    if (!err || err.code !== 'NOTE_TOO_LARGE') throw err
+  }
+  return { ...versionHeader(key, value, devices), size: bytes ? bytes.length : 0 }
+}
+
+// Note Info needs only the edges of the index. Reverse key order matches
+// listVersions, including the event ID tie-breaker. Never inflate snapshots here.
+async function historySummary(view, noteId) {
+  const devices = new Map((await listDevices(view)).map((d) => [d.writer, d]))
+  const range = K.prefixRange('ver/' + noteId + '/')
+  const recent = []
+  for await (const { key, value } of view.createReadStream(range, { reverse: true, limit: 3 })) {
+    recent.push(versionHeader(key, value, devices))
+  }
+  let oldestCreatedAt = recent.length ? recent[recent.length - 1].createdAt : null
+  if (recent.length === 3) {
+    for await (const { key } of view.createReadStream(range, { limit: 1 })) {
+      oldestCreatedAt = parseVerKey(key).createdAt
+    }
+  }
+  return { recent, oldestCreatedAt }
 }
 
 // All versions of a note, newest first (no text).
@@ -262,6 +312,16 @@ async function listAttachments(view) {
   const out = []
   for await (const { value } of view.createReadStream(K.prefixRange('att/'))) {
     out.push(value)
+  }
+  return out
+}
+
+async function attachmentMetadata(view) {
+  const out = []
+  for await (const { value } of view.createReadStream(K.prefixRange('att/'))) {
+    if (value.deleted) continue
+    const { hash, name, mime, size } = value
+    out.push({ hash, name, mime, size })
   }
   return out
 }
@@ -453,16 +513,20 @@ module.exports = {
   isUnderDeleted,
   getFolder,
   listNotes,
+  visibleFolderNotes,
+  noteTitles,
   getNote,
   loadNoteDoc,
   getNoteText,
   getNoteYdoc,
   listVersions,
+  historySummary,
   getVersion,
   latestVersion,
   encodeVersionText,
   decodeVersionText,
   listAttachments,
+  attachmentMetadata,
   getAttachment,
   getSetting,
   listSettings,

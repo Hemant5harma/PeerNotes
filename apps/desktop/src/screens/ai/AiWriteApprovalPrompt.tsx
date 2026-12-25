@@ -16,37 +16,20 @@ type ApprovalRequest = {
   tool: string
   spaceId: string | null
   spaceName: string
+  folderName: string
+  name: string
+  previous: string
+  text: string
+  client: string
 }
 
-type Choice = 'once' | 'always' | 'deny'
+type Choice = 'once' | 'deny'
 
 // Plain words for the write tools; unknown tools fall back to their name.
 const ACTIONS: Record<string, string> = {
   create_note: 'create a note',
   update_note: 'update a note',
-  append_to_note: 'add to a note',
-  insert_under_heading: 'add text under a heading',
-  replace_in_note: 'replace text in a note',
-  rename_note: 'rename a note',
-  move_note: 'move a note',
-  set_note_properties: "change a note's properties",
-  pin_note: 'pin or unpin a note',
-  delete_note: 'delete a note',
-  restore_version: 'restore an older version of a note',
-  create_folder: 'create a folder',
-  rename_folder: 'rename a folder',
-  move_folder: 'move a folder',
-  get_daily_note: "open or create today's note",
-  update_settings: 'change your settings',
-  create_theme: 'create a theme',
-  update_theme: 'change a theme',
-  apply_theme: 'switch your theme',
-  create_css_snippet: 'add a CSS snippet',
-  toggle_css_snippet: 'turn a CSS snippet on or off',
-  set_layout: 'change the layout',
-  set_shortcut: 'change a keyboard shortcut',
-  create_template: 'create a template',
-  create_smart_folder: 'create a smart folder'
+  append_to_note: 'add to a note'
 }
 
 export function describeAiAction(tool: string): string {
@@ -57,6 +40,11 @@ export function AiWriteApprovalPrompt() {
   const { add: addToast } = useToasts()
   const [queue, setQueue] = useState<ApprovalRequest[]>([])
   const [busy, setBusy] = useState(false)
+
+  useBackendEvent('mcp.saved', (data) => {
+    const { client } = data as { client: string }
+    addToast({ message: 'Saved the change from ' + client + '.' })
+  })
 
   useBackendEvent('mcp.approval', (data) => {
     const req = data as ApprovalRequest | null
@@ -119,7 +107,7 @@ export function AiWriteApprovalPrompt() {
           </div>
           <div className="modal-body" id="ai-approval-desc">
             <p>
-              An AI client wants to <strong>{describeAiAction(head.tool)}</strong>
+              {head.client} wants to <strong>{describeAiAction(head.tool)}</strong>
               {space ? (
                 <>
                   {' '}
@@ -129,17 +117,23 @@ export function AiWriteApprovalPrompt() {
               .
             </p>
             <p className="ai-approval-detail">
-              Tool: <code>{head.tool}</code>
+              {head.folderName} › <strong>{head.name || 'Untitled'}</strong>
             </p>
-            <p className="ai-approval-detail">“Always allow” stops asking for this tool on this computer.</p>
-            <p className="ai-approval-hint">No answer in 45 seconds denies it. Change this in Settings → AI access.</p>
+            {head.tool !== 'create_note' ? (
+              <details>
+                <summary>Current text</summary>
+                <pre className="ai-preview-text">{head.previous}</pre>
+              </details>
+            ) : null}
+            <strong>{head.tool === 'append_to_note' ? 'Text to add' : 'Proposed text'}</strong>
+            <pre className="ai-preview-text">
+              {head.tool === 'append_to_note' ? head.text.slice(head.previous.length) : head.text}
+            </pre>
+            <p className="ai-approval-hint">No answer in 45 seconds denies this change.</p>
           </div>
           <div className="modal-actions">
             <button className="button-secondary" disabled={busy} autoFocus onClick={() => void respond('deny')}>
               Deny
-            </button>
-            <button className="button-secondary" disabled={busy} onClick={() => void respond('always')}>
-              Always allow
             </button>
             <button className="button-primary" disabled={busy} onClick={() => void respond('once')}>
               Allow once

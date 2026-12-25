@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import { createWritingConsent, writingEdit, writingInput } from '../src/screens/ai/ai-writing.ts'
+import { aiReady, createWritingConsent, writingEdit, writingInput } from '../src/screens/ai/ai-writing.ts'
 import { buildKeymap } from '../src/commands.ts'
 
 // Drive the request hook without Electron, a real editor, or a provider.
@@ -178,6 +178,20 @@ function fixture({ shared = false, writable = true } = {}) {
     }
   }
 }
+
+test('ChatGPT requires an active session and keeps shared-space consent separate by account', () => {
+  const settings = { enabled: true, provider: 'chatgpt', model: 'vision-1', baseUrl: 'https://api.openai.com/v1' }
+  assert.equal(aiReady(settings), false)
+  const first = { ...settings, chatgpt: { signedIn: true, activeId: '0' } }
+  assert.equal(aiReady(first), true)
+  const consent = createWritingConsent(
+    () => '',
+    () => {}
+  )
+  consent.remember('space', first)
+  assert.equal(consent.has('space', first), true)
+  assert.equal(consent.has('space', { ...settings, chatgpt: { signedIn: true, activeId: '1' } }), false)
+})
 
 test('toolbar menu adapts to selection and opens settings when AI is off', async () => {
   const f = fixture()

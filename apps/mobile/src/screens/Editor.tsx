@@ -131,6 +131,8 @@ import { registerFlush } from '../lifecycle'
 import { saveLabels, syncLabel, syncText, userMessage } from '../labels'
 import { useBackHandler, useBeforePop, useNav } from '../nav'
 import { createNewNote, rememberNoteDestination } from '../newNote'
+import { isHandwritten } from '@peernotes/shared/ink'
+import Handwriting from '../ink/Handwriting'
 import {
   listNoteAttachments,
   listNoteTitles,
@@ -378,7 +380,10 @@ export default function Editor() {
     return getEditorMode<NoteView>(spaceId, noteId) ?? defaultView
   })
   const [keyboardTools] = useSetting<string[]>('editor.keyboardTools')
-  const [webReady, setWebReady] = useState(false)
+  const [webViewReady, setWebReady] = useState(false)
+  // The WebView can report ready while notes.get is still resolving. Once
+  // handwriting takes over, stop sending it text-editor metadata and settings.
+  const webReady = webViewReady && !(note && isHandwritten(note.body))
   const [webOpened, setWebOpened] = useState(false)
   const [webVersion, setWebVersion] = useState(0)
   const [rendererRecovery, setRendererRecovery] = useState<{ reason: string | null } | null>(null)
@@ -572,7 +577,7 @@ export default function Editor() {
       }
       const recovery = recoveryJournal.read()
       const name = recovery.title ?? n.name
-      setLoadedPreview(rememberPreview(name, n.body))
+      setLoadedPreview(rememberPreview(name, isHandwritten(n.body) ? 'Handwritten note' : n.body))
       if (recovery.updates.length > 0 && !n.ydoc) {
         const { update } = await call<{ update: string }>('notes.diff', { spaceId, noteId, stateVector: 'AA==' })
         n = { ...n, ydoc: update }
@@ -773,24 +778,26 @@ export default function Editor() {
   }, [spaceId, noteId, acknowledgeSave, applyError, scheduleRecovery])
 
   const drainPending = useCallback(async () => {
-    const canSend = () => (!reloadingRef.current || rendererLostRef.current) && saveQueue.hasPending()
+    const canSend = () => !reloadingRef.current || rendererLostRef.current
     try {
-      if (!canSend()) return
+      if (!canSend() || !saveQueue.hasPending()) return
       savingRef.current += 1
       saveErrorsRef.current.body = null
       applyError(null)
       try {
-        while (canSend()) {
-          await saveQueue.sendRound(
+        while (canSend() && saveQueue.hasPending()) {
+          await saveQueue.drain(
             (update) => call('notes.update', { spaceId, noteId, update }),
             () => {
               acknowledgeSave()
               if (mountedRef.current) scheduleRecovery()
-            }
+            },
+            canSend
           )
         }
       } catch (e) {
         saveErrorsRef.current.body = userMessage(e)
+        persistRecovery()
       } finally {
         savingRef.current -= 1
         applyError(null)
@@ -798,7 +805,7 @@ export default function Editor() {
     } finally {
       sendingRef.current = null
     }
-  }, [spaceId, noteId, acknowledgeSave, applyError, saveQueue, scheduleRecovery])
+  }, [spaceId, noteId, acknowledgeSave, applyError, saveQueue, scheduleRecovery, persistRecovery])
 
   const sendPending = useCallback((): Promise<void> => {
     // One drain loop at a time; later calls join it (it re-checks the queue).
@@ -1774,6 +1781,7 @@ export default function Editor() {
     [spaceId, noteId, reloadNote]
   )
   useBackendEvent('note.reload', (data) => {
+    if (noteRef.current && isHandwritten(noteRef.current.body)) return
     if (!rendererLostRef.current || reloadingRef.current) onReload(data)
   })
 
@@ -1787,6 +1795,7 @@ export default function Editor() {
     (data: unknown) => {
       const d = data as { spaceId?: string; noteId?: string; update?: string } | undefined
       if (!d || d.spaceId !== spaceId || d.noteId !== noteId || typeof d.update !== 'string') return
+      if (noteRef.current && isHandwritten(noteRef.current.body)) return
       if (reloadingRef.current || !openedRef.current) queuedRemoteRef.current.push(d.update)
       else postToWeb('applyRemote', { updateB64: d.update })
     },
@@ -2338,6 +2347,29 @@ export default function Editor() {
   const previewFont = font === 'sans' ? 'sans-serif' : font === 'mono' ? 'monospace' : 'serif'
   const previewSize = mode === 'source' ? textSize.ui : reading ? sizeSp + 1 : sizeSp
   const previewLeading = mode === 'source' ? 1.6 : reading ? lineHeight + 0.1 : lineHeight
+
+  if (note && isHandwritten(note.body)) {
+    const local = status === 'saving' || status === 'dirty' ? 'Saving…' : 'Saved here'
+    const connection =
+      sync?.state === 'offline' ? ' · Offline' : sync?.state === 'no-peers' ? ' · No devices online' : ''
+    return (
+      <Handwriting
+        key={spaceId + noteId}
+        spaceId={spaceId}
+        noteId={noteId}
+        body={note.body}
+        inkCursor={note.inkCursor}
+        title={title}
+        writable={writable}
+        status={local + connection}
+        error={errorMsg}
+        onTitle={onTitleChange}
+        onBack={() => void nav.pop()}
+        retry={retrySave}
+        history={() => void nav.push('history', { spaceId, noteId })}
+      />
+    )
+  }
 
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.container, { backgroundColor: theme.colors.paper }]}>

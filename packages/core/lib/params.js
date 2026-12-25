@@ -1,16 +1,24 @@
 const { PeerNotesError } = require('./errors')
 const { isHex } = require('./ids')
-const { MAX_NOTE_TOTAL_INFLATED } = require('./constants')
+const { MAX_NOTE_TOTAL_INFLATED, MAX_NOTE_UPDATE } = require('./constants')
 
 // Param validation for the RPC surface.
 
 const TABLES = {
+  'privacy.set': { spaceId: 'hex64', kind: 'string', id: 'hex32', private: 'boolean' },
+  'privacy.list': { spaceId: 'hex64' },
+  'privacy.preview': { spaceId: 'hex64', grant: 'object' },
+  'privacy.writing': { spaceId: 'hex64', noteId: 'hex32', text: 'noteText' },
+  'privacy.handwriting': { spaceId: 'hex64', noteId: 'hex32' },
   'app.networkChanged': { online: 'boolean?', expensive: 'boolean?' },
   'app.wake': {},
   'app.suspend': {},
   'app.resume': {},
   'sync.searchNow': {},
   'sync.status': {},
+  'themes.list': {},
+  'themes.save': { themeId: 'hex32?', name: 'string', colours: 'string', font: 'string' },
+  'themes.remove': { themeId: 'hex32' },
   'spaces.list': {},
   'spaces.create': { name: 'string' },
   'spaces.createShared': { name: 'string' },
@@ -32,10 +40,15 @@ const TABLES = {
   'folders.delete': { spaceId: 'hex64', folderId: 'hex32' },
   'folders.restore': { spaceId: 'hex64', folderId: 'hex32' },
   'notes.list': { spaceId: 'hex64', folderId: 'hex32?' },
+  'notes.titles': { spaceId: 'hex64' },
   'notes.get': { spaceId: 'hex64', noteId: 'hex32' },
   'notes.create': { spaceId: 'hex64', folderId: 'hex32', name: 'string', order: 'string?', update: 'string?' },
   'presence.publish': { spaceId: 'hex64', noteId: 'hex32', update: 'base64' },
-  'notes.update': { spaceId: 'hex64', noteId: 'hex32', update: 'string' },
+  'notes.update': { spaceId: 'hex64', noteId: 'hex32', update: 'noteUpdate' },
+  'notes.inkCreate': { spaceId: 'hex64', folderId: 'hex32', name: 'string' },
+  'notes.inkRead': { spaceId: 'hex64', noteId: 'hex32', cursor: 'hex32?' },
+  'notes.inkPreview': { spaceId: 'hex64', noteId: 'hex32', line: 'string' },
+  'notes.inkAppend': { spaceId: 'hex64', noteId: 'hex32', line: 'string' },
   'notes.createText': { spaceId: 'hex64', folderId: 'hex32', name: 'string', order: 'string?', text: 'string' },
   'notes.updateText': { spaceId: 'hex64', noteId: 'hex32', text: 'noteText', expectedText: 'noteText?' },
   'notes.rename': { spaceId: 'hex64', noteId: 'hex32', name: 'string' },
@@ -45,6 +58,7 @@ const TABLES = {
   'notes.deleteEmpty': { spaceId: 'hex64', noteId: 'hex32' },
   'notes.restore': { spaceId: 'hex64', noteId: 'hex32' },
   'notes.history': { spaceId: 'hex64', noteId: 'hex32' },
+  'notes.historySummary': { spaceId: 'hex64', noteId: 'hex32' },
   'notes.version': { spaceId: 'hex64', noteId: 'hex32', versionId: 'hex32' },
   'notes.saveVersion': { spaceId: 'hex64', noteId: 'hex32', label: 'string' },
   'notes.restoreVersion': { spaceId: 'hex64', noteId: 'hex32', versionId: 'hex32' },
@@ -78,6 +92,7 @@ const TABLES = {
   },
   'attachment.get': { spaceId: 'hex64', hash: 'hex64' },
   'attachments.list': { spaceId: 'hex64' },
+  'attachments.metadata': { spaceId: 'hex64' },
   'attachment.delete': { spaceId: 'hex64', hash: 'hex64' },
   'storage.stats': { spaceId: 'hex64' },
   'export.space': { spaceId: 'hex64' },
@@ -149,6 +164,10 @@ function checkType(type, value) {
       return typeof value === 'string' && value.length <= 200000
     case 'string?':
       return value === undefined || (typeof value === 'string' && value.length <= 200000)
+    // Allow the base64 envelope. Event validation still enforces the exact
+    // decoded byte limit, including the final padded quartet.
+    case 'noteUpdate':
+      return typeof value === 'string' && value.length <= 4 * Math.ceil(MAX_NOTE_UPDATE / 3)
     // a whole note body: notes grow past 200k chars by small edits, so cap at the note size limit
     case 'noteText':
       return typeof value === 'string' && value.length <= MAX_NOTE_TOTAL_INFLATED

@@ -108,15 +108,15 @@ Thirteen theme families, most with light and dark variants, plus writing fonts, 
 
 <table>
 <tr>
-<td width="50%"><img src="docs/assets/readme/ai-access.webp" alt="AI access settings: a switch to turn it on, a choice between asking before each change and allowing everything, and None, Read or Read and write for each space" /></td>
+<td width="50%"><img src="docs/assets/readme/ai-access.webp" alt="PeerNotes permissions for ChatGPT Desktop with a private folder and a preview of the two visible notes" /></td>
 <td width="50%">
 
 **Off until you turn it on**
 
-- Works with Claude, Cursor and other assistants that support MCP.
-- Choose what it can reach, one space at a time.
-- Approve each change, or allow the ones you trust.
-- Every change is saved as an AI version you can undo.
+- Connect ChatGPT Desktop, Claude Desktop or another MCP client. Enable handwriting separately for each connection.
+- Choose spaces or folders and preview the notes each assistant can see.
+- Mark notes and folders private to exclude them from both assistants.
+- Review each desktop edit before it is saved.
 
 [More on AI access](#ai-access-mcp)
 
@@ -184,8 +184,8 @@ Thirteen theme families, most with light and dark variants, plus writing fonts, 
 
 **AI and updates**
 
-- Local [MCP server](docs/user/mcp.md) with 46 tools
-- Access per space, approval per change, and an activity log
+- Local [MCP server](docs/user/mcp.md) for searching, reading and saving notes
+- Separate space and folder permissions, private exclusions and approval per change
 - Signed updates, on a stable or beta channel
 
 </td></tr>
@@ -283,31 +283,17 @@ Read more: [architecture](docs/developers/architecture.md) · [threat model](doc
 
 </details>
 
+## AI writing
+
+On desktop and Android, open **Settings → AI writing** and choose **ChatGPT** to [use an eligible ChatGPT plan](docs/user/ai-writing.md#use-a-chatgpt-plan). Sign in through your browser, choose an available model and review its suggestions. A model that accepts images can transcribe a handwritten page after you confirm. The OpenAI API key option remains available separately.
+
 ## AI access (MCP)
 
-PeerNotes includes a server for the [Model Context Protocol](https://modelcontextprotocol.io), so assistants such as Claude Desktop, Claude Code and Cursor can search, read and write your notes.
+Ask a compatible MCP assistant to find a plan, append a deadline or save action items from a conversation. Turn on **Settings → AI access**, connect an assistant and choose its spaces or folders. Each starts with no access.
 
-- **Off by default,** and on the desktop it only listens on your own computer (`127.0.0.1`) and requires a secret token.
-- **You set access for each space:** None, Read, or Read & write.
-- **It asks before each change.** Allow it once, always allow that tool, or deny it.
-- **Changes can be traced and undone.** They are marked as AI edits in the note's history and in an activity log.
-- **Keys, invite codes and recovery data are never exposed.**
+Right-click a note or folder and choose **Make private from AI**. A private item stays hidden even if you grant access to its whole space. Desktop asks before every write. You can review recent activity and restore earlier versions.
 
-Turn it on in **Settings → AI access**, then copy the address and token into your assistant. For example, in Claude Code:
-
-```json
-{
-  "mcpServers": {
-    "peernotes": {
-      "type": "http",
-      "url": "http://127.0.0.1:9876/mcp",
-      "headers": { "Authorization": "Bearer <token>" }
-    }
-  }
-}
-```
-
-What the assistant reads is sent to the AI provider you use with it. The [MCP guide](docs/user/mcp.md) has the other setups and all 46 tools.
+The desktop connection runs on your computer. You can also allow each connection to [read saved handwritten pages](docs/user/mcp.md#share-saved-handwriting) as images. The assistant can send allowed text and images to its provider. Follow the [MCP guide](docs/user/mcp.md) for setup, privacy limits and the available tools.
 
 ## Self-hosted server (optional)
 

@@ -1,6 +1,6 @@
 import React, { useMemo, useRef } from 'react'
 import { Animated, PanResponder, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
-import { Check, Pin } from 'lucide-react-native'
+import { Check, Pin, MoreVertical, PenTool } from 'lucide-react-native'
 import { deviceColorIds } from '@peernotes/shared/palette'
 
 import { formatRelativeTime } from '../format'
@@ -57,6 +57,10 @@ export function NoteRow({
   const panResponder = useMemo(() => {
     const resetSwipe = () => {
       lastDx.current = 0
+      if (theme.reduceMotion) {
+        translateX.setValue(0)
+        return
+      }
       Animated.spring(translateX, { toValue: 0, friction: 8, tension: 40, useNativeDriver: true }).start()
     }
     return PanResponder.create({
@@ -77,7 +81,7 @@ export function NoteRow({
       },
       onPanResponderTerminate: resetSwipe
     })
-  }, [translateX])
+  }, [translateX, theme.reduceMotion])
 
   const title = note.name || 'Untitled'
   const time = formatRelativeTime(note.updatedAt)
@@ -112,7 +116,12 @@ export function NoteRow({
           {...(selecting ? {} : panResponder.panHandlers)}
         >
           <TouchableOpacity
-            style={[styles.noteItem, compact && styles.compact, { borderBottomColor: c.border }]}
+            style={[
+              styles.noteItem,
+              compact && styles.compact,
+              { borderBottomColor: c.border },
+              canManage && styles.withMenu
+            ]}
             onPress={() => onOpen(note)}
             onLongPress={canManage ? () => onLongPress(note) : undefined}
             activeOpacity={0.7}
@@ -139,6 +148,7 @@ export function NoteRow({
             ) : null}
             <View style={styles.copy}>
               <View style={styles.noteTop}>
+                {note.excerpt === 'Handwritten note' ? <PenTool size={16} color={c.accent} strokeWidth={1.75} /> : null}
                 <Text style={[styles.noteTitle, { color: c.text }]} numberOfLines={1}>
                   {title}
                 </Text>
@@ -171,6 +181,16 @@ export function NoteRow({
               ) : null}
             </View>
           </TouchableOpacity>
+          {canManage && (
+            <TouchableOpacity
+              style={styles.more}
+              accessibilityRole="button"
+              accessibilityLabel={'Actions for ' + title}
+              onPress={() => onLongPress(note)}
+            >
+              <MoreVertical size={19} color={c.textMuted} />
+            </TouchableOpacity>
+          )}
         </Animated.View>
       </View>
     )
@@ -194,6 +214,17 @@ export function NoteRow({
 
 const styles = StyleSheet.create({
   swipeWrap: { position: 'relative', overflow: 'hidden' },
+  withMenu: { paddingRight: 48 },
+  more: {
+    position: 'absolute',
+    right: 0,
+    top: 0,
+    bottom: 0,
+    minWidth: 48,
+    minHeight: 48,
+    justifyContent: 'center',
+    alignItems: 'center'
+  },
   revealAction: { position: 'absolute', top: 0, bottom: 0, width: SWIPE_MAX, justifyContent: 'center' },
   pinReveal: { left: 0, alignItems: 'flex-start', paddingLeft: spacing.lg },
   deleteReveal: { right: 0, alignItems: 'flex-end', paddingRight: spacing.lg },

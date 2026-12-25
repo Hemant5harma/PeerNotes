@@ -547,13 +547,16 @@ for (const code of [null, 'NOT_READY']) {
     async (t) => {
       const { createSaveQueue } = await saveQueueModule
       const saveQueue = createSaveQueue()
-      let acknowledge
+      const reloadingRef = { current: false }
+      const replies = new Map()
       saveQueue.add(['inflight'])
-      const sending = saveQueue.sendRound(
-        () => new Promise((resolve) => (acknowledge = resolve)),
-        () => {}
+      const sending = saveQueue.drain(
+        (update) => new Promise((resolve) => replies.set(update, resolve)),
+        () => {},
+        () => !reloadingRef.current
       )
       saveQueue.add(['waiting'])
+      t.alike([...replies.keys()], ['inflight', 'waiting'])
       const messages = []
       const calls = []
       const errors = []
@@ -565,7 +568,7 @@ for (const code of [null, 'NOT_READY']) {
         setTimeout,
         clearTimeout,
         FLUSH_ACK_TIMEOUT_MS: 1000,
-        reloadingRef: { current: false },
+        reloadingRef,
         leavePendingRef: { current: false },
         uploadsRef: { current: 0 },
         flushRequestRef: { current: 0 },
@@ -581,7 +584,8 @@ for (const code of [null, 'NOT_READY']) {
         openedRef: { current: true },
         mountedRef: { current: true },
         queuedRemoteRef: { current: ['rejected-live-state'] },
-        noteRef: { current: { ydoc: 'stale', name: 'N' } },
+        isHandwritten: (await import('../../shared/src/ink.ts')).isHandwritten,
+        noteRef: { current: { ydoc: 'stale', name: 'N', body: 'Existing text' } },
         postToWebRef: {
           current: (type, payload) => {
             messages.push({ type, payload })
@@ -628,8 +632,12 @@ for (const code of [null, 'NOT_READY']) {
       peerEdit('during-prepare')
       peerEdit('unrelated', 'other')
       saveQueue.add(['webview-batch'])
-      acknowledge()
+      replies.get('waiting')()
+      await Promise.resolve()
+      t.alike(saveQueue.snapshot(), ['inflight', 'webview-batch'])
+      replies.get('inflight')()
       await sending
+      t.absent(replies.has('webview-batch'), 'reload pauses admissions as the window frees up')
       context.reloadReadyRef.current.finish(true)
       await Promise.resolve()
       peerEdit('during-snapshot')

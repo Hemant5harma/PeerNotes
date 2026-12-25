@@ -10,6 +10,26 @@ const path = require('path')
 const crypto = require('hypercore-crypto')
 const { signManifest, sha256File } = require('../lib/updates')
 
+test('personal themes are scoped to the account and use bounded colour records', async function (t) {
+  const core = new SpacesCore({ storageDir: await tmp(t), bootstrap: [] })
+  await core.open()
+  t.teardown(() => core.close())
+  await core.ensurePersonalSpace({ seed: false })
+  const d = createDispatcher(() => core)
+  const theme = { name: 'Bay', colours: 'abcdef'.repeat(8), font: 'serif' }
+  const saved = await d.handle('themes.save', { ...theme, spaceId: 'b'.repeat(64) })
+  t.ok(saved.ok)
+  const { themeId } = saved.result
+  t.alike((await d.handle('themes.list')).result, [{ ...theme, themeId }])
+  t.ok((await d.handle('themes.save', { ...theme, themeId, name: 'Cove' })).ok)
+  t.is((await d.handle('themes.list')).result[0].name, 'Cove')
+  for (const patch of [{ colours: 'url(x)' }, { name: '  ' }, { font: 'other' }, { themeId: 'oops' }]) {
+    t.is((await d.handle('themes.save', { ...theme, ...patch })).error.code, 'INVALID_INPUT')
+  }
+  t.ok((await d.handle('themes.remove', { themeId })).ok)
+  t.alike((await d.handle('themes.list')).result, [])
+})
+
 function yjs(text) {
   const doc = new Y.Doc()
   doc.getText('md').insert(0, text)

@@ -127,7 +127,8 @@ class WordIndex {
 
 async function noteBody(view, noteId) {
   try {
-    return await reader.getNoteText(view, noteId)
+    const text = await reader.getNoteText(view, noteId)
+    return require('./ink').isInk(text) ? '' : text
   } catch (err) {
     if (!err || err.code !== 'NOTE_TOO_LARGE') throw err
     return '' // over-cap note: index its name only

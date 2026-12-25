@@ -44,7 +44,7 @@ already granted (section 8, section 11).
 | Space encryption keys                          | `<data>/secrets/<localId>.json`                                                                     | Plain JSON files, see Known gaps G1                                                           |
 | Device (swarm) key pair                        | Corestore, key name `hyperswarm`                                                                    | One per device, never shared. Identifies the device on the network                            |
 | Invite records                                 | `<data>/invites/<localId>.json`                                                                     | Public key and status of each invite; not the invite secret                                   |
-| MCP bearer token                               | Desktop: encrypted setting. Server: `<data>/mcp-token` (0600)                                       | Section 10                                                                                    |
+| MCP bearer token                               | Desktop per-assistant OS-encrypted keys or temporary keys. Server `<data>/mcp-token` (0600)         | Section 10                                                                                    |
 | Backup key (optional Git backup)               | Personal space setting `backup.key`                                                                 | Decrypts encrypted Git backups, section 7                                                     |
 | Release signing key (Ed25519 private key)      | GitHub Actions secret `RELEASE_SIGNING_KEY`; the public keys are built into the apps and the server | Signs every release manifest and channel feed; see "Update integrity" below and Known gaps G6 |
 
@@ -99,7 +99,7 @@ flowchart LR
 | **Members of a shared space**        | Trusted with that space only, limited by role                  | The space's encrypted log and sealed live frames; they hold its key and can read both |
 | **Network peers (Hyperswarm / DHT)** | Untrusted                                                      | Only encrypted connections, hashed topics, short-lived pairing messages               |
 | **Self-hosted server**               | Trusted like one of your own devices                           | Everything your other devices hold, section 8                                         |
-| **Local MCP endpoint**               | Trusted only with the token and only for spaces you enabled    | Tool calls over HTTP, section 10                                                      |
+| **Local MCP endpoint**               | Requires a client key and grants, always excludes Private      | Tool calls over HTTP, section 10                                                      |
 | **Git backup host** (optional)       | Untrusted for encrypted mode, trusted for readable mode        | Section 7                                                                             |
 
 ## 4. Encryption in transit and at rest
@@ -391,38 +391,49 @@ The content of notes is not visible to network observers. The following is:
 
 ## 10. The MCP endpoint (AI access)
 
-Source: `packages/mcp/src/http.ts`, `apps/desktop/main/main.js`,
-`packages/server/src/runtime.ts`.
+See `packages/core/lib/ai-access.js`, `packages/mcp/src/http.ts`,
+`apps/desktop/main/mcp-clients.js` and `packages/server/src/runtime.ts`.
 
-- **Off by default** on the desktop. Turn it on in Settings, AI access.
-- **Loopback.** The desktop server binds `127.0.0.1`. A request with a
-  disallowed `Host` header, or with any `Origin` header (that is, from a
-  browser), is rejected with 403, which blocks DNS-rebinding and cross-site
-  requests from web pages.
-- **Bearer token.** Every `/mcp` request needs `Authorization: Bearer <token>`,
-  compared in constant time. An empty or unset token rejects everything (fail
-  closed). The token is 32 random bytes in hex. On the desktop it is kept
-  encrypted with the OS keystore, or regenerated on each start when there is no
-  keystore. It is not logged.
-- **Per-space permissions** `off`, `read` or `write`, default `off`; a space not
-  in the map is `off`. They are enforced in the tool layer
-  (`packages/mcp/src/permissions.ts`) and then again by the engine, where the
-  user's own role in the space still applies. AI edits are attributed (author
-  `ai`) and undoable through note history.
-- **Approval of AI writes (desktop).** By default every AI write waits for the
-  person to answer a prompt (Allow once, Always allow for that tool, or Deny);
-  no answer in 45 seconds denies it, and reads never ask. "Always allow" and
-  the "Allow everything" mode are device-local choices; the per-space
-  permission still applies to every call. Source:
-  `apps/desktop/main/mcp-approval.js`, `packages/mcp/src/server.ts`. The
-  server peer has no one to ask, so it never prompts.
+- **Off by default** on desktop. The stdio helper talks only to the loopback
+  HTTP endpoint. The desktop host rejects unexpected Host headers and any
+  Origin header. It does not accept browser requests.
+- **Authentication.** Every MCP request needs a nonempty bearer token.
+  Desktop creates one random 32-byte key per connection and compares equal-length
+  values in constant time. Keys are stored with the OS keystore or kept only
+  in memory if unavailable. The main process copies a key on request and
+  clears an unchanged clipboard after 60 seconds. The assistant configuration,
+  clipboard managers and local processes may retain it. The client label
+  identifies the credential used, not the process holding it.
+- **Authorization.** Connections start empty. A folder inherits its closest
+  ordinary rule, then the space default. The current space role limits writes.
+  Private notes and descendants of private folders are excluded before search,
+  previews and direct reads. Private marks are individual settings in the
+  account's Personal space, keyed by space, item type and stable ID. Missing
+  policy storage, invalid marks and unresolved ancestry deny access.
+  Marks also gate AI writing on desktop and Android. They do not change a
+  collaborator's rights, cover copies in other notes or retract earlier
+  disclosures. Other devices and the server require updated code and a sync.
+- **Desktop writes.** A prompt shows the target and proposed change. Approval
+  is single-use. Denial, dismissal, disconnect or 45 seconds without an answer
+  cancels the request. The core checks the grant, privacy, role and target
+  again at commit time. The old shared desktop token and blanket approvals
+  are ignored. The self-hosted server has independent whole-space grants and
+  no interactive approval step.
 - **Limits.** Request bodies over 4 MB are refused; requests time out after 60
   seconds; calls are rate-limited (120 per minute by default for the HTTP host).
   The activity log records tool name, space, outcome and duration, not note text
   or arguments.
-- **Secrets are not exposed.** By design, keys, invites, codes and
-  recovery data are not available through tools. The tool list was not audited
-  line by line for this document (**not verified**).
+- **Tool surface.** The core adapter exposes [nine standard note tools](../user/mcp.md#available-tools).
+  It omits settings, links, versions, attachments and destructive operations.
+  It masks internal link references. Secrets typed into an allowed note can
+  still be disclosed to the assistant and its provider.
+- **Handwriting.** Text tools suppress ink logs. Each desktop connection
+  needs its own explicit opt-in to request an image. Each
+  request checks current grants, privacy and page limits. The MCP host
+  renders visible saved ink locally and returns one PNG and numeric page
+  metadata. The provider may retain images. Disable access to block future
+  requests. Restrict independent tools, filesystem and backup access outside
+  PeerNotes. The MCP permission boundary covers only calls through PeerNotes.
 - **Server mode.** On a server the endpoint can be bound beyond loopback, with
   `PEERNOTES_MCP_ALLOWED_HOSTS` required; the documented deployment puts a
   TLS-terminating proxy (Caddy) in front. The token is then the only
@@ -430,12 +441,28 @@ Source: `packages/mcp/src/http.ts`, `apps/desktop/main/main.js`,
   limit on failed-token attempts was found (Known gaps G4).
 - **Local processes.** Any process running as the same OS user can read the
   desktop's keystore-protected token or connect to the port if it knows the
-  token. A leaked token grants whatever per-space permissions allow; rotate it
-  (server: `peernotes-server token rotate`).
+  token. Disconnect a compromised desktop credential and reconnect it with
+  a fresh key. Rotate a server key using `peernotes-server token rotate`.
 - **A prompt-injection risk is inherent** to giving an AI assistant read and
   write access: text inside a note can try to instruct the assistant. Grant
-  `read` rather than `write`, enable only the spaces you need, and keep the
-  desktop's "Ask before each change" on.
+  read-only access where possible and review the target and text of each
+  proposed change.
+
+### ChatGPT plan usage inside PeerNotes
+
+The desktop and Android writing tools use [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in).
+The system browser returns to a temporary loopback listener. A one-time
+state and PKCE bind the callback to the attempt. The app checks the signed
+ID token, issuer, audience, expiry, nonce and plan permission. Device storage
+protects credentials separately from MCP keys. AI access credentials cannot
+authorize a ChatGPT request or expose saved ChatGPT sessions.
+
+The client sends eligible requests directly to OpenAI and requests
+`store: false`. The provider handles the submitted content under its policies.
+An image-capable model receives a page image only after confirmation and
+a privacy check. Sensitive text visible in that image is still shared.
+Treat responses as suggestions and verify them before use. Private marks
+cannot recall earlier requests.
 
 ## 11. Known limitations and non-goals
 

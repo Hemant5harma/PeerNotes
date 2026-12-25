@@ -3,6 +3,7 @@
 // space, and space-list changes. Everything else (presence, other notes,
 // other spaces) must not trigger a reload.
 import assert from 'node:assert/strict'
+import * as ink from '../../../packages/shared/src/ink.ts'
 import fs from 'node:fs'
 import { test } from 'node:test'
 import vm from 'node:vm'
@@ -96,6 +97,7 @@ function loadOwned(file, mocks) {
 
 function makeNoteActions(call, mocks = {}) {
   return loadOwned('../src/noteActions.ts', {
+    '@peernotes/shared/ink': ink,
     'react-native': {},
     'expo-clipboard': {},
     'expo-file-system': {},
@@ -138,8 +140,10 @@ function editorFixture({
   missingReplacement = false,
   keepOriginalDraft = false,
   keepReplacementDraft = false,
+  notebook,
   journaledBody,
   commitGate,
+  saveUpdate,
   acknowledgeFlush = true,
   photoAssets = [],
   attachments = [],
@@ -150,7 +154,8 @@ function editorFixture({
     noteId: N,
     name: untitled ? 'Untitled' : 'Trip to Lisbon',
     body: untitled ? '' : 'First ferry\n\n## Boarding times',
-    folderId: 'child'
+    folderId: 'child',
+    ...notebook
   }
   const replacement = { noteId: 'replacement', name: 'Untitled', body: '', folderId: 'inbox', deleted: false }
   const folders = [
@@ -232,6 +237,8 @@ function editorFixture({
       if (params.spaceId === 'other') return missingReplacement ? [] : [{ noteId: 'replacement', folderId: 'inbox' }]
       return [{ noteId: 'ferry', name: 'Ferries' }]
     }
+    if (method === 'notes.titles') return ['Ferries']
+    if (method === 'attachments.metadata') return attachments.filter((file) => !file.deleted)
     if (method === 'attachments.list') return attachments
     if (method === 'attachment.get') return { mime: 'image/jpeg', name: 'Ferry.jpg', data: 'bytes' }
     if (method === 'attachment.put') {
@@ -239,6 +246,7 @@ function editorFixture({
       return { hash: 'a'.repeat(64) }
     }
     if (method === 'sync.status') return [{ spaceId: S, state: solo ? 'solo' : 'syncing' }]
+    if (method === 'notes.update' && saveUpdate) return saveUpdate(params)
     if (method === 'notes.update' && rejectNextUpdate) {
       rejectNextUpdate = false
       throw new Error('Storage full')
@@ -503,6 +511,7 @@ function editorFixture({
   const render = () => {
     tree = screen.render()
     screen.effects()
+    if (tree.type === 'Handwriting') return tree
     const props = find(tree, (node) => node.type === 'NoteActionsSheet').props
     if (props.note && !wasOpen)
       openActions = component('../src/components/NoteActionsSheet.tsx', sheetMocks, 'OpenNoteActions', true)
@@ -564,6 +573,7 @@ function editorFixture({
     nav,
     sharedCopies,
     sharedAttachments,
+    journalFiles,
     setPosition: (value) => (position = value),
     setRole: (value) => (role = value),
     event: (name, payload) => events.get(name)(payload),
@@ -595,6 +605,80 @@ function editorFixture({
     beforePop: () => beforePop()
   }
 }
+
+test('an early WebView ready event leaves handwriting on the native sync path and still saves the title', async () => {
+  const notebook = { body: ink.INK_HEADER, inkCursor: 'a'.repeat(32) }
+  const editor = editorFixture({ notebook })
+  editor.render()
+  const injections = []
+  editor.web().props.ref.current = { injectJavaScript: (code) => injections.push(code) }
+  editor.receive('ready')
+  await flush()
+  const canvas = editor.render()
+  assert.equal(canvas.type, 'Handwriting')
+  assert.partialDeepStrictEqual(canvas.props, notebook)
+  editor.event('note.remoteUpdate', { spaceId: S, noteId: N, update: 'remote' })
+  editor.event('note.reload', { spaceId: S, noteIds: [N] })
+  canvas.props.onTitle('Sketchbook')
+  assert.equal(await editor.beforePop(), true)
+  assert.deepEqual(injections, [])
+  assert.deepEqual(
+    editor.calls.filter(([method]) =>
+      ['notes.rename', 'notes.update', 'notes.diff', 'notes.titles', 'attachments.metadata'].includes(method)
+    ),
+    [['notes.rename', { spaceId: S, noteId: N, name: 'Sketchbook' }]]
+  )
+})
+
+test('Android sends while saving and blocks navigation until every failed edit is recovered', async () => {
+  const calls = []
+  const editor = editorFixture({
+    saveUpdate(params) {
+      const request = Promise.withResolvers()
+      calls.push({ params, ...request })
+      return request.promise
+    }
+  })
+  const latest = () =>
+    [...editor.journalFiles.values()].map((s) => JSON.parse(s)).sort((a, b) => b.revision - a.revision)[0]?.updates
+  await editor.ready()
+  editor.receive('localUpdate', { updateB64: 'first' })
+  await flush()
+  editor.receive('localUpdate', { updateB64: 'second' })
+  await flush()
+  assert.deepEqual(
+    calls.map((request) => request.params),
+    [
+      { spaceId: S, noteId: N, update: 'first' },
+      { spaceId: S, noteId: N, update: 'second' }
+    ]
+  )
+  let left = false
+  const leaving = editor.beforePop().then((allow) => {
+    left = allow
+  })
+  await flush()
+  assert.deepEqual(latest(), ['first', 'second'])
+  calls[1].resolve()
+  await flush()
+  assert.equal(left, false)
+  calls[0].reject(new Error('Storage unavailable'))
+  await flush()
+  assert.deepEqual(latest(), ['first'])
+  assert.equal(editor.alerts.at(-1)[0], 'Not saved')
+  editor.alerts
+    .at(-1)[2]
+    .find((button) => button.text === 'Retry')
+    .onPress()
+  await flush()
+  assert.equal(calls.length, 3)
+  assert.deepEqual(calls[2].params, calls[0].params)
+  assert.equal(left, false)
+  calls[2].resolve()
+  await leaving
+  assert.equal(left, true)
+  assert.equal(editor.journalFiles.size, 0)
+})
 
 test('Android slash messages open the native photo and file pickers', async () => {
   const editor = editorFixture()

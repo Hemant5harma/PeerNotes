@@ -145,10 +145,13 @@ ipcMain.handle('peernotes:invoke', async (_event, { method, params }) => {
       devices: []
     },
     'notes.list': notes.filter((n) => !params.folderId || n.folderId === params.folderId),
+    'privacy.list': { notes: [], folders: [], blockedFolders: [] },
     'notes.history': [version],
+    'notes.historySummary': { recent: [version], oldestCreatedAt: version.createdAt },
     'notes.version': { ...version, text: historyText, noteId: params.noteId },
     'notes.backlinks': [],
     'attachments.list': [{ hash, name: 'pixel.png', mime: 'image/png', size: 68, w: 1, h: 1 }],
+    'attachments.metadata': [{ hash, name: 'pixel.png', mime: 'image/png', size: 68 }],
     'attachment.put': { hash, w: 1, h: 1 },
     'attachment.get': { data: imageData, mime: 'image/png', name: 'pixel.png' },
     'sync.status': [],
@@ -848,9 +851,16 @@ app.whenReady().then(async () => {
 
     // A stale saved read must not replace text after a competing edit.
     await focus(right + '.cm-content')
+    const fullHistory = rpcCount('notes.history')
     await click(right + 'button[aria-label="Note info"]')
     const attachment = '.right-panel-attachment'
     await wait(exists(attachment))
+    await wait(exists('.right-panel-history-row'))
+    assert.ok(rpcCount('notes.historySummary', (p) => p.noteId === 'plan') > 0)
+    assert.equal(rpcCount('notes.history'), fullHistory, 'Note Info renders without reading full history')
+    await rendererTurn()
+    await sleep(300)
+    await shot('note-info.png')
     const removalRead = defer('notes.get', (p) => p.noteId === 'plan' && p.commitPending)
     const replacements = rpcCount('notes.updateText')
     await menu(element(attachment), 'Remove from note')

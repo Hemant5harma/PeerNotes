@@ -3,6 +3,7 @@ const tmp = require('test-tmp')
 const Y = require('yjs')
 const SpacesCore = require('../lib/core')
 const Journal = require('../lib/journal')
+const { MAX_NOTE_UPDATE } = require('../lib/constants')
 const reader = require('../lib/reader')
 const createDispatcher = require('../lib/dispatcher')
 const { waitFor } = require('./helpers')
@@ -76,6 +77,139 @@ test('batch: a pause commits within the idle deadline, duplicate saves add no ev
   await core.noteUpdate({ ...params, update })
   t.is(events.filter((e) => e.type === 'note.update').length, 1, 'duplicate is a no-op')
   t.is(space.pendingNotes.size, 0)
+})
+
+test('batch: a duplicate RPC waits for the original journal acknowledgement', async (t) => {
+  const { core, space, params, delta } = await setup(t)
+  const update = delta(' once')
+  const append = space.journal.append.bind(space.journal)
+  const gate = Promise.withResolvers()
+  space.journal.append = async (...args) => {
+    await gate.promise
+    return append(...args)
+  }
+  const receipts = []
+  const send = () => core.noteUpdate({ ...params, update }).then((result) => receipts.push(result))
+  const first = send()
+  await waitFor(() => space.pendingNotes.get(params.noteId)?.edits.length === 1)
+  const bytes = core.cache.size(params.spaceId, params.noteId)
+  const retry = send()
+  await waitFor(() => core.cache.size(params.spaceId, params.noteId) > bytes)
+  await delay(0)
+  t.is(receipts.length, 0, 'cache presence is not a save receipt')
+  gate.resolve()
+  await Promise.all([first, retry])
+  t.is(receipts.length, 2)
+  t.is(space.journal.stats.fsyncs, 1)
+  t.is(space.journal._records.length, 1, 'one journal entry for both calls')
+  await core.notesClose(params)
+  t.is((await core.noteGet(params)).body, 'start once')
+})
+
+test('batch: a duplicate cannot acknowledge a failed journal and failed durable write', async (t) => {
+  const { core, space, params, delta } = await setup(t)
+  const update = delta(' recover')
+  const write = space.write
+  space.journal.append = async () => {
+    throw new Error('journal full')
+  }
+  space.write = async () => {
+    throw new Error('disk full')
+  }
+  const retry = () => core.noteUpdate({ ...params, update })
+  await t.exception(retry(), /disk full/)
+  await t.exception(retry(), /disk full/)
+  t.is(space.pendingNotes.get(params.noteId).edits.length, 1)
+  space.write = write
+  await retry()
+  t.is((await core.noteGet(params)).body, 'start recover')
+  t.is(space.pendingNotes.size, 0)
+})
+
+test('batch: a dependent insert and deletion survive commit and restart before their predecessor', async (t) => {
+  const { core, doc, params, delta, storageDir } = await setup(t)
+  const first = delta('XY')
+  const next = delta('Z')
+  const before = Y.encodeStateVector(doc)
+  doc.getText('md').delete(5, 1)
+  const deletion = Buffer.from(Y.encodeStateAsUpdate(doc, before)).toString('base64')
+  await core.noteUpdate({ ...params, update: deletion })
+  await core.noteUpdate({ ...params, update: next })
+  await core.close()
+  const reopened = new SpacesCore({ storageDir, bootstrap: [] })
+  await reopened.open()
+  t.teardown(() => reopened.close())
+  await reopened.noteUpdate({ ...params, update: first })
+  await reopened.notesClose(params)
+  t.is((await reopened.noteGet(params)).body, 'startYZ')
+})
+
+test('batch: large pastes survive a single commit even when their merged delta exceeds one event', async (t) => {
+  const { core, space, params, delta, doc, storageDir } = await setup(t, {
+    commitTiming: { idleMs: 30000, maxPendingMs: 60000, maxPendingBytes: 1024 * 1024 }
+  })
+  const dispatcher = createDispatcher(() => core, { mobile: true })
+  const save = (update) => dispatcher.handle('notes.update', { ...params, update })
+  const first = delta('x'.repeat(225 * 1024))
+  t.ok(first.length > 256 * 1024, 'base64 expands a valid update past the bridge budget')
+  const second = delta('y'.repeat(80 * 1024))
+  t.ok((await save(first)).ok)
+  t.ok((await save(second)).ok)
+  t.is(space.journal._records.length, 2)
+  const append = space.base.append.bind(space.base)
+  const batches = []
+  let blocked = true
+  space.base.append = async (events) => {
+    const edits = events.filter((event) => event.type === 'note.update')
+    if (edits.length && blocked) throw new Error('write unavailable')
+    if (edits.length) batches.push(edits)
+    return append(events)
+  }
+  await t.exception(core.commitNote(space, params.noteId), /write unavailable/)
+  t.is(space.journal._records.length, 2, 'both records survive a failed append')
+  t.is((await core.noteGet(params)).body, 'start')
+  blocked = false
+  await core.commitNote(space, params.noteId)
+  t.alike(
+    batches.map((events) => events.length),
+    [2],
+    'both events are submitted together'
+  )
+  t.ok(batches[0].every((e) => Buffer.from(e.update, 'base64').length <= MAX_NOTE_UPDATE))
+  t.is(space.journal._records.length, 0)
+  const expected = doc.getText('md').toString()
+  t.is((await core.noteGet(params)).body, expected)
+  await core.close()
+  const reopened = new SpacesCore({ storageDir, bootstrap: [] })
+  await reopened.open()
+  t.teardown(() => reopened.close())
+  t.is((await reopened.noteGet(params)).body, expected)
+})
+
+test('batch: the editor RPC enforces the decoded event size, including base64 padding', async (t) => {
+  const { core, space, params } = await setup(t)
+  const d = createDispatcher(() => core)
+  const save = (bytes) => d.handle('notes.update', { ...params, update: bytes.toString('base64') })
+  function encoded(length) {
+    const doc = new Y.Doc()
+    doc.clientID = 12345 // keep the variable-length ID the same width
+    doc.getText('md').insert(0, 'z'.repeat(length))
+    const update = Buffer.from(Y.encodeStateAsUpdate(doc))
+    doc.destroy()
+    return update
+  }
+  const overhead = encoded(MAX_NOTE_UPDATE).length - MAX_NOTE_UPDATE
+  const length = MAX_NOTE_UPDATE - overhead
+  const valid = encoded(length)
+  const large = encoded(length + 1)
+  t.is(valid.length, MAX_NOTE_UPDATE)
+  t.is(valid.toString('base64').length, large.toString('base64').length)
+  t.is((await save(large)).error.code, 'INVALID_INPUT')
+  t.is((await save(encoded(length + 3))).error.code, 'INVALID_INPUT')
+  t.is(space.pendingNotes.size, 0)
+  t.ok((await save(valid)).ok)
+  await core.notesClose(params)
+  t.is((await core.noteGet(params)).body.length, 5 + length)
 })
 
 test('batch: a committed note read includes the last journaled edit', async (t) => {
@@ -167,6 +301,62 @@ test('batch: AI, text, version, restore and delete flush editor edits first', as
   await core.noteDelete(params)
   t.is((await core.noteGet(params)).body, 'AI text++++', 'delete flushes pending')
   t.is(space.pendingNotes.size, 0)
+})
+
+test('batch: a due commit starts the pending journal group and releases later edits', async (t) => {
+  t.timeout(10000)
+  const { core, space, params, edit } = await setup(t)
+  space.journal.groupMs = 60000
+  const first = edit(' first')
+  await waitFor(() => space.journal._pending.length === 1)
+  const committing = core.commitNote(space, params.noteId)
+  const next = edit(' second')
+  await Promise.all([first, committing])
+  await waitFor(() => space.journal._pending.length === 1)
+  t.is(space.journal.stats.fsyncs, 1, 'the next edit gets its own normal group deadline')
+  t.is((await core.noteGet(params)).body, 'start first')
+  await core.suspend()
+  await next
+  await core.resume()
+  t.is((await core.noteGet(params)).body, 'start first second')
+  t.is(space.pendingNotes.size, 0)
+})
+
+test('batch: a failed early journal sync waits for the durable fallback', async (t) => {
+  t.timeout(10000)
+  const { core, space, params, edit, events } = await setup(t)
+  space.journal.groupMs = 60000
+  const fs = require('fs')
+  const original = fs.fsync
+  const write = space.write
+  const started = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  let saved = false
+  space.write = async (type, ...args) => {
+    if (type === 'note.update') {
+      started.resolve()
+      await gate.promise
+    }
+    return write(type, ...args)
+  }
+  const receipt = edit(' kept').then(() => {
+    saved = true
+  })
+  await waitFor(() => space.journal._pending.length === 1)
+  fs.fsync = (fd, done) => (fd === space.journal._fd ? done(new Error('sync failed')) : original(fd, done))
+  try {
+    const closing = core.notesClose(params)
+    await started.promise
+    t.is(saved, false)
+    t.is(space.journalFailed, true)
+    gate.resolve()
+    await Promise.all([closing, receipt])
+  } finally {
+    gate.resolve()
+    fs.fsync = original
+  }
+  t.is((await core.noteGet(params)).body, 'start kept')
+  t.is(events.filter((e) => e.type === 'note.update').length, 1)
 })
 
 test('batch: journal failure permanently falls back to immediate commits', async (t) => {

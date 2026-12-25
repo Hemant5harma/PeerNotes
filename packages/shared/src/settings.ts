@@ -1,4 +1,5 @@
 import { DEFAULT_KEYBOARD_TOOLS } from '@peernotes/shared/format-toolbar'
+import { decodeTheme } from './custom-theme'
 // @peernotes/shared — settings registry schema.
 //
 // One schema drives everything: the Settings UI is generated from it (search
@@ -147,6 +148,18 @@ export const settingsSchema = {
     description: 'Used for buttons, links and highlights.',
     mcp: 'write'
   },
+  'appearance.reduceMotion': {
+    key: 'appearance.reduceMotion',
+    type: 'boolean',
+    default: false,
+    control: 'toggle',
+    platforms: ['desktop', 'mobile'],
+    scope: 'device',
+    category: 'Appearance',
+    label: 'Reduce motion',
+    description: 'Minimise transitions on this device. System reduced motion always takes priority.',
+    mcp: 'hidden'
+  },
   'appearance.textSize': {
     key: 'appearance.textSize',
     type: 'enum',
@@ -277,6 +290,20 @@ export const settingsSchema = {
     label: 'Typewriter scrolling',
     description: 'Keep the current line near the centre.',
     mcp: 'write'
+  },
+  'editor.newNote': {
+    key: 'editor.newNote',
+    type: 'enum',
+    default: 'note',
+    options: ['note', 'ink', 'ask'],
+    optionLabels: { note: 'Text', ink: 'Handwritten', ask: 'Ask' },
+    control: 'segmented',
+    platforms: ['mobile'],
+    scope: 'device',
+    category: 'Editor',
+    label: 'Default new note',
+    description: 'Choose what opens when you tap New note on this device.',
+    mcp: 'hidden'
   },
   'editor.defaultView': {
     key: 'editor.defaultView',
@@ -457,6 +484,7 @@ export function isValidSettingValue(entry: SettingEntry, value: unknown): boolea
         (entry.allowedValues === undefined || entry.allowedValues.includes(value))
       )
     case 'enum':
+      if (entry.key === 'appearance.theme' && decodeTheme(value)) return true
       return typeof value === 'string' && (entry.options as readonly string[]).includes(value)
     case 'font':
       return typeof value === 'string' && (fontIds as readonly string[]).includes(value)

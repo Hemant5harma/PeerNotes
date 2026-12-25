@@ -306,6 +306,7 @@ const phraseMocks = {
       '@peernotes/shared/settings': { settingsSchema: {} },
       '@peernotes/shared/format-toolbar': {},
       '@peernotes/shared/palette': {},
+      '@peernotes/shared/custom-theme': {},
       '../account': {},
       '../updates': {},
       './Profile': { useProfileSync: () => ({}) },
@@ -900,18 +901,18 @@ for (const personId of ['owner', 'admin', null]) {
     '../src/components/Drawer.tsx',
     {
       ...common,
+      '../theme': { useTheme: () => ({ ...theme, reduceMotion: true }) },
       'react-native': {
         ...native,
         Pressable: 'Pressable',
         Animated: {
           Value: class {
             interpolate() {}
+            setValue(value) {
+              assert.equal(value, 1, 'reduced motion opens the drawer immediately')
+            }
           },
           View: 'Animated.View'
-        },
-        AccessibilityInfo: {
-          isReduceMotionEnabled: async () => true,
-          addEventListener: () => ({ remove() {} })
         },
         useWindowDimensions: () => ({ width: 360 })
       },

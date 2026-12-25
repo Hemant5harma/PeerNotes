@@ -7,6 +7,9 @@ build/
 coverage/
 .expo/
 
+# Other local Git checkouts have their own generated files and formatting rules
+/.claude/worktrees/
+
 # Mobile native projects and generated sources
 apps/mobile/android/
 apps/mobile/ios/
@@ -17,6 +20,7 @@ apps/mobile/.kotlin/
 apps/mobile/expo-env.d.ts
 
 # Built or vendored files
+apps/desktop/main/assistants/
 apps/desktop/main/mcp-lib.cjs
 apps/desktop/main/ai-lib.cjs
 apps/desktop/resources/dictionaries/

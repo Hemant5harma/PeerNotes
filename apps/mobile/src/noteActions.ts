@@ -5,6 +5,7 @@ import * as FileSystem from 'expo-file-system/legacy'
 import * as Print from 'expo-print'
 import * as Sharing from 'expo-sharing'
 import { extractHeadings, splitWikilinkTarget } from '@peernotes/shared/note-info'
+import { InkBook, isHandwritten, inkPrintHtml } from '@peernotes/shared/ink'
 
 import { call } from './api'
 import { requestNoteExport, type NoteExportFormat } from './components/NoteExporter'
@@ -22,25 +23,17 @@ export function setNotePinned(spaceId: string, note: Pick<NoteSummary, 'noteId' 
 
 export async function shareNoteMessage(spaceId: string, noteId: string) {
   const { name, body } = await call<Note>('notes.get', { spaceId, noteId })
+  if (isHandwritten(body)) return exportNoteFile(spaceId, noteId, 'pdf', 'share')
   await Share.share({ message: [name, body].join('\n\n'), title: name })
 }
 
 export async function listNoteTitles(spaceId: string) {
-  const notes = await call<NoteSummary[]>('notes.list', { spaceId })
-  const seen = new Set<string>()
-  const titles: string[] = []
-  for (const note of notes) {
-    const name = (note.name || '').trim()
-    if (note.deleted || name === '' || seen.has(name.toLowerCase())) continue
-    seen.add(name.toLowerCase())
-    titles.push(name)
-  }
+  const titles = await call<string[]>('notes.titles', { spaceId })
   return titles.sort((a, b) => a.localeCompare(b))
 }
 
-export async function listNoteAttachments(spaceId: string) {
-  const list = await call<(AttachmentInfo & { deleted?: boolean })[]>('attachments.list', { spaceId })
-  return list.filter((file) => !file.deleted).map(({ hash, name, mime, size }) => ({ hash, name, mime, size }))
+export function listNoteAttachments(spaceId: string) {
+  return call<Pick<AttachmentInfo, 'hash' | 'name' | 'mime' | 'size'>[]>('attachments.metadata', { spaceId })
 }
 
 export async function loadNoteImage(spaceId: string, hash: string): Promise<string | null> {
@@ -93,15 +86,21 @@ export async function exportNoteFile(
       listNoteTitles(spaceId)
     ])
     const { name, body } = note
-    const { content, missing } = await requestNoteExport({
-      format,
-      name,
-      body,
-      attachments,
-      noteTitles,
-      webImages: getSetting<boolean>('privacy.webImages', false) === true,
-      loadAttachment: (hash) => (/^[a-f0-9]{64}$/i.test(hash) ? loadNoteImage(spaceId, hash) : Promise.resolve(null))
-    })
+    const { content, missing } = isHandwritten(body)
+      ? {
+          content: format === 'pdf' ? inkPrintHtml(new InkBook(body).visible) : body,
+          missing: 0
+        }
+      : await requestNoteExport({
+          format,
+          name,
+          body,
+          attachments,
+          noteTitles,
+          webImages: getSetting<boolean>('privacy.webImages', false) === true,
+          loadAttachment: (hash) =>
+            /^[a-f0-9]{64}$/i.test(hash) ? loadNoteImage(spaceId, hash) : Promise.resolve(null)
+        })
     if (missing > 0 && !(await confirmMissingImages(missing))) return
 
     const stem =

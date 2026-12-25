@@ -1,5 +1,32 @@
 # Themes
 
+Open **Settings → Appearance** to try a theme. Choose **System**, **Light** or
+**Dark**, then select a thumbnail to preview a sample note. **See all** shows
+the complete collection. Dark-only themes stay dark even in light mode.
+Choose **Show code & table** on desktop or **Expand preview** on Android
+to check how the colours work with other kinds of content.
+Choose **Apply theme** to switch or **Cancel** to discard the preview.
+Writing, layout and motion preferences take effect immediately.
+
+## Create a personal theme
+
+Choose a starting theme and select **Create theme**. Give the copy a name.
+Choose **Light** or **Dark** to edit that set of colours. Change the page,
+sidebar, text and accent with six-digit hex values. Desktop also offers a
+colour picker. On Android, tap a colour swatch to pick from featured themes.
+**Build from accent** suggests matching colours for this mode.
+**Generate light colours** or **Generate dark colours** replaces the other set.
+Check both previews and choose a writing font. If contrast is too low,
+**Fix contrast** adjusts the colours for readability.
+
+**Save & apply** stores the theme under **My themes** in your Personal space.
+Linked devices can select it after syncing and reopening Appearance.
+The applied selection is cached on each device, so you can start writing
+offline. Apply a changed copy again on another device to use its latest colours.
+Select a personal theme to edit, duplicate or delete it. **Undo** reverses
+the last application or deletion while the panel is open. Resetting Appearance
+keeps the saved themes.
+
 How PeerNotes themes work, where the palettes come from, and every place an
 official palette value was adjusted to meet our contrast thresholds. The model
 and thresholds are described below; the data
@@ -14,9 +41,9 @@ ThemeFamily = { id, label, light?: ThemeColors, dark?: ThemeColors,
                defaultAccent, accents?, writingFont?, licence, source }
 ```
 
-Two settings drive them (both `synced`, shown on desktop and mobile):
+Desktop and mobile cache two settings for startup.
 
-- `appearance.theme` — the family id (default `default`).
+- `appearance.theme` — the family id (default `default`) or a validated snapshot of a personal theme.
 - `appearance.mode` — `system` (default), `light` or `dark`.
 
 If a family lacks the requested variant, the one it has is used (`resolveVariant`).
@@ -27,11 +54,9 @@ variables for the picker cards.
 
 ### Accents
 
-Every family pairs each variant with the four user-selectable accents
-(teal, iris, plum, graphite) chosen through `appearance.accent`;
-`defaultAccent` is the one shown before a choice is made and in the picker
-card. The exception is **Clay**, which owns its terracotta accent in both
-variants (`family.accents`); the user accents do not apply to it.
+Most families offer teal, iris, plum and graphite through `appearance.accent`.
+**Clay**, **Harbour** and **Dusk** use their own accents. Personal themes
+store a separate accent for each mode.
 The high-contrast family uses the strong `high-contrast` accent set in its
 light variant and the bright dark-mode set in its dark variant.
 
@@ -51,6 +76,8 @@ light variant and the bright dark-mode set in its dark variant.
 | `dracula`       | Dracula       | dark only           | Dracula theme specification                                                    | MIT       | <https://spec.draculatheme.com/>                     |
 | `github`        | GitHub        | light, dark         | GitHub Primer colour system                                                    | MIT       | <https://primer.style/foundations/color>             |
 | `oled`          | OLED black    | dark only           | PeerNotes (own)                                                                | PeerNotes | `packages/shared/src/palette.ts`                     |
+| `harbour`       | Harbour       | dark only           | PeerNotes (own)                                                                | PeerNotes | `packages/shared/src/palette.ts`                     |
+| `dusk`          | Dusk          | dark only           | PeerNotes (own)                                                                | PeerNotes | `packages/shared/src/palette.ts`                     |
 | `high-contrast` | High contrast | light, dark         | PeerNotes (own)                                                                | PeerNotes | `packages/shared/src/palette.ts`                     |
 
 **Clay** is a warm, low-chroma theme with a serif writing font
@@ -58,6 +85,10 @@ light variant and the bright dark-mode set in its dark variant.
 `#1F1E1D`, accent `#A84E38` (white text). Dark: paper `#262624`, ink
 `#F5F4EE`, accent `#D97757` (dark text on the accent). It is a PeerNotes
 design; no other product, company or font is referenced by it.
+
+**Harbour** and **Dusk** are dark-only PeerNotes designs. Harbour combines
+deep green and mint. Dusk uses a muted plum background with lavender links.
+Each keeps its own accent. Make a copy to change it.
 
 ## Contrast thresholds
 

@@ -81,12 +81,21 @@ endings after editing. Live tables and Reading mode handle both.
    after its peers go offline.
 3. The host calls `notes.open` / `notes.close` to pin or unpin the cached
    document and update live subscriptions. The editor flushes merged Yjs deltas
-   every 50 ms through `notes.update`. The engine applies them to its in-memory
-   document and appends them to the local journal. Appends and fsyncs are grouped
-   every 250 ms. Only then does the call resolve and the editor report "saved".
-   If the journal fails, the engine waits for a durable commit before reporting
-   saved.
-4. **Live path.** In parallel with journalling, the engine signs each update
+   every 50 ms through `notes.update`. Android dispatches these in order, with
+   up to eight live requests in flight per editor. For edits already queued
+   at the start of a drain, recovery can send up to 64 requests concurrently.
+   Both paths share a 256 KiB limit on outstanding base64 payloads. A larger
+   update travels alone. Each reply frees its slot. On the first
+   failure the editor stops sending, waits for outstanding replies and keeps
+   the unacknowledged edits in order for recovery and retry.
+
+   The engine applies each delta to its cached document. A delta waiting for
+   a Yjs dependency still goes into the journal, even if the document emits
+   no change yet. The journal groups appends and fsyncs for up to 250 ms.
+   A due commit starts its pending group early. A save or a duplicate retry
+   waits for the journal sync or, if that fails, a durable commit.
+
+4. **Live path.** When a peer subscribes to the note, the engine signs each update
    with the origin writer's key, seals the frame with a key derived from the
    space key, and sends it on `peernotes/live/1` to peers with the note open.
    Each receiver checks the signature and authorizes the origin writer against
@@ -94,9 +103,12 @@ endings after editing. Live tables and Reading mode handle both.
    accepted frames unchanged to other subscribed peers, keeping the origin
    signature. Every receiver checks the origin again. Live frames are not
    stored in the log or view.
-5. **Durable path.** The engine merges pending local edits into one
-   `note.update` when typing pauses for 1 s, after 3 s of continuous typing, at
-   64 KiB pending, or on note close, engine close or suspend. For notes over
+5. **Durable path.** The engine commits pending local edits when typing pauses
+   for 1 s, after 3 s of continuous typing, at 64 KiB pending, or on note close,
+   engine close or suspend. It normally merges edits into one `note.update`.
+   Each update may contain up to 256 KiB of decoded Yjs data. If merging
+   exceeds this limit, the engine groups consecutive edits into smaller events
+   and submits them together in one append. For notes over
    16 KiB the 1 s and 3 s deadlines grow with note size, up to 10 s and 30 s,
    because each commit rewrites the note's whole snapshot
    ([ADR 0004](../adr/0004-note-storage-growth.md)). `Space.write`
@@ -169,8 +181,22 @@ flowchart TB
   (`contextIsolation` on, sandbox on, `peernotes:invoke` / `peernotes:event`).
   The MCP host is bundled from `packages/mcp` into `main/mcp-lib.cjs` by
   `npm run build:mcp` and started in the same process when AI access is on.
+  This also packages the stdio helper, ChatGPT plugin, Claude extension and
+  skill in `apps/desktop/main/assistants/`. The host authenticates each
+  assistant and passes a trusted permissions callback to the restricted
+  dispatcher. `packages/core/lib/ai-access.js` applies the current space role,
+  folder grants and Personal exclusions before returning data or appending
+  an approved edit. Built-in writing on both platforms checks the same marks.
+  Each desktop MCP client has a separate key and handwriting switch. When enabled,
+  core resolves one saved page under the same read policy. The desktop MCP
+  host renders it in memory and returns a PNG with page number and count.
+  The self-hosted endpoint never enables this tool.
   The same build bundles the shared AI writing provider client into `main/ai-lib.cjs`.
-  Only main makes provider requests. AI writing uses device-local settings and
+  Only main makes desktop provider requests. ChatGPT plan access uses the
+  shared OAuth and Responses client with a temporary loopback listener and
+  device keystore on each platform. A confirmed transcription uses the
+  built-in AI privacy check independently of MCP folder grants.
+  AI writing uses device-local settings and
   OS-encrypted provider keys, with session memory as the fallback.
   The renderer is built by Vite from `apps/desktop/src` and imports
   `@peernotes/shared` and `@peernotes/editor`.
@@ -180,6 +206,35 @@ flowchart TB
   the client. The editor runs in a WebView built from `packages/editor`. The
   Android pen drawing beta opens a separate offline WebView. It stores drawings
   as ordinary PNG attachments with a bounded stroke-data chunk for editing.
+
+  Android requests `notes.titles` for wiki links. It receives unique,
+  trimmed titles from visible notes and sorts them in the UI locale.
+  Both editors use `attachments.metadata` for embeds. The response carries
+  only the hash, name, MIME type and size of active attachments.
+
+  Standalone handwritten notes use a separate native Expo view in
+  `apps/mobile/modules/ink`. Android handles motion events, pressure, palm
+  cancellation and drawing locally. The app checkpoints finished operations
+  while the Bare worklet appends them through the existing Yjs journal and live
+  channel. Each bounded operation is a complete JSON line after a version marker
+  in the Markdown body. This preserves ink in the existing history and Git backup
+  paths without changing the space format. It also means existing whole-note
+  snapshot and version size limits still apply. The shared reader validates
+  records, replays actions by ID in Yjs order and ignores duplicate IDs. Erasing
+  names observed stroke IDs. Undo toggles an action by ID. Removing a page hides
+  its strokes until the page is restored. Desktop uses the same reader for a
+  read-only preview.
+
+  An opt-in Android handwriting session can send up to 25 position updates
+  per second plus cancellations. A second message slot on the live channel
+  carries explicit viewer subscriptions and signed, encrypted previews.
+  Preview signatures use a separate domain. Only direct subscribers with the
+  note open receive previews. The same editor authorization applies, with an
+  independent rate limit. Congested streams skip previews. Desktop renders
+  bounded, overlapping segments on a temporary layer until cancellation,
+  expiry or the saved page image loads. These events bypass Yjs, the journal,
+  history, backup and relay.
+
 - **Server.** `packages/server` opens `SpacesCore` headless (no Personal space of
   its own; it uses the one it received when linked), starts attachment seeding,
   the MCP host and a local control socket.

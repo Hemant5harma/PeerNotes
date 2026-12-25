@@ -1,15 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  AccessibilityInfo,
-  Animated,
-  Modal,
-  PanResponder,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View
-} from 'react-native'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { Animated, Modal, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { Check, Minus, Plus, X } from 'lucide-react-native'
 
 import { settingsSchema } from '@peernotes/shared/settings'
@@ -35,7 +25,7 @@ export function TypographySheet({
   view: NoteView
   onViewChange: (view: NoteView) => void
 }) {
-  const { colors } = useTheme()
+  const { colors, reduceMotion } = useTheme()
   const [size, setSize] = useSetting<number>('appearance.mobileTextSize')
   const [spacing, setSpacing] = useSetting<number>('appearance.lineSpacing')
   const [margins, setMargins] = useSetting<number>('appearance.margins')
@@ -44,43 +34,20 @@ export function TypographySheet({
   const [focus, setFocus] = useSetting<boolean>('editor.focusMode')
 
   const [slide] = useState(() => new Animated.Value(0))
-  const reduceMotion = useRef(true)
-  useEffect(() => {
-    let active = true
-    let changed = false
-    const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', (enabled) => {
-      changed = true
-      reduceMotion.current = enabled
-      if (enabled) slide.setValue(0)
-    })
-    void AccessibilityInfo.isReduceMotionEnabled().then(
-      (enabled) => {
-        if (active && !changed) reduceMotion.current = enabled
-      },
-      () => {
-        // Keep the immediate transition if the system preference is unavailable.
-      }
-    )
-    return () => {
-      active = false
-      subscription.remove()
-    }
-  }, [slide])
-
   const settle = useCallback(() => {
-    if (reduceMotion.current) {
+    if (reduceMotion) {
       slide.setValue(0)
       return
     }
     Animated.timing(slide, { toValue: 0, duration: SLIDE_MS, useNativeDriver: true }).start()
-  }, [slide])
+  }, [slide, reduceMotion])
 
   useEffect(() => {
     if (!open) return
-    if (!reduceMotion.current) slide.setValue(space.xl)
+    if (!reduceMotion) slide.setValue(space.xl)
     settle()
     return () => slide.stopAnimation()
-  }, [open, settle, slide])
+  }, [open, settle, slide, reduceMotion])
 
   const drag = useMemo(
     () =>

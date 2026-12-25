@@ -6,8 +6,7 @@ import { useToasts } from '../hooks/useToasts'
 import { userMessage } from '../labels'
 import { settingShortcutLabel } from '../commands'
 import { settingsFor, type SettingEntry } from '@peernotes/shared/settings'
-import { themeFamilyIds } from '@peernotes/shared/palette'
-import type { ThemeFamilyId } from '@peernotes/shared/palette'
+import type { LayoutMode } from '../shell/layout'
 import { resetSettings, useSetting } from '../settings-runtime'
 import { SpellLanguagesControl } from './SpellLanguagesControl'
 import { AccountSection } from '../screens/account/AccountSection'
@@ -18,7 +17,9 @@ import { AiWritingSection } from '../screens/ai/AiWritingSection'
 import { AI_WRITING_SECTION } from '../screens/ai/ai-writing'
 import { isBackupModalOpen, peekBackupView } from '../screens/backup/backupApi'
 
+const Appearance = React.lazy(() => import('./Appearance'))
 interface SettingsDialogProps {
+  layout: LayoutMode
   open: boolean
   onOpenChange: (open: boolean) => void
   spaceId?: string
@@ -46,7 +47,7 @@ const FONT_PREVIEWS: Record<string, string> = {
   mono: 'var(--font-mono)'
 }
 
-export function SettingsDialog({ open, onOpenChange, spaceId, initialSection }: SettingsDialogProps) {
+export function SettingsDialog({ open, onOpenChange, spaceId, initialSection, layout }: SettingsDialogProps) {
   const [query, setQuery] = useState('')
   const [section, setSection] = useState<string>(ACCOUNT_SECTION)
   const [accountOverlay, setAccountOverlay] = useState(false)
@@ -81,7 +82,7 @@ export function SettingsDialog({ open, onOpenChange, spaceId, initialSection }: 
 
   const aiMatches =
     q === '' ||
-    ['ai', 'mcp', 'assistant', 'claude', 'chatgpt', 'access', 'token', 'activity'].some(
+    ['ai', 'mcp', 'assistant', 'claude', 'chatgpt', 'handwriting', 'access', 'token', 'activity'].some(
       (w) => w.includes(q) || q.includes(w)
     )
 
@@ -104,9 +105,17 @@ export function SettingsDialog({ open, onOpenChange, spaceId, initialSection }: 
                 : name === AI_SECTION
                   ? aiMatches
                   : name === AI_WRITING_SECTION
-                    ? ['ai writing', 'provider', 'model', 'api key', 'openai', 'claude', 'ollama', 'translate'].some(
-                        (w) => w.includes(q)
-                      )
+                    ? [
+                        'ai writing',
+                        'provider',
+                        'model',
+                        'api key',
+                        'openai',
+                        'chatgpt',
+                        'claude',
+                        'ollama',
+                        'translate'
+                      ].some((w) => w.includes(q))
                     : name === 'Updates'
                       ? ['updates', 'version', 'channel', 'stable', 'beta', 'automatic'].some((w) => w.includes(q))
                       : entries.some((e) => e.category === name && matches(e))
@@ -198,6 +207,17 @@ export function SettingsDialog({ open, onOpenChange, spaceId, initialSection }: 
       )
     }
     const rows = entries.filter((e) => e.category === name && (q === '' || matches(e)))
+    if (name === 'Appearance')
+      return (
+        <React.Suspense key={name} fallback={<p role="status">Loading appearance…</p>}>
+          <Appearance
+            rows={rows}
+            layout={layout}
+            searching={!!q}
+            renderRow={(entry) => <SettingRow key={entry.key} entry={entry} />}
+          />
+        </React.Suspense>
+      )
     return (
       <section key={name} className="settings-category" aria-label={name}>
         <div className="settings-category-head">
@@ -222,7 +242,7 @@ export function SettingsDialog({ open, onOpenChange, spaceId, initialSection }: 
       <Dialog.Portal>
         <Dialog.Overlay className="settings-overlay" />
         <Dialog.Content
-          className="settings-dialog"
+          className={`settings-dialog ${section === 'Appearance' || q ? 'settings-wide' : ''}`}
           aria-describedby="settings-desc"
           onEscapeKeyDown={(e) => {
             if (accountOverlay || isBackupModalOpen()) e.preventDefault()
@@ -237,7 +257,9 @@ export function SettingsDialog({ open, onOpenChange, spaceId, initialSection }: 
             </Dialog.Close>
           </div>
           <p id="settings-desc" className="settings-dialog-desc">
-            Changes apply right away.
+            {section === 'Appearance' || q
+              ? 'Preview themes before applying. Other settings change right away.'
+              : 'Changes apply right away.'}
           </p>
           <div className="settings-layout">
             <nav className="settings-nav" aria-label="Settings sections">
@@ -403,24 +425,11 @@ function OptionButton({
 
   if (entry.control === 'cards') {
     const isFont = option in FONT_PREVIEWS
-    const isTheme = themeFamilyIds.includes(option as ThemeFamilyId)
     return (
       <button {...common} className={`settings-card ${selected ? 'selected' : ''}`}>
         {isFont ? (
           <span className="settings-card-preview settings-card-font" style={{ fontFamily: FONT_PREVIEWS[option] }}>
             Aa
-          </span>
-        ) : isTheme ? (
-          <span
-            className="settings-card-preview settings-card-theme"
-            style={{
-              background: `var(--preview-${option}-light-paper)`,
-              borderColor: `var(--preview-${option}-light-ink)`,
-              color: `var(--preview-${option}-light-ink)`
-            }}
-          >
-            <span />
-            <span />
           </span>
         ) : (
           <span className="settings-card-preview settings-card-theme" aria-hidden="true" />

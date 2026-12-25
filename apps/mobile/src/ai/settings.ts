@@ -4,9 +4,11 @@ import {
   AiError,
   aiProviders,
   checkBaseUrl,
+  createChatGPT,
   runAi,
   testConnection,
   type AiConfig,
+  type AiFetch,
   type AiPrompt,
   type AiProvider
 } from '@peernotes/shared/ai'
@@ -55,6 +57,15 @@ type KeyModule = {
   get(): Promise<string | null>
   set(value: string): Promise<boolean>
   delete(): Promise<boolean>
+  getChatGPT(): Promise<string | null>
+  setChatGPT(value: string): Promise<boolean>
+  deleteChatGPT(): Promise<boolean>
+  random(): Promise<string>
+  sha256(value: string): Promise<string>
+  verify(data: string, signature: string, n: string, e: string): Promise<boolean>
+  listen(state: string): Promise<string>
+  authorize(redirectUri: string, url: string): Promise<string | null>
+  close(redirectUri: string): Promise<void>
 }
 type Credential = { endpoint: string; key: string }
 const secure = requireOptionalNativeModule<KeyModule>('PeerNotesAiKey')
@@ -88,7 +99,7 @@ async function loadKey() {
 }
 
 function endpoint(settings: WritingSettings) {
-  if (settings.provider === 'ollama') return null
+  if (settings.provider === 'ollama' || settings.provider === 'chatgpt') return null
   try {
     return JSON.stringify([settings.provider, providerAddress(settings)])
   } catch {
@@ -138,8 +149,13 @@ export function removeKey() {
 }
 
 export async function eraseWritingSettings() {
-  const [removed] = await Promise.all([removeKey(), setSetting(AI_SETTINGS, defaults), setSetting(AI_CONSENT, [])])
-  return removed
+  const [removed, forgotten] = await Promise.all([
+    removeKey(),
+    forgetChatGPT(),
+    setSetting(AI_SETTINGS, defaults),
+    setSetting(AI_CONSENT, [])
+  ])
+  return removed && forgotten
 }
 
 function consentId(spaceId: string, settings: WritingSettings) {
@@ -160,6 +176,7 @@ export async function writingReady(settings: WritingSettings) {
   if (!settings.enabled || !settings.model.trim()) return false
   try {
     providerAddress(settings)
+    if (settings.provider === 'chatgpt') return (await chatGPT.status()).signedIn
     return !aiProviders[settings.provider].keyRequired || (await keyStatus(settings)).present
   } catch {
     return false
@@ -177,7 +194,7 @@ async function request<T>(
   signal.addEventListener('abort', abort, { once: true })
   active.add(controller)
   try {
-    await serialize(loadKey)
+    if (settings.provider !== 'chatgpt') await serialize(loadKey)
     const current = readSettings(getSetting(AI_SETTINGS, defaults))
     if (
       signal.aborted ||
@@ -204,11 +221,76 @@ async function request<T>(
 
 // React Native's legacy fetch follows redirects. Expo's Android fetch disables
 // both OkHttp redirect modes before sending any headers or request body.
-const fetchForAi: typeof fetch = (url, init) => fetch(url, { ...init, redirect: 'error', credentials: 'omit' })
+const fetchForAi: AiFetch = (url, init) => fetch(url, { ...init, redirect: 'error', credentials: 'omit' })
+
+function native() {
+  if (!secure?.getChatGPT) throw new AiError('CHATGPT_STORAGE')
+  return secure
+}
+
+// Account tokens stay in a separate keystore slot. Never fall back to the API
+// key, general app settings or insecure storage for a ChatGPT session.
+export const chatGPT = createChatGPT({
+  fetch: fetchForAi,
+  async read() {
+    const value = await native().getChatGPT()
+    if (value === null) throw new AiError('CHATGPT_STORAGE')
+    return value || null
+  },
+  async write(value) {
+    if (!(await native().setChatGPT(value))) throw new AiError('CHATGPT_STORAGE')
+  },
+  random: () => native().random(),
+  sha256: (value) => native().sha256(value),
+  verify: (data, signature, n, e) => native().verify(data, signature, n, e),
+  async listen(state, signal) {
+    const listener = native()
+    const redirectUri = await listener.listen(state)
+    const close = () => {
+      signal.removeEventListener('abort', close)
+      void listener.close(redirectUri).catch(() => {})
+    }
+    if (signal.aborted) {
+      close()
+      throw new AiError('CANCELLED')
+    }
+    signal.addEventListener('abort', close, { once: true })
+    return {
+      redirectUri,
+      close,
+      async open(url) {
+        if (signal.aborted) throw new AiError('CANCELLED')
+        const result = await listener.authorize(redirectUri, url)
+        if (signal.aborted) throw new AiError('CANCELLED')
+        if (!result) throw new AiError('CHATGPT_VERIFY')
+        return result
+      }
+    }
+  }
+})
+
+async function forgetChatGPT() {
+  if (!secure?.deleteChatGPT) return true
+  await chatGPT.signOut(true).catch(() => {})
+  return secure.deleteChatGPT().catch(() => false)
+}
+
+// A shared space's consent is tied to the destination account. Keep account
+// identifiers out of general settings and ask again after every account switch.
+export async function resetChatGPTConsent() {
+  for (const controller of active) controller.abort()
+  const consent = getSetting<unknown>(AI_CONSENT, [])
+  if (Array.isArray(consent)) {
+    await setSetting(
+      AI_CONSENT,
+      consent.filter((entry) => typeof entry === 'string' && !entry.includes('"chatgpt"'))
+    )
+  }
+}
 
 export function testWriting(settings: WritingSettings, signal: AbortSignal) {
   return request(settings, signal, async (config, signal) => {
-    const { models, suggestedModel } = await testConnection(config, { fetch: fetchForAi, signal })
+    const { models, suggestedModel } = await testConnection(config, { fetch: fetchForAi, signal, chatgpt: chatGPT })
     const key = config.key
     const safeModels = key ? models.filter((model) => !model.includes(key)) : models
     return {
@@ -218,9 +300,19 @@ export function testWriting(settings: WritingSettings, signal: AbortSignal) {
   })
 }
 
-export function runWriting(settings: WritingSettings, prompt: AiPrompt, signal: AbortSignal) {
+export function runWriting(
+  settings: WritingSettings,
+  prompt: AiPrompt,
+  signal: AbortSignal,
+  checkAccess?: () => Promise<void>
+) {
   return request(settings, signal, async (config, signal) => {
-    const text = await runAi(config, prompt, { fetch: fetchForAi, signal })
+    const guarded: AiFetch = async (url, init) => {
+      await checkAccess?.()
+      if (signal.aborted || init.signal.aborted) throw new AiError('CANCELLED')
+      return fetchForAi(url, init)
+    }
+    const text = await runAi(config, prompt, { fetch: guarded, signal, chatgpt: chatGPT })
     if (config.key && text.includes(config.key)) throw new AiError('SERVER')
     return text
   })

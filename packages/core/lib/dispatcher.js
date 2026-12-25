@@ -1,5 +1,6 @@
 const { validateParams } = require('./params')
 const { PeerNotesError } = require('./errors')
+const { assistant, privacy } = require('./ai-access')
 const SearchIndex = require('./search-index')
 
 // RPC dispatcher for the spaces core:
@@ -66,12 +67,20 @@ function createDispatcher(getCore, { mobile = false } = {}) {
   }
 
   const map = {
+    'privacy.set': (core, p) => privacy(core, 'set', p),
+    'privacy.list': (core, p) => privacy(core, 'list', p),
+    'privacy.preview': (core, p) => privacy(core, 'preview', p),
+    'privacy.writing': (core, p) => privacy(core, 'writing', p),
+    'privacy.handwriting': (core, p) => privacy(core, 'handwriting', p),
     'app.suspend': (core) => core.suspend().then(() => ({})),
     'app.resume': (core) => core.resume().then(() => ({})),
     'app.networkChanged': (core, p) => core.appNetworkChanged(p),
     'app.wake': (core) => core.appWake(),
     'sync.searchNow': (core) => core.syncSearchNow(),
     'sync.status': (core) => core.syncStatus(),
+    'themes.list': (core) => core.personalThemes('list'),
+    'themes.save': (core, p) => core.personalThemes('save', p),
+    'themes.remove': (core, p) => core.personalThemes('remove', p),
     'spaces.list': (core) => core.listSpaces(),
     'spaces.create': (core, p) => core.createPersonalSpace(p.name, { folder: true }).then((s) => ({ spaceId: s.id })),
     'spaces.createShared': (core, p) => core.createSharedSpace(p.name).then((s) => ({ spaceId: s.id })),
@@ -83,13 +92,18 @@ function createDispatcher(getCore, { mobile = false } = {}) {
     'folders.delete': (core, p) => core.folderDelete(p),
     'folders.restore': (core, p) => core.folderRestore(p),
     'notes.list': (core, p) => core.notesList({ spaceId: p.spaceId, folderId: p.folderId || null }),
+    'notes.titles': (core, p) => core.noteTitles(p),
     'notes.get': async (core, p) => {
-      if (!mobile || p.query === undefined) return core.noteGet(p)
+      if (!mobile || p.query === undefined) return core.noteGet(p, mobile)
       validateParams('search.query', p)
-      const note = await core.noteGet(p)
+      const note = await core.noteGet(p, true)
       return { ...note, matchLine: SearchIndex.findMatchingLine(note.body, p.query) }
     },
     'notes.open': (core, p) => core.notesOpen(p),
+    'notes.inkCreate': (core, p) => core.inkCreate(p),
+    'notes.inkRead': (core, p) => core.inkRead(p),
+    'notes.inkPreview': (core, p) => core.inkPreview(p),
+    'notes.inkAppend': (core, { spaceId, noteId, line }) => core.noteUpdate({ spaceId, noteId }, line),
     'notes.close': (core, p) => core.notesClose(p),
     'notes.diff': (core, p) => core.notesDiff(p),
     'notes.create': (core, p) => core.noteCreate(p),
@@ -104,6 +118,7 @@ function createDispatcher(getCore, { mobile = false } = {}) {
     'notes.deleteEmpty': (core, p) => core.noteDelete(p, true),
     'notes.restore': (core, p) => core.noteRestore(p),
     'notes.history': (core, p) => core.noteHistory(p),
+    'notes.historySummary': (core, p) => core.noteHistorySummary(p),
     'notes.version': (core, p) => core.noteVersionGet(p),
     'notes.saveVersion': (core, p) => core.noteSaveVersion(p),
     'notes.restoreVersion': (core, p) => core.noteRestoreVersion(p),
@@ -135,6 +150,7 @@ function createDispatcher(getCore, { mobile = false } = {}) {
     'attachment.put': (core, p) => core.attachmentPut(p),
     'attachment.get': (core, p) => core.attachmentGet({ spaceId: p.spaceId, hash: p.hash }),
     'attachments.list': (core, p) => core.attachmentsList({ spaceId: p.spaceId }),
+    'attachments.metadata': (core, p) => core.attachmentMetadata(p),
     'attachment.delete': (core, p) => core.attachmentDelete({ spaceId: p.spaceId, hash: p.hash }),
     'storage.stats': (core, p) => core.storageStats({ spaceId: p.spaceId }),
     'export.space': (core, p) => core.exportSpace({ spaceId: p.spaceId }),
@@ -202,7 +218,22 @@ function createDispatcher(getCore, { mobile = false } = {}) {
     }
   }
 
-  return { handle }
+  return {
+    handle,
+    // Desktop main can supply its parser in-process. Ordinary RPC callers
+    // can only ask if the current note is eligible for AI writing.
+    async writingPage(args, InkBook) {
+      const core = getCore()
+      if (!core?.opened) throw new PeerNotesError('NOT_READY', 'PeerNotes is unavailable')
+      validateParams('privacy.handwriting', { spaceId: args.spaceId, noteId: args.noteId })
+      return privacy(core, 'handwriting', args, InkBook)
+    },
+    async assistant(tool, args, context) {
+      const core = getCore()
+      if (!core?.opened) throw new PeerNotesError('NOT_READY', 'PeerNotes is unavailable')
+      return assistant(core, tool, args, context)
+    }
+  }
 }
 
 module.exports = createDispatcher

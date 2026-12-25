@@ -8,7 +8,7 @@ import {
   settingsSchema,
   type SettingEntry
 } from '@peernotes/shared/settings'
-import { isThemeFamilyId, isThemeModeSetting } from '@peernotes/shared/palette'
+import { isThemeModeSetting } from '@peernotes/shared/palette'
 import { readBackgroundSyncPreference, setBackgroundSyncEnabled } from './foreground'
 import { normalizeUpdateChannel } from './updates/store'
 
@@ -262,9 +262,10 @@ registerApplier('updates.lastCheck', (value) =>
 
 // appearance.theme holds the theme family, appearance.mode the variant
 // (docs/user/themes.md).
-registerApplier('appearance.theme', (value) => (isThemeFamilyId(value) ? value : 'default'))
+registerApplier('appearance.theme', (value) => validateSetting('appearance.theme', value))
 registerApplier('appearance.mode', (value) => (isThemeModeSetting(value) ? value : 'system'))
 registerApplier('appearance.accent', (value) => value)
+registerApplier('appearance.reduceMotion', (value) => value === true)
 // The editor subscribes to these preferences through useSetting.
 registerApplier('appearance.mobileTextSize', (value) => normalizeTypographyNumber('appearance.mobileTextSize', value))
 registerApplier('appearance.lineSpacing', (value) => normalizeTypographyNumber('appearance.lineSpacing', value))
@@ -275,6 +276,7 @@ registerApplier('appearance.writingFont', (value) => {
 })
 registerApplier('editor.typewriterScrolling', (value) => value === true)
 registerApplier('editor.focusMode', (value) => value === true)
+registerApplier('editor.newNote', (value) => (value === 'ink' || value === 'ask' ? value : 'note'))
 registerApplier('editor.defaultView', (value) => {
   const entry = settingsSchema['editor.defaultView']
   return isValidSettingValue(entry, value) ? value : entry.default

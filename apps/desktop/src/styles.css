@@ -735,14 +735,35 @@ button:disabled {
   align-items: center;
   gap: 2px;
   padding: 6px 12px;
-  background: var(--paper-2);
+  background: var(--paper);
   border-bottom: 1px solid var(--border-subtle);
   overflow-x: auto;
-  scrollbar-width: none;
+  scrollbar-width: thin;
 }
 
-.format-toolbar::-webkit-scrollbar {
-  display: none;
+.format-toolbar .format-more {
+  position: sticky;
+  right: 0;
+  background: var(--paper);
+  box-shadow: -4px 0 0 var(--paper);
+}
+
+.format-toolbar .format-more[aria-expanded='true'] {
+  color: var(--accent);
+  background: var(--selected);
+}
+
+.format-toolbar-button:is([data-format='heading'], [data-format='list'], [data-format='link']) {
+  margin-left: 10px;
+  position: relative;
+}
+
+.format-toolbar-button:is([data-format='heading'], [data-format='list'], [data-format='link'])::before {
+  content: '';
+  position: absolute;
+  left: -7px;
+  height: 16px;
+  border-left: 1px solid var(--rule);
 }
 
 .format-toolbar-button {
@@ -773,7 +794,7 @@ button:disabled {
   flex: 1;
   min-width: 0;
   font-family: var(--pn-font);
-  font-size: 16px;
+  font-size: clamp(20px, 2vw, 28px);
   line-height: 1.25;
   font-weight: 600;
   padding: 6px 0;
@@ -790,6 +811,7 @@ button:disabled {
 
 .editor-title-input:focus-visible {
   outline: 0 solid transparent;
+  box-shadow: inset 0 -2px var(--accent);
 }
 
 .editor-body {
@@ -2542,6 +2564,12 @@ button:disabled {
   font-size: 13px;
 }
 
+@media (max-width: 960px) {
+  .titlebar-share span {
+    display: none;
+  }
+}
+
 .app-panels {
   flex: 1;
   overflow: hidden;
@@ -3962,6 +3990,15 @@ button:disabled {
   box-shadow: inset 0 0 0 var(--focus-width) var(--rule-strong);
 }
 
+:root[data-reduce-motion='on'] *,
+:root[data-reduce-motion='on'] *::before,
+:root[data-reduce-motion='on'] *::after {
+  transition-duration: 0s !important;
+  animation-duration: 0s !important;
+  animation-iteration-count: 1 !important;
+  scroll-behavior: auto !important;
+}
+
 /* Reduced motion: no movement; a short opacity fade only. */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -4302,35 +4339,128 @@ button:disabled {
   font-weight: 600;
 }
 
-.ai-space-row .settings-options {
-  margin-top: 0;
+.ai-lock {
+  margin-inline-end: 4px;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  color: var(--ink-3);
 }
 
-.ai-connect-row {
+.pn-assistants .settings-options {
+  margin: 0 0 16px;
+}
+
+.pn-assistants select {
+  min-width: 120px;
+  max-width: 55%;
+  padding: 5px 8px;
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  text-overflow: ellipsis;
+}
+
+.pn-privacy,
+.pn-buttons,
+.pn-location,
+.pn-location > span,
+.pn-found {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 10px;
 }
 
-.ai-connect-label {
-  width: 56px;
+.pn-assistants svg {
+  flex: none;
+}
+
+.pn-assistants .pn-privacy {
+  background: var(--paper-2);
+  border-radius: var(--radius);
+  color: var(--ink-2);
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  align-items: flex-start;
   font-size: 12px;
-  color: var(--text-secondary);
+  line-height: 1.5;
 }
 
-.ai-connect-value {
-  flex: 1;
+.pn-privacy svg {
+  color: var(--accent);
+}
+
+.pn-buttons {
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.pn-buttons button {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.pn-connection {
+  margin: 12px 0 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.pn-connection summary,
+.ai-approval summary {
+  cursor: pointer;
+  font-weight: 500;
+  padding: 4px 0;
+}
+
+.pn-connection summary svg {
+  vertical-align: middle;
+  margin: 0 6px 2px 2px;
+}
+
+.pn-found {
+  color: var(--ink-2);
+  padding: 5px 0 5px 16px;
+}
+
+.pn-scope {
+  margin: 12px 0;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  overflow-y: auto;
+  max-height: 260px;
+}
+
+.pn-location {
+  justify-content: space-between;
+  min-height: 42px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+
+.pn-location:first-child {
+  background: var(--paper-2);
+}
+
+.pn-location + .pn-location {
+  border-top: 1px solid var(--rule);
+}
+
+.pn-location > span,
+.pn-location > span > span {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg-secondary);
-  font-family: var(--mono);
+  text-overflow: ellipsis;
+}
+
+.pn-location .pn-hidden {
+  min-width: 120px;
+  color: var(--ink-2);
   font-size: 12px;
+  padding-left: 8px;
 }
 
 .ai-activity {
@@ -4362,26 +4492,21 @@ button:disabled {
   margin-left: auto;
 }
 
-.ai-always-allow {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  list-style: none;
-  margin: 8px 0 0;
-  padding: 0;
-  font-size: 12px;
-}
-
-.ai-always-allow li {
-  padding: 2px 8px;
-  border: 1px solid var(--border);
+.ai-preview-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 20vh;
+  overflow-y: auto;
+  background: var(--paper-2);
+  border: 1px solid var(--rule);
   border-radius: var(--radius);
-  background: var(--bg-secondary);
+  padding: 10px;
+  margin: 6px 0;
+  font: 13px/1.5 var(--mono);
 }
 
-.ai-always-allow code,
-.ai-approval-detail code {
-  font-family: var(--mono);
+.ai-approval .modal-body {
+  overflow-wrap: anywhere;
 }
 
 .ai-approval-detail {
@@ -4818,30 +4943,104 @@ button:disabled {
   transform: rotate(90deg);
 }
 
-/* Rows: soft hover/selection change and a small entrance when a list (re)appears. */
+/* Keep lists ready immediately, even when thousands of rows mount together. */
 .sidebar-space-row,
 .folder-item,
 .note-item {
   transition: background var(--motion-fast) var(--ease);
 }
 
-.sidebar-space-row,
-.folder-item,
-.note-item,
-.sidebar-section-empty,
-.sidebar-empty {
-  animation: sidebar-row-in var(--motion-base) var(--ease) both;
+.sidebar-space-row.selected,
+.folder-item.selected {
+  background: var(--paper-hover);
+  color: var(--accent);
 }
 
-@keyframes sidebar-row-in {
+.note-item.selected {
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+.note-item .note-item-title {
+  font-size: var(--text-ui);
+}
+
+.note-item:not(.selected) .note-item-meta,
+.sidebar-section-header,
+.notes-column-header {
+  color: var(--ink-2);
+}
+
+.notes-column {
+  container-type: inline-size;
+}
+.notes-column-header {
+  height: 40px;
+}
+.notes-new {
+  white-space: nowrap;
+  font-size: var(--text-small);
+  padding: 5px 9px;
+  gap: 4px;
+  font-weight: 600;
+}
+@container (max-width:225px) {
+  .notes-new span {
+    display: none;
+  }
+  .notes-new {
+    padding: 5px;
+  }
+}
+
+:is(
+  .button-primary,
+  .button-secondary,
+  .format-toolbar-button,
+  .studio-card,
+  .studio-segments button,
+  .studio-dots button
+) {
+  transition:
+    transform 100ms var(--ease),
+    background-color var(--motion-fast) var(--ease);
+}
+:is(
+    .button-primary,
+    .button-secondary,
+    .format-toolbar-button,
+    .studio-card,
+    .studio-segments button,
+    .studio-dots button
+  ):active:not(:disabled) {
+  transform: scale(0.97);
+}
+.studio-mini b {
+  animation: theme-check var(--motion-base) var(--ease);
+}
+@keyframes theme-check {
   from {
     opacity: 0;
-    transform: translateY(-2px);
+    transform: scale(0.75);
   }
   to {
     opacity: 1;
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(
+      .button-primary,
+      .button-secondary,
+      .format-toolbar-button,
+      .studio-card,
+      .studio-segments button,
+      .studio-dots button
+    ):active:not(:disabled) {
     transform: none;
   }
+}
+:root[data-reduce-motion='on'] button:active:not(:disabled) {
+  transform: none;
 }
 
 /* One-line space rows: icon, name, role. */
@@ -4892,7 +5091,6 @@ button:disabled {
 .sidebar-space-actions {
   padding: 0 8px 1px 0;
   margin-left: -6px;
-  animation: sidebar-row-in var(--motion-base) var(--ease) both;
 }
 
 /* Bigger target for the folder expand arrow; the chevron itself stays 14px. */
@@ -5160,6 +5358,13 @@ button:disabled {
 
 .ai-writing-buttons {
   flex-wrap: wrap;
+}
+
+.ai-writing-fields .chatgpt-continue {
+  background: var(--ink);
+  color: var(--paper);
+  border: 1px solid var(--border);
+  width: fit-content;
 }
 
 .ai-writing-buttons [aria-pressed='true'] {

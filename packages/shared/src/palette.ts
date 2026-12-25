@@ -1,7 +1,7 @@
 // @peernotes/shared — the colour palette.
 //
 // This is the ONE place colour literals live (besides generated CSS). A theme
-// FAMILY has a light and/or a dark variant; thirteen families ship (see
+// FAMILY has a light and/or a dark variant (see
 // `themeFamilies` and docs/user/themes.md). Desktop turns this into CSS custom
 // properties with `themeCss()` (apps/desktop/src/themes.css is generated from
 // it by scripts/gen-theme-css.mjs and checked by a test); mobile reads the
@@ -34,6 +34,8 @@ export const themeFamilyIds = [
   'dracula',
   'github',
   'oled',
+  'harbour',
+  'dusk',
   'high-contrast'
 ] as const
 export type ThemeFamilyId = (typeof themeFamilyIds)[number]
@@ -60,6 +62,8 @@ export const themeFamilyLabels: Record<ThemeFamilyId, string> = {
   dracula: 'Dracula',
   github: 'GitHub',
   oled: 'OLED black',
+  harbour: 'Harbour',
+  dusk: 'Dusk',
   'high-contrast': 'High contrast'
 }
 
@@ -658,6 +662,60 @@ export const themeFamilies: Record<ThemeFamilyId, ThemeFamily> = {
     defaultAccent: 'iris',
     licence: 'MIT (GitHub Primer)',
     source: 'https://primer.style/foundations/color'
+  },
+  harbour: {
+    id: 'harbour',
+    label: 'Harbour',
+    defaultAccent: 'teal',
+    licence: 'PeerNotes',
+    source: 'packages/shared/src/palette.ts',
+    dark: {
+      paper: '#162526',
+      paper2: '#101B1C',
+      paperHover: '#203233',
+      rule: '#324445',
+      ruleStrong: '#738686',
+      ink: '#F2F4EA',
+      ink2: '#BACCC8',
+      ink3: '#90A8A4',
+      danger: '#FF938D',
+      warning: '#E8BC76',
+      success: '#75D599',
+      dangerSoft: '#432927',
+      warningSoft: '#383020',
+      successSoft: '#173528',
+      scrim: 'rgba(0, 0, 0, 0.6)',
+      shadow: '0 8px 28px rgba(0, 0, 0, 0.5)',
+      devices: devicesDark
+    },
+    accents: { dark: { accent: '#85DCC3', accentHover: '#9CE9D3', onAccent: '#101B1C', selected: '#25413C' } }
+  },
+  dusk: {
+    id: 'dusk',
+    label: 'Dusk',
+    defaultAccent: 'plum',
+    licence: 'PeerNotes',
+    source: 'packages/shared/src/palette.ts',
+    dark: {
+      paper: '#231F2B',
+      paper2: '#1B1821',
+      paperHover: '#332E3D',
+      rule: '#433E4E',
+      ruleStrong: '#867E95',
+      ink: '#F9F5EE',
+      ink2: '#D0C8DB',
+      ink3: '#A298B3',
+      danger: '#FFA2A6',
+      warning: '#F0C67C',
+      success: '#8CDAB8',
+      dangerSoft: '#432435',
+      warningSoft: '#392D24',
+      successSoft: '#203431',
+      scrim: 'rgba(0, 0, 0, 0.6)',
+      shadow: '0 8px 28px rgba(0, 0, 0, 0.5)',
+      devices: devicesDark
+    },
+    accents: { dark: { accent: '#C7B3FA', accentHover: '#D4C5FF', onAccent: '#1B1821', selected: '#413653' } }
   },
   oled: {
     id: 'oled',

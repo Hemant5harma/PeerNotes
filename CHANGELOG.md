@@ -6,6 +6,58 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-25
+
+### Upgrade notes
+
+- Update linked devices and self-hosted servers before using handwriting or AI privacy. Older editors can damage handwriting by editing it as text. Older AI endpoints may ignore privacy marks.
+- Reconnect desktop assistants and review each connection’s grants. Handwriting access is off by default.
+- Desktop and Android users already on 0.3.0 betas keep their newer version. The updater does not downgrade them to 0.2.8.
+
+### Added
+
+- Create multipage handwritten notes on Android, export images or PDFs and view saved pages on desktop. Turn on live preview for a note to show pen movements as you write.
+- Create, preview and sync personal themes across desktop and Android.
+- Desktop handwriting follows the active theme, with an original white paper option and a full-screen presentation mode.
+- Desktop and Android can [use an eligible ChatGPT plan](docs/user/ai-writing.md#use-a-chatgpt-plan) for AI writing and confirmed single-page handwriting transcription. Sign in through your browser and pick an available model. Existing API-key providers remain available.
+- Desktop supports [other MCP clients](docs/user/mcp.md#other-mcp-client) alongside ChatGPT Desktop and Claude Desktop. Each connection has independent grants and a separate switch for saved handwriting images. Private notes stay hidden.
+
+### Changed
+
+- Android can send edits while previous saves await confirmation. Recovery preserves the order of pending edits. Desktop loads less note history and both editors request less metadata.
+- Desktop and Android have updated navigation and note controls. Self-hosted MCP checks permissions on each request and respects private notes and folders.
+
+### Fixed
+
+- Live handwriting preview connects successive pen positions on desktop. Android keeps the active pen stroke consistent with the saved line.
+- Assistant text tools mask imported ink logs even when text precedes the ink header. Keep older MCP endpoints disabled until upgraded and synced.
+
+## [Desktop and Android 0.3.0-beta.3] - 2026-12-24
+
+### Added
+
+- Desktop can show pen and highlighter strokes as you write on Android. Open the same handwritten note on both devices, then turn on **Note options → Live handwriting preview** on Android.
+- The preview starts off and resets when you close the note. Connected desktop viewers can briefly see marks you cancel. If the connection slows down, the preview may skip points. Completed strokes still save and sync normally.
+
+## [Desktop and Android 0.3.0-beta.2] - 2026-12-24
+
+### Added
+
+- Android can create multipage handwritten notes with a pen or finger, change paper styles and export PNGs or PDFs. Desktop displays the synced pages read-only.
+- Preview, create and sync personal themes. Each device can apply its own theme and motion preferences.
+- Desktop can connect to ChatGPT and Claude through local MCP. Give each assistant its own permissions, preview accessible notes and approve each change. Mark notes or folders private from AI to exclude them from assistant access and built-in AI writing.
+
+### Changed
+
+- Android can send new edits while earlier saves await confirmation. Recovery keeps unconfirmed edits in order, and the editors load less metadata for titles, history and attachments.
+- Desktop and Android have updated note controls, navigation and layout.
+- Reconnect existing desktop assistants and review permissions before using the new access settings. Older clients and servers do not enforce the new privacy marks. Disable older AI endpoints before testing.
+
+### Testing the beta
+
+- Back up important notes and update linked devices before testing handwriting. Older apps can show raw pen records. Editing them as text can damage a notebook.
+- Select Beta in Settings → Updates on each device. Switching back to Stable does not downgrade an installed beta.
+
 ## [Desktop and Android 0.2.7] - 2026-12-22
 
 ### Added

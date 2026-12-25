@@ -654,9 +654,26 @@ assert.deepEqual(
   assert.equal(rowProps.writerName, 'You')
   assert.equal(list.renderItem({ item: list.data[2] }).props.writerName, 'Mira')
   const rowTree = row.render(rowProps)
+  const menuButton = find(rowTree, (n) => n.props.accessibilityLabel?.startsWith('Actions for '))
+  assert.ok(menuButton.props.style.minWidth >= 48)
+  const notebook = { ...rowProps.note, name: 'Sketchbook', excerpt: 'Handwritten note' }
+  const notebookRow = row.render({
+    ...rowProps,
+    note: notebook,
+    onLongPress: (item) => routes.push(['actions', item])
+  })
+  assert.ok(nodes(notebookRow).some((n) => n.type === 'PenTool'))
+  const notebookMenu = control(notebookRow, 'Actions for Sketchbook')
+  assert.ok(nodes(notebookMenu).some((n) => n.type === 'MoreVertical'))
+  notebookMenu.props.onPress()
+  assert.deepEqual(routes.pop(), ['actions', notebook])
   assert.match(text(rowTree), /Travel › PortugalYou/)
   assert.ok(nodes(rowTree).some((n) => n.props.style?.[0]?.width === 8))
   const compact = row.render({ ...rowProps, compact: true, interactive: false })
+  assert.equal(
+    nodes(compact).some((n) => n.props.accessibilityLabel?.startsWith('Actions for ')),
+    false
+  )
   assert.doesNotMatch(text(compact), /Excerpt/)
   assert.match(text(compact), /Travel › PortugalYou/)
   const openCompact = find(compact, (n) => n.props.accessibilityRole === 'button')
@@ -687,7 +704,9 @@ assert.deepEqual(
   const activeNote = () => renderList().data.find((item) => item.note?.noteId === 'n99')?.note
   const renderActions = () => noteActions.render(noteActionsProps())
   const openActions = () => {
-    rowProps.onLongPress(activeNote())
+    find(row.render({ ...rowProps, note: activeNote() }), (n) =>
+      n.props.accessibilityLabel?.startsWith('Actions for ')
+    ).props.onPress()
     assert.equal(noteActionsProps().note, activeNote())
     assert.equal(noteActionsProps().spaceId, 'personal')
     assert.equal(noteActionsProps().writable, true)
@@ -1072,7 +1091,7 @@ assert.deepEqual(
         : []
     }
     if (method === 'folders.create') return { folderId: 'created-folder' }
-    if (method === 'notes.createText') {
+    if (method === 'notes.createText' || method === 'notes.inkCreate') {
       if (failCreate) throw new Error('Disk full')
       if (pendingCreate) return pendingCreate
       return { noteId: 'new' }
@@ -1152,6 +1171,7 @@ assert.deepEqual(
     'react-native': native,
     'lucide-react-native': {},
     './src/ai/settings': {},
+    './src/settings': { useSetting: () => ['note'] },
     './src/api': {
       call,
       onEvent: (listener) => {
@@ -1352,6 +1372,14 @@ assert.deepEqual(
   assert.equal(menu().visible, true)
   menu().onClose()
   assert.equal(menu().visible, false)
+  control(render(), 'Choose note type').props.onPress()
+  menu().onPick('ink')
+  await flush()
+  assert.deepEqual(calls.splice(0), [
+    ['folders.list', { spaceId: remembered.spaceId }],
+    ['notes.inkCreate', { spaceId: remembered.spaceId, folderId: 'live', name: 'Untitled' }]
+  ])
+  assert.partialDeepStrictEqual(routes.pop(), ['editor', { noteId: 'new', ink: true }])
   newButton().onLongPress()
   menu().onPick('checklist')
   await flush()
@@ -1389,11 +1417,12 @@ assert.deepEqual(
   const menuActions = []
   const onClose = () => menuActions.push('closed')
   const menuTree = menuScreen.render({ visible: true, onPick: (action) => menuActions.push(action), onClose })
-  control(menuTree, 'New note').props.onPress()
+  control(menuTree, 'Text note').props.onPress()
+  control(menuTree, 'Handwritten note').props.onPress()
   control(menuTree, 'Quick checklist').props.onPress()
   control(menuTree, 'Close new note menu').props.onPress()
   menuTree.props.onRequestClose()
-  assert.deepEqual(menuActions, ['note', 'checklist', 'closed', 'closed'])
+  assert.deepEqual(menuActions, ['note', 'ink', 'checklist', 'closed', 'closed'])
 }
 
 console.log('home-list.test: ok')

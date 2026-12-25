@@ -1,5 +1,5 @@
 import * as Tooltip from '@radix-ui/react-tooltip'
-import React, { useCallback, useRef } from 'react'
+import React, { useCallback, useRef, useState } from 'react'
 import {
   Bold,
   CodeXml,
@@ -21,6 +21,7 @@ import {
   ListIndentIncrease,
   ListOrdered,
   Minus,
+  MoreHorizontal,
   Pilcrow,
   Redo2,
   SquareCheck,
@@ -40,6 +41,8 @@ import {
 import { isMacPlatform, shortcutLabel } from '../commands'
 
 const TEXT_BLOCK_ICONS = [Pilcrow, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6]
+const primary = new Set(['undo', 'redo', 'heading', 'bold', 'italic', 'list', 'numbered', 'checklist', 'link', 'image'])
+const compact = DESKTOP_TOOLBAR.filter((item) => primary.has(item.id))
 
 const ICONS: Record<string, React.ComponentType<{ size?: number; className?: string }>> = {
   'undo-2': Undo2,
@@ -79,6 +82,7 @@ function isDisabled(item: FormatToolbarItem, ctx: EditorContext | null): boolean
 }
 
 export function FormatToolbar({ context, onCommand, onPickImage }: FormatToolbarProps) {
+  const [expanded, setExpanded] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const imageTarget = useRef<((file: File) => void) | null>(null)
@@ -96,7 +100,7 @@ export function FormatToolbar({ context, onCommand, onPickImage }: FormatToolbar
   const mac = isMacPlatform()
   return (
     <div className="format-toolbar" role="toolbar" aria-label="Formatting">
-      {DESKTOP_TOOLBAR.map((item: FormatToolbarItem) => {
+      {(expanded ? DESKTOP_TOOLBAR : compact).map((item: FormatToolbarItem) => {
         const level = item.id === 'heading' && typeof textBlock === 'number' ? textBlock : undefined
         const Icon = level === undefined ? ICONS[item.icon] : TEXT_BLOCK_ICONS[level]
         const label = level === undefined ? item.label : level === 0 ? 'Paragraph' : `Heading ${level}`
@@ -115,6 +119,7 @@ export function FormatToolbar({ context, onCommand, onPickImage }: FormatToolbar
                 className={`format-toolbar-button ${pressed === true ? 'active' : ''}`}
                 aria-pressed={pressed}
                 aria-label={label}
+                data-format={item.id}
                 disabled={disabled}
                 onClick={() => {
                   if (item.id === 'image') {
@@ -135,6 +140,16 @@ export function FormatToolbar({ context, onCommand, onPickImage }: FormatToolbar
           </Tooltip.Root>
         )
       })}
+      <button
+        type="button"
+        className="format-toolbar-button format-more"
+        aria-label={expanded ? 'Show fewer tools' : 'More formatting tools'}
+        title={expanded ? 'Show fewer tools' : 'More formatting tools'}
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        <MoreHorizontal size={16} />
+      </button>
       <input
         ref={fileInputRef}
         type="file"

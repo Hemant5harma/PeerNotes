@@ -1,6 +1,6 @@
 import React from 'react'
 import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
-import { ListChecks, SquarePen } from 'lucide-react-native'
+import { ListChecks, Keyboard, PenTool } from 'lucide-react-native'
 
 import { useTheme } from '../theme'
 import type { NewNoteKind } from '../newNote'
@@ -8,10 +8,11 @@ import type { NewNoteKind } from '../newNote'
 import { radii as corner, space as spacing, type as textSize, weight as textWeight } from '../theme/tokens'
 export type FabAction = NewNoteKind
 
-type FabEntry = { action: FabAction; icon: typeof SquarePen; label: string }
+type FabEntry = { action: FabAction; icon: typeof Keyboard; label: string }
 
 const ACTIONS: FabEntry[] = [
-  { action: 'note', icon: SquarePen, label: 'New note' },
+  { action: 'note', icon: Keyboard, label: 'Text note' },
+  { action: 'ink', icon: PenTool, label: 'Handwritten note' },
   { action: 'checklist', icon: ListChecks, label: 'Quick checklist' }
 ]
 

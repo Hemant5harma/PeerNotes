@@ -47,6 +47,47 @@ test('journal: ten concurrent appends share one write and fsync', async (t) => {
   )
 })
 
+test('journal: early flush preserves the fsync barrier and shares a group across notes', async (t) => {
+  t.timeout(10000)
+  const dir = await tmp(t)
+  const journal = tracked(t, { dir, groupMs: 60000 })
+  await journal.open()
+  journal.flushPending()
+  const updates = makeUpdates(3)
+  const original = fs.fsync
+  const started = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  fs.fsync = (fd, done) => {
+    if (fd !== journal._fd) return original(fd, done)
+    started.resolve()
+    gate.promise.then(() => original(fd, done))
+  }
+  let receipts = 0
+  try {
+    const append = (id, index) => journal.append(id, updates[index]).then(() => receipts++)
+    const a = append(NOTE_A, 0)
+    const b = append(NOTE_B, 1)
+    journal.flushPending()
+    await started.promise
+    journal.flushPending()
+    const c = append(NOTE_A, 2)
+    journal.flushPending()
+    t.is(receipts, 0)
+    t.alike(journal.stats, { writes: 1, fsyncs: 0 })
+    gate.resolve()
+    await Promise.all([a, b, c])
+    t.alike(journal.stats, { writes: 2, fsyncs: 2 })
+  } finally {
+    gate.resolve()
+    fs.fsync = original
+  }
+  await journal.close()
+  t.alike(
+    (await tracked(t, { dir }).open()).map((row) => row.update),
+    updates
+  )
+})
+
 test('journal: drop removes exactly the selected sequences across reopen', async (t) => {
   const dir = await tmp(t)
   const journal = tracked(t, { dir })

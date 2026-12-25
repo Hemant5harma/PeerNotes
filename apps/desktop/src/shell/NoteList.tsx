@@ -4,12 +4,12 @@ import React from 'react'
 import { Check, ChevronsUpDown, Pin } from 'lucide-react'
 import { shortcutLabel } from '../commands'
 import { commandIcon } from '../command-icons'
+import { PrivacyIcon } from '../screens/ai/Privacy'
 import { NoteContextMenu } from '../components/AppContextMenu'
 import { EmptyState } from './EmptyState'
 import { NOTE_SORTS, NOTE_SORT_LABELS, type NoteSort } from './layout'
-import { notePreview } from '../preview'
 import { formatTime } from '../format'
-import { Folder, Note, NoteSummary, Space } from '../types'
+import { Folder, NoteSummary, Space } from '../types'
 
 export interface NoteListProps {
   space: Space | null
@@ -18,8 +18,6 @@ export interface NoteListProps {
   notes: NoteSummary[]
   sort: NoteSort
   selectedNoteId: string | null
-  /** The open note — used for a fresh preview on the selected row. */
-  openNote: Note | null
   writable: boolean
   onSelectSort: (sort: NoteSort) => void
   onSelectNote: (noteId: string) => void
@@ -37,30 +35,30 @@ export interface NoteListProps {
   onRetryNotes: () => void
 }
 
-export function NoteList({
-  space,
-  folder,
-  notes,
-  sort,
-  selectedNoteId,
-  openNote,
-  writable,
-  onSelectSort,
-  onSelectNote,
-  onOpenNoteInNewTab,
-  onOpenNoteToSide,
-  onPinNote,
-  onRenameNote,
-  onMoveNote,
-  onDeleteNote,
-  onNewNote,
-  onDragStart,
-  onDragEnd,
-  noteLoadError,
-  onRetryNotes
-}: NoteListProps): React.JSX.Element {
+export function NoteList(props: NoteListProps): React.JSX.Element {
+  const { space, folder, notes, sort, selectedNoteId, writable, onSelectSort, onNewNote, noteLoadError, onRetryNotes } =
+    props
   const PlusIcon = commandIcon('plus')
   const listRef = React.useRef<HTMLDivElement>(null)
+  // App recreates its handlers while typing. Keep the last committed actions
+  // without rebuilding the entire folder for each edit to the document.
+  const actions = React.useRef(props)
+  React.useLayoutEffect(() => {
+    actions.current = props
+  }, [props])
+  const rows = React.useMemo(
+    () =>
+      notes.map((note) => (
+        <NoteRow
+          key={note.noteId}
+          note={note}
+          selected={note.noteId === selectedNoteId}
+          canWrite={writable}
+          actions={actions}
+        />
+      )),
+    [notes, selectedNoteId, writable]
+  )
 
   // Keep the open note's row visible when the active tab changes.
   React.useEffect(() => {
@@ -103,12 +101,13 @@ export function NoteList({
           <Tooltip.Root>
             <Tooltip.Trigger asChild>
               <button
-                className="button-ghost notes-column-action"
+                className="button-primary notes-new"
                 onClick={onNewNote}
                 disabled={!writable}
                 aria-label="New note"
               >
                 <PlusIcon size={14} />
+                <span>New note</span>
               </button>
             </Tooltip.Trigger>
             <Tooltip.Content className="tooltip-content" side="bottom">
@@ -132,70 +131,38 @@ export function NoteList({
             action={writable ? { label: 'New note', onClick: onNewNote } : undefined}
           />
         ) : (
-          notes.map((note) => (
-            <NoteRow
-              key={note.noteId}
-              note={
-                note.noteId === openNote?.noteId
-                  ? { ...note, excerpt: notePreview(openNote.body ?? '', openNote.name) }
-                  : note
-              }
-              selected={note.noteId === selectedNoteId}
-              canWrite={writable}
-              onClick={() => onSelectNote(note.noteId)}
-              onOpenInNewTab={() => onOpenNoteInNewTab(note.noteId)}
-              onOpenToSide={note.noteId === selectedNoteId ? undefined : () => onOpenNoteToSide(note.noteId)}
-              onPin={() => onPinNote(note)}
-              onRename={() => onRenameNote(note)}
-              onMove={() => onMoveNote(note)}
-              onDelete={() => onDeleteNote(note)}
-              onDragStart={() => onDragStart(note.noteId)}
-              onDragEnd={onDragEnd}
-            />
-          ))
+          rows
         )}
       </div>
     </div>
   )
 }
 
-function NoteRow({
+const NoteRow = React.memo(function NoteRow({
   note,
   selected,
   canWrite,
-  onClick,
-  onOpenInNewTab,
-  onOpenToSide,
-  onPin,
-  onRename,
-  onMove,
-  onDelete,
-  onDragStart,
-  onDragEnd
+  actions
 }: {
   note: NoteSummary
   selected: boolean
   canWrite: boolean
-  onClick: () => void
-  onOpenInNewTab: () => void
-  onOpenToSide?: () => void
-  onPin: () => void
-  onRename: () => void
-  onMove: () => void
-  onDelete: () => void
-  onDragStart: () => void
-  onDragEnd: () => void
+  actions: React.RefObject<NoteListProps>
 }) {
+  const onDelete = () => actions.current.onDeleteNote(note)
+  const onRename = () => actions.current.onRenameNote(note)
+  const onOpenInNewTab = () => actions.current.onOpenNoteInNewTab(note.noteId)
   return (
     <NoteContextMenu
+      note={note}
       pinned={note.pinned}
       canWrite={canWrite}
-      onPin={onPin}
+      onPin={() => actions.current.onPinNote(note)}
       onRename={onRename}
-      onMove={onMove}
+      onMove={() => actions.current.onMoveNote(note)}
       onDelete={onDelete}
       onOpenInNewTab={onOpenInNewTab}
-      onOpenToSide={onOpenToSide}
+      onOpenToSide={selected ? undefined : () => actions.current.onOpenNoteToSide(note.noteId)}
     >
       <button
         className={`note-item ${selected ? 'selected' : ''}`}
@@ -214,7 +181,7 @@ function NoteRow({
             onOpenInNewTab()
             return
           }
-          onClick()
+          actions.current.onSelectNote(note.noteId)
         }}
         onAuxClick={(e) => {
           if (e.button === 1) {
@@ -227,11 +194,12 @@ function NoteRow({
           if (!canWrite) return
           e.dataTransfer.setData('text/plain', note.noteId)
           e.dataTransfer.effectAllowed = 'move'
-          onDragStart()
+          actions.current.onDragStart(note.noteId)
         }}
-        onDragEnd={onDragEnd}
+        onDragEnd={() => actions.current.onDragEnd()}
       >
         <div className="note-item-title">
+          <PrivacyIcon kind="note" id={note.noteId} parent={note.folderId} />
           {note.pinned ? <Pin size={14} className="note-item-pin" /> : null}
           {note.name || 'Untitled'}
         </div>
@@ -239,4 +207,4 @@ function NoteRow({
       </button>
     </NoteContextMenu>
   )
-}
+})

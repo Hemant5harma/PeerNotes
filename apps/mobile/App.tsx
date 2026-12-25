@@ -5,7 +5,7 @@ import { SafeAreaProvider, useSafeAreaInsets, SafeAreaView } from 'react-native-
 import { StatusBar } from 'expo-status-bar'
 import NetInfo from '@react-native-community/netinfo'
 import type { NetInfoState } from '@react-native-community/netinfo'
-import { CalendarDays, PanelsTopLeft, Search, SquarePen } from 'lucide-react-native'
+import { CalendarDays, PanelsTopLeft, Search, SquarePen, ChevronDown, PenTool } from 'lucide-react-native'
 
 import { backend, call, onEvent } from './src/api'
 import { useBackendEvent } from './src/hooks/useBackendEvent'
@@ -15,7 +15,7 @@ import { flushAll } from './src/lifecycle'
 import { initBackgroundSync, isBackgroundSyncEnabled, onBackgroundSyncEnabledChanged } from './src/foreground'
 import { NavProvider, useNav, type Route } from './src/nav'
 import { useDeepLinks } from './src/deeplinks'
-import { SettingsProvider } from './src/settings'
+import { SettingsProvider, useSetting } from './src/settings'
 import { eraseWritingSettings } from './src/ai/settings'
 import { ThemeProvider, useTheme } from './src/theme'
 import Starting from './src/screens/Starting'
@@ -151,6 +151,10 @@ function TabBar({
   }
 
   const disabled = creating || !canWrite(space)
+  const [defaultKind] = useSetting<'note' | 'ink' | 'ask'>('editor.newNote', 'note')
+  const NewIcon = defaultKind === 'ink' ? PenTool : SquarePen
+  const newLabel = defaultKind === 'ink' ? 'Handwrite' : 'New note'
+  const buttonColor = disabled ? theme.colors.textMuted : theme.colors.onAccent
   return (
     <View
       style={[
@@ -192,24 +196,36 @@ function TabBar({
           </TouchableOpacity>
         )
       })}
-      <TouchableOpacity
-        style={[styles.newNote, { backgroundColor: disabled ? theme.colors.paper2 : theme.colors.accent }]}
-        disabled={disabled}
-        activeOpacity={0.75}
-        accessibilityRole="button"
-        accessibilityLabel="New note"
-        accessibilityHint="Long-press for more options"
-        accessibilityState={{ disabled, busy: creating }}
-        onPress={() => void create('note')}
-        onLongPress={() => {
-          if (!disabled) setMenuRoute(current)
-        }}
-      >
-        <SquarePen size={20} color={disabled ? theme.colors.textMuted : theme.colors.onAccent} strokeWidth={1.75} />
-        <Text style={[styles.newNoteLabel, { color: disabled ? theme.colors.textMuted : theme.colors.onAccent }]}>
-          New note
-        </Text>
-      </TouchableOpacity>
+      <View style={[styles.newNote, { backgroundColor: disabled ? theme.colors.paper2 : theme.colors.accent }]}>
+        <TouchableOpacity
+          style={styles.newMain}
+          disabled={disabled}
+          activeOpacity={0.75}
+          accessibilityRole="button"
+          accessibilityLabel={newLabel}
+          accessibilityHint="Long-press for more options"
+          accessibilityState={{ disabled, busy: creating }}
+          onPress={() => (defaultKind === 'ask' ? setMenuRoute(current) : void create(defaultKind))}
+          onLongPress={() => {
+            if (!disabled) setMenuRoute(current)
+          }}
+        >
+          <NewIcon size={20} color={buttonColor} strokeWidth={1.75} />
+          <Text style={[styles.newNoteLabel, { color: disabled ? theme.colors.textMuted : theme.colors.onAccent }]}>
+            {newLabel}
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.newChoices, { borderLeftColor: buttonColor }]}
+          accessibilityLabel="Choose note type"
+          accessibilityRole="button"
+          accessibilityState={{ disabled, expanded: menuRoute === current }}
+          disabled={disabled}
+          onPress={() => setMenuRoute(current)}
+        >
+          <ChevronDown size={19} color={buttonColor} />
+        </TouchableOpacity>
+      </View>
       <FabMenu
         visible={menuRoute === current && !disabled}
         onPick={(kind) => void create(kind)}
@@ -236,7 +252,10 @@ function useEraseRestart() {
           try {
             const removed = await eraseWritingSettings()
             if (!removed)
-              Alert.alert('Could not remove the saved AI key', 'Clear the app data in Android settings to remove it.')
+              Alert.alert(
+                'Could not remove saved AI credentials',
+                'Clear the app data in Android settings to remove them.'
+              )
             await backend.restart()
           } catch {
             /* Starting shows the backend error and a retry */
@@ -614,10 +633,23 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     flexShrink: 1,
     marginLeft: spacing.sm,
-    paddingVertical: spacing.xs,
-    paddingHorizontal: spacing.lg,
-    gap: spacing.sm,
     borderRadius: corner.card
+  },
+  newMain: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 48,
+    flexShrink: 1,
+    paddingHorizontal: spacing.md,
+    gap: spacing.xs
+  },
+  newChoices: {
+    minWidth: 48,
+    minHeight: 48,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderLeftWidth: StyleSheet.hairlineWidth
   },
   newNoteLabel: {
     flexShrink: 1,

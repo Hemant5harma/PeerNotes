@@ -18,6 +18,9 @@ const NOTE_ID_RE = /^[0-9a-f]{32}$/
 const MAX_OPEN_NOTES = 64
 const BOX_OVERHEAD = sodium.crypto_secretbox_NONCEBYTES + sodium.crypto_secretbox_MACBYTES
 const DOMAIN = b4a.from(LIVE_PROTOCOL)
+const PREVIEW_DOMAIN = b4a.from('peernotes/ink-preview/1')
+const PREVIEW_RATE = 32
+const PREVIEW_BYTES = 1024
 
 function deriveKey(encryptionKey) {
   const key = b4a.alloc(32)
@@ -40,9 +43,9 @@ function open(key, wire) {
   return sodium.crypto_secretbox_open_easy(plain, box, nonce, key) ? plain : null
 }
 
-function signatureInput(discoveryKey, msg) {
+function signatureInput(discoveryKey, msg, preview = false) {
   return b4a.concat([
-    DOMAIN,
+    preview ? PREVIEW_DOMAIN : DOMAIN,
     discoveryKey,
     b4a.from(msg.note, 'hex'),
     msg.writer,
@@ -154,6 +157,7 @@ class Live extends EventEmitter {
     this.muxes = new Map()
     this.seen = new Map()
     this.openNotes = []
+    this.previewNotes = []
     this.seq = 0
     this.destroyed = false
   }
@@ -200,6 +204,9 @@ class Live extends EventEmitter {
       channel: null,
       send: null,
       notes: new Set(),
+      previews: new Set(),
+      previewRate: { tokens: PREVIEW_RATE, last: this.now() },
+      previewSeq: -1,
       tokens: LIVE_MAX_CHANNEL_FRAMES_PER_SEC,
       last: this.now(),
       writers: new Map(),
@@ -212,6 +219,7 @@ class Live extends EventEmitter {
         if (this.destroyed) return channel.close()
         this.channels.add(entry)
         this._send(entry, seal(this.key, c.encode(frame, { type: 0, notes: this.openNotes })))
+        if (this.previewNotes.length) this._sendPreviewNotes(entry)
       },
       onclose: () => {
         this.channels.delete(entry)
@@ -225,6 +233,12 @@ class Live extends EventEmitter {
     entry.send = channel.addMessage({
       encoding: wireEncoding,
       onmessage: (wire) => this._onWire(entry, wire)
+    })
+    // Older Protomux peers ignore this additional message slot. Only an
+    // explicit subscription on this slot enables transient pen traffic.
+    entry.preview = channel.addMessage({
+      encoding: wireEncoding,
+      onmessage: (wire) => this._onWire(entry, wire, true)
     })
     this.entries.add(entry)
     channel.open()
@@ -266,12 +280,12 @@ class Live extends EventEmitter {
     if (this.seen.size > LIVE_SEEN_MAX) this.seen.delete(this.seen.keys().next().value)
   }
 
-  async _onWire(entry, wire) {
+  async _onWire(entry, wire, preview = false) {
     if (this.destroyed || entry.channel.closed) return
     try {
-      if (!this._allow(entry)) return
+      if (preview ? !this._allow(entry, entry.previewRate, PREVIEW_RATE) : !this._allow(entry)) return
       if (!b4a.isBuffer(wire)) return this._drop('malformed-frame')
-      if (wire.byteLength > LIVE_MAX_FRAME_BYTES) return this._drop('frame-size')
+      if (wire.byteLength > (preview ? 3072 : LIVE_MAX_FRAME_BYTES)) return this._drop('frame-size')
       const plain = open(this.key, wire)
       if (plain === null) return this._drop('unseal')
       let msg
@@ -284,20 +298,25 @@ class Live extends EventEmitter {
       }
       if (msg.type === 0) {
         if (!msg.notes.every(isNoteId)) return this._drop('note-id')
-        entry.notes = new Set(msg.notes)
+        if (preview) entry.previews = new Set(msg.notes)
+        else entry.notes = new Set(msg.notes)
         return
       }
+      if (preview && (msg.update.length > PREVIEW_BYTES || !this.previewNotes.includes(msg.note))) return
       const id = b4a.toString(crypto.hash(msg.sig), 'hex')
       if (this._hasSeen(id) || b4a.equals(msg.writer, this.signer.writerKey)) return
       const writer = b4a.toString(msg.writer, 'hex')
-      let bucket = entry.writers.get(writer)
-      if (!bucket) {
-        bucket = { tokens: LIVE_MAX_FRAMES_PER_SEC, last: this.now() }
-        entry.writers.set(writer, bucket)
+      if (!preview) {
+        let bucket = entry.writers.get(writer)
+        if (!bucket) {
+          bucket = { tokens: LIVE_MAX_FRAMES_PER_SEC, last: this.now() }
+          entry.writers.set(writer, bucket)
+        }
+        if (!this._allow(entry, bucket, LIVE_MAX_FRAMES_PER_SEC)) return
       }
-      if (!this._allow(entry, bucket, LIVE_MAX_FRAMES_PER_SEC)) return
       if (!isNoteId(msg.note)) return this._drop('note-id')
-      if (!crypto.verify(signatureInput(this.discoveryKey, msg), msg.sig, msg.publicKey)) return this._drop('signature')
+      if (!crypto.verify(signatureInput(this.discoveryKey, msg, preview), msg.sig, msg.publicKey))
+        return this._drop('signature')
       let authorized
       try {
         authorized = await this.authorize(writer, msg.publicKey)
@@ -306,6 +325,14 @@ class Live extends EventEmitter {
       }
       if (authorized !== true) return this._drop('unauthorized')
       if (this.destroyed || entry.channel.closed) return
+      if (preview) {
+        // Direct only. Drop late frames after asynchronous authorization.
+        // Previews never enter the edit cache, Yjs decoder or relay path.
+        if (msg.seq <= entry.previewSeq || !this.previewNotes.includes(msg.note)) return
+        entry.previewSeq = msg.seq
+        this.emit('preview', { noteId: msg.note, writer, line: b4a.toString(msg.update) })
+        return
+      }
       // Other channels may have accepted this frame while authorization awaited.
       if (this._hasSeen(id)) return
       try {
@@ -323,11 +350,11 @@ class Live extends EventEmitter {
     }
   }
 
-  _send(entry, wire) {
+  _send(entry, wire, slot = entry.send) {
     if (entry.channel.closed) return false
     try {
       // Protomux returns the stream's backpressure flag, not a delivery count.
-      entry.send.send(wire)
+      slot.send(wire)
       return true
     } catch {
       this._drop('send')
@@ -343,9 +370,35 @@ class Live extends EventEmitter {
     this.openNotes = [...new Set(noteIds)]
     const wire = seal(this.key, c.encode(frame, { type: 0, notes: this.openNotes }))
     for (const entry of this.channels) this._send(entry, wire)
+    if (this.previewNotes.some((id) => !this.openNotes.includes(id))) this.setPreviewNotes(this.previewNotes)
+  }
+
+  _sendPreviewNotes(entry) {
+    this._send(entry, seal(this.key, c.encode(frame, { type: 0, notes: this.previewNotes })), entry.preview)
+  }
+
+  setPreviewNotes(ids) {
+    this.previewNotes = this.openNotes.filter((id) => ids.includes(id))
+    for (const entry of this.channels) this._sendPreviewNotes(entry)
+  }
+
+  canPreview(noteId) {
+    for (const e of this.channels) {
+      if (e.notes.has(noteId) && e.previews.has(noteId) && e.channel.drained) return true
+    }
+    return false
   }
 
   publish(noteId, updateBuffer) {
+    return this._publish(noteId, updateBuffer, false)
+  }
+
+  publishPreview(noteId, line) {
+    if (typeof line !== 'string' || b4a.byteLength(line) > PREVIEW_BYTES) return 0
+    return this._publish(noteId, b4a.from(line), true)
+  }
+
+  _publish(noteId, updateBuffer, preview) {
     if (this.destroyed) return 0
     if (!isNoteId(noteId) || !b4a.isBuffer(updateBuffer)) {
       throw new PeerNotesError('INVALID_INPUT', 'Live edits need a valid note id and update buffer')
@@ -367,16 +420,28 @@ class Live extends EventEmitter {
     if (state.end + BOX_OVERHEAD > LIVE_MAX_FRAME_BYTES) {
       throw new PeerNotesError('INVALID_INPUT', 'Live edit exceeds the frame size limit')
     }
+    // The durable path still runs when nobody has this note open. Avoid signing,
+    // sealing and remembering a live frame that would have no recipients.
+    if (preview ? !this.canPreview(noteId) : !this._hasSubscriber(noteId)) return 0
     if (!Number.isSafeInteger(this.seq + 1)) throw new PeerNotesError('INVALID_INPUT', 'Live edit sequence exhausted')
-    msg.sig = crypto.sign(signatureInput(this.discoveryKey, msg), this.signer.secretKey)
+    msg.sig = crypto.sign(signatureInput(this.discoveryKey, msg, preview), this.signer.secretKey)
     this.seq++
     const wire = seal(this.key, c.encode(frame, msg))
-    this._remember(b4a.toString(crypto.hash(msg.sig), 'hex'))
+    if (!preview) this._remember(b4a.toString(crypto.hash(msg.sig), 'hex'))
     let sent = 0
     for (const entry of this.channels) {
-      if (entry.notes.has(noteId) && this._send(entry, wire)) sent++
+      if (!entry.notes.has(noteId)) continue
+      if (preview && (!entry.previews.has(noteId) || !entry.channel.drained)) continue
+      if (this._send(entry, wire, preview ? entry.preview : entry.send)) sent++
     }
     return sent
+  }
+
+  _hasSubscriber(noteId) {
+    for (const entry of this.channels) {
+      if (entry.notes.has(noteId)) return true
+    }
+    return false
   }
 
   destroy() {

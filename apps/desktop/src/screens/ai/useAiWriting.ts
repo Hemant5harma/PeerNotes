@@ -296,6 +296,7 @@ export function useAiWriting(options: Options) {
       if (
         !aiReady(info) ||
         info.provider !== session.info.provider ||
+        (info.provider === 'chatgpt' && info.chatgpt?.activeId !== session.info.chatgpt?.activeId) ||
         info.baseUrl !== session.info.baseUrl ||
         info.model !== session.info.model
       ) {
@@ -305,7 +306,15 @@ export function useAiWriting(options: Options) {
       if (accept) consent.remember(session.target.spaceId, info)
       const { action, input } = session
       const { text, folders, language } = input
-      const response = await call<string>('ai.run', { action, text, folders, language, requestId })
+      const response = await call<string>('ai.run', {
+        ...session.target,
+        action,
+        text,
+        folders,
+        language,
+        requestId,
+        ...(info.provider === 'chatgpt' && { account: info.chatgpt?.activeId })
+      })
       if (!isLive(session)) return
       const parsed = parseResult(action, response, input)
       const folderName = action === 'folder' ? folders?.find(({ id }) => id === parsed)?.name : undefined

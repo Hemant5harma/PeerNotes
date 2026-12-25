@@ -35,6 +35,7 @@ export default defineConfig([
     'apps/mobile/ios/',
     'apps/mobile/src/generated/',
     // Built output of scripts/build-mcp.mjs
+    'apps/desktop/main/assistants/**',
     'apps/desktop/main/mcp-lib.cjs',
     'apps/desktop/main/ai-lib.cjs',
     'apps/desktop/resources/dictionaries/',

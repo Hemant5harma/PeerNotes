@@ -132,7 +132,7 @@ window.peernotes = {
         { personId: 'third', role: 'editor', status: 'active' }
       ], devices: [] },
       'account.status': { personId: 'me', displayName: 'Test owner', phraseSaved: true, account: { state: 'ready' }, devices: [] },
-      'notes.backlinks': [], 'sync.status': [], 'attachments.list': [], 'app.getSettings': { startAtLogin: false }, 'link.pending': [], 'invites.list': []
+      'notes.backlinks': [], 'notes.historySummary': { recent: [], oldestCreatedAt: null }, 'sync.status': [], 'attachments.list': [], 'attachments.metadata': [], 'app.getSettings': { startAtLogin: false }, 'link.pending': [], 'invites.list': []
     }
     return { ok: true, result: results[method] ?? {} }
   }

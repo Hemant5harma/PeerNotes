@@ -1,10 +1,14 @@
 import { AiError } from './ai-error'
+import type { ChatGPTClient } from './chatgpt'
 
 export { AiError, type AiErrorCode } from './ai-error'
+export { createChatGPT, type ChatGPTPlatform, type ChatGPTClient, type ChatGPTStatus } from './chatgpt'
+export { handwritingPrompt } from './chatgpt-responses'
 export { aiActions, buildPrompt, checkResult, parseResult, splitAiFrontMatter } from './ai-actions'
 export type { AiAction, AiActionInput, AiFolder, AiResultCheck } from './ai-actions'
 
 export const aiProviders = {
+  chatgpt: { label: 'ChatGPT', baseUrl: 'https://api.openai.com/v1', format: 'responses', keyRequired: false },
   openai: { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', format: 'openai', keyRequired: true },
   claude: {
     label: 'Claude',
@@ -47,6 +51,8 @@ export interface AiConfig {
 export interface AiPrompt {
   system: string
   user: string
+  /** Single locally rendered page, only supported for ChatGPT plan requests. */
+  image?: string
 }
 
 /**
@@ -65,12 +71,14 @@ export type AiFetch = (
 ) => Promise<{
   status: number
   redirected?: boolean
+  body?: { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> } } | null
   headers: { get(name: string): string | null }
   json(): Promise<unknown>
 }>
 
 export interface AiRequestOptions {
   fetch: AiFetch
+  chatgpt?: ChatGPTClient
   signal?: AbortSignal
   /** Deadline for the entire operation, including the retry and response body. */
   timeoutMs?: number
@@ -255,7 +263,11 @@ function readModels({ status, data }: Awaited<ReturnType<Request>>, provider: Ai
 }
 
 /** Model IDs in provider order. Use the Claude suggestion only when it is in the list. */
-export function listModels(config: AiConfig, options: AiRequestOptions): Promise<string[]> {
+export async function listModels(config: AiConfig, options: AiRequestOptions): Promise<string[]> {
+  if (config.provider === 'chatgpt') {
+    if (!options.chatgpt) throw new AiError('CHATGPT_SIGN_IN')
+    return options.chatgpt.models(options)
+  }
   return withProvider(config, options, async (request, claude) =>
     readModels(await request(modelsPath(claude)), config.provider)
   )
@@ -311,10 +323,11 @@ export function connectionStatus(provider: AiProvider): string {
 }
 
 /** Tests the model list, or uses the configured model when the list endpoint is unavailable. */
-export function testConnection(
+export async function testConnection(
   config: AiConfig,
   options: AiRequestOptions
 ): Promise<{ models: string[]; suggestedModel?: string }> {
+  if (config.provider === 'chatgpt') return { models: await listModels(config, options) }
   return withProvider(config, options, async (request, claude) => {
     const response = await request(modelsPath(claude))
     if (![404, 405, 501].includes(response.status)) {
@@ -328,6 +341,11 @@ export function testConnection(
 }
 
 /** Sends a prepared prompt and returns the complete text from the selected model. */
-export function runAi(config: AiConfig, prompt: AiPrompt, options: AiRequestOptions): Promise<string> {
+export async function runAi(config: AiConfig, prompt: AiPrompt, options: AiRequestOptions): Promise<string> {
+  if (config.provider === 'chatgpt') {
+    if (!options.chatgpt) throw new AiError('CHATGPT_SIGN_IN')
+    return options.chatgpt.complete(config.model, prompt, options)
+  }
+  if (prompt.image !== undefined) throw new AiError('MODEL_NOT_FOUND')
   return withProvider(config, options, (request, claude) => complete(request, claude, config.model, prompt))
 }

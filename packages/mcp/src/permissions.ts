@@ -2,9 +2,18 @@ export type SpacePermission = 'off' | 'read' | 'write'
 
 export interface McpPermissions {
   spaces: Record<string, SpacePermission>
+  folders?: Record<string, Record<string, SpacePermission>>
+  destination?: { spaceId: string; folderId: string }
+  client?: string
+  /** Off by default and scoped to a single desktop credential. */
+  allowHandwriting?: boolean
   customizeAppearance: boolean
   manageTemplatesSmartFolders: boolean
   askBeforeEachWrite: boolean
+}
+
+export function canReadHandwriting(permissions: McpPermissions | null) {
+  return !!permissions?.client && permissions.allowHandwriting === true
 }
 
 export class McpError extends Error {

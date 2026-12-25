@@ -1,6 +1,8 @@
 // WCAG contrast for every theme family x variant x accent. Thresholds are never weakened; palettes are
 // adjusted instead (docs/user/themes.md lists the deviations).
 //   cd packages/shared && npm test
+import './theme-studio.test.mjs'
+import './ink-theme.test.mjs'
 import {
   themeFamilyIds,
   themeFamilyList,
@@ -41,6 +43,8 @@ const expectedVariants = {
   dracula: ['dark'],
   github: ['light', 'dark'],
   oled: ['dark'],
+  harbour: ['dark'],
+  dusk: ['dark'],
   'high-contrast': ['light', 'dark']
 }
 for (const id of themeFamilyIds) {

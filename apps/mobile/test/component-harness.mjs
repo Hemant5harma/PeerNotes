@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import ts from 'typescript'
 import * as styleTokens from '../src/theme/tokens.ts'
 import { canWrite } from '../src/canWrite.ts'
+import * as ink from '../../../packages/shared/src/ink.ts'
 import * as qrStyle from '../../../packages/shared/src/qr-style.ts'
 import * as recoveryFileRules from '../../../packages/shared/src/recovery-file.ts'
 import * as deviceKeyText from '../../../packages/shared/src/device-keys.ts'
@@ -30,6 +31,7 @@ function component(file, mocks, name = 'default', exposeLocal = false) {
     return slots[index].value
   }
   const react = {
+    memo: (view) => view,
     createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat() } }),
     Fragment: 'Fragment',
     Suspense: 'Suspense',
@@ -69,6 +71,9 @@ function component(file, mocks, name = 'default', exposeLocal = false) {
     // Style tokens are plain values with no native code: serve the real module.
     if (!(id in mocks) && id.endsWith('theme/tokens')) return styleTokens
     if (!(id in mocks) && id.endsWith('/canWrite')) return { canWrite }
+    if (!(id in mocks) && id === '@peernotes/shared/ink') return ink
+    if (!(id in mocks) && id === '../ink/Handwriting') return 'Handwriting'
+    if (!(id in mocks) && id === 'react-native-svg') return { SvgXml: 'SvgXml' }
     if (!(id in mocks) && id === '@peernotes/shared/qr-style') return qrStyle
     if (!(id in mocks) && id === '@peernotes/shared/recovery-file') return recoveryFileRules
     if (!(id in mocks) && id === '@peernotes/shared/device-keys') return deviceKeyText

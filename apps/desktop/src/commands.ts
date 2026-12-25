@@ -91,6 +91,7 @@ export type CommandContext = Record<CommandWhen, boolean> & {
   sharedSpace?: boolean
   writable?: boolean
   reading?: boolean
+  handwritten?: boolean
   aiSelection?: boolean
 }
 
@@ -113,6 +114,8 @@ export function getCommandContext(): CommandContext {
 }
 
 export function whenSatisfied(command: Command, ctx: CommandContext = context): boolean {
+  // The desktop ink reader has no text editor. Keep note management available.
+  if (ctx.handwritten && (command.category === 'Editor' || command.id.startsWith('aiWriting.'))) return false
   if (command.id === 'aiWriting.open' && ctx.writable === false) return false
   if (
     command.id.startsWith('aiWriting.') &&
