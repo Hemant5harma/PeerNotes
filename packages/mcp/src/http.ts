@@ -256,7 +256,9 @@ export async function startMcpHttp(options: StartMcpHttpOptions): Promise<McpHtt
           return match?.permissions ?? null
         }
         const token = getToken()
-        return token && tokensEqual(auth, 'Bearer ' + token) ? getPermissions() : null
+        // The self-hosted endpoint uses a single server token. It cannot opt in
+        // to desktop-only image access, even with a matching display name.
+        return token && tokensEqual(auth, 'Bearer ' + token) ? { ...getPermissions(), allowHandwriting: false } : null
       }
       const authenticated = resolveAccess()
       if (!authenticated) {

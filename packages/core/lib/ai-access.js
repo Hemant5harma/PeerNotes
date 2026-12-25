@@ -7,7 +7,7 @@ const reader = require('./reader')
 const K = require('./keys')
 const { PeerNotesError } = require('./errors')
 const { isHex, newId } = require('./ids')
-const { isInk } = require('./ink')
+const { HEADER, isInk } = require('./ink')
 const { validateParams } = require('./params')
 
 function unavailable() {
@@ -131,10 +131,14 @@ async function preserveOnMove(core, spaceId, kind, id, destination) {
     await mark(core, { spaceId, kind, id, private: true })
 }
 
+// Imports and older editors can prepend front matter to an ink log.
+// Keep the reserved header private even when displaced or from a newer version.
+const inkRecord = (text) => typeof text === 'string' && /<!--\s*peernotes:ink:/i.test(text)
+
 // No resolution of wiki links, deep links, embedded files or their labels.
 // Hand only this projection to the model, never a raw record or Yjs state.
 function mask(text) {
-  if (typeof text === 'string' && isInk(text)) return 'Handwritten note'
+  if (inkRecord(text)) return 'Handwritten note'
   return String(text || '').replace(
     /!?\[\[[\s\S]*?(?:\]\]|$)|!?\[(?:\\.|[^\]\\\n])*\]\(\s*<?(?:peernotes:|attachment:)[^)]*(?:\)|$)|(?:peernotes|attachment):[^\s)]+/gi,
     '[link]'
@@ -153,7 +157,8 @@ async function privacy(core, action, p) {
     }
   if (action === 'writing') {
     const note = view.notes.find((n) => n.noteId === p.noteId)
-    if (!note || mask(p.text) !== p.text || isInk(await reader.getNoteText(view.space.view, p.noteId))) unavailable()
+    if (!note || mask(p.text) !== p.text || inkRecord(await reader.getNoteText(view.space.view, p.noteId)))
+      unavailable()
     view.check()
     const folderIds = [...view.levels.keys()].filter((id) => {
       for (let f = view.byId.get(id); f; f = view.byId.get(f.parentId)) if (mask(f.name) !== f.name) return false
@@ -183,13 +188,64 @@ function tree(view) {
   }
 }
 
+// The real InkBook parser comes from the trusted desktop bundle. Keep its
+// TypeScript dependency out of the Bare/mobile runtime. Bound the log before
+// replay, since one small move can transform hundreds of long strokes.
+function handwritingPage(text, pageNumber, InkBook) {
+  if (!isInk(text) || text.length > 8 * 1024 * 1024) unavailable()
+  const rows = text.slice(HEADER.length).split('\n', 16386)
+  if (rows.at(-1) === '') rows.pop()
+  if (rows.length > 16384) unavailable()
+  let pages
+  try {
+    const samples = new Map()
+    let pageCount = 1
+    let remaining = 2_000_000
+    for (const row of rows) {
+      if (!row) continue
+      if (row.length > 48000) unavailable()
+      const action = JSON.parse(row)
+      if (action.kind === 'page' && ++pageCount > 1024) unavailable()
+      if (action.kind === 'draw' && !samples.has(action.id)) samples.set(action.id, action.points.length / 3)
+      if (action.kind === 'move') {
+        if (!Array.isArray(action.ids) || action.ids.length > 512) unavailable()
+        for (const id of action.ids) remaining -= samples.get(id) || 0
+        if (remaining < 0) unavailable()
+      }
+    }
+    pages = new InkBook(text).visible
+  } catch {
+    unavailable()
+  }
+  const page = pages[pageNumber - 1]
+  if (!page || page.strokes.size > 4096) unavailable()
+  const strokes = []
+  let count = 0
+  for (const { color, width, marker, points } of page.strokes.values()) {
+    count += points.length / 3
+    if (count > 100000) unavailable()
+    // Only these fields go to the renderer. No action IDs, extra metadata,
+    // undo history, other pages, or raw note bodies cross the boundary.
+    strokes.push({ color, width, marker, points })
+  }
+  return { pageNumber, pageCount: pages.length, paper: page.paper, strokes }
+}
+
 // In-process only. The connection and approval callback come from the
 // authenticated transport. Neither can be supplied via JSON-RPC arguments.
-async function assistant(core, tool, args, { permissions, approve }) {
+async function assistant(core, tool, args, { permissions, approve, InkBook }) {
   const { spaceId, noteId } = args
+  const handwriting = tool === 'read_handwriting_page'
+  const allowed = (access) =>
+    access && (!handwriting || (access.client === 'Codex' && access.allowHandwriting === true))
+  if (
+    handwriting &&
+    (!InkBook || !Number.isSafeInteger(args.pageNumber) || args.pageNumber < 1 || args.pageNumber > 1024)
+  )
+    unavailable()
   const getView = async () => {
     const access = permissions()
-    if (!access) unavailable()
+    if (!allowed(access)) unavailable()
     const grant = { level: access.spaces[spaceId], folders: access.folders?.[spaceId] }
     if (
       !['read', 'write'].includes(grant.level) &&
@@ -199,7 +255,8 @@ async function assistant(core, tool, args, { permissions, approve }) {
     const view = await scope(core, spaceId, grant)
     const active = () => {
       const now = permissions()
-      if (!now || now.spaces[spaceId] !== grant.level || now.folders?.[spaceId] !== grant.folders) unavailable()
+      if (!allowed(now) || now.spaces[spaceId] !== grant.level || now.folders?.[spaceId] !== grant.folders)
+        unavailable()
       view.check()
     }
     active()
@@ -260,14 +317,24 @@ async function assistant(core, tool, args, { permissions, approve }) {
     return found
   }
   const create = tool === 'create_note'
-  if (!create && !['read_note', 'append_to_note', 'update_note'].includes(tool)) unavailable()
+  if (!create && !handwriting && !['read_note', 'append_to_note', 'update_note'].includes(tool)) unavailable()
   const note = create ? null : view.notes.find((n) => n.noteId === noteId)
   if (!create && !note) unavailable()
   const previous = note ? await reader.getNoteText(view.space.view, noteId) : ''
+  // A queued erasure or undo can already be visible on screen. Never
+  // disclose the stale stroke, or use the live preview as a data source.
+  if (
+    handwriting &&
+    core.liveSync &&
+    core.cache.has(spaceId, noteId) &&
+    (await core.cache.text(spaceId, noteId)) !== previous
+  )
+    unavailable()
   view.active()
+  if (handwriting) return handwritingPage(previous, args.pageNumber, InkBook)
   if (tool === 'read_note') return { ...summary(note), body: mask(previous) }
   // Appending Markdown would leave the header intact but corrupt the stroke log.
-  if (isInk(previous)) unavailable()
+  if (inkRecord(previous)) unavailable()
   if (create && args.folderId !== undefined && !isHex(args.folderId, 32)) unavailable()
   const destination = view.access.destination
   const folderId = create ? args.folderId || (destination?.spaceId === spaceId && destination.folderId) : note.folderId
@@ -282,7 +349,7 @@ async function assistant(core, tool, args, { permissions, approve }) {
     tool === 'append_to_note' ? previous + (previous && !previous.endsWith('\n') ? '\n' : '') + args.text : args.body
   const data = { spaceId, folderId, name, text, noteId }
   validateParams(create ? 'notes.createText' : 'notes.updateText', data)
-  if (isInk(text)) unavailable()
+  if (inkRecord(text)) unavailable()
   if (
     view.access.askBeforeEachWrite !== false &&
     (!approve ||

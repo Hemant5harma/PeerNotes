@@ -5,7 +5,17 @@
 // or network fallback. Credentials never appear in arguments or tool results.
 const http = require('node:http')
 const { createInterface } = require('node:readline')
-const token = process.argv[2] === 'claude' ? process.env.PEERNOTES_CLAUDE_TOKEN : process.env.PEERNOTES_CHATGPT_TOKEN
+// The original ChatGPT package invokes the helper without a client argument.
+// An unknown mode or a missing key must never fall back to another client.
+const mode = process.argv[2]
+const token =
+  mode === 'codex'
+    ? process.env.PEERNOTES_CODEX_TOKEN
+    : mode === 'claude'
+      ? process.env.PEERNOTES_CLAUDE_TOKEN
+      : mode === undefined
+        ? process.env.PEERNOTES_CHATGPT_TOKEN
+        : undefined
 const port = Number(process.env.PEERNOTES_MCP_PORT || 9876)
 const pending = new Map()
 const unavailable = 'Open PeerNotes and check Settings > AI access on this computer.'
@@ -61,8 +71,15 @@ function dispatch(line) {
         return
       }
       let body = ''
+      let size = 0
       response.setEncoding('utf8')
       response.on('data', (chunk) => {
+        size += Buffer.byteLength(chunk)
+        if (mode === 'codex' && size > 4 * 1024 * 1024) {
+          finish(null, 'PeerNotes response is too large. Try a smaller request.')
+          response.destroy()
+          return
+        }
         body += chunk
       })
       response.on('error', () => finish())

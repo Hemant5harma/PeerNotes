@@ -37,4 +37,8 @@ To record a lesson, open the same note on both devices and enable **Live handwri
 
 An editor in the same space can write on another Android device. Separate strokes merge when devices reconnect. An eraser removes the marks it touched, including marks made by another person. Removed pages retain their contents for recovery. Open **History** to inspect saved versions.
 
-Updated desktop apps display handwriting read-only. Update linked devices before use. Older versions and external Markdown tools may display a header and pen records. Editing these records as ordinary text can damage the notebook. A readable Git backup includes these records. Search for a note by its title. Handwriting recognition is not available.
+Updated desktop apps display handwriting read-only. Update linked devices before use. Older versions and external Markdown tools may display a header and pen records. Editing these records as ordinary text can damage the notebook. A readable Git backup includes these records. Search for a note by its title. PeerNotes does not index words written in ink.
+
+## Read a page with Codex
+
+After the note syncs to desktop, you can [allow Codex to read saved pages](mcp.md#codex). Choose a read-only folder and enable the separate handwriting switch. Codex can request one page image at a time and may send it to its provider. Live pen movements stay out of the image. Private notes stay hidden. Check any transcription against your page.

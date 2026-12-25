@@ -82,7 +82,7 @@ export function SettingsDialog({ open, onOpenChange, spaceId, initialSection, la
 
   const aiMatches =
     q === '' ||
-    ['ai', 'mcp', 'assistant', 'claude', 'chatgpt', 'access', 'token', 'activity'].some(
+    ['ai', 'mcp', 'assistant', 'claude', 'chatgpt', 'codex', 'handwriting', 'access', 'token', 'activity'].some(
       (w) => w.includes(q) || q.includes(w)
     )
 

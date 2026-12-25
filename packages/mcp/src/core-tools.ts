@@ -1,4 +1,7 @@
 import type { Dispatcher, Connection } from './types.ts'
+import { InkBook } from '../../shared/src/ink.ts'
+import { canReadHandwriting } from './permissions.ts'
+import { renderPage } from './handwriting.ts'
 
 // No general RPC forwarding. Only the core's restricted entry point receives
 // model arguments. Denied, missing and malformed targets are indistinguishable.
@@ -9,12 +12,17 @@ export const assistantTools = new Set([
   'search_notes',
   'list_recent',
   'read_note',
+  'read_handwriting_page',
   'create_note',
   'append_to_note',
   'update_note'
 ])
 interface Core {
-  assistant(tool: string, params: Record<string, unknown>, connection: Connection): Promise<unknown>
+  assistant(
+    tool: string,
+    params: Record<string, unknown>,
+    connection: Connection & { InkBook?: typeof InkBook }
+  ): Promise<unknown>
 }
 
 export function createCoreToolDispatcher(core: Core): Dispatcher {
@@ -23,8 +31,16 @@ export function createCoreToolDispatcher(core: Core): Dispatcher {
     async handle(tool, params, connection) {
       if (connection && assistantTools.has(tool)) {
         try {
-          const result = await core.assistant(tool, params, connection)
-          if (connection.permissions()) return { ok: true, result }
+          if (tool === 'read_handwriting_page') {
+            if (canReadHandwriting(connection.permissions())) {
+              const page = await core.assistant(tool, params, { ...connection, InkBook })
+              // Return only rendered pixels, even to the in-process dispatcher.
+              if (canReadHandwriting(connection.permissions())) return { ok: true, result: renderPage(page) }
+            }
+          } else {
+            const result = await core.assistant(tool, params, connection)
+            if (connection.permissions()) return { ok: true, result }
+          }
         } catch (err) {
           const code = (err as { code?: string })?.code
           const messages: Record<string, string> = {

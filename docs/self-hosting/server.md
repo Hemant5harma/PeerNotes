@@ -421,6 +421,7 @@ With the server running behind HTTPS:
 
 The server uses the same [nine note tools](../user/mcp.md#available-tools) and
 private exclusions as the updated desktop app. Grants and tokens stay separate.
+The optional Codex page image tool is available only on desktop.
 A private mark takes effect here when your Personal space syncs. Keep MCP
 disabled on older servers and during restores until the account is up to date.
 

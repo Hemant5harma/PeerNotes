@@ -21,7 +21,7 @@ const {
 } = require('electron')
 const { startMcpServer } = require('./mcp')
 const { retryOnAddrInUse } = require('./mcp-retry')
-const { createClients, cleanClients } = require('./mcp-clients')
+const { CLIENTS, createClients, cleanClients } = require('./mcp-clients')
 const { isChoice, createApprovalBroker } = require('./mcp-approval')
 const { writeExport } = require('./export-utils')
 const { createNoteFile, validNoteFile } = require('./note-file')
@@ -1426,7 +1426,7 @@ function main() {
         return { ok: true, result: { answered: mcpApprovals.respond(requestId, choice) } }
       }
       if (method === 'app.mcpClient') {
-        if (!settings.aiAccess || !params || !['ChatGPT', 'Claude'].includes(params.client))
+        if (!settings.aiAccess || !params || !CLIENTS.includes(params.client))
           return { ok: false, error: { code: 'INVALID_INPUT', message: 'Turn on AI access first.' } }
         const token = assistants.token(params.client)
         if (params.action === 'copy' && token) {
@@ -1434,7 +1434,7 @@ function main() {
           setTimeout(() => {
             if (clipboard.readText() === token) clipboard.clear()
           }, 60000).unref()
-        } else if (params.action === 'reveal') {
+        } else if (params.action === 'reveal' && (params.client !== 'Codex' || params.skill === true)) {
           const filename = params.skill
             ? 'peernotes-skill.zip'
             : params.client === 'ChatGPT'

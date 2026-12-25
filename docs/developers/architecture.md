@@ -187,6 +187,10 @@ flowchart TB
   dispatcher. `packages/core/lib/ai-access.js` applies the current space role,
   folder grants and Personal exclusions before returning data or appending
   an approved edit. Built-in writing on both platforms checks the same marks.
+  The Codex helper uses a separate credential. When handwriting is enabled,
+  core resolves one saved page under the same read policy. The desktop MCP
+  host renders it in memory and returns a PNG with page number and count.
+  The self-hosted endpoint never enables this tool.
   The same build bundles the shared AI writing provider client into `main/ai-lib.cjs`.
   Only main makes provider requests. AI writing uses device-local settings and
   OS-encrypted provider keys, with session memory as the fallback.

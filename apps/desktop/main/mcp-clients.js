@@ -1,6 +1,6 @@
 const crypto = require('node:crypto')
 
-const CLIENTS = ['ChatGPT', 'Claude']
+const CLIENTS = ['ChatGPT', 'Claude', 'Codex']
 const validSpace = (id) => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id)
 const validItem = (id) => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id)
 const validLevel = (level) => ['read', 'write', 'off'].includes(level)
@@ -28,6 +28,7 @@ function cleanClients(raw) {
         ? { spaceId: dest.spaceId, folderId: dest.folderId }
         : undefined
     clients[name] = { key: config.key, spaces, folders, destination }
+    if (name === 'Codex') clients[name].allowHandwriting = config.allowHandwriting === true
   }
   return clients
 }
@@ -60,7 +61,7 @@ function createClients(settings, safeStorage) {
     }
     if (!tokens.has(name)) delete clients[name]
   }
-  function configure({ client, action, spaceId, folderId, level }) {
+  function configure({ client, action, spaceId, folderId, level, enabled }) {
     if (!CLIENTS.includes(client)) return false
     if (action === 'disconnect') {
       tokens.delete(client)
@@ -77,6 +78,11 @@ function createClients(settings, safeStorage) {
     }
     if (!tokens.has(client)) return false
     const previous = clients[client]
+    if (action === 'handwriting') {
+      if (client !== 'Codex' || typeof enabled !== 'boolean') return false
+      clients[client] = { ...previous, allowHandwriting: enabled }
+      return true
+    }
     if (action === 'destination') {
       if (folderId !== null && !(validSpace(spaceId) && validItem(folderId))) return false
       clients[client] = { ...previous, destination: folderId === null ? undefined : { spaceId, folderId } }
@@ -93,28 +99,31 @@ function createClients(settings, safeStorage) {
     } else return false
     return true
   }
+  function grants(client) {
+    const { spaces, folders, destination, allowHandwriting } = clients[client]
+    return {
+      spaces,
+      folders,
+      destination,
+      ...(client === 'Codex' && { allowHandwriting: allowHandwriting === true })
+    }
+  }
   function connections() {
-    return [...tokens].map(([client, token]) => {
-      const { spaces, folders, destination } = clients[client]
-      return {
-        token,
-        permissions: {
-          client,
-          spaces,
-          folders,
-          destination,
-          askBeforeEachWrite: true,
-          customizeAppearance: false,
-          manageTemplatesSmartFolders: false
-        }
+    return [...tokens].map(([client, token]) => ({
+      token,
+      permissions: {
+        client,
+        ...grants(client),
+        askBeforeEachWrite: true,
+        customizeAppearance: false,
+        manageTemplatesSmartFolders: false
       }
-    })
+    }))
   }
   function info() {
     return Object.fromEntries(
       [...tokens.keys()].map((client) => {
-        const { key, spaces, folders, destination } = clients[client]
-        return [client, { spaces, folders, destination, temporary: !key, seen: seen.get(client) }]
+        return [client, { ...grants(client), temporary: !clients[client].key, seen: seen.get(client) }]
       })
     )
   }
@@ -129,4 +138,4 @@ function createClients(settings, safeStorage) {
     }
   }
 }
-module.exports = { createClients, cleanClients }
+module.exports = { CLIENTS, createClients, cleanClients }

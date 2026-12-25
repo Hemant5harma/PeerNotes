@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 register(new URL('./ts-extension-loader.mjs', import.meta.url).toString())
 const { createCoreToolDispatcher, createMcpServer } = await import('../src/index.ts')
+const { testHandwriting } = await import('./handwriting.test.mjs')
 const { SpacesCore, createDispatcher } = createRequire(import.meta.url)('@peernotes/core')
 
 const dir = await mkdtemp(join(tmpdir(), 'peernotes-mcp-core-'))
@@ -125,6 +126,7 @@ try {
     }
     assert.equal(approvals.length, before)
     assert.equal((await core.noteGet({ spaceId, noteId })).body, 'Human change')
+    await testHandwriting(core, rpc, spaceId, folderId)
   } finally {
     await client.close()
   }

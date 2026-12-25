@@ -423,10 +423,17 @@ See `packages/core/lib/ai-access.js`, `packages/mcp/src/http.ts`,
   seconds; calls are rate-limited (120 per minute by default for the HTTP host).
   The activity log records tool name, space, outcome and duration, not note text
   or arguments.
-- **Tool surface.** The core adapter exposes only the [nine note tools](../user/mcp.md#available-tools).
+- **Tool surface.** The core adapter exposes [nine standard note tools](../user/mcp.md#available-tools).
   It omits settings, links, versions, attachments and destructive operations.
   It masks internal link references. Secrets typed into an allowed note can
   still be disclosed to the assistant and its provider.
+- **Handwriting.** Text tools suppress ink logs. Only the dedicated desktop
+  Codex credential with explicit page access can request an image. Each
+  request checks current grants, privacy and page limits. The MCP host
+  renders visible saved ink locally and returns one PNG and numeric page
+  metadata. The provider may retain images. Disable access to block future
+  requests. Restrict independent tools, filesystem and backup access outside
+  PeerNotes. The MCP permission boundary covers only calls through PeerNotes.
 - **Server mode.** On a server the endpoint can be bound beyond loopback, with
   `PEERNOTES_MCP_ALLOWED_HOSTS` required; the documented deployment puts a
   TLS-terminating proxy (Caddy) in front. The token is then the only

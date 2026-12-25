@@ -8,7 +8,9 @@ import { useBackendEvent } from '../../hooks/useBackendEvent'
 import { useToasts } from '../../hooks/useToasts'
 import type { Marks } from './Privacy'
 
-type Client = 'ChatGPT' | 'Claude'
+const clients = ['ChatGPT', 'Claude', 'Codex'] as const
+type Client = (typeof clients)[number]
+const clientLabel = (client: Client) => (client === 'Codex' ? client : client + ' Desktop')
 type Level = 'off' | 'read' | 'write'
 type Grant = {
   spaces: Record<string, Level>
@@ -16,6 +18,7 @@ type Grant = {
   destination?: { spaceId: string; folderId: string }
   seen?: number
   temporary: boolean
+  allowHandwriting?: boolean
 }
 type Info = {
   enabled: boolean
@@ -31,7 +34,18 @@ type Tree = {
   notes: { noteId: string; name: string; folderId: string }[]
 }
 const levels = { off: 'Off', read: 'Read only', write: 'Read & write' }
-const clients: Client[] = ['ChatGPT', 'Claude']
+
+// The path is a TOML basic string. JSON quoting escapes Windows backslashes
+// and any embedded quotes. The user's key never enters this configuration.
+function codexConfig(helper: string) {
+  return [
+    '[mcp_servers.peernotes]',
+    'command = "node"',
+    'args = [' + JSON.stringify(helper) + ', "codex"]',
+    'env_vars = ["PEERNOTES_CODEX_TOKEN"]',
+    ''
+  ].join('\n')
+}
 
 function flatten(nodes: TreeNode[], depth = 0): { folder: Folder; depth: number }[] {
   return nodes.flatMap((n) => [{ folder: n.folder, depth }, ...flatten(n.children, depth + 1)])
@@ -215,13 +229,13 @@ export function AiAccessSection() {
                     setError('')
                   }}
                 >
-                  {name} Desktop
+                  {clientLabel(name)}
                 </button>
               ))}
             </div>
             <div className="ai-space-row">
               <div>
-                <strong>{client} Desktop</strong>
+                <strong>{clientLabel(client)}</strong>
                 <p className="settings-row-desc">
                   {!info.running
                     ? 'Waiting for local server…'
@@ -243,21 +257,48 @@ export function AiAccessSection() {
             {connected && (
               <details className="pn-connection" key={client} open={!config.seen}>
                 <summary>
-                  <Plug size={15} /> Set up {client} Desktop
+                  <Plug size={15} /> Set up {clientLabel(client)}
                 </summary>
                 <p className="settings-row-desc">
-                  {client === 'Claude'
-                    ? 'Install the PeerNotes .mcpb file in Desktop Extensions. Paste the connection key into its secure field. Add the optional skill ZIP under Skills.'
-                    : 'In ChatGPT, go to Settings → MCP servers → Add server. Choose STDIO, use node as the command and paste the helper path as one argument. Set PEERNOTES_CHATGPT_TOKEN to your key in the server environment. Save and restart the server. The optional plugin includes the skill.'}
+                  {client === 'Codex' ? (
+                    <>
+                      Install Node.js and paste the copied MCP config into your personal{' '}
+                      <code>~/.codex/config.toml</code>. Supply the key through <code>PEERNOTES_CODEX_TOKEN</code> in
+                      the environment that starts Codex. Restart Codex and ask it to list your PeerNotes spaces.
+                      Restrict Codex’s file access separately.
+                    </>
+                  ) : client === 'Claude' ? (
+                    'Install the PeerNotes .mcpb file in Desktop Extensions. Paste the connection key into its secure field. Add the optional skill ZIP under Skills.'
+                  ) : (
+                    'In ChatGPT, go to Settings → MCP servers → Add server. Choose STDIO, use node as the command and paste the helper path as one argument. Set PEERNOTES_CHATGPT_TOKEN to your key in the server environment. Save and restart the server. The optional plugin includes the skill.'
+                  )}
                 </p>
                 <p className="settings-row-desc">
                   Keep the key out of chat.{' '}
                   {config.temporary ? 'Secure storage is unavailable. Reconnect after restarting PeerNotes.' : ''}
                 </p>
                 <div className="pn-buttons">
-                  <button className="button-secondary" disabled={busy} onClick={() => void change('reveal')}>
-                    Show {client === 'Claude' ? 'extension' : 'plugin'}
-                  </button>
+                  {client !== 'Claude' && (
+                    <button
+                      className="button-secondary"
+                      onClick={async () => {
+                        try {
+                          const codex = client === 'Codex'
+                          await navigator.clipboard.writeText(codex ? codexConfig(info.helper) : info.helper)
+                          add({ message: codex ? 'Codex MCP config copied without the key.' : 'Helper path copied.' })
+                        } catch {
+                          setError('Could not copy the setup details.')
+                        }
+                      }}
+                    >
+                      {client === 'Codex' ? 'Copy MCP config' : 'Copy helper path'}
+                    </button>
+                  )}
+                  {client !== 'Codex' && (
+                    <button className="button-secondary" disabled={busy} onClick={() => void change('reveal')}>
+                      Show {client === 'Claude' ? 'extension' : 'plugin'}
+                    </button>
+                  )}
                   <button
                     className="button-secondary"
                     disabled={busy}
@@ -265,21 +306,6 @@ export function AiAccessSection() {
                   >
                     Show skill
                   </button>
-                  {client === 'ChatGPT' && (
-                    <button
-                      className="button-secondary"
-                      onClick={async () => {
-                        try {
-                          await navigator.clipboard.writeText(info.helper)
-                          add({ message: 'Helper path copied.' })
-                        } catch {
-                          setError('Could not copy the helper path.')
-                        }
-                      }}
-                    >
-                      Copy helper path
-                    </button>
-                  )}
                   <button className="button-secondary" disabled={busy} onClick={() => void change('copy')}>
                     Copy key
                   </button>
@@ -290,6 +316,32 @@ export function AiAccessSection() {
               </details>
             )}
           </div>
+          {connected && client === 'Codex' && (
+            <div className="settings-row">
+              <div className="settings-row-main">
+                <div className="settings-row-text">
+                  <div id="codex-handwriting-label" className="settings-row-label">
+                    Allow Codex to read handwritten pages
+                  </div>
+                  <p id="codex-handwriting-hint" className="settings-row-desc">
+                    Codex can request images of saved pages in any note you allow below. It may send these images to its
+                    provider. Private notes stay hidden. Restart Codex after enabling this option.
+                  </p>
+                </div>
+                <button
+                  role="switch"
+                  aria-checked={!!config.allowHandwriting}
+                  aria-labelledby="codex-handwriting-label"
+                  aria-describedby="codex-handwriting-hint"
+                  className={'settings-switch ' + (config.allowHandwriting ? 'on' : '')}
+                  onClick={() => void change('handwriting', { enabled: !config.allowHandwriting })}
+                  disabled={busy}
+                >
+                  <span className="settings-switch-knob" />
+                </button>
+              </div>
+            </div>
+          )}
           {connected && space && (
             <div className="settings-row">
               <div className="ai-space-row">
@@ -404,7 +456,7 @@ export function AiAccessSection() {
               <p className="settings-row-desc">No assistant requests yet.</p>
             )}
             <p className="settings-row-desc">
-              Turning off AI access disconnects both assistants and clears their permissions on this computer.
+              Turning off AI access disconnects all assistants and clears their permissions on this computer.
             </p>
           </div>
         </>
