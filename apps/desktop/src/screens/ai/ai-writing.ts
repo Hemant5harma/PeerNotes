@@ -4,7 +4,8 @@ import {
   checkBaseUrl,
   splitAiFrontMatter,
   type AiAction,
-  type AiProvider
+  type AiProvider,
+  type ChatGPTStatus
 } from '@peernotes/shared/ai'
 import type { AiEdit, EditorSelection } from '@peernotes/editor'
 
@@ -16,6 +17,7 @@ export type AiInfo = {
   hasKey: boolean
   keyTemporary: boolean
   secureStorage: boolean
+  chatgpt?: ChatGPTStatus
 }
 
 export const AI_WRITING_SECTION = 'AI writing'
@@ -28,10 +30,13 @@ export function writingActions(hasSelection: boolean): AiAction[] {
 }
 
 export function aiReady(info: AiInfo): boolean {
+  if (info.provider === 'chatgpt') return info.enabled && !!info.model && !!info.chatgpt?.signedIn
   return info.enabled && !!info.model && !!info.baseUrl && (!aiProviders[info.provider].keyRequired || info.hasKey)
 }
 
 export function writingDisclosure(provider: AiProvider, address: string): string {
+  if (provider === 'chatgpt')
+    return 'OpenAI receives the text or page you choose. Eligible requests use your ChatGPT plan or credits.'
   try {
     const url = new URL(checkBaseUrl(address, { allowLocalHttp: true }))
     checkBaseUrl('http://' + url.host, { allowLocalHttp: true })
@@ -94,11 +99,12 @@ export function sameAiNote(left: AiNoteTarget | null, right: AiNoteTarget | null
   return !!left && !!right && left.spaceId === right.spaceId && left.noteId === right.noteId
 }
 
-type Destination = Pick<AiInfo, 'provider' | 'baseUrl'>
+type Destination = Pick<AiInfo, 'provider' | 'baseUrl' | 'chatgpt'>
 
 // A custom provider can point somewhere else later, so the address is part of the consent.
-function writingConsentKey(spaceId: string, { provider, baseUrl }: Destination): string {
-  return 'peernotes.ai-writing.consent.' + JSON.stringify([spaceId, provider, baseUrl])
+function writingConsentKey(spaceId: string, { provider, baseUrl, chatgpt }: Destination): string {
+  const account = provider === 'chatgpt' ? [chatgpt?.activeId] : []
+  return 'peernotes.ai-writing.consent.' + JSON.stringify([spaceId, provider, baseUrl, ...account])
 }
 
 export function createWritingConsent(read: (key: string) => string, write: (key: string, value: string) => void) {

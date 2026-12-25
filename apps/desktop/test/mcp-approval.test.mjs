@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { execFileSync } from 'node:child_process'
+import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -137,25 +138,25 @@ test('keys are independent, redacted, revocable and require secure storage to pe
   const settings = { mcpClients: cleanClients({ mcpToken: 'obsolete' }) }
   const c = createClients(settings, storage)
   assert.deepEqual(c.connections(), [])
-  for (const client of ['ChatGPT', 'Claude', 'Codex']) assert.ok(c.configure({ client, action: 'connect' }))
+  for (const client of ['ChatGPT', 'Claude', 'MCP']) assert.ok(c.configure({ client, action: 'connect' }))
   assert.equal(new Set(c.connections().map((entry) => entry.token)).size, 3)
-  const codex = { client: 'Codex', action: 'handwriting', enabled: true }
-  assert.equal(c.info().Codex.allowHandwriting, false)
-  assert.deepEqual(c.info().Codex.spaces, {})
-  assert.ok(!JSON.stringify(c.info()).includes(c.token('Codex')))
-  assert.ok(!c.configure({ ...codex, client: 'Claude' }))
-  assert.ok(!c.configure({ ...codex, client: 'ChatGPT' }))
-  assert.ok(!c.configure({ ...codex, enabled: 'true' }))
-  assert.ok(c.configure(codex))
-  assert.equal(c.info().Codex.allowHandwriting, true)
+  const generic = { client: 'MCP', action: 'handwriting', enabled: true }
+  assert.equal(c.info().MCP.allowHandwriting, false)
+  assert.deepEqual(c.info().MCP.spaces, {})
+  assert.ok(!JSON.stringify(c.info()).includes(c.token('MCP')))
+  assert.ok(!c.configure({ ...generic, client: 'Codex' }))
+  assert.deepEqual(cleanClients({ Codex: { key: 'retired', allowHandwriting: true } }), {})
+  assert.ok(!c.configure({ ...generic, enabled: 'true' }))
+  assert.ok(c.configure(generic))
+  assert.equal(c.info().MCP.allowHandwriting, true)
   for (const { permissions } of c.connections()) {
-    assert.equal(permissions.allowHandwriting === true, permissions.client === 'Codex')
+    assert.equal(permissions.allowHandwriting === true, permissions.client === 'MCP')
   }
   const damaged = structuredClone(settings.mcpClients)
-  damaged.Codex.allowHandwriting = 'true'
+  damaged.MCP.allowHandwriting = 'true'
   damaged.ChatGPT.allowHandwriting = true
-  assert.equal(cleanClients(damaged).Codex.allowHandwriting, false)
-  assert.equal(cleanClients(damaged).ChatGPT.allowHandwriting, undefined)
+  assert.equal(cleanClients(damaged).MCP.allowHandwriting, false)
+  assert.equal(cleanClients(damaged).ChatGPT.allowHandwriting, true)
   const token = c.token('Claude')
   assert.notEqual(c.token('ChatGPT'), token)
   assert.ok(!JSON.stringify(c.info()).includes(token))
@@ -165,14 +166,14 @@ test('keys are independent, redacted, revocable and require secure storage to pe
   const afterRestart = createClients({ mcpClients: cleanClients(settings.mcpClients) }, storage)
   assert.equal(afterRestart.token('Claude'), token)
   assert.equal(afterRestart.info().Claude.spaces[SPACE], 'write')
-  assert.equal(afterRestart.token('Codex'), c.token('Codex'))
-  assert.equal(afterRestart.info().Codex.allowHandwriting, true)
-  afterRestart.configure({ client: 'Codex', action: 'disconnect' })
-  assert.equal(afterRestart.token('Codex'), undefined)
-  assert.ok(!afterRestart.configure(codex))
-  afterRestart.configure({ client: 'Codex', action: 'connect' })
-  assert.notEqual(afterRestart.token('Codex'), c.token('Codex'))
-  assert.equal(afterRestart.info().Codex.allowHandwriting, false)
+  assert.equal(afterRestart.token('MCP'), c.token('MCP'))
+  assert.equal(afterRestart.info().MCP.allowHandwriting, true)
+  afterRestart.configure({ client: 'MCP', action: 'disconnect' })
+  assert.equal(afterRestart.token('MCP'), undefined)
+  assert.ok(!afterRestart.configure(generic))
+  afterRestart.configure({ client: 'MCP', action: 'connect' })
+  assert.notEqual(afterRestart.token('MCP'), c.token('MCP'))
+  assert.equal(afterRestart.info().MCP.allowHandwriting, false)
   afterRestart.reset()
   assert.deepEqual(afterRestart.connections(), [])
   const temporary = { mcpClients: {} }
@@ -185,13 +186,14 @@ test('keys are independent, redacted, revocable and require secure storage to pe
 async function archive(name) {
   return unzipSync(await readFile(new URL('../main/assistants/' + name, import.meta.url)))
 }
-test('missing Codex key and unrecognised modes cannot use another assistant credential', () => {
+test('missing MCP key and unrecognised modes cannot use another assistant credential', () => {
   const helper = fileURLToPath(new URL('../main/assistants/peernotes-mcp.cjs', import.meta.url))
-  for (const mode of ['codex', 'typo']) {
+  for (const mode of ['mcp', 'codex', 'typo']) {
     const response = execFileSync(process.execPath, [helper, mode], {
       env: {
         PEERNOTES_CHATGPT_TOKEN: 'a'.repeat(64),
         PEERNOTES_CLAUDE_TOKEN: 'b'.repeat(64),
+        PEERNOTES_CODEX_TOKEN: 'c'.repeat(64),
         PEERNOTES_MCP_PORT: '-1'
       },
       input: '{"jsonrpc":"2.0","method":"tools/list","id":1}\n',
@@ -199,6 +201,28 @@ test('missing Codex key and unrecognised modes cannot use another assistant cred
     })
     assert.match(JSON.parse(response).error.message, /connection key/)
   }
+})
+test('the shared helper rejects oversized handwriting responses', { timeout: 10000 }, async (t) => {
+  const server = createServer((request, response) => {
+    request.resume()
+    response.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { data: 'x'.repeat(4 * 1024 * 1024) } }))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const helper = fileURLToPath(new URL('../main/assistants/peernotes-mcp.cjs', import.meta.url))
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [helper, 'mcp'],
+    env: { PEERNOTES_MCP_TOKEN: 'a'.repeat(64), PEERNOTES_MCP_PORT: String(server.address().port) }
+  })
+  t.after(() => transport.close())
+  const reply = new Promise((resolve, reject) => {
+    transport.onmessage = resolve
+    transport.onerror = reject
+  })
+  await transport.start()
+  await transport.send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_handwriting_page' } })
+  assert.match((await reply).error.message, /too large/)
 })
 test('packaged helpers enforce privacy, separate grants, handwriting opt-in, fresh approvals and disconnect', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'pn-assistants-'))
@@ -260,15 +284,15 @@ test('packaged helpers enforce privacy, separate grants, handwriting opt-in, fre
     const gpt = await setup('ChatGPT', chat, plugin, 'PEERNOTES_CHATGPT_TOKEN')
     const anthropic = await setup('Claude', claude, manifest.server.mcp_config, 'PEERNOTES_CLAUDE_TOKEN')
     const helper = 'peernotes-mcp.cjs'
-    const codex = await setup(
-      'Codex',
+    const generic = await setup(
+      'MCP',
       { [helper]: await readFile(new URL('../main/assistants/' + helper, import.meta.url)) },
-      { command: 'node', args: [helper, 'codex'] },
-      'PEERNOTES_CODEX_TOKEN'
+      { command: 'node', args: [helper, 'mcp'] },
+      'PEERNOTES_MCP_TOKEN'
     )
     const read = async (call) => await call('read_note', { noteId })
     assert.ok((await read(gpt)).isError)
-    assert.ok((await read(codex)).isError)
+    assert.ok((await read(generic)).isError)
     const { noteId: inkId } = await core.inkCreate({ spaceId, folderId, name: 'Sketch' })
     await core.noteUpdate(
       { spaceId, noteId: inkId },
@@ -284,17 +308,30 @@ test('packaged helpers enforce privacy, separate grants, handwriting opt-in, fre
     )
     await core.commitNote(core.spaces.get(spaceId), inkId)
     const page = { noteId: inkId, pageNumber: 1 }
-    const permission = { client: 'Codex', action: 'handwriting' }
+    const permission = { client: 'MCP', action: 'handwriting' }
     assert.ok(clients.configure({ ...permission, enabled: true }))
-    assert.ok(await codex.hasPageTool())
+    assert.ok(await generic.hasPageTool())
     assert.ok(!(await gpt.hasPageTool()))
     assert.ok(!(await anthropic.hasPageTool()))
-    assert.ok((await codex('read_handwriting_page', page)).isError, 'handwriting needs a folder or space grant')
-    clients.configure({ client: 'Codex', action: 'grant', spaceId, folderId, level: 'read' })
-    assert.match(JSON.stringify(await read(codex)), /alpha/)
-    assert.ok((await codex('append_to_note', { noteId, text: 'no' })).isError)
-    assert.doesNotMatch(JSON.stringify(await codex('read_note', { noteId: inkId })), /ink-stroke|points/)
-    const image = await codex('read_handwriting_page', page)
+    for (const [name, tool] of [
+      ['Claude', anthropic],
+      ['ChatGPT', gpt]
+    ]) {
+      assert.ok(clients.configure({ ...permission, client: name, enabled: true }))
+      assert.ok(await tool.hasPageTool())
+      assert.ok((await tool('read_handwriting_page', page)).isError)
+      assert.ok(clients.configure({ client: name, action: 'grant', spaceId, folderId, level: 'read' }))
+      assert.equal((await tool('read_handwriting_page', page)).content[1].mimeType, 'image/png')
+      assert.ok(clients.configure({ ...permission, client: name, enabled: false }))
+      assert.ok((await tool('read_handwriting_page', page)).isError)
+      assert.ok(clients.configure({ client: name, action: 'grant', spaceId, folderId, level: 'inherit' }))
+    }
+    assert.ok((await generic('read_handwriting_page', page)).isError, 'handwriting needs a folder or space grant')
+    clients.configure({ client: 'MCP', action: 'grant', spaceId, folderId, level: 'read' })
+    assert.match(JSON.stringify(await read(generic)), /alpha/)
+    assert.ok((await generic('append_to_note', { noteId, text: 'no' })).isError)
+    assert.doesNotMatch(JSON.stringify(await generic('read_note', { noteId: inkId })), /ink-stroke|points/)
+    const image = await generic('read_handwriting_page', page)
     assert.deepEqual(
       image.content.map((i) => i.type),
       ['text', 'image']
@@ -302,15 +339,15 @@ test('packaged helpers enforce privacy, separate grants, handwriting opt-in, fre
     assert.equal(image.content[1].mimeType, 'image/png')
     assert.match(image.content[1].data, /^iVBORw0KGgo/)
     assert.doesNotMatch(JSON.stringify(image), /ink-stroke|points/)
-    assert.ok(host.activityList().some((a) => a.client === 'Codex' && a.tool === 'read_handwriting_page' && a.ok))
+    assert.ok(host.activityList().some((a) => a.client === 'MCP' && a.tool === 'read_handwriting_page' && a.ok))
     assert.doesNotMatch(JSON.stringify(host.activityList()), /ink-stroke|Sketch|iVBORw0KGgo/)
     assert.ok(clients.configure({ ...permission, enabled: false }))
-    assert.ok(!(await codex.hasPageTool()))
+    assert.ok(!(await generic.hasPageTool()))
     assert.ok(clients.configure({ ...permission, enabled: true }))
     assert.ok((await rpc.handle('privacy.set', { spaceId, kind: 'note', id: inkId, private: true })).ok)
-    assert.ok((await codex('read_handwriting_page', page)).isError)
-    clients.configure({ client: 'Codex', action: 'disconnect' })
-    await assert.rejects(codex('list_spaces'), /connection key/)
+    assert.ok((await generic('read_handwriting_page', page)).isError)
+    clients.configure({ client: 'MCP', action: 'disconnect' })
+    await assert.rejects(generic('list_spaces'), /connection key/)
     clients.configure({ client: 'ChatGPT', action: 'grant', spaceId, level: 'write' })
     assert.match(JSON.stringify(await read(gpt)), /alpha/)
     assert.ok((await read(anthropic)).isError)

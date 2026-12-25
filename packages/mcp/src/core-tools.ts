@@ -25,6 +25,15 @@ interface Core {
   ): Promise<unknown>
 }
 
+// Only a user-initiated AI writing request in desktop main calls this.
+// The MCP tool below requires its own connection grant on every request.
+export async function readWritingPage(
+  core: { writingPage(args: Record<string, unknown>, parser: typeof InkBook): Promise<unknown> },
+  { spaceId, noteId, pageNumber }: { spaceId: string; noteId: string; pageNumber: number }
+) {
+  return renderPage(await core.writingPage({ spaceId, noteId, pageNumber }, InkBook))
+}
+
 export function createCoreToolDispatcher(core: Core): Dispatcher {
   return {
     scoped: true,

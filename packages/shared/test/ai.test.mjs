@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import './chatgpt.test.mjs'
 import { test } from 'node:test'
 import {
   AiError,

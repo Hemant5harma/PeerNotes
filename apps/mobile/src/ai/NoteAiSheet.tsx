@@ -198,7 +198,15 @@ export function NoteAiSheet({
       input.folders = offered.filter((f) => access.folderIds.includes(f.id))
       if (action === 'folder' && !input.folders.length)
         throw new AiError('EMPTY', 'There are no other available folders.')
-      const response = await runWriting(settings, buildPrompt(action, input), signal)
+      // A session refresh or provider retry can outlive a privacy change.
+      const checkAccess = async () => {
+        const current = await call<{ folderIds: string[] }>('privacy.writing', { spaceId, noteId, text }).catch(
+          () => null
+        )
+        if (!current || input.folders.some((folder) => !current.folderIds.includes(folder.id)))
+          throw new AiError('CANCELLED', 'AI access changed. Run it again.')
+      }
+      const response = await runWriting(settings, buildPrompt(action, input), signal, checkAccess)
       if (signal.aborted) return
       const after = await readNote(signal)
       if (signal.aborted) return

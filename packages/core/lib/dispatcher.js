@@ -71,6 +71,7 @@ function createDispatcher(getCore, { mobile = false } = {}) {
     'privacy.list': (core, p) => privacy(core, 'list', p),
     'privacy.preview': (core, p) => privacy(core, 'preview', p),
     'privacy.writing': (core, p) => privacy(core, 'writing', p),
+    'privacy.handwriting': (core, p) => privacy(core, 'handwriting', p),
     'app.suspend': (core) => core.suspend().then(() => ({})),
     'app.resume': (core) => core.resume().then(() => ({})),
     'app.networkChanged': (core, p) => core.appNetworkChanged(p),
@@ -219,6 +220,14 @@ function createDispatcher(getCore, { mobile = false } = {}) {
 
   return {
     handle,
+    // Desktop main can supply its parser in-process. Ordinary RPC callers
+    // can only ask if the current note is eligible for AI writing.
+    async writingPage(args, InkBook) {
+      const core = getCore()
+      if (!core?.opened) throw new PeerNotesError('NOT_READY', 'PeerNotes is unavailable')
+      validateParams('privacy.handwriting', { spaceId: args.spaceId, noteId: args.noteId })
+      return privacy(core, 'handwriting', args, InkBook)
+    },
     async assistant(tool, args, context) {
       const core = getCore()
       if (!core?.opened) throw new PeerNotesError('NOT_READY', 'PeerNotes is unavailable')

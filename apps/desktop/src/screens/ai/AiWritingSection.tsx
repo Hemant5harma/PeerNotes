@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { aiProviders, connectionStatus, type AiProvider } from '@peernotes/shared/ai'
 import { ApiError, call } from '../../api'
 import { writingDisclosure, type AiInfo } from './ai-writing'
+import { Modal } from '../../components/Modal'
+import { ChatGPTUsage } from './ChatGPTUsage'
 
 type Draft = Pick<AiInfo, 'enabled' | 'provider' | 'model' | 'baseUrl'>
 
@@ -12,6 +14,10 @@ export function AiWritingSection() {
   const [replacing, setReplacing] = useState(false)
   const [busy, setBusy] = useState(false)
   const [models, setModels] = useState<string[]>([])
+  const [labels, setLabels] = useState<string[]>([])
+  const [welcome, setWelcome] = useState(false)
+  const [signingIn, setSigningIn] = useState(false)
+  const login = useRef('')
   const [status, setStatus] = useState('')
   const [error, setError] = useState(false)
 
@@ -33,6 +39,8 @@ export function AiWritingSection() {
     )
     return () => {
       active = false
+      if (login.current) void call('ai.cancel', { requestId: login.current }).catch(() => {})
+      login.current = ''
     }
   }, [])
 
@@ -43,17 +51,20 @@ export function AiWritingSection() {
       setKey('')
       setReplacing(false)
       setModels([])
+      setLabels([])
     }
   }
 
-  async function submit(action: 'save' | 'remove' | 'models' | 'test') {
+  async function submit(action: 'save' | 'remove' | 'models' | 'test' | 'signIn' | 'signOut', account?: true | string) {
     if (!draft || busy) return
     setBusy(true)
     setStatus('')
     setError(false)
+    const requestId = action === 'signIn' ? crypto.randomUUID() : ''
+    login.current = requestId
     try {
       const { enabled, provider, model, baseUrl } = draft
-      const info = await call<AiInfo>('ai.save', {
+      let info = await call<AiInfo>('ai.save', {
         enabled,
         provider,
         model,
@@ -64,7 +75,33 @@ export function AiWritingSection() {
       setDraft(info)
       setKey('')
       setReplacing(false)
-      if (action === 'models') {
+      if (action === 'signOut') {
+        const next = await call<AiInfo>('ai.signOut')
+        setSaved(next)
+        change({ model: '' }, true)
+        setStatus('Signed out of ChatGPT on this device.')
+        return
+      }
+      if (action === 'signIn') {
+        if (login.current !== requestId) return
+        setSigningIn(true)
+        info = await call<AiInfo>('ai.signIn', { requestId, account })
+        if (login.current !== requestId) return
+        login.current = ''
+        setSigningIn(false)
+        setSaved(info)
+        setDraft(info)
+        if (info.chatgpt?.firstSignIn) setWelcome(true)
+      }
+      if (provider === 'chatgpt' && (action === 'signIn' || action === 'models')) {
+        const list = await call<{ models: string[]; labels: string[] }>('ai.test')
+        setModels(list.models)
+        setLabels(list.labels)
+        if (!list.models.includes(info.model)) setDraft({ ...info, model: '' })
+        setStatus(
+          list.models.length ? 'Choose a model and save your settings.' : 'No models available for this account.'
+        )
+      } else if (action === 'models') {
         const list = await call<string[]>('ai.models')
         setModels(list)
         setStatus(list.length ? 'Models loaded.' : 'No models listed. Enter the model name.')
@@ -81,12 +118,20 @@ export function AiWritingSection() {
     } catch (err) {
       setError(true)
       setStatus(err instanceof ApiError ? err.message : 'Could not complete this request.')
+      if (draft.provider === 'chatgpt') {
+        const current = await call<AiInfo>('ai.info').catch(() => null)
+        if (current) setSaved(current)
+      }
     } finally {
+      login.current = ''
+      setSigningIn(false)
       setBusy(false)
     }
   }
 
   const customAddress = draft?.provider === 'custom' || draft?.provider === 'ollama'
+  const chatgpt = draft?.provider === 'chatgpt'
+  const plan = saved?.chatgpt
   const savedKey =
     saved?.hasKey &&
     saved.provider === draft?.provider &&
@@ -146,7 +191,63 @@ export function AiWritingSection() {
                 />
               </div>
             ) : null}
-            {draft.provider !== 'ollama' ? (
+            {chatgpt ? (
+              <div className="form-row">
+                {!saved.secureStorage ? (
+                  <p role="alert" className="error-text">
+                    Unlock secure storage on this computer to use ChatGPT.
+                  </p>
+                ) : plan?.signedIn ? (
+                  <>
+                    <div className="ai-writing-buttons">
+                      <span>{plan.email || 'Signed in to ChatGPT'}</span>
+                      <button type="button" className="button-secondary" onClick={() => void submit('signOut')}>
+                        Sign out
+                      </button>
+                    </div>
+                    <ChatGPTUsage />
+                  </>
+                ) : (
+                  <>
+                    <p className="settings-row-desc">
+                      Sign in through your browser to use your ChatGPT plan. No API key is needed.
+                    </p>
+                    {plan?.accounts?.length ? (
+                      <div className="ai-writing-buttons">
+                        {plan.accounts.map(({ id, label }) => (
+                          <button
+                            type="button"
+                            className="button-secondary"
+                            key={id}
+                            disabled={!draft.enabled}
+                            onClick={() => void submit('signIn', id)}
+                          >
+                            Continue as {label}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          className="button-secondary"
+                          disabled={!draft.enabled}
+                          onClick={() => void submit('signIn', true)}
+                        >
+                          Use another account
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        className="button-primary chatgpt-continue"
+                        type="button"
+                        disabled={!draft.enabled}
+                        onClick={() => void submit('signIn')}
+                      >
+                        Continue with ChatGPT
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : draft.provider !== 'ollama' ? (
               <div className="form-row">
                 {savedKey && !replacing ? (
                   <div className="ai-writing-buttons">
@@ -179,50 +280,104 @@ export function AiWritingSection() {
                 ) : null}
               </div>
             ) : null}
-            <div className="form-row">
-              <label htmlFor="ai-writing-model">Model</label>
-              <input
-                id="ai-writing-model"
-                className="text-input"
-                list="ai-writing-models"
-                maxLength={256}
-                value={draft.model}
-                onChange={(event) => change({ model: event.target.value })}
-              />
-              <datalist id="ai-writing-models">
-                {models.map((model) => (
-                  <option key={model} value={model} />
-                ))}
-              </datalist>
-            </div>
+            {chatgpt ? (
+              plan?.signedIn && (
+                <div className="form-row">
+                  <label htmlFor="ai-writing-model">Model</label>
+                  <select
+                    id="ai-writing-model"
+                    className="text-input"
+                    value={draft.model}
+                    onChange={(event) => change({ model: event.target.value })}
+                  >
+                    <option value="">{models.length ? 'Choose a model' : 'Load available models'}</option>
+                    {draft.model && !models.includes(draft.model) && <option value={draft.model}>{draft.model}</option>}
+                    {models.map((model, index) => (
+                      <option key={model} value={model}>
+                        {labels[index] || model}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )
+            ) : (
+              <div className="form-row">
+                <label htmlFor="ai-writing-model">Model</label>
+                <input
+                  id="ai-writing-model"
+                  className="text-input"
+                  list="ai-writing-models"
+                  maxLength={256}
+                  value={draft.model}
+                  onChange={(event) => change({ model: event.target.value })}
+                />
+                <datalist id="ai-writing-models">
+                  {models.map((model) => (
+                    <option key={model} value={model} />
+                  ))}
+                </datalist>
+              </div>
+            )}
             <p className="settings-row-desc">{writingDisclosure(draft.provider, draft.baseUrl)}</p>
             <div className="ai-writing-buttons">
               <button type="submit" className="button-primary">
                 Save settings
               </button>
-              <button
-                type="button"
-                className="button-secondary"
-                disabled={!draft.enabled}
-                onClick={() => void submit('models')}
-              >
-                Load models
-              </button>
-              <button
-                type="button"
-                className="button-secondary"
-                disabled={!draft.enabled}
-                onClick={() => void submit('test')}
-              >
-                Test
-              </button>
+              {(!chatgpt || plan?.signedIn) && (
+                <button
+                  type="button"
+                  className="button-secondary"
+                  disabled={!draft.enabled}
+                  onClick={() => void submit('models')}
+                >
+                  Load models
+                </button>
+              )}
+              {!chatgpt && (
+                <button
+                  type="button"
+                  className="button-secondary"
+                  disabled={!draft.enabled}
+                  onClick={() => void submit('test')}
+                >
+                  Test
+                </button>
+              )}
             </div>
           </fieldset>
         </form>
       ) : null}
       <p className={error ? 'error-text' : 'settings-row-desc'} role="status">
-        {busy ? 'Working…' : status || (!draft ? 'Loading…' : '')}
+        {signingIn ? 'Complete sign-in in your browser.' : busy ? 'Working…' : status || (!draft ? 'Loading…' : '')}
       </p>
+      {signingIn && (
+        <button
+          type="button"
+          className="button-secondary"
+          onClick={() => {
+            void call('ai.cancel', { requestId: login.current }).catch(() => {})
+          }}
+        >
+          Cancel sign-in
+        </button>
+      )}
+      {welcome && (
+        <Modal
+          title="You’re using your ChatGPT plan"
+          onClose={() => setWelcome(false)}
+          actions={
+            <button className="button-primary" onClick={() => setWelcome(false)}>
+              Got it
+            </button>
+          }
+        >
+          <p>
+            Eligible writing and transcription requests use your ChatGPT plan or credits. Review usage in ChatGPT
+            settings.
+          </p>
+          <ChatGPTUsage />
+        </Modal>
+      )}
     </section>
   )
 }

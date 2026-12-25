@@ -9,6 +9,7 @@ const TABLES = {
   'privacy.list': { spaceId: 'hex64' },
   'privacy.preview': { spaceId: 'hex64', grant: 'object' },
   'privacy.writing': { spaceId: 'hex64', noteId: 'hex32', text: 'noteText' },
+  'privacy.handwriting': { spaceId: 'hex64', noteId: 'hex32' },
   'app.networkChanged': { online: 'boolean?', expensive: 'boolean?' },
   'app.wake': {},
   'app.suspend': {},

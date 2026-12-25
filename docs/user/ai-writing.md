@@ -14,12 +14,23 @@ Review the result before applying it. **Changes** shows the lines added or remov
 
 PeerNotes asks the first time you send text from a shared space with other members. It remembers your choice on this device for each space and provider.
 
+## Use a ChatGPT plan
+
+On desktop or Android, open **Settings → AI writing**, turn it on and choose **ChatGPT**. Select **Continue with ChatGPT**. In the system browser, check the account, workspace and plan permissions before approving PeerNotes. Return to PeerNotes and select a model available to that account. Save your choice if prompted. An eligible ChatGPT plan works without a separate API key, Codex installation or MCP connection.
+
+Use **Manage usage** to check your consumption. Requests can use your ChatGPT plan or credits. OpenAI controls eligibility, available models and limits. Selecting **OpenAI** instead uses the existing API-key setup and its separate billing. PeerNotes does not fall back to another provider when a request fails.
+
+**Handwriting.** Open a saved handwritten page, choose **Transcribe page** and review the send prompt. Use a model that accepts images. Approving sends an image of the current page to OpenAI. Check the returned text before copying it. This leaves the ink unchanged. AI privacy marks block page transcription as well as text actions.
+
+Each device signs in separately. Secure device storage is required. Signing out stops requests and removes the active session's credentials. PeerNotes retains the account registration so you can sign in again. If remote revocation fails, review the connection in ChatGPT settings. Signing in does not grant access to your ChatGPT conversation history or authorize other assistants to read your notes. See [OpenAI’s guide to ChatGPT plan usage](https://developers.openai.com/siwc/token-sharing-open-source).
+
 ## Choose a provider
 
-Use your own account and API key for a hosted provider. Choose a model from the list or enter its ID. A connection test checks the list. If your server has no model list, enter a model ID first so the test can send a short prompt.
+Choose ChatGPT for plan access or use your own API key for other hosted providers. Choose a model from the list or enter its ID. A connection test checks the list. If your server has no model list, enter a model ID first so the test can send a short prompt.
 
 | Provider   | Setup                                                                                                                                                                                                                                                               |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ChatGPT    | [Continue with ChatGPT](#use-a-chatgpt-plan) and choose an available model.                                                                                                                                                                                         |
 | OpenAI     | Create an OpenAI API key and use `https://api.openai.com/v1`.                                                                                                                                                                                                       |
 | Claude     | Create an Anthropic API key and use `https://api.anthropic.com`. Choose `claude-opus-5-5` if it is available to you.                                                                                                                                                |
 | Gemini     | Create a Gemini API key in Google AI Studio and use `https://generativelanguage.googleapis.com/v1beta/openai`.                                                                                                                                                      |

@@ -5,6 +5,7 @@ import { Modal } from '../../components/Modal'
 import { useToasts } from '../../hooks/useToasts'
 import { diffLines } from '../HistoryDialog'
 import { taskList } from './ai-writing'
+import { ChatGPTUsage } from './ChatGPTUsage'
 import type { useAiWriting } from './useAiWriting'
 
 type Writing = ReturnType<typeof useAiWriting>
@@ -138,6 +139,7 @@ export function AiWritingDialog({ writing, canWrite }: { writing: Writing; canWr
 
   return (
     <Modal title={aiActions[action].label} wide onClose={dismiss} actions={actions}>
+      {dialog.session.info.provider === 'chatgpt' && <ChatGPTUsage />}
       <div role="status">{view.phase === 'waiting' ? 'Working…' : applying ? 'Applying…' : ''}</div>
       {view.phase === 'consent' ? (
         <p>Notes from this space will be sent to {writing.providerName}. Other people wrote some of this.</p>

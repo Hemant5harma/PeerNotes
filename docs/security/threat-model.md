@@ -427,8 +427,8 @@ See `packages/core/lib/ai-access.js`, `packages/mcp/src/http.ts`,
   It omits settings, links, versions, attachments and destructive operations.
   It masks internal link references. Secrets typed into an allowed note can
   still be disclosed to the assistant and its provider.
-- **Handwriting.** Text tools suppress ink logs. Only the dedicated desktop
-  Codex credential with explicit page access can request an image. Each
+- **Handwriting.** Text tools suppress ink logs. Each desktop connection
+  needs its own explicit opt-in to request an image. Each
   request checks current grants, privacy and page limits. The MCP host
   renders visible saved ink locally and returns one PNG and numeric page
   metadata. The provider may retain images. Disable access to block future
@@ -447,6 +447,22 @@ See `packages/core/lib/ai-access.js`, `packages/mcp/src/http.ts`,
   write access: text inside a note can try to instruct the assistant. Grant
   read-only access where possible and review the target and text of each
   proposed change.
+
+### ChatGPT plan usage inside PeerNotes
+
+The desktop and Android writing tools use [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in).
+The system browser returns to a temporary loopback listener. A one-time
+state and PKCE bind the callback to the attempt. The app checks the signed
+ID token, issuer, audience, expiry, nonce and plan permission. Device storage
+protects credentials separately from MCP keys. AI access credentials cannot
+authorize a ChatGPT request or expose saved ChatGPT sessions.
+
+The client sends eligible requests directly to OpenAI and requests
+`store: false`. The provider handles the submitted content under its policies.
+An image-capable model receives a page image only after confirmation and
+a privacy check. Sensitive text visible in that image is still shared.
+Treat responses as suggestions and verify them before use. Private marks
+cannot recall earlier requests.
 
 ## 11. Known limitations and non-goals
 

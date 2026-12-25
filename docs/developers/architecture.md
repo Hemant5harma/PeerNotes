@@ -187,12 +187,16 @@ flowchart TB
   dispatcher. `packages/core/lib/ai-access.js` applies the current space role,
   folder grants and Personal exclusions before returning data or appending
   an approved edit. Built-in writing on both platforms checks the same marks.
-  The Codex helper uses a separate credential. When handwriting is enabled,
+  Each desktop MCP client has a separate key and handwriting switch. When enabled,
   core resolves one saved page under the same read policy. The desktop MCP
   host renders it in memory and returns a PNG with page number and count.
   The self-hosted endpoint never enables this tool.
   The same build bundles the shared AI writing provider client into `main/ai-lib.cjs`.
-  Only main makes provider requests. AI writing uses device-local settings and
+  Only main makes desktop provider requests. ChatGPT plan access uses the
+  shared OAuth and Responses client with a temporary loopback listener and
+  device keystore on each platform. A confirmed transcription uses the
+  built-in AI privacy check independently of MCP folder grants.
+  AI writing uses device-local settings and
   OS-encrypted provider keys, with session memory as the fallback.
   The renderer is built by Vite from `apps/desktop/src` and imports
   `@peernotes/shared` and `@peernotes/editor`.

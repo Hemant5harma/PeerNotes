@@ -1,6 +1,6 @@
 ---
 name: peernotes
-description: Use the local PeerNotes MCP tools to find or summarize notes, read permitted handwritten pages in Codex, save a conversation, or edit text.
+description: Use the local PeerNotes MCP tools to find or summarize notes, read permitted handwritten pages, save a conversation, or edit text.
 ---
 
 # PeerNotes

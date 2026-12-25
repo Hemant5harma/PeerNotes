@@ -33,6 +33,7 @@ test('live handwriting is opt-in and a slow preview never queues up or delays th
       requireNativeModule: () => ({ fingerMode: () => false, rightRail: () => false })
     },
     '../labels': { userMessage: String },
+    '../ai/PageTranscription': { PageTranscription: 'PageTranscription' },
     '../theme': { useTheme: () => ({ colors: {} }) },
     '../nav': { useBeforePop() {}, useBackHandler() {} },
     '../lifecycle': {},

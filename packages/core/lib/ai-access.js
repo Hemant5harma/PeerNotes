@@ -146,7 +146,7 @@ function mask(text) {
 }
 
 const all = { level: 'read' }
-async function privacy(core, action, p) {
+async function privacy(core, action, p, InkBook) {
   if (action === 'set') return mark(core, p)
   const view = await scope(core, p.spaceId, action === 'preview' ? p.grant : all, action !== 'list')
   if (action === 'list')
@@ -155,6 +155,12 @@ async function privacy(core, action, p) {
       folders: [...view.hidden.folder],
       blockedFolders: [...view.blocked]
     }
+  if (action === 'handwriting') {
+    if (!view.notes.some((n) => n.noteId === p.noteId)) unavailable()
+    const text = await savedInk(core, view, p.spaceId, p.noteId)
+    view.check()
+    return InkBook ? handwritingPage(text, p.pageNumber, InkBook) : { allowed: true }
+  }
   if (action === 'writing') {
     const note = view.notes.find((n) => n.noteId === p.noteId)
     if (!note || mask(p.text) !== p.text || inkRecord(await reader.getNoteText(view.space.view, p.noteId)))
@@ -188,11 +194,20 @@ function tree(view) {
   }
 }
 
+async function savedInk(core, view, spaceId, noteId) {
+  const text = await reader.getNoteText(view.space.view, noteId)
+  if (!isInk(text) || text.length > 8 * 1024 * 1024) unavailable()
+  // A queued erasure or undo can already be visible. Never expose stale ink.
+  if (core.liveSync && core.cache.has(spaceId, noteId) && (await core.cache.text(spaceId, noteId)) !== text)
+    unavailable()
+  return text
+}
+
 // The real InkBook parser comes from the trusted desktop bundle. Keep its
 // TypeScript dependency out of the Bare/mobile runtime. Bound the log before
 // replay, since one small move can transform hundreds of long strokes.
 function handwritingPage(text, pageNumber, InkBook) {
-  if (!isInk(text) || text.length > 8 * 1024 * 1024) unavailable()
+  if (!Number.isSafeInteger(pageNumber) || pageNumber < 1 || pageNumber > 1024) unavailable()
   const rows = text.slice(HEADER.length).split('\n', 16386)
   if (rows.at(-1) === '') rows.pop()
   if (rows.length > 16384) unavailable()
@@ -236,8 +251,7 @@ function handwritingPage(text, pageNumber, InkBook) {
 async function assistant(core, tool, args, { permissions, approve, InkBook }) {
   const { spaceId, noteId } = args
   const handwriting = tool === 'read_handwriting_page'
-  const allowed = (access) =>
-    access && (!handwriting || (access.client === 'Codex' && access.allowHandwriting === true))
+  const allowed = (access) => access && (!handwriting || (access.client && access.allowHandwriting === true))
   if (
     handwriting &&
     (!InkBook || !Number.isSafeInteger(args.pageNumber) || args.pageNumber < 1 || args.pageNumber > 1024)
@@ -320,18 +334,13 @@ async function assistant(core, tool, args, { permissions, approve, InkBook }) {
   if (!create && !handwriting && !['read_note', 'append_to_note', 'update_note'].includes(tool)) unavailable()
   const note = create ? null : view.notes.find((n) => n.noteId === noteId)
   if (!create && !note) unavailable()
+  if (handwriting) {
+    const text = await savedInk(core, view, spaceId, noteId)
+    view.active()
+    return handwritingPage(text, args.pageNumber, InkBook)
+  }
   const previous = note ? await reader.getNoteText(view.space.view, noteId) : ''
-  // A queued erasure or undo can already be visible on screen. Never
-  // disclose the stale stroke, or use the live preview as a data source.
-  if (
-    handwriting &&
-    core.liveSync &&
-    core.cache.has(spaceId, noteId) &&
-    (await core.cache.text(spaceId, noteId)) !== previous
-  )
-    unavailable()
   view.active()
-  if (handwriting) return handwritingPage(previous, args.pageNumber, InkBook)
   if (tool === 'read_note') return { ...summary(note), body: mask(previous) }
   // Appending Markdown would leave the header intact but corrupt the stroke log.
   if (inkRecord(previous)) unavailable()

@@ -4,6 +4,7 @@ import { InkBook, inkLayer, originalInk, type Paper } from '@peernotes/shared/in
 import { inkTheme } from '@peernotes/shared/ink-theme'
 import { call, onEvent } from '../api'
 import { InkPreviews } from './inkPreviews'
+import { TranscribePage } from '../screens/ai/TranscribePage'
 import './InkReader.css'
 
 function observeTheme(update: () => void) {
@@ -294,6 +295,14 @@ export function InkReader(props: ReaderProps) {
               </button>
             )}
           </div>
+        )}
+        {total > 0 && !presenting && !failed && (
+          <TranscribePage
+            key={props.spaceId + props.noteId + sheets?.[pageIndex]?.id}
+            spaceId={props.spaceId}
+            noteId={props.noteId}
+            pageNumber={pageIndex + 1}
+          />
         )}
         <label className="ink-appearance">
           <Contrast size={16} />

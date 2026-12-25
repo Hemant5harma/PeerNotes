@@ -252,7 +252,10 @@ function useEraseRestart() {
           try {
             const removed = await eraseWritingSettings()
             if (!removed)
-              Alert.alert('Could not remove the saved AI key', 'Clear the app data in Android settings to remove it.')
+              Alert.alert(
+                'Could not remove saved AI credentials',
+                'Clear the app data in Android settings to remove them.'
+              )
             await backend.restart()
           } catch {
             /* Starting shows the backend error and a retry */

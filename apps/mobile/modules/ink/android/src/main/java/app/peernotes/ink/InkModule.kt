@@ -22,6 +22,7 @@ class InkModule : Module() {
       Prop("pages") { view: InkView, data: String -> view.replace(data) }
       Prop("jump") { view: InkView, data: String -> view.jump(data.substringBefore(':')) }
       AsyncFunction("exportPage") { view: InkView, page: String -> view.exportPage(page) }
+      AsyncFunction("writingImage") { view: InkView, snapshot: String -> view.writingImage(snapshot) }
     }
   }
 }

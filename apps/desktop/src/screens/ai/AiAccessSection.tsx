@@ -8,9 +8,9 @@ import { useBackendEvent } from '../../hooks/useBackendEvent'
 import { useToasts } from '../../hooks/useToasts'
 import type { Marks } from './Privacy'
 
-const clients = ['ChatGPT', 'Claude', 'Codex'] as const
+const clients = ['ChatGPT', 'Claude', 'MCP'] as const
 type Client = (typeof clients)[number]
-const clientLabel = (client: Client) => (client === 'Codex' ? client : client + ' Desktop')
+const clientLabel = (client: Client) => (client === 'MCP' ? 'Other MCP client' : client + ' Desktop')
 type Level = 'off' | 'read' | 'write'
 type Grant = {
   spaces: Record<string, Level>
@@ -34,18 +34,6 @@ type Tree = {
   notes: { noteId: string; name: string; folderId: string }[]
 }
 const levels = { off: 'Off', read: 'Read only', write: 'Read & write' }
-
-// The path is a TOML basic string. JSON quoting escapes Windows backslashes
-// and any embedded quotes. The user's key never enters this configuration.
-function codexConfig(helper: string) {
-  return [
-    '[mcp_servers.peernotes]',
-    'command = "node"',
-    'args = [' + JSON.stringify(helper) + ', "codex"]',
-    'env_vars = ["PEERNOTES_CODEX_TOKEN"]',
-    ''
-  ].join('\n')
-}
 
 function flatten(nodes: TreeNode[], depth = 0): { folder: Folder; depth: number }[] {
   return nodes.flatMap((n) => [{ folder: n.folder, depth }, ...flatten(n.children, depth + 1)])
@@ -186,8 +174,8 @@ export function AiAccessSection() {
               Connect desktop assistants
             </div>
             <p className="settings-row-desc">
-              Only the spaces and folders you choose are available. Your assistant may send permitted text to its
-              provider.
+              Only the spaces and folders you choose are available. Your assistant may send permitted text and images to
+              its provider. To use a ChatGPT plan inside PeerNotes, open AI writing.
             </p>
           </div>
           <button
@@ -260,12 +248,12 @@ export function AiAccessSection() {
                   <Plug size={15} /> Set up {clientLabel(client)}
                 </summary>
                 <p className="settings-row-desc">
-                  {client === 'Codex' ? (
+                  {client === 'MCP' ? (
                     <>
-                      Install Node.js and paste the copied MCP config into your personal{' '}
-                      <code>~/.codex/config.toml</code>. Supply the key through <code>PEERNOTES_CODEX_TOKEN</code> in
-                      the environment that starts Codex. Restart Codex and ask it to list your PeerNotes spaces.
-                      Restrict Codex’s file access separately.
+                      In your assistant’s local MCP settings, choose STDIO. Set the command to <code>node</code>. Add
+                      the copied helper path as the first argument and <code>mcp</code> as the second. Set{' '}
+                      <code>PEERNOTES_MCP_TOKEN</code> to the connection key. Use this key for one assistant only.
+                      Restrict file access separately.
                     </>
                   ) : client === 'Claude' ? (
                     'Install the PeerNotes .mcpb file in Desktop Extensions. Paste the connection key into its secure field. Add the optional skill ZIP under Skills.'
@@ -283,18 +271,17 @@ export function AiAccessSection() {
                       className="button-secondary"
                       onClick={async () => {
                         try {
-                          const codex = client === 'Codex'
-                          await navigator.clipboard.writeText(codex ? codexConfig(info.helper) : info.helper)
-                          add({ message: codex ? 'Codex MCP config copied without the key.' : 'Helper path copied.' })
+                          await navigator.clipboard.writeText(info.helper)
+                          add({ message: 'Helper path copied.' })
                         } catch {
                           setError('Could not copy the setup details.')
                         }
                       }}
                     >
-                      {client === 'Codex' ? 'Copy MCP config' : 'Copy helper path'}
+                      Copy helper path
                     </button>
                   )}
-                  {client !== 'Codex' && (
+                  {client !== 'MCP' && (
                     <button className="button-secondary" disabled={busy} onClick={() => void change('reveal')}>
                       Show {client === 'Claude' ? 'extension' : 'plugin'}
                     </button>
@@ -316,23 +303,23 @@ export function AiAccessSection() {
               </details>
             )}
           </div>
-          {connected && client === 'Codex' && (
+          {connected && (
             <div className="settings-row">
               <div className="settings-row-main">
                 <div className="settings-row-text">
-                  <div id="codex-handwriting-label" className="settings-row-label">
-                    Allow Codex to read handwritten pages
+                  <div id="mcp-handwriting-label" className="settings-row-label">
+                    Allow this assistant to read handwritten pages
                   </div>
-                  <p id="codex-handwriting-hint" className="settings-row-desc">
-                    Codex can request images of saved pages in any note you allow below. It may send these images to its
-                    provider. Private notes stay hidden. Restart Codex after enabling this option.
+                  <p id="mcp-handwriting-hint" className="settings-row-desc">
+                    The assistant can send saved page images from all its allowed folders to its provider. Private notes
+                    stay hidden. Restart the assistant after enabling this option.
                   </p>
                 </div>
                 <button
                   role="switch"
                   aria-checked={!!config.allowHandwriting}
-                  aria-labelledby="codex-handwriting-label"
-                  aria-describedby="codex-handwriting-hint"
+                  aria-labelledby="mcp-handwriting-label"
+                  aria-describedby="mcp-handwriting-hint"
                   className={'settings-switch ' + (config.allowHandwriting ? 'on' : '')}
                   onClick={() => void change('handwriting', { enabled: !config.allowHandwriting })}
                   disabled={busy}

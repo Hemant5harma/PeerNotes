@@ -39,6 +39,8 @@ An editor in the same space can write on another Android device. Separate stroke
 
 Updated desktop apps display handwriting read-only. Update linked devices before use. Older versions and external Markdown tools may display a header and pen records. Editing these records as ordinary text can damage the notebook. A readable Git backup includes these records. Search for a note by its title. PeerNotes does not index words written in ink.
 
-## Read a page with Codex
+## Read a handwritten page with AI
 
-After the note syncs to desktop, you can [allow Codex to read saved pages](mcp.md#codex). Choose a read-only folder and enable the separate handwriting switch. Codex can request one page image at a time and may send it to its provider. Live pen movements stay out of the image. Private notes stay hidden. Check any transcription against your page.
+On desktop and Android, select [ChatGPT in AI writing](ai-writing.md#use-a-chatgpt-plan) and use **Transcribe page** to send a single page image after confirmation. Use a model that accepts images, then compare the returned text with the original. Your handwriting stays unchanged.
+
+For an external assistant, [enable saved page access](mcp.md#share-saved-handwriting) for that desktop MCP connection and grant a read-only folder. The assistant can request one saved page at a time and may send it to its provider. Live pen movements stay out of the image. Private notes stay hidden.

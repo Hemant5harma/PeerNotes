@@ -3,6 +3,7 @@ package app.peernotes.ink
 import android.content.Context
 import android.graphics.*
 import android.net.Uri
+import android.util.Base64
 import android.view.MotionEvent
 import android.view.PointerIcon
 import expo.modules.kotlin.AppContext
@@ -10,6 +11,7 @@ import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
 import kotlin.math.*
@@ -130,23 +132,24 @@ class InkView(context: Context, appContext: AppContext) : ExpoView(context,appCo
     invalidate()
   }
 
+  private fun sheet(page: JSONObject): Sheet {
+    val sheet = Sheet(page.getString("id"), page.getString("paper"))
+    val marks = page.getJSONArray("strokes")
+    for (i in 0 until marks.length()) {
+      val s = marks.getJSONObject(i)
+      val id = s.getString("id")
+      val points = s.getJSONArray("points").ints()
+      val ink = InkPath(s.getInt("color"), s.getInt("width"), s.getBoolean("marker"))
+      for (i in points.indices step 3) ink.add(points[i], points[i+1], points[i+2])
+      sheet.marks[id] = Mark(id, points, ink)
+    }
+    return sheet
+  }
+
   fun replace(data: String) {
     val pages = JSONObject(data).getJSONArray("pages")
     val oldIndex = sheets.indexOfFirst { it.id == current }
-    sheets = List(pages.length()) { index ->
-      val page = pages.getJSONObject(index)
-      val sheet = Sheet(page.getString("id"), page.getString("paper"))
-      val marks = page.getJSONArray("strokes")
-      for (i in 0 until marks.length()) {
-        val s = marks.getJSONObject(i)
-        val id = s.getString("id")
-        val points = s.getJSONArray("points").ints()
-        val ink = InkPath(s.getInt("color"), s.getInt("width"), s.getBoolean("marker"))
-        for (i in points.indices step 3) ink.add(points[i], points[i+1], points[i+2])
-        sheet.marks[id] = Mark(id, points, ink)
-      }
-      sheet
-    }
+    sheets = List(pages.length()) { index -> sheet(pages.getJSONObject(index)) }
     val index = sheets.indexOfFirst { it.id == current }
     if (oldIndex >= 0 && index >= 0) topOffset += (index-oldIndex)*STEP
     if (pendingJump.isNotEmpty()) jump(pendingJump)
@@ -252,6 +255,19 @@ class InkView(context: Context, appContext: AppContext) : ExpoView(context,appCo
       c.restore()
     }
     c.restore()
+  }
+
+  // Render the saved snapshot approved in JS. Never include live input,
+  // the screen, adjacent pages, or an intermediate file in the app cache.
+  fun writingImage(snapshot: String): String {
+    val bitmap = Bitmap.createBitmap(W.toInt(), H.toInt(), Bitmap.Config.ARGB_8888)
+    try {
+      paper(Canvas(bitmap), sheet(JSONObject(snapshot)), false, true)
+      val output = ByteArrayOutputStream()
+      check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+      check(output.size() <= 2560 * 1024)
+      return "data:image/png;base64," + Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
+    } finally { bitmap.recycle() }
   }
 
   fun exportPage(id: String): String {

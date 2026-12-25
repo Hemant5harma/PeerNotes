@@ -4,7 +4,7 @@ import { crc32, inflateSync } from 'node:zlib'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { INK_HEADER, PAGE_HEIGHT, PAGE_WIDTH } from '../../shared/src/ink.ts'
-import { ActivityLog, createCoreToolDispatcher, startMcpHttp } from '../src/index.ts'
+import { ActivityLog, createCoreToolDispatcher, readWritingPage, startMcpHttp } from '../src/index.ts'
 import { renderPage } from '../src/handwriting.ts'
 
 const tool = 'read_handwriting_page'
@@ -61,7 +61,7 @@ export async function testHandwriting(core, rpc, spaceId, folderId) {
   const { noteId } = await core.noteCreateText({ spaceId, folderId, name: 'Confidential example', text }, true)
   const args = { spaceId, noteId, pageNumber: 1 }
   const permissions = {
-    client: 'Codex',
+    client: 'MCP',
     spaces: {},
     folders: { [spaceId]: { [folderId]: 'read' } },
     allowHandwriting: false
@@ -70,7 +70,7 @@ export async function testHandwriting(core, rpc, spaceId, folderId) {
   const dispatcher = createCoreToolDispatcher(rpc)
   const connections = () => [
     { token: 'dedicated', permissions },
-    { token: 'other', permissions: { ...permissions, client: 'ChatGPT', allowHandwriting: true } }
+    { token: 'other', permissions: { ...permissions, client: 'ChatGPT', allowHandwriting: false } }
   ]
   const desktop = await startMcpHttp({ port: 0, connections, dispatcher, activity })
   const remote = await startMcpHttp({
@@ -81,7 +81,7 @@ export async function testHandwriting(core, rpc, spaceId, folderId) {
   })
   const clients = []
   async function connect(host, token) {
-    const client = new Client({ name: 'Codex', version: '1.0.0' })
+    const client = new Client({ name: 'MCP', version: '1.0.0' })
     clients.push(client)
     await client.connect(
       new StreamableHTTPClientTransport(host.url, { requestInit: { headers: { Authorization: 'Bearer ' + token } } })
@@ -97,46 +97,48 @@ export async function testHandwriting(core, rpc, spaceId, folderId) {
     assert.doesNotMatch(JSON.stringify(result), /neverExposeId|hidden metadata|Confidential example|image\/png/)
   }
   try {
-    const codex = await connect(desktop, 'dedicated')
-    assert.equal(await listed(codex), false)
-    await denied(call(codex, { client: 'Codex', allowHandwriting: true }))
+    const client = await connect(desktop, 'dedicated')
+    assert.equal(await listed(client), false)
+    await denied(call(client, { client: 'MCP', allowHandwriting: true }))
     permissions.allowHandwriting = true
-    assert.equal(await listed(codex), true)
+    assert.equal(await listed(client), true)
     for (const other of [await connect(desktop, 'other'), await connect(remote, 'server')]) {
       assert.equal(await listed(other), false)
       await denied(call(other))
     }
-    const result = await call(codex)
+    const result = await call(client)
     assert.ok(!result.isError)
     assert.equal(result.content.length, 2)
     assert.deepEqual(JSON.parse(result.content[0].text), { pageNumber: 1, pageCount: 2 })
     const image = result.content[1]
+    assert.equal((await readWritingPage(rpc, args)).data, image.data)
     assert.equal(image.type, 'image')
     assert.equal(image.mimeType, 'image/png')
     assert.ok(JSON.stringify(result).length < 4 * 1024 * 1024)
     const first = decode(image.data)
     assert.deepEqual(first(100, 10), [32, 88, 176])
     assert.deepEqual(first(100, 20), [247, 228, 172], 'a retraced marker only tints once')
-    const second = decode((await call(codex, { pageNumber: 2 })).content[1].data)
+    const second = decode((await call(client, { pageNumber: 2 })).content[1].data)
     assert.deepEqual(second(10, 10), [32, 88, 176])
     assert.deepEqual(second(100, 10), [255, 254, 250], 'no pen from another page')
     assert.deepEqual(second(32, 10), [211, 223, 235], 'grid from second page')
-    for (const pageNumber of [0, 1.5, 3]) await denied(call(codex, { pageNumber }))
-    await denied(call(codex, { path: 'do-not-use' }))
-    assert.ok(activity.list().some((entry) => entry.tool === tool && entry.client === 'Codex' && entry.ok))
+    for (const pageNumber of [0, 1.5, 3]) await denied(call(client, { pageNumber }))
+    await denied(call(client, { path: 'do-not-use' }))
+    assert.ok(activity.list().some((entry) => entry.tool === tool && entry.client === 'MCP' && entry.ok))
     assert.doesNotMatch(
       JSON.stringify(activity.list()),
       /neverExposeId|hidden metadata|Confidential example|image\/png|iVBOR/
     )
     permissions.allowHandwriting = false
-    await denied(call(codex))
+    await denied(call(client))
     permissions.allowHandwriting = true
     permissions.folders[spaceId][folderId] = 'off'
-    await denied(call(codex))
+    await denied(call(client))
     permissions.folders[spaceId][folderId] = 'read'
     assert.ok((await rpc.handle('privacy.set', { spaceId, kind: 'note', id: noteId, private: true })).ok)
-    await denied(call(codex))
-    assert.ok(activity.list().some((entry) => entry.tool === tool && entry.client === 'Codex' && entry.ok === false))
+    await denied(call(client))
+    await assert.rejects(readWritingPage(rpc, args))
+    assert.ok(activity.list().some((entry) => entry.tool === tool && entry.client === 'MCP' && entry.ok === false))
   } finally {
     await Promise.all(clients.map((client) => client.close()))
     await Promise.all([desktop.close(), remote.close()])
@@ -176,5 +178,5 @@ export async function testHandwriting(core, rpc, spaceId, folderId) {
     }
   })
   assert.deepEqual(await revoked.handle(tool, args, { permissions: () => permissions }), rejected)
-  console.log('PASS Codex-only page PNG, privacy, opt-in, revocation, activity and render limits')
+  console.log('PASS MCP-only page PNG, privacy, opt-in, revocation, activity and render limits')
 }

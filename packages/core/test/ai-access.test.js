@@ -47,7 +47,7 @@ test('Ordinary assistant tools can find shared handwriting by title but cannot r
   t.alike(await call('search_notes', { query: 'Sketchbook' }), [])
 })
 
-test('Only Codex with an explicit grant can request one visible, saved handwriting page', async (t) => {
+test('Each assistant needs explicit grants for saved pages and private ink is unavailable to writing', async (t) => {
   const core = new SpacesCore({
     storageDir: await tmp(t),
     bootstrap: [],
@@ -88,7 +88,7 @@ test('Only Codex with an explicit grant can request one visible, saved handwriti
       .map((action) => JSON.stringify(action) + '\n')
       .join('')
   const noteId = await create(body)
-  const grants = { client: 'Codex', allowHandwriting: true, spaces: {}, folders: { [spaceId]: { [folderId]: 'read' } } }
+  const grants = { client: 'MCP', allowHandwriting: true, spaces: {}, folders: { [spaceId]: { [folderId]: 'read' } } }
   const d = createDispatcher(() => core)
   const tool = 'read_handwriting_page'
   const request = { spaceId, noteId, pageNumber: 2 }
@@ -97,6 +97,12 @@ test('Only Codex with an explicit grant can request one visible, saved handwriti
   const deny = (promise) => t.exception(promise, /Item unavailable/)
   t.alike(await call({ pageNumber: 1 }), { pageNumber: 1, pageCount: 2, paper: 'dotted', strokes: [] })
   const result = await call()
+  const writing = () => d.handle('privacy.handwriting', { spaceId, noteId })
+  t.alike(await writing(), { ok: true, result: { allowed: true } })
+  t.alike(await d.writingPage(request, InkBook), result)
+  await deny(d.writingPage({ ...request, pageNumber: 0 }, InkBook))
+  t.absent((await d.handle('writingPage', request)).ok)
+  for (const client of ['Claude', 'ChatGPT']) t.alike(await call({}, () => ({ ...grants, client })), result)
   t.alike(result, {
     pageNumber: 2,
     pageCount: 2,
@@ -107,15 +113,15 @@ test('Only Codex with an explicit grant can request one visible, saved handwriti
   await deny(d.assistant(tool, { ...request, InkBook }, { permissions: () => grants }))
   for (const pageNumber of [undefined, '2', 0, -1, 1.5, 3, 1025]) await deny(call({ pageNumber }))
   for (const override of [
-    { client: 'Claude' },
-    { client: 'ChatGPT' },
+    { client: 'Claude', allowHandwriting: false },
+    { client: 'ChatGPT', allowHandwriting: false },
     { client: undefined },
     { allowHandwriting: false },
     { allowHandwriting: 1 },
     { allowHandwriting: undefined },
     { folders: {} }
   ]) {
-    await deny(call({ client: 'Codex', allowHandwriting: true }, () => ({ ...grants, ...override })))
+    await deny(call({ client: 'MCP', allowHandwriting: true }, () => ({ ...grants, ...override })))
   }
   let checks = 0
   await deny(call({}, () => (++checks > 2 ? { ...grants, allowHandwriting: false } : grants)))
@@ -123,7 +129,9 @@ test('Only Codex with an explicit grant can request one visible, saved handwriti
   t.is((await d.assistant('read_note', request, context)).body, 'Handwritten note')
   t.alike(await d.assistant('search_notes', { spaceId, query: 'privateMetadata' }, context), [])
   await deny(d.assistant('update_note', { ...request, body: 'bad' }, context))
-  await deny(call({ noteId: await create('ordinary text') }))
+  const plain = await create('ordinary text')
+  await deny(call({ noteId: plain }))
+  t.absent((await d.handle('privacy.handwriting', { spaceId, noteId: plain })).ok)
   const broken = await create('<!-- peernotes:ink:2 -->\nfutureInkCanary')
   await deny(call({ noteId: broken }))
   t.is((await d.assistant('read_note', { spaceId, noteId: broken }, context)).body, 'Handwritten note')
@@ -163,15 +171,21 @@ test('Only Codex with an explicit grant can request one visible, saved handwriti
   const mark = async (kind, id, value) =>
     t.ok((await d.handle('privacy.set', { spaceId, kind, id, private: value })).ok)
   await mark('folder', root, true)
+  t.absent((await writing()).ok)
+  await deny(d.writingPage(request, InkBook))
   await deny(call())
   await mark('folder', root, false)
   await mark('note', noteId, true)
+  t.absent((await writing()).ok)
+  await deny(d.writingPage(request, InkBook))
   await deny(call())
   await mark('note', noteId, false)
   t.alike(await call(), result)
   await core.notesOpen({ spaceId, noteId })
   const line = JSON.stringify({ kind: 'erase', id: 'hide', page: 'first', ids: [draw.id] })
   t.ok((await d.handle('notes.inkAppend', { spaceId, noteId, line })).ok)
+  t.absent((await writing()).ok)
+  await deny(d.writingPage(request, InkBook))
   await deny(call())
   await core.commitNote(space, noteId)
   t.alike((await call()).strokes, [])

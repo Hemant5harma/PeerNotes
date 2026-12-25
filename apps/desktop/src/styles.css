@@ -5360,6 +5360,13 @@ button:disabled {
   flex-wrap: wrap;
 }
 
+.ai-writing-fields .chatgpt-continue {
+  background: var(--ink);
+  color: var(--paper);
+  border: 1px solid var(--border);
+  width: fit-content;
+}
+
 .ai-writing-buttons [aria-pressed='true'] {
   background: var(--accent-soft);
   color: var(--accent);

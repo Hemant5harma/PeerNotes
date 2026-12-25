@@ -49,6 +49,7 @@ import {
   type Page
 } from '@peernotes/shared/ink'
 import { call, onEvent } from '../api'
+import { PageTranscription } from '../ai/PageTranscription'
 import { createEditorRecovery, editorRecoveryKey } from '../editor/recovery'
 import { registerFlush } from '../lifecycle'
 import { useBeforePop, useBackHandler } from '../nav'
@@ -58,7 +59,10 @@ import { userMessage } from '../labels'
 import { InkSession, canvasSnapshot } from './session'
 
 type Event<T> = { nativeEvent: T }
-type CanvasHandle = { exportPage: (id: string) => Promise<string> }
+type CanvasHandle = {
+  exportPage: (id: string) => Promise<string>
+  writingImage: (snapshot: string) => Promise<string>
+}
 type CanvasProps = ViewProps & {
   pages: string
   tools: string
@@ -152,6 +156,7 @@ export default function Handwriting(props: Props) {
   }
   const [hint, setHint] = useState(false)
   const [panel, setPanel] = useState<Panel>(null)
+  const [transcribe, setTranscribe] = useState<{ id: string; number: number } | null>(null)
   const [rail, setRail] = useState(true)
   const [right, updateRight] = useState(() => ink.rightRail())
   function setRight(enabled: boolean) {
@@ -698,6 +703,11 @@ export default function Handwriting(props: Props) {
                       setPanel(null)
                       props.history()
                     })}
+                    {page &&
+                      row('Transcribe page', () => {
+                        setPanel(null)
+                        setTranscribe({ id: page.id, number: pages.indexOf(page) + 1 })
+                      })}
                     {page && row('Share current page as PNG', () => void share(false))}
                     {page && row('Share all pages as PDF', () => void share(true))}
                     {editable &&
@@ -750,6 +760,16 @@ export default function Handwriting(props: Props) {
           </SafeAreaView>
         </View>
       </Modal>
+      {transcribe && (
+        <PageTranscription
+          spaceId={spaceId}
+          noteId={noteId}
+          page={transcribe}
+          session={session}
+          renderImage={(data) => canvas.current?.writingImage(data)}
+          onClose={() => setTranscribe(null)}
+        />
+      )}
     </SafeAreaView>
   )
 }

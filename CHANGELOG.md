@@ -9,7 +9,8 @@ All notable changes to PeerNotes are recorded here. The format follows
 ### Added
 
 - Desktop handwriting follows the active theme, with an original white paper option and a full-screen presentation mode.
-- Codex has its own desktop MCP connection and folder grants. A separate opt-in allows a vision model to read one saved handwritten page at a time. Private notes stay hidden. See the [setup and privacy guide](docs/user/mcp.md#codex).
+- Desktop and Android can [use an eligible ChatGPT plan](docs/user/ai-writing.md#use-a-chatgpt-plan) for AI writing and confirmed single-page handwriting transcription. Sign in through your browser and pick an available model. Existing API-key providers remain available.
+- Desktop supports [other MCP clients](docs/user/mcp.md#other-mcp-client) alongside ChatGPT Desktop and Claude Desktop. Each connection has independent grants and a separate switch for saved handwriting images. Private notes stay hidden.
 
 ### Fixed
 

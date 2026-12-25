@@ -113,7 +113,7 @@ Thirteen theme families, most with light and dark variants, plus writing fonts, 
 
 **Off until you turn it on**
 
-- Connect Codex, ChatGPT Desktop and Claude Desktop separately.
+- Connect ChatGPT Desktop, Claude Desktop or another MCP client. Enable handwriting separately for each connection.
 - Choose spaces or folders and preview the notes each assistant can see.
 - Mark notes and folders private to exclude them from both assistants.
 - Review each desktop edit before it is saved.
@@ -283,13 +283,17 @@ Read more: [architecture](docs/developers/architecture.md) · [threat model](doc
 
 </details>
 
+## AI writing
+
+On desktop and Android, open **Settings → AI writing** and choose **ChatGPT** to [use an eligible ChatGPT plan](docs/user/ai-writing.md#use-a-chatgpt-plan). Sign in through your browser, choose an available model and review its suggestions. A model that accepts images can transcribe a handwritten page after you confirm. The OpenAI API key option remains available separately.
+
 ## AI access (MCP)
 
-Ask Codex, ChatGPT Desktop or Claude Desktop to find a plan, append a deadline or save action items from a conversation. Turn on **Settings → AI access**, connect an assistant and choose its spaces or folders. Each starts with no access.
+Ask a compatible MCP assistant to find a plan, append a deadline or save action items from a conversation. Turn on **Settings → AI access**, connect an assistant and choose its spaces or folders. Each starts with no access.
 
 Right-click a note or folder and choose **Make private from AI**. A private item stays hidden even if you grant access to its whole space. Desktop asks before every write. You can review recent activity and restore earlier versions.
 
-The desktop connection runs on your computer. You can also allow [Codex](docs/user/mcp.md#codex) to read saved handwritten pages as images. The assistant can send allowed text and images to its provider. Follow the [MCP guide](docs/user/mcp.md) for setup, privacy limits and the available tools.
+The desktop connection runs on your computer. You can also allow each connection to [read saved handwritten pages](docs/user/mcp.md#share-saved-handwriting) as images. The assistant can send allowed text and images to its provider. Follow the [MCP guide](docs/user/mcp.md) for setup, privacy limits and the available tools.
 
 ## Self-hosted server (optional)
 

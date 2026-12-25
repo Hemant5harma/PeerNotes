@@ -82,7 +82,7 @@ export function SettingsDialog({ open, onOpenChange, spaceId, initialSection, la
 
   const aiMatches =
     q === '' ||
-    ['ai', 'mcp', 'assistant', 'claude', 'chatgpt', 'codex', 'handwriting', 'access', 'token', 'activity'].some(
+    ['ai', 'mcp', 'assistant', 'claude', 'chatgpt', 'handwriting', 'access', 'token', 'activity'].some(
       (w) => w.includes(q) || q.includes(w)
     )
 
@@ -105,9 +105,17 @@ export function SettingsDialog({ open, onOpenChange, spaceId, initialSection, la
                 : name === AI_SECTION
                   ? aiMatches
                   : name === AI_WRITING_SECTION
-                    ? ['ai writing', 'provider', 'model', 'api key', 'openai', 'claude', 'ollama', 'translate'].some(
-                        (w) => w.includes(q)
-                      )
+                    ? [
+                        'ai writing',
+                        'provider',
+                        'model',
+                        'api key',
+                        'openai',
+                        'chatgpt',
+                        'claude',
+                        'ollama',
+                        'translate'
+                      ].some((w) => w.includes(q))
                     : name === 'Updates'
                       ? ['updates', 'version', 'channel', 'stable', 'beta', 'automatic'].some((w) => w.includes(q))
                       : entries.some((e) => e.category === name && matches(e))

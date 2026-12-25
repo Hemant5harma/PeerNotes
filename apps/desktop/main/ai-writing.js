@@ -1,4 +1,5 @@
 const { z } = require('zod')
+const { chatGPTPlatform } = require('./chatgpt')
 
 function loadAiLibrary() {
   return require('./ai-lib.cjs')
@@ -13,11 +14,16 @@ function createAiWriting({
   getSettings,
   saveSettings,
   safeStorage,
+  openExternal,
+  readWritingPage,
   platform = process.platform,
   fetch = globalThis.fetch
 }) {
   const memoryKeys = new Map()
   const requests = new Map()
+  let client
+  let closed = false
+  let signing = false
 
   function abortRequests() {
     for (const controller of requests.values()) controller.abort()
@@ -27,6 +33,20 @@ function createAiWriting({
   function clear() {
     abortRequests()
     memoryKeys.clear()
+    closed = true
+  }
+
+  async function erase() {
+    abortRequests()
+    if (getSettings().aiWriting?.chatgpt && hasSecureStorage()) {
+      try {
+        // Erasure must complete even when the revocation endpoint is offline.
+        await getClient(loadAiLibrary()).signOut(true)
+      } catch {
+        // The settings file containing all encrypted credentials is discarded next.
+      }
+    }
+    clear()
   }
 
   function hasSecureStorage() {
@@ -38,6 +58,34 @@ function createAiWriting({
     } catch {
       return false
     }
+  }
+
+  function getClient(ai) {
+    if (!hasSecureStorage() || closed) throw new ai.AiError('SERVER', 'ChatGPT requires secure storage on this device.')
+    return (client ??= ai.createChatGPT(
+      chatGPTPlatform({
+        fetch,
+        openExternal,
+        async read() {
+          if (closed || !hasSecureStorage()) throw new Error('Storage unavailable.')
+          const encrypted = getSettings().aiWriting?.chatgpt
+          return encrypted ? safeStorage.decryptString(Buffer.from(encrypted, 'base64')) : null
+        },
+        async write(value) {
+          if (closed || !hasSecureStorage()) throw new Error('Storage unavailable.')
+          const settings = getSettings()
+          const previous = settings.aiWriting
+          const encrypted = safeStorage.encryptString(value).toString('base64')
+          settings.aiWriting = { ...previous, chatgpt: encrypted }
+          try {
+            saveSettings(true)
+          } catch (error) {
+            settings.aiWriting = previous
+            throw error
+          }
+        }
+      })
+    ))
   }
 
   function configuration(ai, settings = getSettings().aiWriting) {
@@ -63,7 +111,7 @@ function createAiWriting({
   }
 
   function keySlot({ provider, baseUrl }) {
-    if (provider === 'ollama') return null
+    if (provider === 'ollama' || provider === 'chatgpt') return null
     return provider === 'custom' ? (baseUrl ? 'custom:' + baseUrl : null) : provider
   }
 
@@ -81,17 +129,26 @@ function createAiWriting({
     }
   }
 
-  function info(config) {
+  async function info(ai, config) {
     const slot = keySlot(config)
+    let chatgpt
+    if (getSettings().aiWriting?.chatgpt && hasSecureStorage()) {
+      try {
+        chatgpt = await getClient(ai).status()
+      } catch {
+        // Unreadable credentials should never block access to other providers.
+      }
+    }
     return {
       ...config,
+      ...(chatgpt && { chatgpt }),
       hasKey: !!readKey(config),
       keyTemporary: memoryKeys.has(slot),
       secureStorage: hasSecureStorage()
     }
   }
 
-  function save(ai, params) {
+  async function save(ai, params) {
     const current = configuration(ai)
     const provider = params.provider ?? current.provider
     const changedProvider = provider !== current.provider
@@ -127,7 +184,7 @@ function createAiWriting({
       }
     }
 
-    settings.aiWriting = { ...config, keys }
+    settings.aiWriting = { ...config, keys, ...(previous?.chatgpt && { chatgpt: previous.chatgpt }) }
     try {
       saveSettings(true)
     } catch {
@@ -139,11 +196,11 @@ function createAiWriting({
       else memoryKeys.delete(slot)
     }
     abortRequests()
-    return ok(info(config))
+    return ok(await info(ai, config))
   }
 
   let schemas
-  async function invoke(method, params) {
+  async function invoke(method, params, checkAccess) {
     let ai
     try {
       ai = loadAiLibrary()
@@ -158,8 +215,23 @@ function createAiWriting({
         }),
         'ai.models': empty,
         'ai.test': empty,
+        'ai.signIn': z.strictObject({
+          requestId,
+          account: z.union([z.literal(true), z.string().min(1).max(512)]).optional()
+        }),
+        'ai.signOut': empty,
+        'ai.transcribe': z.strictObject({
+          requestId,
+          spaceId: z.string().regex(/^[a-f0-9]{64}$/),
+          noteId: z.string().regex(/^[a-f0-9]{32}$/),
+          pageNumber: z.number().int().min(1).max(1024),
+          confirmed: z.literal(true),
+          account: z.string().min(1).max(512),
+          model: z.string().trim().min(1).max(256)
+        }),
         'ai.run': z.strictObject({
           requestId,
+          account: z.string().min(1).max(512).optional(),
           action: z.enum(Object.keys(ai.aiActions)),
           text: z.string(),
           folders: z
@@ -180,28 +252,93 @@ function createAiWriting({
       }
 
       const config = configuration(ai)
-      if (method === 'ai.info') return ok(info(config))
+      if (method === 'ai.info') return ok(await info(ai, config))
+      const auth = method === 'ai.signIn' || method === 'ai.signOut'
+      const page = method === 'ai.transcribe'
+      if ((auth || page) && config.provider !== 'chatgpt') {
+        return fail('AI_DISABLED', 'Select ChatGPT under Settings → AI writing.')
+      }
+      if (signing) return fail('INVALID_INPUT', 'Finish signing in or out first.')
+      if (method === 'ai.signOut') {
+        abortRequests()
+        signing = true
+        try {
+          await getClient(ai).signOut()
+          return ok(await info(ai, config))
+        } finally {
+          signing = false
+        }
+      }
       if (!config.enabled) return fail('AI_DISABLED', 'Turn on AI writing in Settings.')
+      if (page && config.model !== params.model) return fail('INVALID_INPUT', 'The model changed. Try again.')
       const key = readKey(config)
       const provider = { ...config, key, allowLocalHttp: true }
-      const id = method === 'ai.run' ? params.requestId : Symbol()
+      const id = params.requestId ?? Symbol()
       if (requests.has(id)) return fail('INVALID_INPUT', 'This request is already running.')
+      const chatgpt = config.provider === 'chatgpt' ? getClient(ai) : undefined
+      if (auth) abortRequests()
       const controller = new AbortController()
       requests.set(id, controller)
-      const options = { fetch, signal: controller.signal }
+      const options = { fetch, signal: controller.signal, chatgpt }
       try {
+        if (auth) {
+          signing = true
+          const status = await chatgpt.signIn(controller.signal, params.account)
+          return ok({ ...(await info(ai, config)), chatgpt: status })
+        }
         const visibleModels = (models) => models.filter((model) => !key || !model.includes(key))
         if (method === 'ai.models') return ok(visibleModels(await ai.listModels(provider, options)))
         if (method === 'ai.test') {
           const { models, suggestedModel } = await ai.testConnection(provider, options)
           const visible = visibleModels(models)
+          if (chatgpt) return ok({ models: visible, labels: visible.map((id) => chatgpt.modelName(id)) })
           return ok({ models: visible, ...(visible.includes(suggestedModel) && { suggestedModel }) })
         }
-        const response = await ai.runAi(provider, ai.buildPrompt(params.action, params), options)
+        if (params.account !== undefined && !chatgpt) return fail('INVALID_INPUT', 'The provider changed. Try again.')
+        if (chatgpt) {
+          const status = await chatgpt.status()
+          if (!status.signedIn || status.activeId !== params.account)
+            return fail('CHATGPT_SIGN_IN', 'Sign in to ChatGPT in Settings.')
+        }
+        let prompt
+        if (page) {
+          const { spaceId, noteId, pageNumber } = params
+          const read = () => readWritingPage({ spaceId, noteId, pageNumber })
+          const unavailable = () => fail('ACCESS_DENIED', 'This page is unavailable, private or still saving.')
+          const snapshot = await read().catch(() => null)
+          if (!snapshot?.data) return unavailable()
+          // Token refresh may have taken time. Check both visibility and saved pixels
+          // again immediately before transmission, even for a retry.
+          options.fetch = async (url, init) => {
+            const current = await read().catch(() => null)
+            if (!current || current.data !== snapshot.data || controller.signal.aborted || init.signal?.aborted) {
+              controller.abort()
+              throw new Error('Page unavailable.')
+            }
+            return fetch(url, init)
+          }
+          prompt = ai.handwritingPrompt('data:image/png;base64,' + snapshot.data)
+        } else {
+          prompt = ai.buildPrompt(params.action, params)
+          if (chatgpt && checkAccess) {
+            // Sync can deliver a new exclusion while OAuth credentials refresh.
+            options.fetch = async (url, init) => {
+              if (!(await checkAccess()) || controller.signal.aborted || init.signal?.aborted) {
+                controller.abort()
+                throw new Error('Note unavailable.')
+              }
+              return fetch(url, init)
+            }
+          }
+        }
+        if (controller.signal.aborted) return fail('CANCELLED', 'Request cancelled.')
+        const response = await ai.runAi(provider, prompt, options)
+        if (controller.signal.aborted) return fail('CANCELLED', 'Request cancelled.')
         if (key && response.includes(key)) return fail('SERVER', 'The provider returned an unsafe response.')
         if (response.length > 100000) return fail('TOO_LONG', 'The response is too long. Try a smaller part.')
         return ok(response)
       } finally {
+        if (auth) signing = false
         if (requests.get(id) === controller) requests.delete(id)
       }
     } catch (error) {
@@ -210,7 +347,7 @@ function createAiWriting({
     }
   }
 
-  return { invoke, abortRequests, clear }
+  return { invoke, abortRequests, clear, erase }
 }
 
 module.exports = { createAiWriting }

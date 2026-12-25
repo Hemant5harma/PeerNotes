@@ -156,6 +156,10 @@ export class InkSession {
     return this.blocked
   }
 
+  matchesSaved(body: string) {
+    return !this.blocked && !this.error && !this.pending.length && this.rendered === body
+  }
+
   keepLocal() {
     try {
       this.checkpoint()

@@ -1,6 +1,6 @@
 const crypto = require('node:crypto')
 
-const CLIENTS = ['ChatGPT', 'Claude', 'Codex']
+const CLIENTS = ['ChatGPT', 'Claude', 'MCP']
 const validSpace = (id) => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id)
 const validItem = (id) => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id)
 const validLevel = (level) => ['read', 'write', 'off'].includes(level)
@@ -28,7 +28,7 @@ function cleanClients(raw) {
         ? { spaceId: dest.spaceId, folderId: dest.folderId }
         : undefined
     clients[name] = { key: config.key, spaces, folders, destination }
-    if (name === 'Codex') clients[name].allowHandwriting = config.allowHandwriting === true
+    clients[name].allowHandwriting = config.allowHandwriting === true
   }
   return clients
 }
@@ -79,7 +79,7 @@ function createClients(settings, safeStorage) {
     if (!tokens.has(client)) return false
     const previous = clients[client]
     if (action === 'handwriting') {
-      if (client !== 'Codex' || typeof enabled !== 'boolean') return false
+      if (typeof enabled !== 'boolean') return false
       clients[client] = { ...previous, allowHandwriting: enabled }
       return true
     }
@@ -105,7 +105,7 @@ function createClients(settings, safeStorage) {
       spaces,
       folders,
       destination,
-      ...(client === 'Codex' && { allowHandwriting: allowHandwriting === true })
+      allowHandwriting: allowHandwriting === true
     }
   }
   function connections() {

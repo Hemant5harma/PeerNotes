@@ -174,9 +174,9 @@ test('summary, tasks and selection edits preserve the rest of the note', () => {
   assert.throws(() => note.textForAction({ text: doc, selection: { from: 0, to: 3, text: '---' } }, 'grammar'))
 })
 
-function setupSheet(options = {}) {
-  const { store, local } = setupStore()
-  local.set(store.AI_SETTINGS, custom)
+function setupSheet(options = {}, account) {
+  const { store, local } = account ?? setupStore()
+  if (!account) local.set(store.AI_SETTINGS, custom)
   let body = 'Some writing.'
   let name = 'Note'
   let latestSignal
@@ -226,7 +226,7 @@ function setupSheet(options = {}) {
             ]
           if (method === 'privacy.writing') {
             if (options.private) throw new Error('Item unavailable')
-            return { folderIds: ['projects'] }
+            return { folderIds: options.excludeFolder ? [] : ['projects'] }
           }
           if (method === 'members.list') return { persons: [{ status: 'active', isMe: true }, { status: 'active' }] }
           if (method === 'spaces.list') return [{ spaceId: 'space', role: 'editor', writable: true }]
@@ -238,16 +238,18 @@ function setupSheet(options = {}) {
       '../nav': { useNav: () => ({ push: (...route) => routes.push(route) }) },
       '../theme': { useTheme: () => ({ colors: {} }) },
       './note': note,
-      './settings': {
-        ...store,
-        runWriting: async (_, prompt, signal) => {
-          latestSignal = signal
-          requests.push(prompt)
-          return new Promise((resolve) => {
-            finishRequest = resolve
-          })
-        }
-      }
+      './settings': account
+        ? store
+        : {
+            ...store,
+            runWriting: async (_, prompt, signal) => {
+              latestSignal = signal
+              requests.push(prompt)
+              return new Promise((resolve) => {
+                finishRequest = resolve
+              })
+            }
+          }
     },
     'NoteAiSheet'
   )
@@ -482,4 +484,260 @@ test('applying saves a version first and checks the latest note metadata', async
   await flush()
   assert.match(text(moved.render()), /This note changed\. Run it again\./)
   assert.equal(moved.edits.length, 0)
+})
+
+const plan = { enabled: true, provider: 'chatgpt', address: '', model: 'model-a' }
+const settle = () => new Promise((resolve) => setImmediate(resolve))
+function planStore(deferredRefresh) {
+  const requests = []
+  const secret = 'fixture-access-token'
+  let record = ''
+  let nonce,
+    state,
+    closed = false
+  const callback = 'http://127.0.0.1:43123/auth/callback'
+  const secure = {
+    getChatGPT: async () => record,
+    setChatGPT: async (value) => {
+      record = value
+      return true
+    },
+    deleteChatGPT: async () => {
+      record = ''
+      return true
+    },
+    delete: async () => true,
+    random: async () => 'a'.repeat(43),
+    sha256: async () => 'b'.repeat(43),
+    listen: async (value) => {
+      state = value
+      return callback
+    },
+    authorize: async (uri, url) => {
+      assert.equal(uri, callback)
+      const params = new URL(url).searchParams
+      assert.equal(params.get('state'), state)
+      assert.equal(params.get('redirect_uri'), uri)
+      nonce = params.get('nonce')
+      return uri + '?state=' + state + '&client_id=local&code=test'
+    },
+    close: async () => {
+      closed = true
+    },
+    verify: async (_, signature) => signature === 'test'
+  }
+  const { store, local } = setupStore({
+    secure,
+    fetch: async (url, init) => {
+      requests.push({ url, init })
+      if (url.endsWith('/oauth/token')) {
+        const refresh = init.body.includes('grant_type=refresh_token')
+        if (refresh) await deferredRefresh.promise
+        const jwt =
+          [
+            { kid: 'fixture', alg: 'RS256' },
+            { exp: Date.now() / 1000 + 3600, aud: 'local', sub: 'fixture', iss: 'https://auth.openai.com', nonce }
+          ]
+            .map((v) => Buffer.from(JSON.stringify(v)).toString('base64url'))
+            .join('.') + '.test'
+        return Response.json({
+          access_token: secret,
+          id_token: jwt,
+          token_type: 'Bearer',
+          ...(deferredRefresh && { refresh_token: 'fixture-refresh-token' }),
+          expires_in: deferredRefresh && !refresh ? 1 : 3600,
+          scope: 'chatgpt.tokens.use.direct'
+        })
+      }
+      if (url.endsWith('/jwks.json'))
+        return Response.json({ keys: [{ kid: 'fixture', kty: 'RSA', n: 'fixture', e: 'fixture' }] })
+      if (url.endsWith('/models'))
+        return Response.json({ models: [{ slug: plan.model, display_name: 'Test model', visibility: 'list' }] })
+      return new Response(
+        'data: {"type":"response.output_text.delta","delta":"42"}\n\ndata: {"type":"response.completed"}\n\n'
+      )
+    }
+  })
+  local.set(store.AI_SETTINGS, plan)
+  return { store, local, requests, secret, closed: () => closed, record: () => record }
+}
+
+test('Android ChatGPT uses the browser, keystore and account model catalog, never an API key', async () => {
+  const { store, local, requests, secret, record, closed } = planStore()
+  assert.equal(await store.saveKey(plan, sampleKey), false)
+  assert.equal(await store.writingReady(plan), false)
+  const alerts = []
+  const mocks = {
+    'react-native': {
+      StyleSheet: { create: (styles) => styles },
+      Alert: { alert: (title) => alerts.push(title) },
+      Text: 'Text'
+    },
+    '@peernotes/shared/ai': ai,
+    '../screens/AccountSection': { SettingsHeading: 'SettingsHeading', SettingsRow: 'SettingsRow' },
+    '../theme': { useTheme: () => ({ colors: {} }) },
+    './settings': store
+  }
+  const parent = component('../src/ai/AiSettings.tsx', mocks, 'AiSettings')
+  const tree = parent.render()
+  assert.ok(
+    !nodes(tree).some((node) =>
+      ['API key', 'Model ID', 'Address'].includes(node.props?.label ?? node.props?.accessibilityLabel)
+    )
+  )
+  const screen = component('../src/ai/AiSettings.tsx', mocks, 'ChatGPTSettings', true)
+  const render = () =>
+    screen.render({
+      settings: local.get(store.AI_SETTINGS),
+      save: async (value) => local.set(store.AI_SETTINGS, value)
+    })
+  render()
+  screen.effects()
+  await settle()
+  labelled(render(), 'Continue with ChatGPT').props.onPress()
+  await settle()
+  assert.equal(closed(), true)
+  assert.match(alerts[0], /ChatGPT plan/)
+  assert.ok(record().includes(secret))
+  assert.ok(!JSON.stringify([...local.values()]).includes(secret))
+  assert.ok(!JSON.stringify(render()).includes(secret))
+  labelled(render(), 'Test model').props.onPress()
+  assert.equal(local.get(store.AI_SETTINGS).model, plan.model)
+  assert.equal(await store.writingReady(plan), true)
+  assert.equal(await store.runWriting(plan, prompt, new AbortController().signal), '42')
+  for (const { url, init } of requests) {
+    assert.equal(init.redirect, 'error')
+    assert.equal(init.credentials, 'omit')
+    if (init.headers.Authorization) assert.equal(new URL(url).origin, 'https://api.openai.com')
+  }
+  labelled(render(), 'Sign out').props.onPress()
+  await settle()
+  assert.equal(await store.writingReady(plan), false)
+  assert.ok(!record().includes(secret))
+  assert.ok(labelled(render(), 'Continue with ChatGPT'))
+  await store.eraseWritingSettings()
+  assert.equal(record(), '')
+})
+
+test('text and folder privacy are checked again after ChatGPT token refresh before sending', async () => {
+  for (const target of ['private', 'excludeFolder']) {
+    const refresh = Promise.withResolvers()
+    const account = planStore(refresh)
+    await account.store.chatGPT.signIn()
+    const options = {}
+    const ui = setupSheet(options, account)
+    ui.start()
+    await settle()
+    labelled(ui.render(), target === 'private' ? 'Summarise' : 'Suggest a folder').props.onPress()
+    await settle()
+    const checks = () => ui.calls.filter((method) => method === 'privacy.writing').length
+    assert.equal(checks(), 1)
+    assert.match(account.requests.at(-1).init.body, /grant_type=refresh_token/)
+    options[target] = true
+    refresh.resolve()
+    await settle()
+    assert.equal(checks(), 2)
+    assert.match(text(ui.render()), /AI access changed/)
+    assert.equal(
+      account.requests.some(({ url }) => url.endsWith('/responses')),
+      false
+    )
+    assert.doesNotMatch(JSON.stringify(account.requests), /Some writing|Projects|Confidential budget/)
+  }
+})
+
+test('ChatGPT fails closed without secure storage and never sends a page to another provider', async () => {
+  const { store, local } = setupStore()
+  local.set(store.AI_SETTINGS, plan)
+  await assert.rejects(store.chatGPT.signIn(), { code: 'CHATGPT_STORAGE' })
+  assert.equal(await store.writingReady(plan), false)
+  local.set(store.AI_SETTINGS, custom)
+  await assert.rejects(
+    store.runWriting(
+      custom,
+      ai.handwritingPrompt('data:image/png;base64,iVBORw0KGgoAAA='),
+      new AbortController().signal
+    ),
+    { code: 'MODEL_NOT_FOUND' }
+  )
+})
+
+test('ChatGPT page transcription requires consent, rechecks privacy before upload and exposes only the PNG', async () => {
+  for (const scenario of ['private', 'revoked', 'stale', 'background', 'allowed']) {
+    const { store, requests } = planStore()
+    await store.chatGPT.signIn()
+    const image = 'data:image/png;base64,iVBORw0KGgoAAA='
+    let checks = 0,
+      rendered = 0,
+      background
+    const screen = component(
+      '../src/ai/PageTranscription.tsx',
+      {
+        'react-native': {
+          StyleSheet: { create: (styles) => styles },
+          Text: 'Text',
+          AppState: {
+            addEventListener: (_, handler) => {
+              background = handler
+              return { remove() {} }
+            }
+          }
+        },
+        'expo-clipboard': {},
+        'lucide-react-native': {},
+        '@peernotes/shared/ai': ai,
+        '../api': {
+          call: async (method) => {
+            if (method === 'notes.inkRead') return { body: 'fixture-body' }
+            assert.equal(method, 'privacy.handwriting')
+            checks++
+            return { allowed: scenario !== 'private' && !(scenario === 'revoked' && checks === 2) }
+          }
+        },
+        '../components/NoteActionsSheet': { ActionPanel: 'ActionPanel', ActionRow: 'ActionRow' },
+        '../theme': { useTheme: () => ({ colors: {} }) },
+        '../nav': { useNav: () => ({}) },
+        './settings': store
+      },
+      'PageTranscription'
+    )
+    const props = {
+      noteId: 'fixture-note',
+      spaceId: 'fixture-space',
+      page: { id: 'first', number: 1 },
+      session: {
+        book: {
+          visible: [
+            { id: 'first', paper: 'plain', strokes: new Map([['x', { id: 'raw-stroke', points: [1, 1, 1] }]]) },
+            { id: 'second' }
+          ]
+        },
+        matchesSaved: (body) => scenario !== 'stale' && body === 'fixture-body'
+      },
+      renderImage: async (snapshot) => {
+        rendered++
+        assert.doesNotMatch(snapshot, /second/)
+        if (scenario === 'background') background('background')
+        return image
+      },
+      onClose() {}
+    }
+    const render = () => screen.render(props)
+    const uploads = () => requests.filter(({ url }) => url.endsWith('/responses'))
+    const tree = render()
+    screen.effects()
+    assert.equal(checks, 0)
+    assert.equal(uploads().length, 0)
+    labelled(tree, 'Send this page').props.onPress()
+    await settle()
+    assert.equal(rendered, scenario === 'private' || scenario === 'stale' ? 0 : 1)
+    assert.equal(uploads().length, scenario === 'allowed' ? 1 : 0)
+    if (scenario === 'allowed') {
+      assert.equal(checks, 2)
+      assert.match(uploads()[0].init.body, /input_image/)
+      assert.ok(uploads()[0].init.body.includes(image))
+      assert.doesNotMatch(uploads()[0].init.body, /fixture-note|fixture-space|fixture-body|raw-stroke|second/)
+      assert.match(text(render()), /42/)
+    }
+  }
 })

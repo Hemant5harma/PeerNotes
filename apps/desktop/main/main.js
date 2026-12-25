@@ -86,7 +86,13 @@ function main() {
   let traySyncTimer = null
   let settings = loadSettings()
   let assistants
-  const aiWriting = createAiWriting({ getSettings: () => settings, saveSettings, safeStorage })
+  const aiWriting = createAiWriting({
+    getSettings: () => settings,
+    saveSettings,
+    safeStorage,
+    openExternal: (url) => shell.openExternal(url),
+    readWritingPage: async (target) => require('./mcp-lib.cjs').readWritingPage(dispatcher, target)
+  })
   let updater = null
 
   function getUpdater() {
@@ -1115,7 +1121,7 @@ function main() {
     if (restartingAfterErase) return
     restartingAfterErase = true
     try {
-      aiWriting.clear()
+      await aiWriting.erase()
       mcpApprovals.denyAll()
       assistants.reset()
       settings = settingsAfterErase(settings)
@@ -1311,7 +1317,8 @@ function main() {
         }
         if (method === 'ai.run') {
           const { spaceId, noteId, ...input } = params || {}
-          const access = await dispatcher?.handle('privacy.writing', { spaceId, noteId, text: input.text })
+          const checkAccess = () => dispatcher?.handle('privacy.writing', { spaceId, noteId, text: input.text })
+          const access = await checkAccess()
           if (!access?.ok)
             return {
               ok: false,
@@ -1322,7 +1329,12 @@ function main() {
             }
           if (Array.isArray(input.folders))
             input.folders = input.folders.filter((f) => access.result.folderIds.includes(f.id))
-          return aiWriting.invoke(method, input)
+          return aiWriting.invoke(method, input, async () => {
+            const current = await checkAccess()
+            return (
+              current?.ok && (!input.folders || input.folders.every((f) => current.result.folderIds.includes(f.id)))
+            )
+          })
         }
         return await aiWriting.invoke(method, params)
       }
@@ -1434,7 +1446,7 @@ function main() {
           setTimeout(() => {
             if (clipboard.readText() === token) clipboard.clear()
           }, 60000).unref()
-        } else if (params.action === 'reveal' && (params.client !== 'Codex' || params.skill === true)) {
+        } else if (params.action === 'reveal' && (params.client !== 'MCP' || params.skill === true)) {
           const filename = params.skill
             ? 'peernotes-skill.zip'
             : params.client === 'ChatGPT'

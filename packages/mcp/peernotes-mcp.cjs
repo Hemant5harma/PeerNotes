@@ -9,8 +9,8 @@ const { createInterface } = require('node:readline')
 // An unknown mode or a missing key must never fall back to another client.
 const mode = process.argv[2]
 const token =
-  mode === 'codex'
-    ? process.env.PEERNOTES_CODEX_TOKEN
+  mode === 'mcp'
+    ? process.env.PEERNOTES_MCP_TOKEN
     : mode === 'claude'
       ? process.env.PEERNOTES_CLAUDE_TOKEN
       : mode === undefined
@@ -75,7 +75,7 @@ function dispatch(line) {
       response.setEncoding('utf8')
       response.on('data', (chunk) => {
         size += Buffer.byteLength(chunk)
-        if (mode === 'codex' && size > 4 * 1024 * 1024) {
+        if (message.params?.name === 'read_handwriting_page' && size > 4 * 1024 * 1024) {
           finish(null, 'PeerNotes response is too large. Try a smaller request.')
           response.destroy()
           return

@@ -1,4 +1,10 @@
 const messages = {
+  CHATGPT_SIGN_IN: 'Sign in with ChatGPT in AI writing settings to continue.',
+  CHATGPT_PLAN: 'ChatGPT plan access is unavailable. Check your account and workspace permissions.',
+  CHATGPT_LIMIT: 'ChatGPT usage limit reached. Manage your usage in ChatGPT settings.',
+  CHATGPT_VERIFY: 'Could not verify the ChatGPT sign-in. Start a new sign-in and try again.',
+  CHATGPT_SIGN_OUT: 'Signed out locally. To confirm disconnection, review access in ChatGPT settings.',
+  CHATGPT_STORAGE: 'Secure storage is unavailable. Check device security and try again.',
   BAD_KEY: 'Check your API key.',
   NO_CREDIT: 'Check your balance or billing with the provider.',
   MODEL_NOT_FOUND: 'Choose a model available from this provider.',

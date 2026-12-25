@@ -5,7 +5,7 @@ export interface McpPermissions {
   folders?: Record<string, Record<string, SpacePermission>>
   destination?: { spaceId: string; folderId: string }
   client?: string
-  /** Opt-in for the dedicated desktop Codex credential, separate from folder access. */
+  /** Off by default and scoped to a single desktop credential. */
   allowHandwriting?: boolean
   customizeAppearance: boolean
   manageTemplatesSmartFolders: boolean
@@ -13,7 +13,7 @@ export interface McpPermissions {
 }
 
 export function canReadHandwriting(permissions: McpPermissions | null) {
-  return permissions?.client === 'Codex' && permissions.allowHandwriting === true
+  return !!permissions?.client && permissions.allowHandwriting === true
 }
 
 export class McpError extends Error {

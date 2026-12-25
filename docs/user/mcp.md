@@ -1,8 +1,10 @@
-# Connect Codex, ChatGPT Desktop or Claude Desktop to PeerNotes
+# Connect desktop assistants to PeerNotes with MCP
 
-Ask an assistant to save the action items from a conversation, find a plan, or add a deadline. PeerNotes must be running on this computer. The connection is off by default. The assistant can send what it reads to its provider.
+To use your ChatGPT plan inside PeerNotes, see [AI writing](ai-writing.md#use-a-chatgpt-plan). No MCP setup is needed for that.
 
-For a handwritten note, text tools can find the title and see “Handwritten note” in place of the body. Only [Codex](#codex) can request a saved page image, with your separate permission. Mark a note private to hide its title and pages.
+Ask an external assistant to save the action items from a conversation, find a plan, or add a deadline. PeerNotes must be running on this computer. The connection is off by default. The assistant can send what it reads to its provider.
+
+For a handwritten note, text tools can find the title and see “Handwritten note” in place of the body. Each desktop connection can request a [saved page image](#share-saved-handwriting) only with your separate permission. Mark a note private to hide its title and pages.
 
 ## Protect private notes first
 
@@ -15,40 +17,33 @@ Right-click a note or folder in PeerNotes Desktop and choose **Make private from
 
 ## Connect on this computer
 
-1. Open **Settings → AI access** and turn on **Connect desktop assistants**. Choose **Codex**, **ChatGPT Desktop** or **Claude Desktop**, then **Connect**. This creates a separate key with no access to notes.
+1. Open **Settings → AI access** and turn on **Connect desktop assistants**. Choose **ChatGPT Desktop**, **Claude Desktop** or **Other MCP client**, then select its connect button. This creates a separate key with no access to notes.
 2. Use **Test connection** to check the local PeerNotes server. Follow the matching setup below. Use **Copy key** only for the assistant’s local settings. Never paste the key into chat. PeerNotes clears the clipboard after 60 seconds if it still contains that key. Clipboard history and other apps may retain it.
 3. After setup, ask the assistant to list the accessible PeerNotes spaces. Check **Last request** in PeerNotes. An empty result is expected before you grant access.
 4. Set permissions and check **What … can see in this space**. Repeat for the other assistant if needed.
 
 **Upgrading from the old AI access setting?** The previous shared token, space grants and blanket approvals are retired. Review your private marks, reconnect each client and choose new grants. Disconnecting deletes that client’s key and grants. Switching off AI access disconnects all assistants and cancels pending desktop changes. If the OS keystore is unavailable, you must reconnect after restarting PeerNotes.
 
-### Codex
+### Other MCP client
 
-1. Install Node.js. Open **Set up Codex → Copy MCP config** and paste the block into your personal [Codex MCP configuration](https://developers.openai.com/codex/mcp/) at `~/.codex/config.toml`. Replace any existing `[mcp_servers.peernotes]` block. The copied config starts the PeerNotes helper in Codex mode and contains no key.
-2. Use **Copy key** and supply the value as `PEERNOTES_CODEX_TOKEN` in the environment that launches Codex. Keep it out of commands saved in shell history, shared configuration and project files. Anyone with the key can use its grants while the connection is active.
-3. Leave **Whole space** off. Choose **Read only** on a folder with a test note. To share handwriting, turn on **Allow Codex to read handwritten pages**. This switch starts off and covers **all** readable folders for this connection. Check the access preview first.
-4. Restart Codex to refresh its tools. Try “Use only PeerNotes MCP. Find my test note by title and transcribe page 1. Mark words you cannot read.” Check **Recent activity**. Turning off handwriting, making the note private or disconnecting blocks subsequent requests. It cannot recall an image already shared.
+Choose **Other MCP client → Connect MCP**. Use one client per key. Disconnect before changing clients to revoke the old key and grants. The earlier local Codex-specific connection is retired. Reconnect it here if you used that build.
 
-The helper communicates with the running desktop app over loopback and never opens your note files. PeerNotes cannot limit independent access through Codex tools, other connectors, screenshots or the operating system. For MCP-only access, use an isolated environment that denies access to PeerNotes data and backups, an empty working directory and no other file or desktop tools. Read-only filesystem access still permits reads.
+1. Install Node.js. In the assistant's personal MCP settings, create a local STDIO server named `peernotes`.
+2. Set the command to `node`. Choose **Copy helper path** in PeerNotes. Add that full path as one argument, then add `mcp` as the second argument.
+3. Use **Copy key** to supply `PEERNOTES_MCP_TOKEN` in the assistant’s protected environment. Keep it out of commands saved in shell history, shared configuration and project files. Anyone with the key can use its grants while the connection is active.
+4. Leave **Whole space** off and grant **Read only** on one test folder. Restart your assistant, then ask it to find a note there via PeerNotes MCP.
 
-For a dedicated notes session, add the following line **inside** the copied `[mcp_servers.peernotes]` block to limit the available [MCP tools](https://developers.openai.com/codex/mcp/).
+For example, in a [Codex MCP configuration](https://developers.openai.com/codex/mcp/) you can use the block below. Replace the path, set the environment variable outside the file, and remove any older PeerNotes block. This example limits the assistant to five read tools.
 
 ```toml
+[mcp_servers.peernotes]
+command = "node"
+args = ["/absolute/path/to/peernotes-mcp.cjs", "mcp"]
+env_vars = ["PEERNOTES_MCP_TOKEN"]
 enabled_tools = ["list_spaces", "get_tree", "search_notes", "read_note", "read_handwriting_page"]
 ```
 
-In that separate [Codex configuration](https://developers.openai.com/codex/config-reference/), you can also disable command execution and local image viewing. Merge these settings with existing tables. This affects every task using that configuration.
-
-```toml
-[features]
-shell_tool = false
-view_image = false
-
-[shell_environment_policy.filters]
-"PEERNOTES_CODEX_TOKEN" = "exclude"
-```
-
-The page tool sends one saved page as a PNG, plus the page number and count. It excludes live previews, deleted strokes, author identifiers and raw ink records. Wait for edits to save and sync before retrying a missing page. Oversized or invalid pages may be refused. A vision-capable model may send images to its provider and misread handwriting. Check the result against the original.
+The helper communicates with the running desktop app over loopback and never opens your note files. PeerNotes cannot restrict the assistant's other tools. For exclusive MCP access, use an isolated environment that denies access to PeerNotes data and backups. Disable independent file, shell and desktop tools and keep the connection key out of subprocesses. Read-only filesystem access still permits reads.
 
 ### ChatGPT Desktop
 
@@ -67,6 +62,14 @@ Use a desktop thread with [local MCP support](https://learn.chatgpt.com/docs/ext
 2. Install the extension and paste the Claude key in its **PeerNotes connection key** field. Enable it.
 3. Optionally choose **Show skill** and upload `peernotes-skill.zip` under [Claude Skills](https://support.claude.com/en/articles/12512180-use-skills-in-claude). The skill contains instructions only. The extension supplies the tools.
 
+## Share saved handwriting
+
+Turn on **Allow this assistant to read handwritten pages** for the selected desktop connection. It starts off and applies to every readable location for that connection. Check the access preview and mark sensitive notes private first. Restart the assistant to refresh its tools.
+
+Try “Use only PeerNotes MCP. Find my test note by title and transcribe page 1. Mark uncertain words.” Check **Recent activity**. Turning off handwriting, making a note private or disconnecting blocks future requests. It cannot recall an image already shared.
+
+The page tool returns one saved page as a PNG plus its page number and count. It excludes live previews, erased strokes, author identifiers and raw ink records. Wait for edits to save and sync before retrying. Oversized or invalid pages may be refused. The assistant may send images to its provider. Use a model that accepts images and check the result against the original.
+
 ## Choose access
 
 Select a space for the current assistant. **Whole space** starts **Off**. Set a single folder to **Read only** or **Read & write** to share just that folder and its descendants. **Inherit** follows the closest folder rule, then the whole-space setting. An explicit folder rule still applies when the whole-space setting is Off. Check the preview or disconnect to revoke all grants. Your own space role also limits what the assistant can do.
@@ -77,12 +80,12 @@ Try “Save the decisions from this chat in Work → Projects → Launch.” Che
 
 ## Available tools
 
-| Purpose                          | Tools                                                                           |
-| -------------------------------- | ------------------------------------------------------------------------------- |
-| Find allowed locations           | `list_spaces`, `get_tree`, `list_folder`                                        |
-| Find and read notes              | `search_notes`, `list_recent`, `read_note`                                      |
-| Read a saved page (Codex opt-in) | `read_handwriting_page` with `spaceId`, `noteId` and `pageNumber` starting at 1 |
-| Propose a change                 | `create_note`, `append_to_note`, `update_note`                                  |
+| Purpose                            | Tools                                                                           |
+| ---------------------------------- | ------------------------------------------------------------------------------- |
+| Find allowed locations             | `list_spaces`, `get_tree`, `list_folder`                                        |
+| Find and read notes                | `search_notes`, `list_recent`, `read_note`                                      |
+| Read a saved page (desktop opt-in) | `read_handwriting_page` with `spaceId`, `noteId` and `pageNumber` starting at 1 |
+| Propose a change                   | `create_note`, `append_to_note`, `update_note`                                  |
 
 The assistant sees placeholders for wiki links, PeerNotes links and attachments. It can append to a note with hidden links, but cannot replace the whole text of that note. There are no tools for history, attachments, deletion, moves, bulk changes, settings or permissions. The local helper uses authenticated requests to `http://127.0.0.1:9876/mcp`. It needs no public URL or access to your note files.
 

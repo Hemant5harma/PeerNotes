@@ -7,7 +7,7 @@ const path = require('node:path')
 const assert = require('node:assert/strict')
 const { createClients } = require('../main/mcp-clients.js')
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'peernotes-codex-'))
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'peernotes-mcp-'))
 app.setPath('userData', path.join(dir, 'profile'))
 app.disableHardwareAcceleration()
 
@@ -92,45 +92,45 @@ app.whenReady().then(async () => {
       'Object.defineProperty(navigator,"clipboard",{value:{writeText:async value=>{window.testCopy=value}}});document.querySelector(\'[aria-label="Settings"]\').click()'
     )
     await click('AI access')
-    await click('Codex')
-    await click('Connect Codex')
-    const toggle = 'document.querySelector(\'[aria-labelledby="codex-handwriting-label"]\')'
+    await js(
+      'document.getAnimations().forEach(a=>{if(Number.isFinite(a.effect?.getComputedTiming().endTime))a.finish()})'
+    )
+    assert.equal(await js('document.querySelector(".pn-assistants").innerText.includes("Codex")'), false)
+    await click('Other MCP client')
+    await click('Connect MCP')
+    const toggle = 'document.querySelector(\'[aria-labelledby="mcp-handwriting-label"]\')'
     await wait(toggle + '?.ariaChecked==="false"')
-    assert.deepEqual(clients.info().Codex.spaces, {})
+    assert.deepEqual(clients.info().MCP.spaces, {})
     await js('document.querySelector(".pn-assistants .settings-options").scrollIntoView({block:"start"})')
     await shot('setup')
-    await click('Copy MCP config')
+    await click('Copy helper path')
     const config = await js('window.testCopy')
-    assert.equal(
-      config,
-      '[mcp_servers.peernotes]\ncommand = "node"\nargs = [' +
-        JSON.stringify(helper) +
-        ', "codex"]\nenv_vars = ["PEERNOTES_CODEX_TOKEN"]\n'
-    )
-    assert.ok(!config.includes(clients.token('Codex')))
-    fs.writeFileSync(path.join(dir, 'config.toml'), config)
+    assert.equal(config, helper)
+    assert.ok(!config.includes(clients.token('MCP')))
     await js(toggle + '.click()')
     await wait(toggle + '.ariaChecked==="true"')
-    assert.equal(clients.info().Codex.allowHandwriting, true)
+    assert.equal(clients.info().MCP.allowHandwriting, true)
     await js('document.querySelector(".pn-connection").open=false')
     await js(
-      '(()=>{const el=document.querySelector(\'[aria-label="Codex access to Lessons"]\');el.value="read";el.dispatchEvent(new Event("change",{bubbles:true}))})()'
+      '(()=>{const el=document.querySelector(\'[aria-label="MCP access to Lessons"]\');el.value="read";el.dispatchEvent(new Event("change",{bubbles:true}))})()'
     )
-    await wait('document.querySelector(\'[aria-label="Codex access to Lessons"]\')?.value==="read"')
-    assert.equal(clients.info().Codex.folders[space.spaceId][folder.folderId], 'read')
+    await wait('document.querySelector(\'[aria-label="MCP access to Lessons"]\')?.value==="read"')
+    assert.equal(clients.info().MCP.folders[space.spaceId][folder.folderId], 'read')
     await js('document.querySelector(".pn-assistants .settings-options").scrollIntoView({block:"start"})')
     await delay(4000)
     await shot('permissions')
     await click('Claude Desktop')
     await click('Connect Claude')
     await wait('!!document.querySelector(".pn-connection")')
-    assert.equal(await js(toggle), null)
-    await click('Codex')
+    await wait(toggle + '?.ariaChecked==="false"')
+    assert.equal(clients.info().Claude.allowHandwriting, false)
+    assert.equal(clients.info().MCP.allowHandwriting, true)
+    await click('Other MCP client')
     await click('Disconnect')
     await wait('!' + toggle)
-    assert.equal(clients.token('Codex'), undefined)
+    assert.equal(clients.token('MCP'), undefined)
     assert.ok(clients.token('Claude'))
-    console.log('PASS Codex configuration, permissions, isolation and disconnect', dir)
+    console.log('PASS MCP configuration, permissions, isolation and disconnect', dir)
     app.exit(0)
   } catch (error) {
     await shot('failure')

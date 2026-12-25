@@ -24,7 +24,7 @@ const home = join(root, 'codex')
 const workspace = join(root, 'empty')
 const core = new SpacesCore({ storageDir: join(root, 'fixture'), bootstrap: [] })
 const clients = createClients({ mcpClients: {} }, {})
-const grant = (opts) => assert.ok(clients.configure({ client: 'Codex', ...opts }))
+const grant = (opts) => assert.ok(clients.configure({ client: 'MCP', ...opts }))
 let server, child, stopped
 const pending = new Map()
 let seq = 0
@@ -96,7 +96,7 @@ try {
   })
   for (let i = 0; i < 200 && !server.state.running; i++) await delay(20)
   assert.ok(server.state.running, server.state.error)
-  const token = clients.token('Codex')
+  const token = clients.token('MCP')
   await writeFile(
     join(home, 'config.toml'),
     [
@@ -105,11 +105,11 @@ try {
       'shell_tool = false',
       'view_image = false',
       '[shell_environment_policy.filters]',
-      '"PEERNOTES_CODEX_TOKEN" = "exclude"',
+      '"PEERNOTES_MCP_TOKEN" = "exclude"',
       '[mcp_servers.peernotes]',
       'command = ' + JSON.stringify(process.execPath),
-      'args = [' + JSON.stringify(helper) + ', "codex"]',
-      'env_vars = ["PEERNOTES_CODEX_TOKEN","PEERNOTES_MCP_PORT"]',
+      'args = [' + JSON.stringify(helper) + ', "mcp"]',
+      'env_vars = ["PEERNOTES_MCP_TOKEN","PEERNOTES_MCP_PORT"]',
       'enabled_tools = ["list_spaces","get_tree","search_notes","read_note","read_handwriting_page"]',
       '[analytics]',
       'enabled = false'
@@ -128,7 +128,7 @@ try {
       USERPROFILE: home,
       APPDATA: home,
       LOCALAPPDATA: home,
-      PEERNOTES_CODEX_TOKEN: token,
+      PEERNOTES_MCP_TOKEN: token,
       PEERNOTES_MCP_PORT: new URL(server.url).port
     }
   })
