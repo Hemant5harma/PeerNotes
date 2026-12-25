@@ -1,10 +1,11 @@
 // Run with Electron after build:renderer. Only synthetic strokes and temporary profile data.
-const { app, BrowserWindow, ipcMain } = require('electron')
+const { app, BrowserWindow, ipcMain, nativeTheme } = require('electron')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const assert = require('node:assert/strict')
 const { HEADER } = require('../../../packages/core/lib/ink')
+const { allowPermission } = require('../main/permissions')
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'peernotes-ink-'))
 app.setPath('userData', path.join(dir, 'profile'))
 app.disableHardwareAcceleration()
@@ -109,6 +110,9 @@ app.whenReady().then(async () => {
       backgroundThrottling: false
     }
   })
+  win.webContents.session.setPermissionRequestHandler((contents, permission, callback, details) => {
+    callback(allowPermission(win, contents, permission, details))
+  })
   const js = (source) => win.webContents.executeJavaScript(source)
   const wait = async (source) => {
     for (let i = 0; i < 200; i++) {
@@ -147,6 +151,100 @@ app.whenReady().then(async () => {
     send({ ...frame, page: 'removed' })
     await delay(50)
     assert.equal(await js(count), 0)
+    const theme = (family, mode) =>
+      js('Object.assign(document.documentElement.dataset,' + JSON.stringify({ theme: family, mode }) + ');true')
+    const background = 'getComputedStyle(document.querySelector(".ink-scroll")).backgroundColor'
+    const liveColour = 'getComputedStyle(document.querySelector(".ink-page img + svg path")).stroke'
+    const saved = 'decodeURIComponent(document.querySelector(".ink-page img").src).toLowerCase()'
+    const choose = (mode) =>
+      js(`(() => {
+      const picker=document.querySelector(".ink-appearance select")
+      picker.value=${JSON.stringify(mode)}
+      picker.dispatchEvent(new Event('change',{bubbles:true}))
+    })()`)
+    const click = (label) =>
+      win.webContents.executeJavaScript(
+        'document.querySelector(' + JSON.stringify('[aria-label="' + label + '"]') + ').click()',
+        true
+      )
+    await theme('default', 'dark')
+    await wait(background + '==="rgb(21, 25, 31)"')
+    await wait(saved + '.includes("#e6e9ee")')
+    send(frame)
+    await wait(count + '===1')
+    const penDown = await js(d)
+    assert.equal(await js(liveColour), 'rgb(156, 191, 255)')
+    await choose('white')
+    await wait(background + '==="rgb(255, 254, 250)"')
+    assert.equal(await js(liveColour), 'rgb(32, 88, 176)')
+    await theme('paper', 'light')
+    await delay(40)
+    assert.equal(await js(background), 'rgb(255, 254, 250)')
+    await choose('theme')
+    await wait(background + '==="rgb(250, 245, 233)"')
+    assert.equal(await js(d), penDown, 'appearance changes keep the active path')
+    send({ kind: 'cancel', id: 'sine' })
+    await wait(count + '===0')
+    send({ ...frame, id: 'highlighter', color: 6, marker: true })
+    await wait(count + '===1')
+    assert.equal(await js(liveColour), 'rgb(232, 181, 32)')
+    assert.equal(await js('getComputedStyle(document.querySelector(".ink-page img + svg path")).opacity'), '0.36')
+    send({ kind: 'cancel', id: 'highlighter' })
+    await wait(count + '===0')
+    await js(
+      'document.documentElement.style.setProperty("--paper","#234567");document.documentElement.style.setProperty("--ink","#f3efe2")'
+    )
+    await wait(background + '==="rgb(35, 69, 103)"')
+    await wait(saved + '.includes("#f3efe2")')
+    await js(
+      'document.documentElement.style.removeProperty("--paper");document.documentElement.style.removeProperty("--ink")'
+    )
+    // Exercise the bundled CSS, including shorthand colours produced by minification.
+    const families = await js(`Array.from(new Set(Array.from(document.styleSheets).flatMap(sheet=>
+      Array.from(sheet.cssRules,rule=>rule.selectorText?.match(/data-theme="([^"]+)"/)?.[1])).filter(Boolean)))`)
+    assert.ok(families.includes('default') && families.includes('high-contrast') && families.includes('oled'))
+    for (const family of families) {
+      for (const mode of ['light', 'dark']) {
+        await theme(family, mode)
+        await delay(50)
+        assert.equal(
+          await js(background),
+          await js('getComputedStyle(document.documentElement).backgroundColor'),
+          family + ' ' + mode
+        )
+        const ink = await js(
+          'getComputedStyle(document.documentElement).getPropertyValue("--ink").trim().toLowerCase()'
+        )
+        assert.ok(
+          (await js(saved)).includes(ink.length === 4 ? ink.replace(/[a-f0-9]/g, '$&$&') : ink),
+          family + ' ' + mode
+        )
+      }
+    }
+    console.log('Matched', families.length, 'theme families in light and dark modes')
+    await theme('default', 'system')
+    nativeTheme.themeSource = 'light'
+    await wait(background + '==="rgb(252, 252, 253)"')
+    nativeTheme.themeSource = 'dark'
+    await wait(background + '==="rgb(21, 25, 31)"')
+    await theme('default', 'dark')
+    await wait(background + '==="rgb(21, 25, 31)"')
+    assert.equal(reads, before, 'appearance is local')
+    await click('Present in full screen')
+    await wait('document.fullscreenElement===document.querySelector(".ink-reader")')
+    await wait('document.querySelector(".ink-reader").dataset.idle==="true"')
+    assert.equal(await js('getComputedStyle(document.querySelector(".ink-tools")).display'), 'none')
+    send(frame)
+    await wait(count + '===1')
+    assert.equal(await js(liveColour), 'rgb(156, 191, 255)')
+    await shot('presentation')
+    await js(
+      'document.querySelector(".ink-scroll").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))'
+    )
+    await wait('!document.fullscreenElement')
+    send({ kind: 'cancel', id: 'sine' })
+    await wait(count + '===0')
+    assert.equal(reads, before, 'presentation leaves the note subscription open')
     // Busy tablets can skip a whole 16-point window between two previews.
     // The pen is still down. The next window must extend the same line.
     send(pen('fast', [[100, 100]]))
@@ -229,11 +327,57 @@ app.whenReady().then(async () => {
     await delay(50)
     assert.equal(await js(count), 0, 'late previews cannot cover a saved stroke')
     await shot('saved')
+    await click('Present in full screen')
+    await wait('document.fullscreenElement===document.querySelector(".ink-reader")')
+    await wait('document.querySelector(".ink-reader").dataset.idle==="true"')
+    await shot('presenting-saved')
+    await click('Exit presentation (Esc)')
+    await wait('!document.fullscreenElement')
+    await theme('paper', 'light')
+    await wait(background + '==="rgb(250, 245, 233)"')
+    await shot('paper')
+    await choose('white')
+    await wait(background + '==="rgb(255, 254, 250)"')
+    await shot('original')
+    await choose('theme')
+    await theme('default', 'light')
+    await wait(background + '==="rgb(252, 252, 253)"')
+    await shot('light')
     send(pen('lost', [[90, 100]]))
     await wait(count + '===1')
     await delay(1650)
     assert.equal(await js(count), 0, 'disconnect expires abandoned ink')
-    console.log('Pass: desktop preview, overlap, simultaneous writers, cancellation, save and expiry.', dir)
+    for (const paper of ['dotted', 'ruled', 'plain']) {
+      body += JSON.stringify({ kind: 'page', id: 'new-' + paper, page: paper, paper }) + '\n'
+    }
+    emit('note.remoteUpdate', {})
+    const counter = 'document.querySelector(".ink-counter").textContent.trim()'
+    await wait(counter + '==="Page 1 of 4"')
+    await click('Next page')
+    await wait(counter + '==="Page 2 of 4"')
+    const scrollPos =
+      'document.querySelector(".ink-scroll").scrollTop/document.querySelector(".ink-sheet").getBoundingClientRect().height'
+    await click('Present in full screen')
+    await wait('document.fullscreenElement===document.querySelector(".ink-reader")')
+    await delay(250)
+    assert.ok(Math.abs((await js(scrollPos)) - 1) < 0.01, 'fullscreen keeps the page position')
+    await js(
+      'document.querySelector(".ink-scroll").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}))'
+    )
+    await wait(counter + '==="Page 3 of 4"')
+    await click('Next page')
+    await wait(counter + '==="Page 4 of 4"')
+    await click('Exit presentation (Esc)')
+    await wait('!document.fullscreenElement')
+    await delay(250)
+    assert.ok(Math.abs((await js(scrollPos)) - 3) < 0.01, 'exit keeps the last page position')
+    await click('Previous page')
+    await wait(counter + '==="Page 3 of 4"')
+    assert.equal(reads, before + 2, 'viewing never requests another copy of the note')
+    console.log(
+      'Pass: desktop preview, themes, presentation, navigation, overlap, simultaneous writers, cancellation, save and expiry.',
+      dir
+    )
     app.exit(0)
   } catch (error) {
     await shot('failure')

@@ -1,4 +1,4 @@
-import { colors, parseInkLine } from '@peernotes/shared/ink'
+import { parseInkLine } from '@peernotes/shared/ink'
 
 type Trace = {
   id: string
@@ -72,7 +72,8 @@ export class InkPreviews {
     if (!previous && this.traces.size >= 16) this.remove(this.traces.keys().next().value!)
     const path = previous?.path ?? document.createElementNS('http://www.w3.org/2000/svg', 'path')
     if (!previous) {
-      path.setAttribute('stroke', colors[stroke.color])
+      // Inherit the current palette, including changes while the pen is down.
+      path.setAttribute('stroke', `var(--${stroke.marker ? 'marker' : 'pen'}-${stroke.color})`)
       path.setAttribute('stroke-width', String(stroke.width))
       path.setAttribute('opacity', stroke.marker ? '0.36' : '1')
       layer.svg.appendChild(path)

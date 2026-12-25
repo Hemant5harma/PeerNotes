@@ -1418,6 +1418,7 @@ function AppInner() {
   // selects the line) never see a chord that is a PeerNotes command.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      if (document.fullscreenElement?.classList.contains('ink-reader')) return
       const chord = chordForEvent(e)
       if (!chord) return
       const commandId = keymap.get(chord)
@@ -1450,6 +1451,7 @@ function AppInner() {
   useEffect(() => {
     const PANE_SELECTORS = ['.sidebar', '.notes-column', '.editor-column', '.panel-side .editor-column', '.right-panel']
     function onF6(e: KeyboardEvent) {
+      if (document.fullscreenElement?.classList.contains('ink-reader')) return
       if (e.key !== 'F6') return
       if (e.ctrlKey || e.altKey || e.metaKey) return
       // While a dialog or menu is open, its layer owns the keys.

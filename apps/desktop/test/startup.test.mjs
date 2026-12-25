@@ -11,6 +11,22 @@ import './updater.test.mjs'
 
 const nodeRequire = createRequire(import.meta.url)
 const mainDir = fileURLToPath(new URL('../main/', import.meta.url))
+const { allowPermission } = nodeRequire('../main/permissions.js')
+{
+  const contents = {}
+  const win = { webContents: contents, isDestroyed: () => false }
+  const request = { isMainFrame: true, requestingUrl: new URL('../dist/index.html', import.meta.url).href }
+  assert.ok(allowPermission(win, contents, 'fullscreen', request))
+  assert.ok(allowPermission(null, {}, 'clipboard-sanitized-write', {}))
+  assert.equal(allowPermission(win, {}, 'fullscreen', request), false)
+  assert.equal(allowPermission(win, contents, 'fullscreen', { ...request, isMainFrame: false }), false)
+  assert.equal(
+    allowPermission(win, contents, 'fullscreen', { ...request, requestingUrl: 'https://example.org' }),
+    false
+  )
+  assert.equal(allowPermission(win, contents, 'automatic-fullscreen', request), false)
+  assert.equal(allowPermission(win, contents, 'display-capture', request), false)
+}
 const source = fs.readFileSync(path.join(mainDir, 'main.js'), 'utf8')
 const deferred = () => {
   let resolve
@@ -168,6 +184,7 @@ function boot({
         }
         if (name === 'path') return path
         if (name === 'url') return { pathToFileURL }
+        if (name === './permissions') return { allowPermission }
         if (name === './spellcheck-utils') return nodeRequire(path.join(mainDir, 'spellcheck-utils.js'))
         if (name === './erase') return nodeRequire(path.join(mainDir, 'erase.js'))
         if (name === './ai-writing' && aiRequests)

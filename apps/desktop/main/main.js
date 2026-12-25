@@ -28,6 +28,7 @@ const { createNoteFile, validNoteFile } = require('./note-file')
 const { settingsAfterErase } = require('./erase')
 const { createAiWriting } = require('./ai-writing')
 const spell = require('./spellcheck-utils')
+const { allowPermission } = require('./permissions')
 
 // Fallback scheme for the bundled Linux spelling dictionaries (see
 // setupSpellDictionaries). Must be registered before app is ready.
@@ -1531,8 +1532,7 @@ function main() {
     handleUrl(url)
   })
 
-  // 5. security: no new windows, no navigation away, no permissions
-  // (except clipboard-sanitized-write for Copy buttons).
+  // 5. No new windows or navigation away. See permissions.js for the allowlist.
   app.on('web-contents-created', (_, contents) => {
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
     contents.on('will-navigate', (e) => e.preventDefault())
@@ -1574,8 +1574,8 @@ function main() {
     session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
       callback({ cancel: !spell.allowImageRequest(details, settings.prefs['privacy.webImages']) })
     })
-    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
-      callback(permission === 'clipboard-sanitized-write')
+    session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+      callback(allowPermission(win, contents, permission, details))
     })
 
     // Power/wake/unlock triggers rediscovery + catch-up.

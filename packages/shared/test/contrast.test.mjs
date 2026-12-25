@@ -2,6 +2,7 @@
 // adjusted instead (docs/user/themes.md lists the deviations).
 //   cd packages/shared && npm test
 import './theme-studio.test.mjs'
+import './ink-theme.test.mjs'
 import {
   themeFamilyIds,
   themeFamilyList,

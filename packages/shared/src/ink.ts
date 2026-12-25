@@ -187,7 +187,7 @@ export class InkBook {
   }
 }
 
-// Only bounded numeric values and fixed palette entries enter SVG output.
+// Print and export always use the original paper, regardless of the viewer's theme.
 export function inkPrintHtml(pages: Page[]) {
   return (
     '<!doctype html><style>@page{margin:0}body{margin:0}svg{display:block;width:100%;height:99vh;break-after:page}svg:last-child{break-after:auto}</style>' +
@@ -195,9 +195,13 @@ export function inkPrintHtml(pages: Page[]) {
   )
 }
 
+export const originalInk = { paper: '#FFFEFA', guides: '#D3DFEB', pens: colors, markers: colors }
+const nightInk = { paper: '#1D232B', guides: '#414D5A', pens: darkColors, markers: darkColors }
+export type InkPalette = typeof originalInk
+
 export function inkSvg(page: Page, dark = false) {
-  const palette = dark ? darkColors : colors
-  const guides = dark ? '#414D5A' : '#D3DFEB'
+  const palette = dark ? nightInk : originalInk
+  const { guides } = palette
   let background = ''
   if (page.paper !== 'plain') {
     for (let i = 48; i < PAGE_HEIGHT; i += 48) {
@@ -209,7 +213,18 @@ export function inkSvg(page: Page, dark = false) {
     if (page.paper === 'grid')
       for (let i = 32; i < PAGE_WIDTH; i += 48) background += '<path d="M' + i + ' 0V1448" stroke="' + guides + '"/>'
   }
+  return renderInk(page, palette, '<rect width="1024" height="1448" fill="' + palette.paper + '"/>' + background)
+}
+
+// A transparent layer lets the desktop extend the paper to the edges of the viewport.
+export function inkLayer(page: Page, palette: InkPalette) {
+  return renderInk(page, palette, '')
+}
+
+function renderInk(page: Page, palette: InkPalette, background: string) {
   const paths = Array.from(page.strokes.values()).map((s) => {
+    const colour = (s.marker ? palette.markers : palette.pens)[s.color]
+    if (!/^#[0-9a-f]{6}$/i.test(colour)) throw new Error('Invalid ink colour')
     const pts = s.points
     let d = 'M' + pts[0] / 4 + ' ' + pts[1] / 4
     if (pts.length === 3) d += 'l0.1 0'
@@ -218,7 +233,7 @@ export function inkSvg(page: Page, dark = false) {
       '<path d="' +
       d +
       '" stroke="' +
-      palette[s.color] +
+      colour +
       '" stroke-width="' +
       s.width +
       '" opacity="' +
@@ -227,9 +242,7 @@ export function inkSvg(page: Page, dark = false) {
     )
   })
   return (
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1448"><rect width="1024" height="1448" fill="' +
-    (dark ? '#1D232B' : '#FFFEFA') +
-    '"/>' +
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1448">' +
     background +
     '<g fill="none" stroke-linejoin="round" stroke-linecap="round">' +
     paths.join('') +

@@ -29,6 +29,12 @@ With 0.3.0-beta.3 or later on both devices, open the same handwritten note on de
 
 Anyone viewing the note on a compatible, connected desktop can briefly see marks you cancel. The option starts off and resets when you close the note. Previews can skip points or disappear on a slow connection. Completed strokes still sync normally, including to older devices.
 
+### Viewing and presenting on desktop
+
+Handwritten notes open with **Match theme**. The paper and guides follow your desktop theme, and the pen colors adjust for contrast as you write. Choose **Original white** above the note to see the original paper and ink colors. This choice lasts while that view is open. It leaves saved strokes, exports and other devices unchanged.
+
+To record a lesson, open the same note on both devices and enable **Live handwriting preview** on Android. On desktop, click **Present in full screen** at the right end of the handwriting toolbar. The controls hide after two seconds. Move the pointer to bring them back. Scroll to follow the writing, or use the left and right arrow keys to change pages. Press **Esc** to return to the desktop view.
+
 An editor in the same space can write on another Android device. Separate strokes merge when devices reconnect. An eraser removes the marks it touched, including marks made by another person. Removed pages retain their contents for recovery. Open **History** to inspect saved versions.
 
 Updated desktop apps display handwriting read-only. Update linked devices before use. Older versions and external Markdown tools may display a header and pen records. Editing these records as ordinary text can damage the notebook. A readable Git backup includes these records. Search for a note by its title. Handwriting recognition is not available.

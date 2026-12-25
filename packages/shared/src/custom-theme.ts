@@ -21,7 +21,7 @@ export function isColour(value: string) {
 const white = '#FFFFFF'
 const black = '#000000'
 const end = (mode: ThemeVariant) => (mode === 'light' ? black : white)
-function mix(a: string, b: string, t: number) {
+export function mix(a: string, b: string, t: number) {
   return (
     '#' +
     [1, 3, 5]
@@ -33,7 +33,7 @@ function mix(a: string, b: string, t: number) {
       .join('')
   )
 }
-function adjust(start: string, target: string, ok: (colour: string) => boolean) {
+export function adjust(start: string, target: string, ok: (colour: string) => boolean) {
   if (ok(start)) return start
   let lo = 0,
     hi = 1
