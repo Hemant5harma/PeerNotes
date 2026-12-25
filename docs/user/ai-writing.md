@@ -18,6 +18,8 @@ PeerNotes asks the first time you send text from a shared space with other membe
 
 On desktop or Android, open **Settings → AI writing**, turn it on and choose **ChatGPT**. Select **Continue with ChatGPT**. In the system browser, check the account, workspace and plan permissions before approving PeerNotes. Return to PeerNotes and select a model available to that account. Save your choice if prompted. An eligible ChatGPT plan works without a separate API key, Codex installation or MCP connection.
 
+<img src="../assets/android/chatgpt-signin.png" width="280" alt="Android AI writing settings with ChatGPT selected and Continue with ChatGPT available" />
+
 Use **Manage usage** to check your consumption. Requests can use your ChatGPT plan or credits. OpenAI controls eligibility, available models and limits. Selecting **OpenAI** instead uses the existing API-key setup and its separate billing. PeerNotes does not fall back to another provider when a request fails.
 
 **Handwriting.** Open a saved handwritten page, choose **Transcribe page** and review the send prompt. Use a model that accepts images. Approving sends an image of the current page to OpenAI. Check the returned text before copying it. This leaves the ink unchanged. AI privacy marks block page transcription as well as text actions.

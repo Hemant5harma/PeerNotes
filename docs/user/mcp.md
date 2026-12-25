@@ -33,6 +33,8 @@ Choose **Other MCP client → Connect MCP**. Use one client per key. Disconnect 
 3. Use **Copy key** to supply `PEERNOTES_MCP_TOKEN` in the assistant’s protected environment. Keep it out of commands saved in shell history, shared configuration and project files. Anyone with the key can use its grants while the connection is active.
 4. Leave **Whole space** off and grant **Read only** on one test folder. Restart your assistant, then ask it to find a note there via PeerNotes MCP.
 
+![Other MCP client with read-only access to Lessons and optional handwriting access enabled](../assets/mcp-permissions.png)
+
 For example, in a [Codex MCP configuration](https://developers.openai.com/codex/mcp/) you can use the block below. Replace the path, set the environment variable outside the file, and remove any older PeerNotes block. This example limits the assistant to five read tools.
 
 ```toml

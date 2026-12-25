@@ -6,11 +6,26 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-25
+
+### Upgrade notes
+
+- Update linked devices and self-hosted servers before using handwriting or AI privacy. Older editors can damage handwriting by editing it as text. Older AI endpoints may ignore privacy marks.
+- Reconnect desktop assistants and review each connection’s grants. Handwriting access is off by default.
+- Desktop and Android users already on 0.3.0 betas keep their newer version. The updater does not downgrade them to 0.2.8.
+
 ### Added
 
+- Create multipage handwritten notes on Android, export images or PDFs and view saved pages on desktop. Turn on live preview for a note to show pen movements as you write.
+- Create, preview and sync personal themes across desktop and Android.
 - Desktop handwriting follows the active theme, with an original white paper option and a full-screen presentation mode.
 - Desktop and Android can [use an eligible ChatGPT plan](docs/user/ai-writing.md#use-a-chatgpt-plan) for AI writing and confirmed single-page handwriting transcription. Sign in through your browser and pick an available model. Existing API-key providers remain available.
 - Desktop supports [other MCP clients](docs/user/mcp.md#other-mcp-client) alongside ChatGPT Desktop and Claude Desktop. Each connection has independent grants and a separate switch for saved handwriting images. Private notes stay hidden.
+
+### Changed
+
+- Android can send edits while previous saves await confirmation. Recovery preserves the order of pending edits. Desktop loads less note history and both editors request less metadata.
+- Desktop and Android have updated navigation and note controls. Self-hosted MCP checks permissions on each request and respects private notes and folders.
 
 ### Fixed
 
