@@ -6,6 +6,16 @@ All notable changes to PeerNotes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Desktop handwriting follows the active theme, with an original white paper option and a full-screen presentation mode.
+- Codex has its own desktop MCP connection and folder grants. A separate opt-in allows a vision model to read one saved handwritten page at a time. Private notes stay hidden. See the [setup and privacy guide](docs/user/mcp.md#codex).
+
+### Fixed
+
+- Live handwriting preview connects successive pen positions on desktop. Android keeps the active pen stroke consistent with the saved line.
+- Assistant text tools mask imported ink logs even when text precedes the ink header. Keep older MCP endpoints disabled until upgraded and synced.
+
 ## [Desktop and Android 0.3.0-beta.3] - 2026-12-24
 
 ### Added
