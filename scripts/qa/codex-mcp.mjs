@@ -45,6 +45,7 @@ try {
   await mkdir(workspace)
   await core.open()
   await core.ensurePersonalSpace()
+  await core.account.reconcile() // Finish the initial display-name write before checking grants.
   const { spaceId } = (await core.listSpaces())[0]
   const { folderId } = (await core.foldersList({ spaceId }))[0]
   const { noteId } = await core.inkCreate({ spaceId, folderId, name: 'Test lesson' })

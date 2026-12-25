@@ -235,6 +235,9 @@ test('packaged helpers enforce privacy, separate grants, handwriting opt-in, fre
   try {
     await core.open()
     await core.ensurePersonalSpace()
+    // Finish the initial account-name write before measuring access. If the
+    // debounce fires mid-request, the changing Personal view correctly denies it.
+    await core.account.reconcile()
     const { spaceId } = (await core.listSpaces())[0]
     const { folderId } = (await core.foldersList({ spaceId }))[0]
     const { noteId } = await core.noteCreateText({ spaceId, folderId, name: 'Plan', text: 'alpha' })
